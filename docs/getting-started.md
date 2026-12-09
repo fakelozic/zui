@@ -1,0 +1,67 @@
+# Getting started
+
+zui is young. This page says what works today and what is coming, so you know what you can
+build on. It grows into a full guide (the first window, running it, testing it without a screen)
+in phase 3a, when `zui.run` exists.
+
+## What works today
+
+Phases 0 to 2 are built and tested, with D-Bus pulled forward from phase 5. There are no widgets
+yet: today an app opens windows and draws into them itself, as `examples/hello` does.
+
+- **`zui.os`**, the operating-system layer: Linux system calls, stop signals as a descriptor for
+  `poll`, starting programs (pipes, process groups, an exit descriptor; other descriptors are
+  closed in the child), private files, a futex lock, a queue that wakes `poll`, error words
+  (`Why`), loading C libraries with `dlopen`, and a JSON-lines logger. A command-line tool can use
+  this layer alone.
+- **`zui.wl`**: zui's own Wayland wire client with 11 protocols, and a build helper that adds an
+  app's own protocols on the same connection. See [Protocols](concepts/protocols.md).
+- **`zui.draw`** and **`zui.text`**: the CPU canvas (squircle boxes, analytic shadows, gradients,
+  premultiplied glass), damage tracking, golden-image tests, TrueType text with a glyph cache. See
+  [Pixels](concepts/pixels.md), [Drawing](concepts/drawing.md) and [Text](concepts/text.md).
+- **`zui.surface`**: windows, layer surfaces (bars, overlays, the invisible input catcher), session
+  lock surfaces, shared-memory buffers with buffer age, fractional scale, frame pacing, blur, and
+  `Loop`. See [Surfaces](concepts/surfaces.md) and [The loop](concepts/loop.md).
+- **`zui.input`**: the seat, pointer frames and drags, scrolling, keys by position or through xkb,
+  key repeat, cursor shapes. See [Input](concepts/input.md).
+- **`zui.dbus`**: the session bus without libdbus, the portal's light or dark theme, and a tray icon
+  with a menu. See [D-Bus](concepts/dbus.md).
+- **The checks:** `scripts/check.sh` (formatting, tests with a minimum count, a ReleaseSafe
+  build, the doc-comment check, the snippet check and the API docs build).
+
+What isn't verified yet: real compositors were tried only headless and sandboxed (see
+[Compositors](compositors.md)), and `examples/hello` is still over its 3 MB memory budget (3.2 MB; libc and the loader take
+1.5 MB of it).
+
+## Coming next
+
+| Phase | What you get |
+|---|---|
+| 3a | Widgets, layout, themes and `zui.run`: a window with working controls in about 40 lines |
+| 3b | The settings kit: rows, sidebars, card grids, lists |
+| 4 | Text fields, popups, menus, dialogs, the clipboard |
+
+PLAN.md §6 lists every phase.
+
+## Adding zui to an app
+
+While zui moves code out of the apps, use a path dependency next to your app's checkout: in
+your `build.zig.zon`, under `.dependencies`, add `.zui = .{ .path = "../zui" }`.
+
+Once it settles, pin a commit. Fetching by git works with zui's SHA-256 object ids (checked
+2026-12-09 with Zig 0.17.1), but the id must be the full 64 hex digits; a short id fails with
+"ref not found":
+
+```sh
+zig fetch --save "git+https://github.com/fakelozic/zui.git#<full commit id>"
+```
+
+Then, in `build.zig`, import the `zui` module from the dependency into your executable's module.
+zui links libc (for `dlopen`) and needs no other library at build time.
+
+## The environment
+
+zui reads no global environment. Take it in `main` and pass it down as a `zui.os.Environ`:
+`.of(init.environ)` from `std.process.Init.Minimal`, or `.of(init.minimal.environ)` from
+`std.process.Init`. Anything that needs a variable (starting a program, finding the log folder)
+takes it as an argument. [Memory](concepts/memory.md) says why.

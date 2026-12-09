@@ -44,36 +44,18 @@ There are two drawing tiers that share types and tests, but not renderers:
 
 Planned modules: `os`, `wl`, `surface` (toplevel, layer-shell, blur), `input`, `draw`, `text` (with optional HarfBuzz),
 `gpu`, `desktop` (KDE theme), `dbus` (tray, menus, MPRIS, notifications) and `split` (a host process with a window
-child). Later there may be a small `ui` layer for widget state, focus and layout. The research's §5.1 has the layout
-and §5.2 sketches the API.
+child), plus a `ui` layer (widgets, layout, focus, theme) and `zui.run`, the one-call way to start an app. PLAN.md §4
+has the design.
 
-## Rules
+## Rules and plan
 
-- **Rule of two:** code moves into zui only when two apps use it, or when a second app is about to.
-- **Move code, don't redesign it.** Each step keeps every app passing its own tests and staying within its memory
-  budget.
-- **No hidden allocations.** The caller sizes the buffers, and large scratch memory lives in statics so untouched
-  pages cost nothing.
-- **The app owns the `poll` loop.** Library objects expose file descriptors and deadlines, and they never block.
-- Zig **0.17.1**. Upgrade the library first, then each app on its own schedule.
-
-## Plan
-
-The research planned around three apps. Since then, tomat-glass has been merged into lull, so the order is now:
-
-1. **Set-up:** this repo, a licence (MIT is the recommendation), a check script.
-2. **OS layer:** `sys`, `signals`, `spawn`, `private_file`, `sync`, `why`, the `dlopen` loader and `log`. lull and
-   tape both have them, which makes this the clearest duplicate. Merge the two, keeping every fix from each.
-3. **One protocol scanner** with two outputs: lull's own wire client and tape's libwayland tables.
-4. **CPU tier** (wire client, surfaces, layer-shell with blur, canvas, text, KDE theme), from lull. This moves when the
-   next small app needs it.
-5. **GPU tier** (EGL, GLES, the SDF painter, atlas, HarfBuzz text, xkb), from tape, the next time tape needs a big
-   change.
-6. **D-Bus** (tray, menus, MPRIS), when a second app wants a tray.
-7. Later: an optional `ui` layer, and an accessibility spike (AT-SPI over our own D-Bus).
+[PLAN.md](PLAN.md) is the plan: goals, rules (§3), the design, documentation, phases, testing and risks. It was
+approved on 2026-12-09 with the recommendations in its §11: MIT licence, ryos moves first, widget ids from labels
+plus scopes, Inter as an optional bundled font, zui's own tests in Zig only, CI and GitHub Pages later.
 
 ## Docs
 
+- [Plan, 2026-12-09](PLAN.md): what zui is, how it is built, in which order, and how it is documented and tested.
 - [Research, 2026-12-08](docs/research-2026-12-08.md): an inventory of our own code and where it is duplicated, a
   survey of about 30 Zig and non-Zig UI projects, the options compared, the proposed library, the testing strategy,
   risks and sources.

@@ -1,0 +1,73 @@
+#!/usr/bin/env bash
+# zui's check: run it before every commit. Each step runs even when an earlier one fails, and the
+# script exits non-zero if any failed. Steps: formatting, every test (the passed count must reach
+# the minimum in scripts/min-tests), a ReleaseSafe build of the tests, the doc-comment check, the
+# docs snippet check, and the API docs build.
+#
+# Usage: scripts/check.sh            (from anywhere inside the repo)
+# Build caches stay in the repo's .zig-cache and ~/.cache/zig; nothing is written to /tmp.
+set -u
+cd "$(dirname "$0")/.."
+
+failed=()
+step() {
+    local name=$1
+    shift
+    echo "== $name"
+    if "$@"; then
+        echo "   ok"
+    else
+        echo "   FAILED: $name"
+        failed+=("$name")
+    fi
+}
+
+# A fresh id makes every test run again, so the summary has counts instead of "cached".
+run_id="$(date +%s%N)"
+
+tests() {
+    local log min passed total
+    log=".zig-cache/check-tests.log"
+    mkdir -p .zig-cache
+    zig build test --summary all -Dcheck-run="$run_id" >"$log" 2>&1
+    local status=$?
+    grep -E '^Build Summary|run test .* (pass|fail)' "$log" | sed 's/^/   /'
+    if [ $status -ne 0 ]; then
+        tail -n 40 "$log" | sed 's/^/   | /'
+        return 1
+    fi
+    read -r passed total < <(sed -n 's/.*; \([0-9]*\)\/\([0-9]*\) tests passed.*/\1 \2/p' "$log" | tail -n 1)
+    min=$(grep -v '^#' scripts/min-tests 2>/dev/null | head -n 1 | tr -d '[:space:]')
+    # A missing or garbled minimum must fail: `[ n -lt "" ]` is an error, which `if` reads as false,
+    # and the check would silently pass (zui review, 2026-12-09).
+    if ! [[ $min =~ ^[0-9]+$ ]]; then
+        echo "   scripts/min-tests has no number in it"
+        return 1
+    fi
+    if [ -z "${passed:-}" ]; then
+        echo "   no test count in the summary"
+        return 1
+    fi
+    echo "   $passed/$total tests passed (minimum $min)"
+    if [ "$passed" -lt "$min" ]; then
+        echo "   fewer tests passed than the recorded minimum: a test file may have been cut off"
+        return 1
+    fi
+}
+
+release() {
+    zig build test -Doptimize=ReleaseSafe -Dcheck-run="$run_id-safe" --summary line
+}
+
+step "zig fmt --check" zig fmt --check build.zig src tools examples
+step "tests" tests
+step "ReleaseSafe build and tests" release
+step "doccheck" zig build doccheck
+step "docsnip-check" zig build docsnip-check
+step "docs build" zig build docs
+
+if [ ${#failed[@]} -ne 0 ]; then
+    echo "check failed: ${failed[*]}"
+    exit 1
+fi
+echo "check passed"

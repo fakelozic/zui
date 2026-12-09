@@ -1,0 +1,346 @@
+//! The logger: JSON lines in one file a day (`<folder>/<app>-2026-12-09.log`), 7 days kept,
+//! 2 MB a day at most, private to the user. Several processes of one app share the files. The day
+//! is the UTC day, like the timestamps: in India a new file starts at 05:30 local time.
+//!
+//! It never fails and never stops the app: stderr or the disk can vanish and the app must still
+//! run. Lines may come from any thread. A repeated event is limited to 30 lines a minute, and the
+//! last 512 KB of each day are kept for warnings, errors and the "vital" events below, so chatter
+//! can't crowd out the line that explains a crash.
+//!
+//! Event names are short constants, `area.what` (`log.unavailable`, `window.crashed`). Three
+//! prefixes are special: `process.panic` and `shutdown.*` are never limited, and those plus
+//! `app.start` may use the reserved room.
+//!
+//! From lull and tape (the same code; tape's `fit` keeps a cut line instead of its format, and
+//! tape's unit tests stay quiet). The app's name, the process name and lull's "the window's
+//! stderr is itself logged" are now `Options`.
+
+const std = @import("std");
+const builtin = @import("builtin");
+const sys = @import("sys.zig");
+const sync = @import("sync.zig");
+const record = @import("log/record.zig");
+const Files = @import("log/files.zig").Files;
+const Limit = @import("log/limit.zig").Limit;
+
+/// When lines also go to stderr.
+pub const Echo = enum {
+    /// Important lines always go to stderr too (lull's sound process: the terminal and the
+    /// journal read them).
+    always,
+    /// Only when the file can't be written (tape: the terminal shows the app's own messages).
+    on_failure,
+};
+
+/// What `start` needs to know.
+pub const Options = struct {
+    /// The app's name: each file's name starts with it, and stderr lines read `<app>: ...`.
+    /// At most 32 bytes.
+    app: []const u8,
+    /// Which of the app's processes writes (`window`, `cli`, `sound`). At most 32 bytes.
+    process: []const u8 = "main",
+    /// The launch's id, shared by all its processes (`newRun`). At most 16 bytes.
+    run: []const u8,
+    /// The folder for the files, usually `appFolder(env, "XDG_STATE_HOME", ".local/state", app)`
+    /// plus `/logs`. Created owner-only if it isn't there.
+    folder: []const u8,
+    /// The home folder, written as `~` in every line so logs can be shared without the user's
+    /// name. Empty for none.
+    home: []const u8 = "",
+    /// When lines also go to stderr.
+    echo: Echo = .on_failure,
+    /// stderr is itself captured into a log (lull's window child): then "today's log is full" is
+    /// only said there when echoing, or it would fill the reserve.
+    stderr_logged: bool = false,
+};
+
+const Log = struct {
+    writer: record.Writer,
+    files: ?Files,
+    echo: bool,
+    stderr_logged: bool,
+    home: sys.Path,
+    run: [16]u8,
+    process: [record.prefix_limit]u8,
+};
+
+var log: ?Log = null;
+/// The app's name, for file names and stderr; empty before `start`.
+var app_buf: [record.prefix_limit]u8 = undefined;
+var app_len: usize = 0;
+/// Lines come from more than one thread.
+var mutex: sync.Mutex = .{};
+var limit: Limit = .{};
+var pruned_on: i64 = -1;
+var said_full = false;
+var said_broken = false;
+/// A panic while writing a line would log, and must not wait for itself.
+threadlocal var writing = false;
+
+/// Starts logging. Call once, first thing, before other threads log. If the folder can't be
+/// used, logging carries on to stderr alone. Nothing is allocated; the options are copied.
+pub fn start(options: Options) void {
+    if (log != null) return;
+    app_len = @min(options.app.len, app_buf.len);
+    @memcpy(app_buf[0..app_len], options.app[0..app_len]);
+    const files = Files.open(options.folder, app_buf[0..app_len]);
+    log = .{
+        .writer = .{ .process = "", .run = "", .pid = std.os.linux.getpid(), .home = "" },
+        .files = files catch null,
+        .echo = options.echo == .always or std.meta.isError(files),
+        .stderr_logged = options.stderr_logged,
+        .home = sys.Path.from(options.home) catch .{},
+        .run = undefined,
+        .process = undefined,
+    };
+    const l = &log.?;
+    const run = options.run[0..@min(options.run.len, l.run.len)];
+    @memcpy(l.run[0..run.len], run);
+    l.writer.run = l.run[0..run.len];
+    const process = options.process[0..@min(options.process.len, l.process.len)];
+    @memcpy(l.process[0..process.len], process);
+    l.writer.process = l.process[0..process.len];
+    l.writer.home = l.home.slice();
+    if (l.echo) echo.start();
+    if (files) |_| {} else |problem| warn("log.unavailable", sys.describe(problem));
+}
+
+/// Whether `start` was called (before it, lines only go to stderr).
+pub fn started() bool {
+    return log != null;
+}
+
+/// A new run id: the start time in ms, in hex.
+pub fn newRun(buf: *[16]u8) []const u8 {
+    return std.fmt.bufPrint(buf, "{x}", .{sys.wallNs() / std.time.ns_per_ms}) catch unreachable;
+}
+
+/// A milestone, in the file and on stderr.
+pub fn event(name: []const u8, detail: []const u8) void {
+    write(.info, name, detail, true);
+}
+
+/// Detail for later (a press, a device name). File only, so the terminal stays readable.
+pub fn note(name: []const u8, detail: []const u8) void {
+    write(.info, name, detail, false);
+}
+
+/// Odd, but handled.
+pub fn warn(name: []const u8, detail: []const u8) void {
+    write(.warn, name, detail, true);
+}
+
+/// Something broke.
+pub fn err(name: []const u8, detail: []const u8) void {
+    write(.@"error", name, detail, true);
+}
+
+/// `fmt` filled in, cut short if it doesn't fit (a long line from mpv, say), never dropped.
+fn fit(buf: []u8, comptime fmt: []const u8, args: anytype) []const u8 {
+    var w: std.Io.Writer = .fixed(buf);
+    w.print(fmt, args) catch {};
+    return w.buffered();
+}
+
+/// `event` with `fmt` filled in, cut short if it doesn't fit 1 KiB.
+pub fn eventf(name: []const u8, comptime fmt: []const u8, args: anytype) void {
+    var buf: [1024]u8 = undefined;
+    event(name, fit(&buf, fmt, args));
+}
+
+/// `note` with `fmt` filled in, cut short if it doesn't fit 1 KiB.
+pub fn notef(name: []const u8, comptime fmt: []const u8, args: anytype) void {
+    var buf: [1024]u8 = undefined;
+    note(name, fit(&buf, fmt, args));
+}
+
+/// `warn` with `fmt` filled in, cut short if it doesn't fit 1 KiB.
+pub fn warnf(name: []const u8, comptime fmt: []const u8, args: anytype) void {
+    var buf: [1024]u8 = undefined;
+    warn(name, fit(&buf, fmt, args));
+}
+
+/// `err` with `fmt` filled in, cut short if it doesn't fit 1 KiB.
+pub fn errf(name: []const u8, comptime fmt: []const u8, args: anytype) void {
+    var buf: [1024]u8 = undefined;
+    err(name, fit(&buf, fmt, args));
+}
+
+fn write(level: record.Level, name: []const u8, detail: []const u8, show: bool) void {
+    if (writing) return;
+    writing = true;
+    defer writing = false;
+    mutex.lock();
+    const l = if (log) |*l| l else null;
+    // The file first: stderr is the one that can be stuck.
+    if (l) |it| if (it.files) |*files| save(it, files, level, name, detail);
+    // Unit tests run without a log; their warnings would only clutter the test output.
+    const echoes = if (l) |it| it.echo else !builtin.is_test;
+    mutex.unlock();
+    if (show and echoes) sayf("{s} {s}", .{ name, detail });
+}
+
+fn save(l: *Log, files: *const Files, level: record.Level, name: []const u8, detail: []const u8) void {
+    const millis = sys.wallNs() / std.time.ns_per_ms;
+    const day: i64 = @intCast(millis / 86_400_000);
+    var buf: [record.line_limit]u8 = undefined;
+    if (pruned_on != day) {
+        pruned_on = day;
+        said_full = false;
+        if (files.prune(day)) |_| {} else |problem| sayfLocked("log.prune_failed {s}", .{sys.describe(problem)});
+    }
+    var dropped: u32 = 0;
+    if (!std.mem.eql(u8, name, "process.panic") and !std.mem.startsWith(u8, name, "shutdown.")) {
+        dropped = limit.check(name, millis) orelse return;
+    }
+    if (dropped > 0) {
+        var what: [96]u8 = undefined;
+        var out: std.Io.Writer = .fixed(&buf);
+        const text = std.fmt.bufPrint(&what, "event={s} lines={d}", .{ name[0..@min(name.len, 40)], dropped }) catch "";
+        l.writer.line(&out, millis, .warn, "log.suppressed", text) catch {};
+        if (files.append(day, out.buffered(), false)) |_| {} else |problem| sayfLocked("log.write_failed {s}", .{sys.describe(problem)});
+    }
+    const vital = level != .info or std.mem.startsWith(u8, name, "shutdown.") or std.mem.eql(u8, name, "app.start");
+    var out: std.Io.Writer = .fixed(&buf);
+    l.writer.line(&out, millis, level, name, detail) catch return;
+    if (files.append(day, out.buffered(), vital)) |fitted| {
+        if (!fitted and !said_full and (l.echo or !l.stderr_logged)) {
+            said_full = true;
+            sayfLocked("log.full today's log is full", .{});
+        }
+    } else |problem| if (!said_broken) {
+        said_broken = true;
+        sayfLocked("log.write_failed {s}", .{sys.describe(problem)});
+    }
+}
+
+/// For the panic handler: logs the message. The default handler then prints and aborts.
+pub fn panicked(msg: []const u8, address: ?usize) void {
+    var buf: [600]u8 = undefined;
+    const text = std.fmt.bufPrint(&buf, "at=0x{x} message={s}", .{ address orelse 0, msg[0..@min(msg.len, 500)] }) catch msg;
+    write(.@"error", "process.panic", text, true);
+    flush();
+}
+
+/// Gives stderr a moment to catch up. Call last thing before exiting.
+pub fn flush() void {
+    echo.flush();
+}
+
+fn sayf(comptime fmt: []const u8, args: anytype) void {
+    var line: [echo.width]u8 = undefined;
+    echo.say(std.fmt.bufPrint(&line, fmt, args) catch line[0..]);
+}
+
+/// `sayf` for `save`, which runs under `mutex`: it never writes stderr itself (see `echo.sayLocked`).
+fn sayfLocked(comptime fmt: []const u8, args: anytype) void {
+    var line: [echo.width]u8 = undefined;
+    echo.sayLocked(std.fmt.bufPrint(&line, fmt, args) catch line[0..]);
+}
+
+/// stderr gets its own thread: a terminal paused with Ctrl+S, or a pipe nobody reads, blocks
+/// whoever writes to it, and that must never be main.
+const echo = struct {
+    const width = 400;
+    const Line = struct { len: u16, text: [width]u8 };
+    /// Lines that may wait for stderr. More are dropped: the file has them.
+    var lines: sync.Queue(Line, 64) = .{};
+    var wake_fd: sys.fd_t = -1;
+    /// Set once the thread runs. It may start late (`sayLocked`), while other threads log.
+    var running = std.atomic.Value(bool).init(false);
+    /// Lines taken off the queue and not yet written.
+    var busy = std.atomic.Value(u32).init(0);
+
+    fn start() void {
+        if (running.load(.acquire)) return;
+        wake_fd = sys.eventFd() catch return;
+        lines.wake_fd = wake_fd;
+        // Zig 0.17 keeps each thread's 256 KB crash-handler stack in its thread-local storage, which
+        // glibc carves out of the thread's stack: anything smaller fails to start.
+        const thread = std.Thread.spawn(.{ .stack_size = 512 * 1024 }, loop, .{}) catch return;
+        thread.detach();
+        running.store(true, .release);
+    }
+
+    fn say(text: []const u8) void {
+        var line: Line = .{ .len = @intCast(@min(text.len, width)), .text = undefined };
+        @memcpy(line.text[0..line.len], text[0..line.len]);
+        if (!running.load(.acquire)) return print(&line);
+        // A full queue means stderr is stuck. The file has the line.
+        _ = lines.push(line);
+    }
+
+    /// `say` for a caller holding `mutex`. Without the thread, `say` would write stderr right
+    /// there, and a stuck stderr would then block every thread that logs (zui review,
+    /// 2026-12-09). So the thread starts the first time it's needed; `mutex` makes that start
+    /// happen once. Only if it can't start is stderr written directly.
+    fn sayLocked(text: []const u8) void {
+        echo.start();
+        say(text);
+    }
+
+    fn loop() void {
+        while (true) {
+            var fds = [_]std.os.linux.pollfd{.{ .fd = wake_fd, .events = std.os.linux.POLL.IN, .revents = 0 }};
+            // Woken by each line, so no timeout is needed.
+            sys.poll(&fds, null) catch {};
+            sys.drain(wake_fd);
+            while (true) {
+                _ = busy.fetchAdd(1, .acquire);
+                defer _ = busy.fetchSub(1, .release);
+                const line = lines.pop() orelse break;
+                print(&line);
+            }
+        }
+    }
+
+    fn print(line: *const Line) void {
+        var out: [width + record.prefix_limit + 16]u8 = undefined;
+        const clear = if (sys.isTerminal(2)) "\r\x1b[K" else "";
+        const app = app_buf[0..app_len];
+        const sep = if (app_len > 0) ": " else "";
+        const text = std.fmt.bufPrint(&out, "{s}{s}{s}{s}\n", .{ clear, app, sep, line.text[0..line.len] }) catch return;
+        // Nowhere left to report a failure to write the log itself.
+        sys.writeAll(2, text) catch {};
+    }
+
+    fn flush() void {
+        if (!running.load(.acquire)) return;
+        // A stuck stderr only costs this wait.
+        const until = sys.monoNs() + 300 * std.time.ns_per_ms;
+        while (sys.monoNs() < until) {
+            if (lines.count() == 0 and busy.load(.acquire) == 0) return;
+            sys.sleepNs(5 * std.time.ns_per_ms);
+        }
+    }
+};
+
+test "a line too long for the buffer is cut short, not replaced by its format" {
+    var buf: [8]u8 = undefined;
+    try std.testing.expectEqualStrings("abc: 012", fit(&buf, "{s}: {s}", .{ "abc", "0123456789" }));
+}
+
+test "lines land in today's file as JSON, with the home folder hidden" {
+    const testing_dir = @import("private_file.zig").testing_dir;
+    const folder = try testing_dir.make("log-start");
+    defer testing_dir.removeTree(folder.slice()) catch {};
+    // The logger is one per process: this is the only test that starts it, and it stops it again
+    // so no later test writes into the folder removed above.
+    start(.{ .app = "zuitest", .process = "window", .run = "abc", .folder = folder.slice(), .home = "/home/someone" });
+    defer {
+        log = null;
+        app_len = 0;
+    }
+    try std.testing.expect(started());
+    note("test.note", "at /home/someone/x");
+    notef("test.formatted", "{d} things", .{3});
+    var name: record.FileName = undefined;
+    const day: i64 = @intCast(sys.wallNs() / std.time.ns_per_ms / 86_400_000);
+    const path = try sys.Path.join(&.{ folder.slice(), record.fileName(&name, "zuitest", day) });
+    var buf: [1024]u8 = undefined;
+    const text = try @import("private_file.zig").read(path.z(), &buf);
+    try std.testing.expect(std.mem.indexOf(u8, text, "\"event\":\"test.note\",\"process\":\"window\",\"run\":\"abc\"") != null);
+    try std.testing.expect(std.mem.indexOf(u8, text, "\"detail\":\"at ~/x\"") != null);
+    try std.testing.expect(std.mem.indexOf(u8, text, "\"detail\":\"3 things\"") != null);
+    try std.testing.expect(std.mem.indexOf(u8, text, "/home/someone") == null);
+}

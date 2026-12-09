@@ -1,0 +1,59 @@
+# zui documentation
+
+zui is a small Wayland UI library for Zig 0.17.1. It is being built in phases (see
+[PLAN.md](../PLAN.md) §6). This page lists every document.
+
+## Start here
+
+- [Getting started](getting-started.md): what works today, what is coming, and how to add zui to an
+  app.
+- [Architecture](architecture.md): the layers, the module map, how the build keeps the layers
+  apart, and the rules every change follows.
+
+## Concepts
+
+How zui thinks. One page per idea.
+
+| Page | About |
+|---|---|
+| [Memory](concepts/memory.md) | Who allocates, the "no hidden allocations" rule, fixed buffers, the environment |
+| [Protocols](concepts/protocols.md) | The Wayland wire client, interface descriptors, adding an app's own protocols |
+| [Pixels](concepts/pixels.md) | Logical and device pixels, fractional scale, snapping edges |
+| [Drawing](concepts/drawing.md) | The CPU canvas, colours, premultiplied alpha, damage |
+| [Text](concepts/text.md) | TrueType, the rasteriser, glyph cache, what the default text tier can't do |
+| [Surfaces](concepts/surfaces.md) | The display and its outputs, windows, buffers and buffer age, scale, frame pacing, blur, layer surfaces and the catcher, the session lock, the scripted compositor |
+| [The loop](concepts/loop.md) | `Loop` or your own `poll`, buffered messages first, bounded reads, deadlines, workers |
+| [Input](concepts/input.md) | The seat, pointer frames and drags, scrolling, keys by position or by layout (xkb), key repeat on the loop, cursor shapes |
+| [D-Bus](concepts/dbus.md) | The session bus without libdbus, serving an object, the portal's theme, a tray icon with a menu |
+
+Planned (PLAN.md §5.1): ids and state, layout, focus, theming, testing.
+
+## Decisions
+
+One short page per big decision: the context, what was decided, and what follows from it.
+
+| # | Decision |
+|---|---|
+| [0001](decisions/0001-immediate-mode.md) | The widget layer is immediate mode |
+| [0002](decisions/0002-own-wire-client.md) | zui speaks the Wayland wire protocol itself, without libwayland |
+| [0003](decisions/0003-licence-mit.md) | zui is MIT-licensed |
+| [0004](decisions/0004-interface-descriptors.md) | Each protocol interface is a constant descriptor, so an app's own protocols share zui's connection |
+| [0005](decisions/0005-widget-ids.md) | Widget ids are 64-bit hashes of the label in a scope, with a `.key` for changing labels |
+
+## Reference
+
+- **API reference:** `zig build docs` writes it to `zig-out/docs` from the doc comments. Open
+  `zig-out/docs/index.html` through a local web server (for example `python3 -m http.server -d
+  zig-out/docs`); browsers won't load its WebAssembly from a `file://` page.
+- [Compositors](compositors.md): how KWin, Hyprland and Mutter differ, and what zui does about it.
+- [Changelog](../CHANGELOG.md): what changed in each version, with migration notes.
+- [Contributing](../CONTRIBUTING.md): the check script, the rules, snippet markers, commit identity.
+
+## Background
+
+- [Plan, 2026-12-09](../PLAN.md): goals, rules, design, phases, testing and risks.
+- [Research, 2026-12-08](research-2026-12-08.md): where the code comes from, and the survey of
+  other toolkits.
+- [Research, 2026-12-09: the widget core](research-2026-12-09-widget-core.md): how Clay, Dear ImGui,
+  egui, dvui, GTK4, Slint, Flutter and others do layout, input, damage, frame memory, focus,
+  animation, scrolling, test harnesses and theme tokens, with zui's phase 3a choices.

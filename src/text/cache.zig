@@ -1,0 +1,354 @@
+//! The glyph cache: each glyph rasterised once per face, size and quarter-pixel offset, then
+//! copied. From lull's canvas `Cache` and `lookup`; here it is owned by the caller.
+//!
+//! Its coverage arena and raster scratch grow to what is drawn, up to the sizes in `Options`, as
+//! swash's `ScaleContext` and fontdue keep theirs: so a cache sized for big text costs only what
+//! small text uses. Allocating up front isn't free here: in Debug and ReleaseSafe `alloc` fills
+//! the block, and every page of it becomes resident (2.2 MB at the default sizes, measured). Once
+//! a window has drawn its text, later frames find their glyphs and allocate nothing.
+//!
+//! When the slots fill up (three quarters used) or the arena is full at its most, the cache empties
+//! and starts again: text drawn every frame then costs one raster each, then copies. A glyph that
+//! emptying can't help (bigger than the whole arena, or an arena that can't grow for lack of
+//! memory) is skipped instead, and the cache keeps what it has.
+
+const std = @import("std");
+const draw = @import("draw");
+const layout = @import("layout.zig");
+
+/// A cached glyph's coverage: `w` × `h` bytes, its top-left `left`, `top` device pixels from the
+/// pen's whole-pixel position on the baseline. `coverage` is good until the next `get`, which may
+/// empty or move the arena.
+pub const Glyph = struct {
+    left: i32,
+    top: i32,
+    w: u32,
+    h: u32,
+    coverage: []const u8,
+};
+
+/// Rasterised glyphs, by face, size, glyph and quarter-pixel offset.
+pub const GlyphCache = struct {
+    /// How big a cache may get.
+    pub const Options = struct {
+        /// Slots in the table; rounded up to a power of two. Made by `init` (16 bytes each).
+        slots: u32 = 1024,
+        /// The most bytes of coverage kept. The arena grows to it as glyphs are drawn.
+        bytes: usize = 1 << 20,
+        /// The biggest glyph box rasterised, in device pixels a side. Bigger glyphs aren't drawn.
+        /// The scratch grows to the biggest box drawn so far (8 bytes a pixel).
+        max_side: u32 = 384,
+    };
+
+    /// The smallest step the arena grows by.
+    const min_arena = 4096;
+
+    const Entry = struct {
+        key: u64 = 0,
+        at: u32 = 0,
+        w: u16 = 0,
+        h: u16 = 0,
+        left: i16 = 0,
+        top: i16 = 0,
+    };
+
+    /// Where the arena and scratch come from, as they grow.
+    gpa: std.mem.Allocator,
+    entries: []Entry,
+    arena: []u8 = &.{},
+    arena_len: usize = 0,
+    /// The most the arena grows to (`Options.bytes`).
+    max_bytes: usize,
+    count: usize = 0,
+    mask: []f32 = &.{},
+    acc: []f32 = &.{},
+    max_side: u32,
+    /// How many glyphs were rasterised (not found): for tests and tuning.
+    rasterised: u64 = 0,
+    // Where the last `raster` put its trimmed box in the mask.
+    raster_w: usize = 0,
+    trim_x: usize = 0,
+    trim_y: usize = 0,
+
+    /// A cache whose memory comes from `gpa`: the slot table now, the rest as glyphs are drawn
+    /// (see the module doc). `gpa` must outlive the cache.
+    pub fn init(gpa: std.mem.Allocator, opts: Options) error{OutOfMemory}!GlyphCache {
+        const slots = std.math.ceilPowerOfTwo(u32, @max(opts.slots, 16)) catch return error.OutOfMemory;
+        const entries = try gpa.alloc(Entry, slots);
+        @memset(entries, .{});
+        return .{ .gpa = gpa, .entries = entries, .max_bytes = opts.bytes, .max_side = opts.max_side };
+    }
+
+    /// Frees the memory.
+    pub fn deinit(c: *GlyphCache) void {
+        c.gpa.free(c.entries);
+        c.gpa.free(c.arena);
+        c.gpa.free(c.mask);
+        c.gpa.free(c.acc);
+        c.* = undefined;
+    }
+
+    /// Whether `need` more bytes fit in the arena, growing it (doubling, up to `max_bytes`) when
+    /// they don't. False when it is at its most, or memory ran out.
+    fn room(c: *GlyphCache, need: usize) bool {
+        const want = c.arena_len + need;
+        if (want <= c.arena.len) return true;
+        if (want > c.max_bytes) return false;
+        const grown = @min(c.max_bytes, @max(want, c.arena.len * 2, min_arena));
+        c.arena = c.gpa.realloc(c.arena, grown) catch return false;
+        return true;
+    }
+
+    /// Makes the raster scratch big enough for a `w` × `h` box. False when memory ran out.
+    fn scratch(c: *GlyphCache, w: usize, h: usize) bool {
+        const most: usize = c.max_side;
+        // Grown by half again past what is needed, so a run of growing sizes doesn't reallocate
+        // each time; never past a `max_side` box.
+        if (c.mask.len < w * h) {
+            const grown = @min(most * most, w * h * 3 / 2);
+            c.gpa.free(c.mask);
+            c.mask = &.{};
+            c.mask = c.gpa.alloc(f32, grown) catch return false;
+        }
+        if (c.acc.len < (w + 2) * h) {
+            const grown = @min((most + 2) * most, (w + 2) * h * 3 / 2);
+            c.gpa.free(c.acc);
+            c.acc = &.{};
+            c.acc = c.gpa.alloc(f32, grown) catch return false;
+        }
+        return true;
+    }
+
+    /// Forgets every glyph (after fonts change).
+    pub fn clear(c: *GlyphCache) void {
+        @memset(c.entries, .{});
+        c.arena_len = 0;
+        c.count = 0;
+    }
+
+    fn slotOf(c: *const GlyphCache, key: u64) usize {
+        const bits: u6 = @intCast(std.math.log2_int(usize, c.entries.len));
+        return @intCast((key *% 0x9E3779B97F4A7C15) >> @intCast(@as(u7, 64) - bits));
+    }
+
+    /// The glyph `id` of `face` (numbered `face_id`) at `px_size` device pixels per em, its origin
+    /// `quarter` quarters of a pixel right of a whole pixel. Null if it can't be drawn (too big, or a
+    /// broken outline).
+    pub fn get(c: *GlyphCache, face_id: layout.FaceId, face: *const layout.Face, px_size: f32, id: u16, quarter: u2) ?Glyph {
+        if (!(px_size > 0) or px_size > 4096) return null;
+        const size_key: u64 = @intFromFloat(@round(px_size * 16));
+        const key = (1 << 63) | (@as(u64, face_id) << 42) | (size_key << 18) | (@as(u64, id) << 2) | quarter;
+        var slot = c.slotOf(key);
+        for (0..c.entries.len) |_| {
+            const e = &c.entries[slot];
+            if (e.key == 0) break;
+            if (e.key == key) return c.glyphOf(e.*);
+            slot = (slot + 1) & (c.entries.len - 1);
+        }
+        const e = c.raster(face, px_size, id, quarter) orelse return null;
+        const need = @as(usize, e.w) * e.h;
+        // Emptied only when that makes room: the slots are full, or the arena is at its most.
+        // A glyph bigger than the whole arena, or an arena that can't grow for lack of memory,
+        // skips this glyph and keeps the warm ones (zui review 2026-12-09).
+        if (need > c.max_bytes) return null;
+        const slots_full = c.count >= c.entries.len * 3 / 4;
+        if (slots_full or !c.room(need)) {
+            if (!slots_full and c.arena_len + need <= c.max_bytes) return null;
+            c.clear();
+            if (!c.room(need)) return null;
+            slot = c.slotOf(key);
+        }
+        while (c.entries[slot].key != 0) slot = (slot + 1) & (c.entries.len - 1);
+        var entry = e;
+        entry.key = key;
+        entry.at = @intCast(c.arena_len);
+        // Coverage as bytes, from the trimmed part of the mask.
+        const box_w = c.raster_w;
+        for (0..e.h) |y| for (0..e.w) |x| {
+            c.arena[c.arena_len + y * e.w + x] = draw.color.byte(c.mask[(c.trim_y + y) * box_w + c.trim_x + x]);
+        };
+        c.arena_len += @as(usize, e.w) * e.h;
+        c.count += 1;
+        c.entries[slot] = entry;
+        return c.glyphOf(entry);
+    }
+
+    fn glyphOf(c: *const GlyphCache, e: Entry) Glyph {
+        return .{
+            .left = e.left,
+            .top = e.top,
+            .w = e.w,
+            .h = e.h,
+            .coverage = c.arena[e.at..][0 .. @as(usize, e.w) * e.h],
+        };
+    }
+
+    /// Rasterises into a box sized from the font's height (lull), then keeps only the inked part.
+    fn raster(c: *GlyphCache, face: *const layout.Face, px_size: f32, id: u16, quarter: u2) ?Entry {
+        c.rasterised += 1;
+        const f = &face.font;
+        const per_unit = px_size / f.units_per_em;
+        const above: usize = @intFromFloat(std.math.clamp(@ceil(f.ascender * per_unit * 1.3) + 2, 2, 8192));
+        const below: usize = @intFromFloat(std.math.clamp(@ceil(-f.descender * per_unit * 1.3) + 2, 2, 8192));
+        const box_w: usize = @intFromFloat(std.math.clamp(@ceil(f.advance(id) * per_unit * 1.6 + px_size * 0.5) + 4, 4, 16384));
+        const box_h = above + below;
+        if (box_w > c.max_side or box_h > c.max_side) return null;
+        if (!c.scratch(box_w, box_h)) return null;
+        const m = c.mask[0 .. box_w * box_h];
+        @memset(m, 0);
+        const lead: usize = box_w / 4;
+        var r: draw.Raster = .init(c.acc, box_w, box_h);
+        r.scale = per_unit;
+        r.origin_x = @as(f32, @floatFromInt(lead)) + @as(f32, @floatFromInt(quarter)) / 4;
+        r.origin_y = @floatFromInt(above);
+        f.outline(id, &r, .identity) catch return null;
+        r.finish(m);
+        var x0 = box_w;
+        var x1: usize = 0;
+        var y0 = box_h;
+        var y1: usize = 0;
+        for (0..box_h) |y| for (0..box_w) |x| if (m[y * box_w + x] >= 0.5 / 255.0) {
+            x0 = @min(x0, x);
+            x1 = @max(x1, x + 1);
+            y0 = @min(y0, y);
+            y1 = @max(y1, y + 1);
+        };
+        if (x1 <= x0) {
+            x0 = 0;
+            x1 = 0;
+            y0 = 0;
+            y1 = 0;
+        }
+        c.raster_w = box_w;
+        c.trim_x = x0;
+        c.trim_y = y0;
+        return .{
+            .w = @intCast(x1 - x0),
+            .h = @intCast(y1 - y0),
+            .left = @as(i16, @intCast(x0)) - @as(i16, @intCast(lead)),
+            .top = @as(i16, @intCast(y0)) - @as(i16, @intCast(above)),
+        };
+    }
+};
+
+test "a glyph is rasterised once and then found" {
+    const gpa = std.testing.allocator;
+    var fonts: layout.Fonts = .{};
+    _ = try fonts.add(@embedFile("inter_medium"));
+    var cache: GlyphCache = try .init(gpa, .{ .slots = 64, .bytes = 64 * 1024, .max_side = 128 });
+    defer cache.deinit();
+    const face = fonts.get(0);
+    const a = face.font.glyphIndex('a');
+    const first = cache.get(0, face, 20, a, 0).?;
+    try std.testing.expect(first.w > 4 and first.h > 4);
+    try std.testing.expect(first.top < 0); // above the baseline
+    const again = cache.get(0, face, 20, a, 0).?;
+    try std.testing.expectEqual(first.coverage.ptr, again.coverage.ptr);
+    try std.testing.expectEqual(@as(u64, 1), cache.rasterised);
+    // A space has no ink: an empty glyph, still cached.
+    const space = cache.get(0, face, 20, face.font.glyphIndex(' '), 0).?;
+    try std.testing.expectEqual(@as(u32, 0), space.w);
+    // Too big for the scratch: not drawn, no crash.
+    try std.testing.expect(cache.get(0, face, 400, a, 0) == null);
+}
+
+test "a full cache empties and keeps working" {
+    const gpa = std.testing.allocator;
+    var fonts: layout.Fonts = .{};
+    _ = try fonts.add(@embedFile("inter_medium"));
+    var cache: GlyphCache = try .init(gpa, .{ .slots = 16, .bytes = 4096, .max_side = 96 });
+    defer cache.deinit();
+    const face = fonts.get(0);
+    for ("abcdefghijklmnopqrstuvwxyzABCDEFGHIJ") |ch| {
+        const g = cache.get(0, face, 18, face.font.glyphIndex(ch), 1) orelse return error.Missing;
+        try std.testing.expect(g.coverage.len == @as(usize, g.w) * g.h);
+    }
+    try std.testing.expect(cache.count <= 12);
+}
+
+test "the cache starts with only its slots, and grows to what it draws" {
+    const gpa = std.testing.allocator;
+    var fonts: layout.Fonts = .{};
+    _ = try fonts.add(@embedFile("inter_medium"));
+    var cache: GlyphCache = try .init(gpa, .{});
+    defer cache.deinit();
+    try std.testing.expectEqual(@as(usize, 0), cache.arena.len);
+    try std.testing.expectEqual(@as(usize, 0), cache.mask.len + cache.acc.len);
+    const face = fonts.get(0);
+    _ = cache.get(0, face, 14, face.font.glyphIndex('a'), 0) orelse return error.Missing;
+    // One small glyph: the smallest arena step, and scratch for a 14 px box, not a 384 px one.
+    try std.testing.expectEqual(@as(usize, GlyphCache.min_arena), cache.arena.len);
+    try std.testing.expect(cache.mask.len < 40 * 40);
+
+    // Past the first step: the arena moves, and the glyphs already in it are still found, with
+    // the same coverage.
+    const first = cache.get(0, face, 14, face.font.glyphIndex('a'), 0).?;
+    var kept: [4096]u8 = undefined;
+    @memcpy(kept[0..first.coverage.len], first.coverage);
+    const len = first.coverage.len;
+    for ("bcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789") |ch| {
+        _ = cache.get(0, face, 24, face.font.glyphIndex(ch), 2) orelse return error.Missing;
+    }
+    try std.testing.expect(cache.arena.len > GlyphCache.min_arena);
+    const before = cache.rasterised;
+    const again = cache.get(0, face, 14, face.font.glyphIndex('a'), 0).?;
+    try std.testing.expectEqual(before, cache.rasterised);
+    try std.testing.expectEqualSlices(u8, kept[0..len], again.coverage);
+}
+
+test "a glyph that can't be kept is skipped without emptying the cache" {
+    var fonts: layout.Fonts = .{};
+    _ = try fonts.add(@embedFile("inter_medium"));
+    const face = fonts.get(0);
+    const a = face.font.glyphIndex('a');
+
+    // Bigger than the whole arena may ever be: emptying it can't make room (zui review 2026-12-09).
+    var small: GlyphCache = try .init(std.testing.allocator, .{ .bytes = 4096 });
+    defer small.deinit();
+    _ = small.get(0, face, 14, a, 0) orelse return error.Missing;
+    try std.testing.expect(small.get(0, face, 120, face.font.glyphIndex('W'), 0) == null);
+    try std.testing.expectEqual(@as(usize, 1), small.count);
+    const before = small.rasterised;
+    _ = small.get(0, face, 14, a, 0) orelse return error.Missing;
+    try std.testing.expectEqual(before, small.rasterised);
+
+    // The arena can't grow (out of memory) though it is far from its most: the glyphs already in
+    // it stay, and only the new ones are skipped.
+    var failing: std.testing.FailingAllocator = .init(std.testing.allocator, .{});
+    var cache: GlyphCache = try .init(failing.allocator(), .{});
+    defer cache.deinit();
+    // The widest glyphs first, so the scratch is big enough for the rest.
+    for ("WMa") |ch| _ = cache.get(0, face, 24, face.font.glyphIndex(ch), 0) orelse return error.Missing;
+    failing.fail_index = failing.alloc_index;
+    failing.resize_fail_index = failing.resize_index;
+    var skipped: usize = 0;
+    for ("bcdefghijklmnopqrstuvwxyzABCDEFGHIJKLNOPQRSTUVXYZ0123456789") |ch| {
+        if (cache.get(0, face, 24, face.font.glyphIndex(ch), 0) == null) skipped += 1;
+    }
+    try std.testing.expect(skipped > 0);
+    const warm = cache.rasterised;
+    for ("WMa") |ch| _ = cache.get(0, face, 24, face.font.glyphIndex(ch), 0) orelse return error.Missing;
+    try std.testing.expectEqual(warm, cache.rasterised);
+}
+
+test "a warm cache allocates nothing, and one out of memory skips the glyph" {
+    var fonts: layout.Fonts = .{};
+    _ = try fonts.add(@embedFile("inter_medium"));
+    const face = fonts.get(0);
+    // Every allocation after the slot table fails: nothing is drawn, nothing crashes.
+    var failing: std.testing.FailingAllocator = .init(std.testing.allocator, .{ .fail_index = 1 });
+    var cache: GlyphCache = try .init(failing.allocator(), .{});
+    defer cache.deinit();
+    for ("Hello") |ch| try std.testing.expect(cache.get(0, face, 16, face.font.glyphIndex(ch), 0) == null);
+
+    // With memory: once each glyph is in, drawing them again allocates nothing.
+    var counting: std.testing.FailingAllocator = .init(std.testing.allocator, .{});
+    var warm: GlyphCache = try .init(counting.allocator(), .{});
+    defer warm.deinit();
+    for ("Hello, zui") |ch| _ = warm.get(0, face, 16, face.font.glyphIndex(ch), 0);
+    const allocations = counting.allocations;
+    for (0..3) |_| for ("Hello, zui") |ch| {
+        _ = warm.get(0, face, 16, face.font.glyphIndex(ch), 0);
+    };
+    try std.testing.expectEqual(allocations, counting.allocations);
+}

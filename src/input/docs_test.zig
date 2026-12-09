@@ -1,0 +1,186 @@
+//! The examples in docs/concepts/input.md, compiled and run against the scripted seat
+//! compositor. Each region between `// snippet:` and `// end-snippet` is copied into the page by
+//! `zig build docsnip`.
+//!
+//! `display` here is a stand-in with the two fields the seat takes from `surface.Display`
+//! (`conn`, `globals`), and `Loop` one with `surface.Loop.wakeAt`'s signature: the input layer
+//! sits below `surface` and can't import it.
+
+const std = @import("std");
+const os = @import("os");
+const wl = @import("wl");
+const input = @import("root.zig");
+
+const p = wl.protocol;
+const testing = std.testing;
+
+// snippet: app
+/// An app's input: a slider dragged with the mouse, a field typed into, Ctrl+Q to quit.
+const App = struct {
+    seat: input.Seat = undefined,
+    slider_surface: u32 = 0,
+    dragging: bool = false,
+    value: f32 = 0,
+    typed: [64]u8 = undefined,
+    typed_len: usize = 0,
+    quit: bool = false,
+
+    /// Every Wayland message goes to the seat too; it ignores what isn't its own.
+    pub fn handle(app: *App, m: wl.Message) !void {
+        if (try app.seat.handle(m)) |event| try app.onInput(event);
+    }
+
+    fn onInput(app: *App, event: input.Event) !void {
+        switch (event) {
+            .pointer => |f| {
+                // A drag stays with the surface it began on, even outside it.
+                if (f.target() != app.slider_surface) return;
+                if (f.pressed(input.pointer.button.left)) app.dragging = true;
+                if (app.dragging and (f.moved or f.entered)) app.value = std.math.clamp(f.x / 200, 0, 1);
+                if (f.released(input.pointer.button.left) or f.cancelled) app.dragging = false;
+                // Scrolling: logical pixels, positive is down.
+                app.value = std.math.clamp(app.value - f.scroll.dy / 1000, 0, 1);
+                _ = try app.seat.setCursor(if (f.surface == app.slider_surface) .pointer else .default);
+            },
+            .key => |k| {
+                if (k.is(.q, .{ .ctrl = true })) app.quit = true; // the key marked Q, on any layout
+                if (k.is(.backspace, .{}) and app.typed_len > 0) app.typed_len -= 1;
+                // Text needs xkb; in positional mode it is always empty.
+                const text = k.text();
+                if (text.len > 0 and app.typed_len + text.len <= app.typed.len) {
+                    @memcpy(app.typed[app.typed_len..][0..text.len], text);
+                    app.typed_len += text.len;
+                }
+            },
+            .focus => |f| if (!f.in) {
+                app.dragging = false; // held keys, repeat and modifiers are already reset
+            },
+            .devices => |d| if (d.pointer_left != 0 or d.cancelled) {
+                app.dragging = false; // the mouse was unplugged mid-drag
+            },
+            .modifiers, .keymap => {},
+        }
+    }
+
+    /// After every message: key repeats that are due, then when to wake for the next.
+    pub fn update(app: *App, loop: anytype) !void {
+        while (app.seat.repeat(os.sys.monoNs())) |event| try app.onInput(event);
+        loop.wakeAt(app.seat.deadline()); // null: no key repeats, no wake-up
+    }
+};
+// end-snippet
+
+/// `surface.Loop`'s `wakeAt`, for the example.
+const Loop = struct {
+    deadline: ?u64 = null,
+    pub fn wakeAt(loop: *Loop, t: ?u64) void {
+        const at = t orelse return;
+        loop.deadline = if (loop.deadline) |d| @min(d, at) else at;
+    }
+};
+
+fn keyArray(codes: []const u32, buf: []u8) wl.Array {
+    for (codes, 0..) |c, i| std.mem.writeInt(u32, buf[i * 4 ..][0..4], c, .little);
+    return .{ .bytes = buf[0 .. codes.len * 4] };
+}
+
+test "the docs' example: a drag, a scroll, typing, a key repeat with the loop, Ctrl+Q" {
+    const gpa = testing.allocator;
+    const us = try input.testing.keymapOrSkip(gpa, "us");
+    defer gpa.free(us);
+    var comp: input.testing.Compositor = .{ .keymap = .{ .bytes = us }, .repeat_info = .{ 25, 300 } };
+    var display: struct { conn: wl.Conn, globals: wl.Globals = .{} } = .{ .conn = try comp.start() };
+    var app: App = .{};
+    {
+        errdefer {
+            display.conn.deinit();
+            comp.join() catch {};
+        }
+        try display.globals.listen(&display.conn);
+        var collect: input.testing.Harness.Collect = .{ .globals = &display.globals };
+        try display.conn.roundtrip(&collect);
+        const compositor = (try display.globals.bind(&display.conn, p.wl_compositor, 6)).?;
+        app.slider_surface = try p.wl_compositor.create_surface(&display.conn, compositor);
+
+        // snippet: init
+        try app.seat.init(&display.conn, &display.globals, .{}); // binds wl_seat and cursor shapes
+        defer app.seat.deinit();
+        // end-snippet
+        const pump = struct {
+            fn run(a: *App, c: *input.testing.Compositor, conn: *wl.Conn) !void {
+                for (0..3) |_| {
+                    try c.sync(conn);
+                    while (try conn.next()) |m| try a.handle(m);
+                }
+            }
+        }.run;
+        try pump(&app, &comp, &display.conn);
+        // snippet: mode
+        switch (app.seat.keyMode()) {
+            .xkb => {}, // keysyms and text in the person's layout
+            .positional => std.log.info("keys by position only: {s}", .{app.seat.keyboard.why()}),
+        }
+        // end-snippet
+        try testing.expectEqual(input.Mode.xkb, app.seat.keyMode());
+
+        const s = app.slider_surface;
+        const L = input.pointer.button.left;
+        try comp.send(&display.conn, input.testing.Compositor.pointerEvents, .{&[_]p.wl_pointer.Event{
+            .{ .enter = .{ .serial = 1, .surface = s, .surface_x = .fromInt(20), .surface_y = .fromInt(5) } },
+            .{ .frame = .{} },
+            .{ .button = .{ .serial = 2, .time = 1, .button = L, .state = 1 } },
+            .{ .frame = .{} },
+            .{ .motion = .{ .time = 2, .surface_x = .fromInt(100), .surface_y = .fromInt(5) } },
+            .{ .frame = .{} },
+            .{ .motion = .{ .time = 3, .surface_x = .fromInt(500), .surface_y = .fromInt(80) } }, // far outside
+            .{ .frame = .{} },
+        }});
+        try pump(&app, &comp, &display.conn);
+        try testing.expect(app.dragging);
+        try testing.expectEqual(@as(f32, 1), app.value);
+        try testing.expectEqual(@as(u32, @backingInt(input.Shape.pointer)), comp.shapesSet()[comp.shapesSet().len - 1].shape);
+        try comp.send(&display.conn, input.testing.Compositor.pointerEvents, .{&[_]p.wl_pointer.Event{
+            .{ .button = .{ .serial = 3, .time = 4, .button = L, .state = 0 } },
+            .{ .frame = .{} },
+            .{ .axis = .{ .time = 5, .axis = 0, .value = .fromInt(100) } },
+            .{ .frame = .{} },
+        }});
+        try pump(&app, &comp, &display.conn);
+        try testing.expect(!app.dragging);
+        try testing.expectApproxEqAbs(@as(f32, 0.9), app.value, 0.0001);
+
+        // Typing "hi", then holding "x": the loop is told when the repeat is due.
+        var none: [4]u8 = undefined;
+        try comp.send(&display.conn, input.testing.Compositor.keyboardEvents, .{&[_]p.wl_keyboard.Event{
+            .{ .enter = .{ .serial = 4, .surface = s, .keys = keyArray(&.{}, &none) } },
+            .{ .key = .{ .serial = 5, .time = 0, .key = input.Key.h.code(), .state = 1 } },
+            .{ .key = .{ .serial = 6, .time = 0, .key = input.Key.h.code(), .state = 0 } },
+            .{ .key = .{ .serial = 7, .time = 0, .key = input.Key.i.code(), .state = 1 } },
+            .{ .key = .{ .serial = 8, .time = 0, .key = input.Key.i.code(), .state = 0 } },
+            .{ .key = .{ .serial = 9, .time = 0, .key = input.Key.x.code(), .state = 1 } },
+        }});
+        try pump(&app, &comp, &display.conn);
+        try testing.expectEqualStrings("hix", app.typed[0..app.typed_len]);
+        var loop: Loop = .{};
+        try app.update(&loop);
+        const due = loop.deadline.?;
+        try testing.expect(due > os.sys.monoNs()); // 300 ms from the press
+        // Past the deadline the update types one more "x".
+        while (os.sys.monoNs() < due) os.sys.sleepNs(due - os.sys.monoNs());
+        loop = .{};
+        try app.update(&loop);
+        try testing.expectEqualStrings("hixx", app.typed[0..app.typed_len]);
+        try testing.expect(loop.deadline.? > due);
+
+        try comp.send(&display.conn, input.testing.Compositor.keyboardEvents, .{&[_]p.wl_keyboard.Event{
+            .{ .key = .{ .serial = 10, .time = 0, .key = input.Key.x.code(), .state = 0 } },
+            .{ .modifiers = .{ .serial = 11, .mods_depressed = input.keys.mask.control, .mods_latched = 0, .mods_locked = 0, .group = 0 } },
+            .{ .key = .{ .serial = 12, .time = 0, .key = input.Key.q.code(), .state = 1 } },
+        }});
+        try pump(&app, &comp, &display.conn);
+        try testing.expect(app.quit);
+        try testing.expectEqualStrings("hixx", app.typed[0..app.typed_len]); // Ctrl+Q typed nothing
+    }
+    display.conn.deinit();
+    try comp.join();
+}

@@ -1,0 +1,440 @@
+//! Starting other programs with fork and exec, and collecting them afterwards.
+//! From lull (which took it from tomat), with tape's additions: the child's stdout, several
+//! variables set, 64 arguments, `signalGroup`, and `runnable` asking the kernel (`faccessat`).
+//! After fork the child makes only system calls, so no other thread's lock can trip it.
+//! The child keeps fds 0–2 and the ones in `Options.keep`; every other descriptor is closed when it
+//! starts, close-on-exec or not, as GLib's `g_spawn` and CPython's `subprocess` do by default.
+//! Nothing is allocated: arguments and the environment are built in fixed buffers on the stack.
+
+const std = @import("std");
+const sys = @import("sys.zig");
+const signals = @import("signals.zig");
+const linux = std.os.linux;
+
+/// A process id.
+pub const pid_t = linux.pid_t;
+
+/// How to start the child.
+pub const Options = struct {
+    /// The child's environment, before `remove` and `set`. Usually the app's own (see `sys.Environ`).
+    environ: sys.Environ,
+    /// Given to the child as its stdin; null means /dev/null.
+    stdin: ?sys.fd_t = null,
+    /// Given to the child as its stdout; null means /dev/null.
+    stdout: ?sys.fd_t = null,
+    /// Given to the child as its stderr; null means /dev/null.
+    stderr: ?sys.fd_t = null,
+    /// Environment variables taken away.
+    remove: []const []const u8 = &.{},
+    /// Variables set, after the removals.
+    set: []const Var = &.{},
+    /// Its own process group, so a Ctrl-C meant for us doesn't reach it.
+    own_group: bool = false,
+    /// Its own session (setsid).
+    own_session: bool = false,
+    /// Descriptors the child keeps, at the same numbers (a socket for a helper process, say).
+    /// Each must be above 2: give 0–2 as `stdin`, `stdout` and `stderr`. Every other descriptor
+    /// above 2 is closed when the child starts, even one opened without close-on-exec.
+    keep: []const sys.fd_t = &.{},
+};
+
+/// One environment variable to set in the child.
+pub const Var = struct { name: []const u8, value: []const u8 };
+
+/// `TooBig`: more than 64 arguments, 512 variables or 4 KiB of set variables.
+/// `NotStarted`: `execve` failed, or a descriptor in `keep` isn't open; `sys.last` says why.
+/// `KeptStdio`: a descriptor in `keep` is 0, 1 or 2.
+pub const Error = sys.Error || error{ TooBig, NotStarted, KeptStdio };
+
+/// Starts `path` with `argv` (argv[0] included). Fails if the program could not be executed.
+pub fn spawn(path: [*:0]const u8, argv: []const [*:0]const u8, options: Options) Error!pid_t {
+    // Everything the child needs is built before fork: after it, only system calls.
+    var args: [64:null]?[*:0]const u8 = @splat(null);
+    if (argv.len > args.len) return error.TooBig;
+    for (argv, 0..) |arg, i| args[i] = arg;
+    for (options.keep) |fd| if (fd <= 2) return error.KeptStdio;
+    // Each kept descriptor must be open now, before /dev/null and the error pipe below are made:
+    // a closed number could be handed to one of them, and the child would then keep the pipe's
+    // write end open across exec, so the parent would wait for the child to exit and take that
+    // for a start (zui review 2026-12-09).
+    for (options.keep) |fd| {
+        const rc = linux.fcntl(fd, linux.F.GETFD, 0);
+        if (linux.errno(rc) != .SUCCESS) {
+            sys.last = linux.errno(rc);
+            return error.NotStarted;
+        }
+    }
+
+    var env: [512:null]?[*:0]const u8 = @splat(null);
+    var count: usize = 0;
+    var extra: [4096]u8 = undefined;
+    var extra_len: usize = 0;
+    for (options.environ.block) |maybe| {
+        const entry = maybe orelse continue;
+        const text = std.mem.span(entry);
+        const name = text[0 .. std.mem.findScalar(u8, text, '=') orelse text.len];
+        // A Wayland socket handed to us is ours alone: a child must open its own connection.
+        var drop = std.mem.eql(u8, name, "WAYLAND_SOCKET");
+        for (options.remove) |gone| if (std.mem.eql(u8, name, gone)) {
+            drop = true;
+        };
+        for (options.set) |s| if (std.mem.eql(u8, name, s.name)) {
+            drop = true;
+        };
+        if (drop) continue;
+        if (count == env.len) return error.TooBig;
+        env[count] = entry;
+        count += 1;
+    }
+    for (options.set) |s| {
+        if (count == env.len) return error.TooBig;
+        const text = std.fmt.bufPrintSentinel(extra[extra_len..], "{s}={s}", .{ s.name, s.value }, 0) catch return error.TooBig;
+        env[count] = text.ptr;
+        count += 1;
+        extra_len += text.len + 1;
+    }
+
+    const devnull = try sys.open("/dev/null", .{ .ACCMODE = .RDWR }, 0);
+    defer sys.close(devnull);
+    // A pipe that closes on exec: if exec fails, the child writes its errno into it.
+    var report: [2]sys.fd_t = undefined;
+    _ = try sys.check(linux.pipe2(&report, .{ .CLOEXEC = true }));
+    // With the parent's 0–2 closed, `pipe2` can hand out 0, 1 or 2 here, and the child's dup2
+    // onto 0–2 would then close its own end: a failed exec would look like a start (zui review
+    // 2026-12-09). So both ends move above 2 first.
+    for (&report, 0..) |*end, i| end.* = aboveStdio(end.*) catch |err| {
+        // `aboveStdio` already closed report[i]; the others are still open.
+        for (report, 0..) |fd, j| if (j != i) sys.close(fd);
+        return err;
+    };
+    defer sys.close(report[0]);
+
+    const forked = sys.check(linux.fork()) catch |err| {
+        sys.close(report[1]);
+        return err;
+    };
+    if (forked == 0) {
+        const in = options.stdin orelse devnull;
+        // Group or session first, so a Ctrl-C can't reach it in between, then the signals.
+        if (options.own_session) _ = linux.setsid() else if (options.own_group) {
+            const rc = linux.setpgid(0, 0);
+            if (linux.errno(rc) != .SUCCESS) childFailed(report[1], rc);
+        }
+        signals.unblockForChild();
+        // Every source is copied above 2 first (close-on-exec), then onto 0, 1, 2. Done straight,
+        // a source that is itself 0, 1 or 2 (the parent started with those closed, so `pipe2`
+        // handed them out) could be overwritten by an earlier dup2, and dup2 onto itself would
+        // keep close-on-exec. Lesson from rite, 2026-12-06.
+        const sources = [3]sys.fd_t{ in, options.stdout orelse devnull, options.stderr orelse devnull };
+        var copies: [3]sys.fd_t = undefined;
+        for (sources, &copies) |from, *copy| {
+            const rc = linux.fcntl(from, linux.F.DUPFD_CLOEXEC, 3);
+            if (linux.errno(rc) != .SUCCESS) childFailed(report[1], rc);
+            copy.* = @intCast(rc);
+        }
+        for (copies, 0..) |copy, target| {
+            const rc = linux.dup2(copy, @intCast(target));
+            if (linux.errno(rc) != .SUCCESS) childFailed(report[1], rc);
+        }
+        // Everything above 2 closes at exec, then `keep` is let through. Marked, not closed, so
+        // `report` still works if exec fails (Qt's way; zui decision 2026-12-09).
+        if (!closeRangeOnExec()) eachOnExec();
+        for (options.keep) |fd| {
+            const rc = linux.fcntl(fd, linux.F.SETFD, 0);
+            if (linux.errno(rc) != .SUCCESS) childFailed(report[1], rc);
+        }
+        childFailed(report[1], linux.execve(path, &args, &env));
+    }
+    sys.close(report[1]);
+    const pid: pid_t = @intCast(forked);
+    // Waits for the exec itself, as posix_spawn does: the child makes only system calls before it,
+    // so this lasts as long as execve of a program that is already running here.
+    var errno: u32 = 0;
+    const got = while (true) break sys.read(report[0], std.mem.asBytes(&errno)) catch |err| switch (err) {
+        error.Interrupted => continue,
+        else => 0,
+    };
+    if (got != 0) {
+        // Collected here, so a failed start leaves no zombie (`wait` retries an interrupted wait).
+        _ = wait(pid) catch {};
+        sys.last = @fromBackingInt(@intCast(errno));
+        return error.NotStarted;
+    }
+    return pid;
+}
+
+/// `fd` itself if it is above 2; otherwise a close-on-exec copy above 2, with `fd` closed.
+fn aboveStdio(fd: sys.fd_t) sys.Error!sys.fd_t {
+    if (fd > 2) return fd;
+    const copy = sys.check(linux.fcntl(fd, linux.F.DUPFD_CLOEXEC, 3)) catch |err| {
+        sys.close(fd);
+        return err;
+    };
+    sys.close(fd);
+    return @intCast(copy);
+}
+
+/// Marks every descriptor above 2 close-on-exec in one call (`close_range` with
+/// `CLOSE_RANGE_CLOEXEC`). False on kernels before 5.11, or where a sandbox refuses it.
+fn closeRangeOnExec() bool {
+    const rc = linux.close_range(3, std.math.maxInt(sys.fd_t), .{ .UNSHARE = false, .CLOEXEC = true });
+    return linux.errno(rc) == .SUCCESS;
+}
+
+/// The fallback: marks descriptors 3 up to the soft `RLIMIT_NOFILE` close-on-exec one at a time,
+/// as Qt does. It stops at 65536, so a descriptor above that would still reach the child (only on
+/// a kernel without `close_range` and with that many descriptors allowed).
+fn eachOnExec() void {
+    var limit: linux.rlimit = .{ .cur = 1024, .max = 1024 };
+    _ = linux.getrlimit(.NOFILE, &limit);
+    const end: usize = @intCast(@min(limit.cur, 65536));
+    var fd: usize = 3;
+    while (fd < end) : (fd += 1) _ = linux.fcntl(@intCast(fd), linux.F.SETFD, linux.FD_CLOEXEC);
+}
+
+/// In the child: tells the parent why it couldn't start, and leaves.
+fn childFailed(report: sys.fd_t, rc: usize) noreturn {
+    const errno: u32 = @backingInt(linux.errno(rc));
+    _ = linux.write(report, std.mem.asBytes(&errno), 4);
+    linux.exit_group(127);
+}
+
+/// How a child ended.
+pub const Exit = union(enum) {
+    /// It exited with this status.
+    code: u8,
+    /// A signal ended it.
+    signal: u32,
+
+    /// Exit status 0.
+    pub fn success(self: Exit) bool {
+        return self == .code and self.code == 0;
+    }
+
+    /// As Rust prints an `ExitStatus`: `exit status: 1` or `signal: 11 (SIGSEGV)`.
+    pub fn format(self: Exit, w: *std.Io.Writer) std.Io.Writer.Error!void {
+        switch (self) {
+            .code => |c| try w.print("exit status: {d}", .{c}),
+            .signal => |s| {
+                const name = std.enums.tagName(linux.SIG, @fromBackingInt(@intCast(s))) orelse "?";
+                try w.print("signal: {d} (SIG{s})", .{ s, name });
+            },
+        }
+    }
+};
+
+/// Whether `pid` has exited, without waiting. null while it runs; error.Failed if it isn't ours.
+pub fn tryWait(pid: pid_t) sys.Error!?Exit {
+    var status: i32 = 0;
+    const rc = try sys.check(linux.waitpid(pid, &status, linux.W.NOHANG));
+    if (rc == 0) return null;
+    return exitOf(@bitCast(status));
+}
+
+/// Waits for `pid` to exit.
+pub fn wait(pid: pid_t) sys.Error!Exit {
+    var status: i32 = 0;
+    while (true) {
+        _ = sys.check(linux.waitpid(pid, &status, 0)) catch |err| switch (err) {
+            error.Interrupted => continue,
+            else => return err,
+        };
+        return exitOf(@bitCast(status));
+    }
+}
+
+fn exitOf(status: u32) Exit {
+    if (linux.W.IFEXITED(status)) return .{ .code = linux.W.EXITSTATUS(status) };
+    return .{ .signal = @backingInt(linux.W.TERMSIG(status)) };
+}
+
+/// Sends SIGKILL to `pid`.
+pub fn kill(pid: pid_t) void {
+    _ = linux.kill(pid, .KILL);
+}
+
+/// Sends `sig` to every process in the group that `pid` leads (one started with `own_group`).
+pub fn signalGroup(pid: pid_t, sig: linux.SIG) void {
+    _ = linux.kill(-pid, sig);
+}
+
+/// Whether `path` is a file we may run (an x bit for someone else isn't enough).
+pub fn runnable(path: [*:0]const u8) bool {
+    const s = sys.stat(path, true) catch return false;
+    if (s.kind != .file) return false;
+    return linux.errno(linux.faccessat(linux.AT.FDCWD, path, linux.X_OK, 0)) == .SUCCESS;
+}
+
+/// Finds `name` in `env`'s `$PATH`, like a shell would.
+pub fn onPath(env: sys.Environ, name: []const u8) ?sys.Path {
+    const path = env.get("PATH") orelse return null;
+    var dirs = std.mem.splitScalar(u8, path, ':');
+    while (dirs.next()) |dir| {
+        if (dir.len == 0) continue;
+        const candidate = sys.Path.join(&.{ dir, name }) catch continue;
+        if (runnable(candidate.z())) return candidate;
+    }
+    return null;
+}
+
+/// A descriptor that becomes readable when `pid` exits, for `poll`: no sleep loop. Still `wait`
+/// for it afterwards, to reap it. An unreaped child's pid can't be reused, so there is no race.
+/// Fails on kernels before 5.3; then poll with a timeout instead (`poll` skips an fd of -1).
+pub fn exitFd(pid: pid_t) sys.Error!sys.fd_t {
+    return @intCast(try sys.check(linux.pidfd_open(pid, 0)));
+}
+
+const test_env = struct {
+    fn get() sys.Environ {
+        return .of(std.testing.environ);
+    }
+};
+
+test "a child's output comes through a pipe, and a group can be signalled" {
+    var fds: [2]sys.fd_t = undefined;
+    _ = try sys.check(linux.pipe2(&fds, .{ .CLOEXEC = true }));
+    const pid = try spawn("/bin/sh", &.{ "sh", "-c", "echo out; exec sleep 30" }, .{ .environ = test_env.get(), .stdout = fds[1], .own_group = true });
+    sys.close(fds[1]);
+    defer sys.close(fds[0]);
+    var buf: [16]u8 = undefined;
+    const n = try sys.read(fds[0], &buf);
+    try std.testing.expectEqualStrings("out\n", buf[0..n]);
+    signalGroup(pid, .TERM);
+    try std.testing.expectEqual(Exit{ .signal = 15 }, try wait(pid));
+}
+
+test "only files we may run count as runnable" {
+    try std.testing.expect(runnable("/bin/sh"));
+    try std.testing.expect(!runnable("/"));
+    try std.testing.expect(!runnable("/nonexistent/program"));
+    try std.testing.expect(!runnable("/etc/passwd"));
+}
+
+test "it runs a program and sees how it ended" {
+    const ok = try spawn("/usr/bin/true", &.{"true"}, .{ .environ = test_env.get() });
+    try std.testing.expect((try wait(ok)).success());
+    const bad = try spawn("/usr/bin/false", &.{"false"}, .{ .environ = test_env.get() });
+    try std.testing.expectEqual(Exit{ .code = 1 }, try wait(bad));
+    try std.testing.expectError(error.NotStarted, spawn("/nonexistent/program", &.{"x"}, .{ .environ = test_env.get() }));
+}
+
+test "the child gets the environment it was given, minus removals, plus what was set" {
+    const block = [_:null]?[*:0]const u8{ "KEEP=1", "DROP=2", "WAYLAND_SOCKET=5", "CHANGE=old", "PATH=/usr/bin:/bin" };
+    var fds: [2]sys.fd_t = undefined;
+    _ = try sys.check(linux.pipe2(&fds, .{ .CLOEXEC = true }));
+    const pid = try spawn("/usr/bin/env", &.{"env"}, .{
+        .environ = .{ .block = &block },
+        .stdout = fds[1],
+        .remove = &.{"DROP"},
+        .set = &.{ .{ .name = "CHANGE", .value = "new" }, .{ .name = "ADDED", .value = "yes" } },
+    });
+    sys.close(fds[1]);
+    defer sys.close(fds[0]);
+    var buf: [256]u8 = undefined;
+    var len: usize = 0;
+    while (true) {
+        const n = try sys.read(fds[0], buf[len..]);
+        if (n == 0) break;
+        len += n;
+    }
+    try std.testing.expect((try wait(pid)).success());
+    try std.testing.expectEqualStrings("KEEP=1\nPATH=/usr/bin:/bin\nCHANGE=new\nADDED=yes\n", buf[0..len]);
+}
+
+test "stdout and stderr can be swapped onto each other's descriptor numbers" {
+    // The parent's 1 and 2 are not touched: the sources are pipe ends handed to the child crossed.
+    var out: [2]sys.fd_t = undefined;
+    var err_pipe: [2]sys.fd_t = undefined;
+    _ = try sys.check(linux.pipe2(&out, .{ .CLOEXEC = true }));
+    _ = try sys.check(linux.pipe2(&err_pipe, .{ .CLOEXEC = true }));
+    const pid = try spawn("/bin/sh", &.{ "sh", "-c", "echo o; echo e >&2" }, .{
+        .environ = test_env.get(),
+        .stdout = err_pipe[1],
+        .stderr = out[1],
+    });
+    sys.close(out[1]);
+    sys.close(err_pipe[1]);
+    defer sys.close(out[0]);
+    defer sys.close(err_pipe[0]);
+    try std.testing.expect((try wait(pid)).success());
+    var buf: [16]u8 = undefined;
+    try std.testing.expectEqualStrings("e\n", buf[0..try sys.read(out[0], &buf)]);
+    try std.testing.expectEqualStrings("o\n", buf[0..try sys.read(err_pipe[0], &buf)]);
+}
+
+test "an exit descriptor wakes poll when the child ends, and programs are found on PATH" {
+    const pid = try spawn("/bin/sh", &.{ "sh", "-c", "exit 3" }, .{ .environ = test_env.get() });
+    const fd = exitFd(pid) catch {
+        // A kernel before 5.3: nothing to test here.
+        _ = try wait(pid);
+        return error.SkipZigTest;
+    };
+    defer sys.close(fd);
+    var fds = [_]linux.pollfd{.{ .fd = fd, .events = linux.POLL.IN, .revents = 0 }};
+    try sys.poll(&fds, 10 * std.time.ns_per_s);
+    try std.testing.expect(fds[0].revents & linux.POLL.IN != 0);
+    try std.testing.expectEqual(Exit{ .code = 3 }, try wait(pid));
+    const sh = onPath(test_env.get(), "sh") orelse return error.TestUnexpectedResult;
+    try std.testing.expect(std.mem.endsWith(u8, sh.slice(), "/sh"));
+    try std.testing.expect(onPath(test_env.get(), "zui-no-such-program") == null);
+    try std.testing.expect(onPath(.empty, "sh") == null);
+}
+
+test "the child keeps only its stdio and the descriptors in keep" {
+    // A pipe without close-on-exec, as a careless library might leave one.
+    var loose: [2]sys.fd_t = undefined;
+    _ = try sys.check(linux.pipe2(&loose, .{}));
+    defer for (loose) |fd| sys.close(fd);
+    var out: [2]sys.fd_t = undefined;
+    _ = try sys.check(linux.pipe2(&out, .{ .CLOEXEC = true }));
+    defer sys.close(out[0]);
+    // `[` is built into sh, so /proc/self is the child itself.
+    var script: [160]u8 = undefined;
+    const text = try std.fmt.bufPrintSentinel(&script, "if [ -e /proc/self/fd/{d} ]; then echo leaked; fi; echo kept >&{d}", .{ loose[0], loose[1] }, 0);
+    const pid = try spawn("/bin/sh", &.{ "sh", "-c", text }, .{ .environ = test_env.get(), .stdout = out[1], .keep = &.{loose[1]} });
+    sys.close(out[1]);
+    try std.testing.expect((try wait(pid)).success());
+    var buf: [16]u8 = undefined;
+    try std.testing.expectEqualStrings("kept\n", buf[0..try sys.read(loose[0], &buf)]);
+    try std.testing.expectEqual(@as(usize, 0), try sys.read(out[0], &buf));
+}
+
+test "keep refuses 0 to 2, and a kept descriptor that isn't open stops the start" {
+    try std.testing.expectError(error.KeptStdio, spawn("/usr/bin/true", &.{"true"}, .{ .environ = test_env.get(), .keep = &.{1} }));
+    // Nothing is open this high in a test process.
+    try std.testing.expectError(error.NotStarted, spawn("/usr/bin/true", &.{"true"}, .{ .environ = test_env.get(), .keep = &.{999} }));
+    try std.testing.expectEqual(linux.E.BADF, sys.last);
+}
+
+test "a kept descriptor that isn't open is refused before spawn's own descriptors can take its number" {
+    // The next three free numbers, closed again: spawn's /dev/null and its error pipe would get
+    // them. Kept, the pipe's write end would lose close-on-exec in the child, and the parent would
+    // wait for the child to exit and call that a start (zui review 2026-12-09).
+    var free: [3]sys.fd_t = undefined;
+    for (&free) |*fd| fd.* = @intCast(try sys.check(linux.fcntl(0, linux.F.DUPFD_CLOEXEC, 3)));
+    for (free) |fd| sys.close(fd);
+    const started = spawn("/usr/bin/true", &.{"true"}, .{ .environ = test_env.get(), .keep = &free });
+    if (started) |pid| _ = try wait(pid) else |_| {}
+    try std.testing.expectError(error.NotStarted, started);
+    try std.testing.expectEqual(linux.E.BADF, sys.last);
+}
+
+test "without close_range, the fallback marks every descriptor above 2 close-on-exec" {
+    // In a child of its own: the fallback changes the whole process's descriptors.
+    const forked = try sys.check(linux.fork());
+    if (forked == 0) {
+        const rc = linux.fcntl(0, linux.F.DUPFD, 40);
+        if (linux.errno(rc) != .SUCCESS) linux.exit_group(2);
+        const fd: sys.fd_t = @intCast(rc);
+        if (linux.fcntl(fd, linux.F.GETFD, 0) & linux.FD_CLOEXEC != 0) linux.exit_group(3);
+        eachOnExec();
+        linux.exit_group(if (linux.fcntl(fd, linux.F.GETFD, 0) & linux.FD_CLOEXEC != 0) 0 else 1);
+    }
+    try std.testing.expectEqual(Exit{ .code = 0 }, try wait(@intCast(forked)));
+}
+
+test "the exit status prints as Rust prints it" {
+    var buf: [64]u8 = undefined;
+    try std.testing.expectEqualStrings("exit status: 1", try std.fmt.bufPrint(&buf, "{f}", .{Exit{ .code = 1 }}));
+    try std.testing.expectEqualStrings("signal: 11 (SIGSEGV)", try std.fmt.bufPrint(&buf, "{f}", .{Exit{ .signal = 11 }}));
+}

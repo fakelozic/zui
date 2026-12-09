@@ -1,0 +1,513 @@
+# Surfaces
+
+A surface is a rectangle of pixels the compositor shows: a window, a panel, a lock screen. This
+page says how zui's `surface` layer connects to the compositor, follows the monitors, opens a
+window, and draws into it without wasting work. The code is in `src/surface/`. How the loop
+around it runs is on its own page: [The loop](loop.md).
+
+## The pieces
+
+- **`Display`** is the connection plus what every surface needs from it: the globals (the
+  compositor, shared memory, the shells, the scale and blur managers), the outputs (monitors),
+  and the answer to the compositor's pings.
+- **`Output`** is one monitor: its name ("DP-1"), position, logical size, mode and scale.
+- **`Surface`** is what every role shares: one `wl_surface` with its buffers, scale, damage and
+  frame pacing.
+- **`Toplevel`** is a window (`xdg_toplevel`). It owns a `Surface`.
+- **`LayerSurface`** is a panel, wallpaper or overlay (`wlr-layer-shell`). **`layer.Set`** puts
+  one on every output, and **`Catcher`** is an invisible one that only takes input.
+- **`Lock`** is the session lock, with a **`LockSurface`** on every output.
+- **`shm.Pool`** is a few buffers in one shared-memory pool, with release tracking and buffer
+  age.
+- **`Loop`** polls the socket, the app's own descriptors and the next deadline.
+- **`testing.Compositor`** is a scripted compositor for tests (see the end of this page).
+
+## Connecting
+
+<!-- snippet: src/surface/docs_test.zig#connect -->
+```zig
+var display: surface.Display = undefined;
+try display.init(environ); // connects, binds the globals, learns the outputs
+defer display.deinit();
+```
+
+`Display.init` connects the way libwayland does (`WAYLAND_SOCKET`, then `WAYLAND_DISPLAY` in
+`XDG_RUNTIME_DIR`). It takes the raw environment, so it works from `std.process.Init.Minimal`.
+Then it waits for the compositor twice, a few milliseconds in all:
+
+1. The first roundtrip collects the globals. Each one is bound at the newest version zui knows,
+   within a range. Only `wl_compositor` (version 4 or later, for `damage_buffer`) and `wl_shm`
+   are required; without them `init` fails with `error.Missing`. Every other global is 0 when
+   the compositor lacks it, and the code that needs it checks.
+2. The second roundtrip brings each output's description, the blur capability and the first
+   ping. Outputs described here count as there from the start.
+
+Set the display up in place and don't move it afterwards: surfaces keep a pointer to it.
+
+## Every message goes to everyone
+
+There are no callbacks. The app reads each message once and hands it to the display and to
+each of its surfaces. Each one's `handle(m)` takes what is its own and returns null for the
+rest, so an app with a panel per monitor just loops over them. This is the whole app of the
+examples on this page:
+
+<!-- snippet: src/surface/docs_test.zig#app -->
+```zig
+/// A window with one rounded box on it. It draws only when a frame is wanted, and only what the
+/// buffer it was given must redraw.
+const App = struct {
+    display: *surface.Display,
+    window: surface.Toplevel = undefined,
+    background: draw.Color = .hex(0x20242c),
+    accent: draw.Color = .hex(0x6aa0ff),
+    closing: bool = false,
+
+    /// Every Wayland message: the display's own (outputs, pings), then the window's.
+    pub fn handle(app: *App, m: wl.Message) !void {
+        _ = try app.display.handle(m);
+        if (try app.window.handle(m)) |event| switch (event) {
+            .close => app.closing = true,
+            // configure, scale, frame, visible: `wantsFrame` already knows what they mean.
+            else => {},
+        };
+    }
+
+    /// After every message is handled: draw if a frame is wanted, then say when to wake.
+    pub fn update(app: *App, loop: *surface.Loop) !void {
+        if (app.closing) return loop.stop();
+        if (app.window.wantsFrame()) {
+            if (try app.window.begin()) |frame| {
+                var canvas = frame.canvas(); // logical pixels in, device pixels out
+                for (frame.redraw.items()) |dirty| {
+                    canvas.clip = dirty;
+                    canvas.clear(dirty, app.background);
+                    canvas.box(.{ .x = 16, .y = 16, .w = 120, .h = 40 }, .{ .radius = 10, .fill = app.accent });
+                }
+                try app.window.present(&frame); // asks for the next frame callback too
+            }
+        }
+        loop.wakeAt(app.window.surface.deadline()); // the unseen rule's check
+    }
+};
+```
+
+`handle` returns an event only when the app might act on it. A configure, a scale change and
+a frame callback are already folded into `wantsFrame`, so most apps ignore them.
+
+## Outputs
+
+<!-- snippet: src/surface/docs_test.zig#outputs -->
+```zig
+const screen = display.outputNamed("DP-1") orelse &display.outputs()[0];
+// screen.width × screen.height: its logical size; screen.scale: its whole scale;
+// screen.id: the `wl_output` a layer or lock surface is put on.
+```
+
+An output's name comes from `wl_output` version 4 or `xdg_output` version 2; its logical size
+from `xdg_output` (without it, the mode divided by the whole scale). The display keeps up to 16.
+
+Monitors come and go while the app runs. `Display.handle` says so:
+
+<!-- snippet: src/surface/docs_test.zig#output-events -->
+```zig
+if (try display.handle(m)) |event| switch (event) {
+    .output_added => |id| {
+        const o = display.output(id).?; // fully described: name, size, scale
+        @memcpy(names[count][0..o.name().len], o.name());
+        count += 1;
+    },
+    .output_bound => {}, // bound, description still coming (a lock covers it now)
+    .output_changed => {}, // a new mode, scale or position
+    .output_removed => |gone| {
+        _ = gone.name(); // its last description; put surfaces on it away
+        removed += 1;
+    },
+    .blur => {}, // the compositor switched blur on or off
+};
+```
+
+- `output_bound` comes first, as soon as zui binds the new output's `wl_output`; its name and
+  size aren't known yet. Only a lock needs it (`Lock.displayEvent` covers the output then, so a
+  monitor plugged in while locked never shows the desktop); everything else waits for
+  `output_added`.
+- `output_added` comes once the new output is fully described. That is one exchange after the
+  compositor announces it, because the description answers zui's `bind`.
+- `output_removed` carries the output's last description; its objects are already released.
+  Take down whatever was on it: a layer surface there gets `closed`, and a lock surface must be
+  destroyed. It comes for every output that was bound, so also for one pulled out before its
+  description arrived: then only `output_bound` came before it, and its name may be empty.
+  An app that waits for `output_added` checks `gone.announced` and ignores the others (a count
+  of outputs, or a lookup with `.?`, would otherwise go wrong).
+
+## A window
+
+<!-- snippet: src/surface/docs_test.zig#start -->
+```zig
+try app.window.init(&display, .{ .title = "Hello", .app_id = "org.example.hello", .size = .{ 320, 200 } });
+defer app.window.deinit();
+var loop = surface.Loop.init(&display.conn);
+```
+
+`Toplevel.init` makes the window and commits it without a buffer. Nothing shows until the
+first frame. The compositor answers with a **configure**, in two parts:
+
+1. `xdg_toplevel.configure` proposes a size and states (maximized, tiled, activated...).
+2. `xdg_surface.configure` says "apply it". zui applies the proposal, acks it, and the next
+   commit answers it.
+
+A proposed size of 0 leaves the size to the app: zui keeps the current size, or the starting
+one. The result stays within `min_size` and `max_size`.
+
+Other things the window does:
+
+- **Decorations.** zui asks for a server-side title bar (`xdg-decoration`). The compositor has
+  the last word: read `window.decorations` after the first configure. Without the protocol
+  (Mutter) it is `.client`, and the app draws its own frame with `setGeometry`, `move`,
+  `resize` and `showMenu`. See [Compositors](../compositors.md). A geometry set once stays with
+  the compositor until it is sent again, so after `setGeometry(null)` zui sends the whole
+  surface's size again with every frame of a new size.
+- **States.** `window.states` has maximized, full screen, resizing, activated, tiled and
+  suspended. A suspended window (minimised, on another workspace) wants no frames.
+- **Close.** `.close` means the person asked; the window stays open until the app destroys it.
+- **Activation.** The token a launcher passes in `XDG_ACTIVATION_TOKEN` lets the first window
+  come to the front, once. `requestToken` asks for a new one, to start another app.
+
+## Drawing a frame
+
+<!-- snippet: src/surface/docs_test.zig#run -->
+```zig
+try loop.run(&app); // dispatch, update, wait; until `stop`
+```
+
+Each pass of the app's update asks `wantsFrame()`. It is true when the surface is configured,
+the compositor is ready for a frame, and there is something to draw: damage, an animation, or
+a configure to answer. Then:
+
+1. `begin()` hands back a buffer (`Frame`) sized for the current size and scale, and
+   `frame.redraw`: what this buffer must redraw before it is shown.
+2. The app redraws exactly that, through `frame.canvas()`. Logical pixels go in; the canvas
+   draws device pixels (see [Pixels](pixels.md) and [Drawing](drawing.md)).
+3. `present(&frame)` asks for a frame callback, attaches the buffer, damages what changed, and
+   commits.
+
+`begin` returns null when a frame callback is still out or every buffer is busy. Nothing is
+lost: the callback or the buffer's release arrives as a message and wakes the loop.
+
+## A whole program
+
+`examples/hello` is a complete app: a themed window with a heading and a rounded card, drawn
+with `draw` and `text`. Its `main` is the pieces above in order:
+
+<!-- snippet: examples/hello/main.zig#hello-main -->
+```zig
+var display: surface.Display = undefined;
+try display.init(init.environ);
+defer display.deinit();
+var app: App = .{ .display = &display, .theme = .pick(init.environ), .fonts = &fonts, .renderer = &renderer, .scene = &scene };
+try app.window.init(&display, .{ .title = "Hello", .app_id = "org.zui.hello", .size = .{ 360, 180 } });
+defer app.window.deinit();
+var loop = surface.Loop.init(&display.conn);
+try loop.run(&app);
+```
+
+`zig build examples` builds it, and `examples/probe`, into `zig-out/bin`. The probe is a smoke
+test for a real compositor: it prints what the compositor offers, then opens a window, a bar on
+every output and a catcher, and says whether each one was configured, drawn and shown.
+`examples/sandbox.sh mutter|kwin OUT_DIR COMMAND` runs either one next to a private headless
+compositor, away from the desktop you are using.
+
+## Buffers and buffer age
+
+A surface draws into a `shm.Pool`: two buffers by default, up to four, one after another in a
+single shared-memory file. Its pages cost nothing until drawn on, so a buffer that is never
+needed costs nothing either. A resize or a new scale makes new buffers.
+
+The compositor reads a buffer until it releases it, so the app draws into another one. That
+buffer last showed an older frame, so redrawing only this frame's changes would leave the
+frames in between missing. zui remembers what changed since each buffer was last shown
+(`draw.BufferAge`) and hands it back as `frame.redraw`:
+
+- A fresh buffer is drawn whole.
+- Of the free buffers, `begin` picks the one with the least to catch up on.
+- Damage sent to the compositor is only this frame's change; `frame.redraw` may be larger.
+
+Mark changes with `surface.damageRect`, `damageRegion` or `damageAll` (a theme change). A
+resize or a scale change damages everything by itself.
+
+## Scale
+
+With `wp_fractional_scale_v1` and `wp_viewporter`, a surface draws at the scale the compositor
+prefers, in 120ths (1.25× is 150), and the viewport shows the buffer at the logical size. The
+buffer scale stays 1. Without them, the whole-number scale (`wl_surface.preferred_buffer_scale`,
+`wl_compositor` version 6) is used, and the buffer is the logical size times it.
+
+- The scale drawn at is kept between `Options.min_scale` and `max_scale` (0.5× and 3× by
+  default). Past the finest one the compositor stretches the buffer.
+- The whole scale is kept even when fractional scaling is offered: the fractional one may
+  never be sent (lull).
+- A changed scale comes as `.scale` and damages the whole surface.
+
+## Frame pacing and the unseen rule
+
+Every `present` asks for a frame callback, and the next frame waits for it. So a surface draws
+at most once per refresh, and not at all while the compositor isn't showing it. Two
+exceptions:
+
+- A **configure** is answered at once, callback or not: the compositor waits for that commit.
+  That frame's callback replaces the one still out, whose `done` then no longer counts.
+- An **animation** (`surface.animate(true)`) wants a frame after every callback, damaged or
+  not. `commit(true)` asks for a callback without a new buffer.
+
+Compositors may stop sending frame callbacks to a window nobody can see (lull's window relies on
+this). If
+an asked-for callback is late by `unseen_ns` (one second), the surface counts as unseen and
+says `.visible = false`, once. Stop animating then. The callback's arrival says `.visible =
+true`. `surface.deadline()` is when to check next; pass it to `loop.wakeAt`, which the example
+above does. A toplevel's suspended state says the same thing earlier, with a configure:
+`window.visible()` combines both.
+
+## Glass and blur
+
+<!-- snippet: src/surface/docs_test.zig#glass -->
+```zig
+try app.window.init(&display, .{ .size = .{ 320, 200 }, .surface = .{ .format = .argb8888 } });
+defer app.window.deinit();
+// Blur what is behind the window (logical pixels; nothing happens without the protocol).
+try app.window.setBlur(&.{.{ 0, 0, 320, 200 }});
+```
+
+- **`.argb8888`** makes a see-through surface with premultiplied alpha. The default,
+  `.xrgb8888`, is opaque.
+- **`setBlur(rects)`** asks the compositor to blur what is behind those rectangles (logical
+  pixels), through `ext-background-effect`. Without the protocol it does nothing, and
+  `display.blur` says whether the compositor blurs at all; it can change while the app runs
+  (`.blur` from `Display.handle`). `draw.replay_mod.blurRegion` turns the draw list's glass
+  shapes into the rectangles, and `surface.rectsOf` converts them.
+- KWin reads the blur region from the window geometry's corner, not the surface's, so
+  `Toplevel.setBlur` takes a shadow margin off on KWin only (see
+  [Compositors](../compositors.md)).
+- **`setInputRegion`**: only these rectangles take pointer and touch input; an empty list
+  takes none, so every click goes to what is below. **`setOpaqueRegion`** lets the compositor
+  skip what is behind. Both apply at the next commit.
+
+## Layer surfaces: panels and overlays
+
+A layer surface is not a window. It sits on one output, in one of four layers (`background`,
+`bottom`, `top`, `overlay`; windows sit between `bottom` and `top`), anchored to the output's
+edges. The compositor picks its size and says it in a configure. Mutter has no layer shell, so
+`init` fails with `error.NoLayerShell` there.
+
+Most apps want one per monitor. `layer.Set` does that, and follows monitors as they come and go:
+
+<!-- snippet: src/surface/docs_test.zig#panel-start -->
+```zig
+try app.bars.init(&display, .{
+    .layer = .top,
+    .namespace = "panel",
+    .size = .{ 0, 32 }, // 0: as wide as the output (anchored left and right)
+    .anchor = .{ .top = true, .left = true, .right = true },
+    .exclusive_zone = 32, // windows keep clear of it
+}, null); // null: every output; "DP-1": only that one
+defer app.bars.deinit();
+```
+
+<!-- snippet: src/surface/docs_test.zig#panel -->
+```zig
+/// A bar along the top of every monitor, following monitors as they come and go.
+const Panel = struct {
+    display: *surface.Display,
+    bars: surface.layer.Set = undefined,
+    color: draw.Color = .hex(0x15171c),
+    frames: u32 = 0,
+
+    pub fn handle(app: *Panel, m: wl.Message) !void {
+        // A monitor plugged in gets a bar; one pulled out takes its bar with it.
+        if (try app.display.handle(m)) |event| _ = try app.bars.displayEvent(event);
+        // `closed`: the compositor took that bar away; `bars.fill()` would bring it back.
+        _ = try app.bars.handle(m);
+    }
+
+    pub fn update(app: *Panel, _: *surface.Loop) !void {
+        for (0..app.bars.slots.len) |i| {
+            const bar = app.bars.get(i) orelse continue;
+            if (!bar.wantsFrame()) continue;
+            const frame = try bar.begin() orelse continue;
+            var canvas = frame.canvas();
+            for (frame.redraw.items()) |dirty| {
+                canvas.clip = dirty;
+                canvas.clear(dirty, app.color);
+            }
+            try bar.present(&frame);
+            app.frames += 1;
+        }
+    }
+};
+```
+
+- **Size.** A size of 0 on an axis takes the output's. It needs anchors on both edges of that
+  axis; zui checks this and returns `error.BadSize`, because the compositor would end the
+  connection instead. A changed size and anchors are checked together when they are sent (see
+  **Changes**).
+- **Exclusive zone.** A positive zone keeps that much of the anchored edge clear of windows (a
+  panel). -1 stays put over other zones (an overlay, a wallpaper).
+- **Keyboard.** `.none`, `.exclusive` (takes every key, for a pop-up or a launcher), or
+  `.on_demand` (focused like a window; needs layer shell version 4, or `error.Unsupported`).
+- **Namespace.** Compositors match rules on it. KWin keeps "dock" surfaces up during Show
+  Desktop and hides the rest (see [Compositors](../compositors.md)).
+- **`closed`.** The compositor can take a layer surface away, for example when its output goes.
+  The set drops it, and `bars.fill()` brings it back, but not before a second has passed
+  (`layer.come_back_ns`, as lull does), so a compositor that closes surfaces on purpose isn't
+  fought in a loop. `bars.deadline()` says when: pass it to `Loop.wakeAt` and call `fill` then.
+  Once that time has passed it still gives it (so the loop doesn't sleep) until `fill` runs.
+- **Changes.** `setMargin`, `setExclusiveZone`, `setKeyboard` and `setLayer` change a surface
+  that is up, at its next commit. `setSize` and `setAnchor` only stage; `apply` (or the next
+  `present`) sends them as a pair, so a top bar `{0, 32}` can become a left bar `{32, 0}` in
+  either order. A bad pair returns `error.BadSize` there, sends nothing and keeps the last good
+  size and anchors. A new size brings a configure. A configure that changes nothing (a move) is
+  answered at once with a commit and no new frame.
+- A `Set` made with an output name (`"DP-1"`) stays on that output only, and puts a surface on
+  it again when it comes back.
+
+A single `LayerSurface` works the same way without the set. Give it an `output`, or 0 to let the
+compositor pick; it learns where it landed from `wl_surface.enter`.
+
+## The catcher: input without pixels
+
+Some apps need clicks in one place and nowhere else, on a surface they don't draw. lull's glass
+catches drags only where its pill is, and ryos's launcher closes on any click outside it. A
+`Catcher` is a see-through layer surface over a whole output that takes input only where the
+app says:
+
+<!-- snippet: src/surface/docs_test.zig#catcher -->
+```zig
+var catcher: surface.Catcher = undefined;
+try catcher.init(&display, .{ .namespace = "my-app" }); // the overlay layer, all edges
+defer catcher.deinit();
+try catcher.setRegion(&.{.{ 860, 16, 200, 48 }}); // only this rectangle takes clicks
+// In the app's update, after each message has gone to `catcher.handle`:
+```
+
+<!-- snippet: src/surface/docs_test.zig#catcher-update -->
+```zig
+if (catcher.wantsCommit()) try catcher.present(); // one clear pixel, stretched over the output
+```
+
+It draws one clear pixel and stretches it over the output with a viewport, so it costs almost
+no memory (a full-size buffer would be 8 MB at 1080p). Without a viewporter it falls back to a
+full-size buffer it never writes: untouched shared-memory pages stay zero, so clear, and cost
+nothing. An empty region catches nothing, so every click goes to what is below; `null` catches
+everywhere.
+
+## Locking the screen
+
+`Lock` asks the compositor to lock the session (`ext-session-lock-v1`) and puts a lock surface
+on every output. Once the compositor says `locked`, it shows nothing else and sends input
+nowhere else until the app unlocks.
+
+<!-- snippet: src/surface/docs_test.zig#locker-start -->
+```zig
+try app.lock.init(&display, .{}); // asks to lock, and covers every output
+defer app.lock.deinit(); // leaves a locked session locked: only `unlock` unlocks
+var loop = surface.Loop.init(&display.conn);
+_ = try loop.addQueue(&app.answers);
+defer app.answers.closeWake();
+```
+
+<!-- snippet: src/surface/docs_test.zig#locker -->
+```zig
+/// A lock screen. The password check runs on a worker thread and pushes its answer to `answers`.
+const Locker = struct {
+    display: *surface.Display,
+    lock: surface.Lock = undefined,
+    answers: os.Queue(bool, 4) = .{},
+    color: draw.Color = .hex(0x101418),
+    done: bool = false,
+
+    /// For `roundtrip`, which passes the messages it reads on to `handle`.
+    pub const HandleError = surface.lock.Error || surface.display.Error;
+
+    pub fn handle(app: *Locker, m: wl.Message) HandleError!void {
+        // A monitor plugged in while locked is covered at once.
+        if (try app.display.handle(m)) |event| _ = try app.lock.displayEvent(event);
+        if (try app.lock.handle(m)) |event| switch (event) {
+            .locked => {}, // only now is the screen really locked: safe to suspend
+            .finished => app.done = true, // refused (another locker), or ended by the compositor
+            .surface => {}, // configures and frames: `wantsFrame` knows
+        };
+    }
+
+    pub fn update(app: *Locker, loop: *surface.Loop) !void {
+        if (app.done) return loop.stop();
+        // Draw every lock surface, before `locked` too: the compositor may wait for them.
+        for (0..app.lock.slots.len) |i| {
+            const s = app.lock.get(i) orelse continue;
+            if (!s.wantsFrame()) continue;
+            const frame = try s.begin() orelse continue;
+            var canvas = frame.canvas();
+            for (frame.redraw.items()) |dirty| {
+                canvas.clip = dirty;
+                canvas.clear(dirty, app.color);
+            }
+            try s.present(&frame);
+        }
+        if (app.lock.state != .locked) return; // an answer waits in the queue until then
+        while (app.answers.pop()) |right| if (right) {
+            try app.lock.unlock();
+            // The compositor must have it before this process exits, or the session stays locked.
+            try app.display.conn.roundtrip(app);
+            return loop.stop();
+        };
+    }
+};
+```
+
+- **Draw before `locked`.** The compositor may wait for the lock surfaces' first frames before
+  it says `locked`, so it never shows an unlocked frame.
+- **The size is dictated.** Each lock surface is exactly as big as its output. zui draws at the
+  output's scale and keeps the buffer at that size; a wrong size would end the connection.
+- **`finished`** before `locked` means refused (another locker holds the session); after it,
+  the compositor ended the lock. Either way the lock is already destroyed the right way.
+- **New outputs** get a lock surface at once, so a monitor plugged in while locked never shows
+  the desktop.
+- **Unlocking.** Only `unlock` unlocks, and only after `locked` (`error.NotLocked` before).
+  `deinit` on a locked lock leaves the session locked, as when a locker crashes: that is the
+  safe side. `deinit` before the answer withdraws the lock only when the compositor's `finished`
+  has already arrived; otherwise it leaves it too, because the compositor may already have sent
+  `locked`, and withdrawing after that ends the connection. After `unlock`, wait for the
+  compositor's answer (`roundtrip`) before exiting.
+
+## Testing without a compositor
+
+`surface.testing.Compositor` runs zui's own wire code as the server end of a socket pair, on a
+thread of its own. It plays what surfaces meet: configures, frame callbacks and buffer releases
+under a chosen policy (a destroyed surface's callbacks get a `delete_id` and no `done`, as in a
+real compositor), preferred scales, outputs coming and going, layer-shell configures and
+session lock. It maps the client's buffers, so a test can read the pixels that were shown
+(`comp.pixel(id, x, y)`).
+
+It also checks the client, and records each mistake in `problems`: a busy buffer attached
+again, a buffer before the first configure was acked, a lock surface of the wrong size. A test
+asserts there are none.
+
+Two settings keep tests short and honest:
+
+- `close_after_frames = n` asks a window to close after n frames, so a test can run a plain
+  `loop.run(&app)` to its end. Every example on this page runs this way.
+- `watchdog_ns` (30 s by default) stops the compositor and shuts its socket down, so a lost
+  message fails the test with `error.Closed` instead of hanging it.
+
+## Where the code came from
+
+- `Display`: lull's window and glass (bind by version range, a second roundtrip, then the
+  buffered messages), ryos's lock (outputs that come later), tape's KWin check.
+- `Surface`: lull's window (scale choice, frame pacing, unseen, damage), lull's glass
+  (fractional scale with a viewport, input and blur regions), ryos (whole-scale clamps), tape (a
+  failed present must not leave a frame callback that never comes).
+- `Toplevel`: lull's window (min and max size, decorations, activation, the suspended state),
+  tape's window (the configure applied on `xdg_surface.configure`, the minimum size, the window
+  geometry, KWin's blur offset), ryos Settings (a size of 0 keeps the current one).
+- `shm.Pool`: ryos's `shm.zig`, lull's window and glass buffers; buffer age is new.
+- `LayerSurface`, `Set` and `Catcher`: lull's glass (`timer/glass.zig`) and ryos's shell
+  (`shell.zig`). `src/surface/layer.zig` lists every fix kept from each.
+- `Lock`: ryos's `lock.zig`, with the protocol's rules now kept by the type
+  (`src/surface/lock.zig` lists them).

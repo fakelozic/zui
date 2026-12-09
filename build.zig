@@ -1,0 +1,315 @@
+//! zui's build. `zig build test` runs every test; `zig build test-<layer>` runs one layer's tests.
+//!
+//! Each layer is its own module, so a layer can import only the layers it is given here: the build
+//! enforces "each layer works without the ones above it" (PLAN.md §4.1). Apps import one module, `zui`.
+//!
+//! Each layer has its own section below. When several people (or agents) work at once, each edits
+//! only its own section and re-reads this file right before every edit.
+
+const std = @import("std");
+
+pub fn build(b: *std.Build) void {
+    const ctx: Ctx = .{
+        .b = b,
+        .target = b.standardTargetOptions(.{}),
+        .optimize = b.standardOptimizeOption(.{}),
+        .filters = b.option([]const []const u8, "test-filter", "Run only the tests whose names contain this") orelse &.{},
+        .test_all = b.step("test", "Run every test"),
+    };
+
+    // ── os ──────────────────────────────────────────────────────── owner: os agent
+    const os_options = b.addOptions();
+    os_options.addOption(usize, "fuzz_rounds", b.option(usize, "fuzz-rounds", "Rounds per fuzz test (default 300)") orelse 300);
+    // One module for the options: two `createModule()` calls on the same file break the zui test.
+    const build_options = os_options.createModule();
+    const os = ctx.layer("os", &.{.{ .name = "build_options", .module = build_options }});
+    // Checks that need a process of their own (src/os/testing/): spawn with fds 0–2 closed (a test
+    // can't close them: the test runner talks to the build over stdin and stdout), and logging with
+    // a stuck stderr (it replaces fd 2 and starts the process-wide logger). Part of `test-os` and
+    // `test`; exit 0 is a pass.
+    inline for (.{ "closed_stdio", "stuck_stderr" }) |name| {
+        const check = b.addRunArtifact(b.addExecutable(.{
+            .name = name ++ "_check",
+            .root_module = b.createModule(.{
+                .root_source_file = b.path("src/os/testing/" ++ name ++ ".zig"),
+                .target = ctx.target,
+                .optimize = ctx.optimize,
+                .link_libc = true,
+                .imports = &.{.{ .name = "os", .module = os }},
+            }),
+        }));
+        if (comptime std.mem.eql(u8, name, "stuck_stderr")) _ = check.addOutputDirectoryArg("log");
+        check.expectExitCode(0);
+        b.top_level_steps.get("test-os").?.step.dependOn(&check.step);
+        ctx.test_all.dependOn(&check.step);
+    }
+
+    // ── dbus ────────────────────────────────────────────────────── owner: dbus agent
+    const dbus = ctx.layer("dbus", &.{.{ .name = "os", .module = os }});
+
+    // ── wl ──────────────────────────────────────────────────────── owner: wl agent
+    const wl = ctx.layer("wl", &.{.{ .name = "os", .module = os }});
+    wlLayer(ctx, wl);
+
+    // ── draw, text ──────────────────────────────────────────────── owner: draw/text agent
+    // Goldens (tests/golden/*.png): `-Dupdate-goldens=true` rewrites them from the current output.
+    // A failed comparison leaves the actual picture in .zig-cache/golden-actual/. The text fuzz
+    // test shares the os section's `-Dfuzz-rounds`.
+    const draw_options = b.addOptions();
+    draw_options.addOption(bool, "update_goldens", b.option(bool, "update-goldens", "Rewrite tests/golden/*.png from the current output") orelse false);
+    draw_options.addOption([]const u8, "golden_dir", b.root.joinString(b.allocator, "tests/golden") catch @panic("OOM"));
+    draw_options.addOption([]const u8, "golden_actual_dir", b.root.joinString(b.allocator, ".zig-cache/golden-actual") catch @panic("OOM"));
+    const draw = ctx.layer("draw", &.{.{ .name = "draw_options", .module = draw_options.createModule() }});
+    const text = ctx.layer("text", &.{
+        .{ .name = "draw", .module = draw },
+        .{ .name = "build_options", .module = build_options },
+    });
+    text.addAnonymousImport("inter_medium", .{ .root_source_file = b.path("assets/fonts/Inter-Medium.ttf") });
+    text.addAnonymousImport("inter_bold", .{ .root_source_file = b.path("assets/fonts/Inter-Bold.ttf") });
+
+    // ── surface (and Loop) ──────────────────────────────────────── owner: surface agent
+    // `Loop` lives in this layer: it routes frame callbacks and buffer releases to surfaces, and
+    // nothing below `surface` needs it (docs/concepts/loop.md).
+    const surface = ctx.layer("surface", &.{
+        .{ .name = "os", .module = os },
+        .{ .name = "wl", .module = wl },
+        .{ .name = "draw", .module = draw },
+    });
+
+    // ── input ───────────────────────────────────────────────────── owner: input agent
+    // Below `surface` (PLAN.md §4.1): it takes the connection and the registry's globals, and
+    // loads libxkbcommon at run time, so it needs only `os` and `wl` (src/input/root.zig says why).
+    const input = ctx.layer("input", &.{
+        .{ .name = "os", .module = os },
+        .{ .name = "wl", .module = wl },
+    });
+
+    // ── zui: the one module apps import ─────────────────────────── shared: add your layer's line only
+    const zui = b.addModule("zui", .{
+        .root_source_file = b.path("src/zui.zig"),
+        .target = ctx.target,
+        .optimize = ctx.optimize,
+        .link_libc = true,
+        .imports = &.{
+            .{ .name = "os", .module = os },
+            .{ .name = "dbus", .module = dbus },
+            .{ .name = "wl", .module = wl },
+            .{ .name = "draw", .module = draw },
+            .{ .name = "text", .module = text },
+            .{ .name = "surface", .module = surface },
+            .{ .name = "input", .module = input },
+        },
+    });
+    ctx.addTests("zui", zui);
+
+    // ── examples ────────────────────────────────────────────────── owner: surface agent
+    // `zig build examples` builds examples/<name>/main.zig into zig-out/bin/<name>; each one's
+    // tests run in `zig build test-examples` and `zig build test`. They import `zui` as an app does.
+    // Plain `zig build` builds them too: in Debug that costs about a second.
+    const examples = b.step("examples", "Build the examples into zig-out/bin");
+    b.getInstallStep().dependOn(examples);
+    const test_examples = b.step("test-examples", "Run the examples' tests");
+    inline for (.{ "hello", "probe" }) |name| {
+        const module = b.createModule(.{
+            .root_source_file = b.path("examples/" ++ name ++ "/main.zig"),
+            .target = ctx.target,
+            .optimize = ctx.optimize,
+            .imports = &.{.{ .name = "zui", .module = zui }},
+        });
+        module.addAnonymousImport("inter_medium", .{ .root_source_file = b.path("assets/fonts/Inter-Medium.ttf") });
+        examples.dependOn(&b.addInstallArtifact(b.addExecutable(.{ .name = name, .root_module = module }), .{}).step);
+        const run = b.addRunArtifact(b.addTest(.{ .name = "test-" ++ name, .root_module = module, .filters = ctx.filters }));
+        test_examples.dependOn(&run.step);
+        ctx.test_all.dependOn(&run.step);
+    }
+
+    // ── tools: docs, doccheck, docsnip ─────────────────────────── owner: os agent (phase 0)
+    // `zig build docs`: the API reference from the doc comments, into zig-out/docs.
+    const docs_lib = b.addLibrary(.{ .name = "zui", .linkage = .static, .root_module = zui });
+    const docs = b.addInstallDirectory(.{ .source_dir = docs_lib.getEmittedDocs(), .install_dir = .prefix, .install_subdir = "docs" });
+    b.step("docs", "Build the API reference into zig-out/docs").dependOn(&docs.step);
+
+    // The tools run on the build machine, so they are built for it, whatever -Dtarget says.
+    // Their arguments are paths under the build root; they read files the build can't track,
+    // so they always run.
+    const test_tools = b.step("test-tools", "Run the tests of the tools (doccheck, docsnip)");
+    const doccheck = addTool(ctx, test_tools, "doccheck");
+    const doccheck_run = b.addRunArtifact(doccheck);
+    doccheck_run.addDirectoryArg(b.path("src"));
+    doccheck_run.addDirectoryArg(b.path("examples"));
+    doccheck_run.has_side_effects = true;
+    b.step("doccheck", "Fail on a pub declaration without a /// comment, or a file without //!").dependOn(&doccheck_run.step);
+
+    const docsnip = addTool(ctx, test_tools, "docsnip");
+    inline for (.{ .{ "docsnip", "Refresh the code blocks in docs/ from their examples/ regions", false }, .{ "docsnip-check", "Fail if a code block in docs/ differs from its examples/ region", true } }) |s| {
+        const run = b.addRunArtifact(docsnip);
+        if (s[2]) run.addArg("--check");
+        run.addDirectoryArg(b.path("."));
+        run.addArgs(&.{ "docs", "README.md" });
+        run.has_side_effects = true;
+        b.step(s[0], s[1]).dependOn(&run.step);
+    }
+
+    // `-Dcheck-run=<id>`: scripts/check.sh passes a fresh id, so every test run step runs again
+    // and prints its count instead of "cached" (only the run is redone, not the compile).
+    if (b.option([]const u8, "check-run", "Rerun every test (scripts/check.sh sets a fresh id)")) |id| {
+        for (ctx.test_all.dependencies.items) |dep| {
+            if (dep.cast(std.Build.Step.Run)) |run| run.setEnvironmentVariable("ZUI_CHECK_RUN", id);
+        }
+    }
+}
+
+/// What every layer's module and test step share.
+const Ctx = struct {
+    b: *std.Build,
+    target: std.Build.ResolvedTarget,
+    optimize: std.builtin.OptimizeMode,
+    filters: []const []const u8,
+    test_all: *std.Build.Step,
+
+    /// A layer's module, rooted at `src/<name>/root.zig`, with its own `test-<name>` step.
+    fn layer(ctx: Ctx, comptime name: []const u8, imports: []const std.Build.Module.Import) *std.Build.Module {
+        const module = ctx.b.createModule(.{
+            .root_source_file = ctx.b.path("src/" ++ name ++ "/root.zig"),
+            .target = ctx.target,
+            .optimize = ctx.optimize,
+            .link_libc = true,
+            .imports = imports,
+        });
+        ctx.addTests(name, module);
+        return module;
+    }
+
+    /// `zig build test-<name>` runs this module's tests; `zig build test` runs them too.
+    fn addTests(ctx: Ctx, comptime name: []const u8, module: *std.Build.Module) void {
+        const tests = ctx.b.addTest(.{ .name = "test-" ++ name, .root_module = module, .filters = ctx.filters });
+        const run = ctx.b.addRunArtifact(tests);
+        ctx.b.step("test-" ++ name, "Run the " ++ name ++ " tests").dependOn(&run.step);
+        ctx.test_all.dependOn(&run.step);
+    }
+};
+
+/// A tool in `tools/<name>.zig`, built for the build machine in Debug, with its tests in
+/// `zig build test-tools` (and so in `zig build test`). Owner: os agent (phase 0 tooling).
+fn addTool(ctx: Ctx, test_tools: *std.Build.Step, comptime name: []const u8) *std.Build.Step.Compile {
+    const b = ctx.b;
+    const module = b.createModule(.{
+        .root_source_file = b.path("tools/" ++ name ++ ".zig"),
+        .target = b.graph.host,
+        .optimize = .Debug,
+    });
+    const tests = b.addTest(.{ .name = "test-" ++ name, .root_module = module, .filters = ctx.filters });
+    const run = b.addRunArtifact(tests);
+    test_tools.dependOn(&run.step);
+    ctx.test_all.dependOn(&run.step);
+    return b.addExecutable(.{ .name = name, .root_module = module });
+}
+
+// ── wl: protocols, the scanner and the build helper ───────────── owner: wl agent
+
+/// zui's own protocols, in protocols/: the set every app gets (PLAN.md §4.11).
+pub const protocol_files = [_][]const u8{
+    "wayland",
+    "xdg-shell",
+    "xdg-decoration-unstable-v1",
+    "xdg-activation-v1",
+    "xdg-output-unstable-v1",
+    "wlr-layer-shell-unstable-v1",
+    "ext-session-lock-v1",
+    "viewporter",
+    "fractional-scale-v1",
+    "cursor-shape-v1",
+    "ext-background-effect-v1",
+};
+
+/// Generates Zig bindings for an app's own Wayland protocol XMLs, as a module whose objects
+/// share zui's `wl.Conn` with zui's protocols. Call it from the app's build.zig:
+///
+///     const zui_dep = b.dependency("zui", .{ .target = target, .optimize = optimize });
+///     const shell = @import("zui").protocols(b, zui_dep, &.{b.path("protocols/my-protocol.xml")});
+///     exe.root_module.addImport("shell_protocols", shell);
+///
+/// Pass the same `zui_dep` the app imports `zui` from: a second `b.dependency("zui", ...)` with
+/// other options is a second copy of zui, whose `Conn` is another type. Interfaces of zui's own
+/// protocols (`wl_surface`, `wl_seat`...) named in the XMLs are referred to, not generated again.
+pub fn protocols(b: *std.Build, zui_dep: *std.Build.Dependency, xml_files: []const std.Build.LazyPath) *std.Build.Module {
+    var refs: [protocol_files.len]std.Build.LazyPath = undefined;
+    inline for (protocol_files, &refs) |name, *ref| ref.* = zui_dep.path("protocols/" ++ name ++ ".xml");
+    return generateProtocols(b, zui_dep.namedLazyPath("zui-scanner"), zui_dep.module("wl"), &refs, xml_files);
+}
+
+/// Runs the scanner on `xml_files` and returns the generated module, importing `wl`. The
+/// interfaces in `refs` are only named (`wl.protocol.<name>`), not generated.
+fn generateProtocols(
+    b: *std.Build,
+    scanner: std.Build.LazyPath,
+    wl: *std.Build.Module,
+    refs: []const std.Build.LazyPath,
+    xml_files: []const std.Build.LazyPath,
+) *std.Build.Module {
+    const scan = std.Build.Step.Run.create(b, "scan Wayland protocols");
+    scan.addFileArg(scanner);
+    const generated = scan.addOutputFileArg("protocol.zig");
+    for (refs) |ref| {
+        scan.addArg("--extern");
+        scan.addFileArg(ref);
+    }
+    for (xml_files) |xml| scan.addFileArg(xml);
+    return b.createModule(.{ .root_source_file = generated, .imports = &.{.{ .name = "wl", .module = wl }} });
+}
+
+/// The wl layer's build: the scanner, zui's generated protocols, the `wl` module export the
+/// build helper needs, and a test of the helper with ryos's three shell-only protocols.
+fn wlLayer(ctx: Ctx, wl: *std.Build.Module) void {
+    const b = ctx.b;
+    const scanner = b.addExecutable(.{
+        .name = "zui-scanner",
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("tools/scanner.zig"),
+            .target = b.graph.host,
+            .optimize = .Debug,
+        }),
+    });
+    // What `protocols` finds through the dependency: the scanner, and this very `wl` module (the
+    // one `zui` imports), so app protocols and zui's share one `Conn` type.
+    b.addNamedLazyPath("zui-scanner", scanner.getEmittedBin());
+    b.modules.put(b.graph.arena, "wl", wl) catch @panic("OOM");
+
+    var xmls: [protocol_files.len]std.Build.LazyPath = undefined;
+    inline for (protocol_files, &xmls) |name, *xml| xml.* = b.path("protocols/" ++ name ++ ".xml");
+    // The generated module imports `wl` back: a cycle, which Zig allows between modules.
+    wl.addImport("protocol", generateProtocols(b, scanner.getEmittedBin(), wl, &.{}, &xmls));
+
+    // The build helper, proven here through the same call an app makes: ryos's shell-only
+    // protocols, generated apart from zui's, on one `Conn` with them. `zui_dep` is zui as an
+    // app's build sees it through `b.dependency("zui", ...)`.
+    const zui_dep = b.graph.arena.create(std.Build.Dependency) catch @panic("OOM");
+    zui_dep.* = .{ .builder = b };
+    // snippet: protocols
+    const shell = protocols(b, zui_dep, &.{
+        b.path("src/wl/testing/fixtures/wlr-foreign-toplevel-management-unstable-v1.xml"),
+        b.path("src/wl/testing/fixtures/wlr-virtual-pointer-unstable-v1.xml"),
+        b.path("src/wl/testing/fixtures/virtual-keyboard-unstable-v1.xml"),
+    });
+    // end-snippet
+    const tests = b.addTest(.{
+        .name = "test-wl-protocols",
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("src/wl/testing/protocols_test.zig"),
+            .target = ctx.target,
+            .optimize = ctx.optimize,
+            .link_libc = true,
+            .imports = &.{ .{ .name = "wl", .module = wl }, .{ .name = "shell", .module = shell } },
+        }),
+        .filters = ctx.filters,
+    });
+    const run = b.addRunArtifact(tests);
+    b.step("test-wl-protocols", "Run the build helper's test: app protocols beside zui's").dependOn(&run.step);
+    b.top_level_steps.get("test-wl").?.step.dependOn(&run.step);
+    ctx.test_all.dependOn(&run.step);
+
+    // `zig build fuzz-wl --fuzz=1M`: the decoder's fuzz test. The LLVM backend, because the
+    // self-hosted x86_64 one emits no coverage and the fuzzer stops at once ("pcs_len was zero").
+    const fuzz = b.addTest(.{ .name = "fuzz-wl", .root_module = wl, .filters = &.{"fuzz: the event decoder"}, .use_llvm = true });
+    b.step("fuzz-wl", "Fuzz the Wayland event decoder (add --fuzz=1M)").dependOn(&b.addRunArtifact(fuzz).step);
+}

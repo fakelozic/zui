@@ -1,0 +1,223 @@
+//! PNG: a small encoder and decoder for 8-bit RGBA pictures, for golden-image tests and for looking
+//! at what the canvas drew. Not a general PNG reader (phase 5 brings that).
+//!
+//! Started from tape's `gui/png.zig` (chunks, CRC, IHDR), which wrote stored (uncompressed) deflate
+//! blocks. This one compresses with std's flate and filters each row the way libpng's heuristic
+//! does, so a golden of a UI is kilobytes, not hundreds of them.
+
+const std = @import("std");
+const flate = std.compress.flate;
+
+/// What can go wrong reading a PNG.
+pub const DecodeError = error{ NotPng, Unsupported, Corrupt, OutOfMemory };
+
+const signature = "\x89PNG\r\n\x1a\n";
+
+/// A decoded picture: straight-alpha RGBA bytes, top row first.
+pub const Picture = struct {
+    width: u32,
+    height: u32,
+    rgba: []u8,
+
+    /// Frees the pixels.
+    pub fn deinit(p: *Picture, gpa: std.mem.Allocator) void {
+        gpa.free(p.rgba);
+        p.* = undefined;
+    }
+};
+
+/// Encodes `w` × `h` straight-alpha RGBA bytes (top row first) as a PNG. The caller owns the result.
+pub fn encode(gpa: std.mem.Allocator, w: u32, h: u32, rgba: []const u8) error{OutOfMemory}![]u8 {
+    std.debug.assert(rgba.len >= @as(usize, w) * h * 4);
+    const row_len = @as(usize, w) * 4;
+
+    var z: std.Io.Writer.Allocating = try .initCapacity(gpa, 4096);
+    defer z.deinit();
+    const window = try gpa.alloc(u8, flate.max_window_len);
+    defer gpa.free(window);
+    const filtered = try gpa.alloc(u8, (row_len + 1) * 5);
+    defer gpa.free(filtered);
+    {
+        var c = flate.Compress.init(&z.writer, window, .zlib, .best) catch return error.OutOfMemory;
+        var prev: []const u8 = &.{};
+        for (0..h) |y| {
+            const cur = rgba[y * row_len ..][0..row_len];
+            c.writer.writeAll(bestFilter(cur, prev, filtered, row_len + 1)) catch return error.OutOfMemory;
+            prev = cur;
+        }
+        c.finish() catch return error.OutOfMemory;
+    }
+
+    var out: std.ArrayList(u8) = .empty;
+    errdefer out.deinit(gpa);
+    try out.appendSlice(gpa, signature);
+    var ihdr: [13]u8 = undefined;
+    std.mem.writeInt(u32, ihdr[0..4], w, .big);
+    std.mem.writeInt(u32, ihdr[4..8], h, .big);
+    ihdr[8] = 8; // bits per channel
+    ihdr[9] = 6; // RGBA
+    ihdr[10] = 0; // deflate
+    ihdr[11] = 0; // adaptive filtering
+    ihdr[12] = 0; // not interlaced
+    try chunk(gpa, &out, "IHDR", &ihdr);
+    try chunk(gpa, &out, "IDAT", z.written());
+    try chunk(gpa, &out, "IEND", "");
+    return out.toOwnedSlice(gpa);
+}
+
+/// Filters one row all five ways and returns the one whose bytes, read as signed, sum smallest
+/// (libpng's "minimum sum of absolute differences"). `scratch` holds five filtered rows.
+fn bestFilter(cur: []const u8, prev: []const u8, scratch: []u8, stride: usize) []const u8 {
+    var best: usize = 0;
+    var best_sum: u64 = std.math.maxInt(u64);
+    for (0..5) |kind| {
+        const out = scratch[kind * stride ..][0..stride];
+        out[0] = @intCast(kind);
+        var sum: u64 = 0;
+        for (cur, 0..) |x, i| {
+            const a: u8 = if (i >= 4) cur[i - 4] else 0;
+            const b: u8 = if (prev.len > 0) prev[i] else 0;
+            const c: u8 = if (i >= 4 and prev.len > 0) prev[i - 4] else 0;
+            const v = x -% predict(@intCast(kind), a, b, c);
+            out[i + 1] = v;
+            sum += @abs(@as(i8, @bitCast(v)));
+        }
+        if (sum < best_sum) {
+            best = kind;
+            best_sum = sum;
+        }
+    }
+    return scratch[best * stride ..][0..stride];
+}
+
+fn predict(kind: u8, a: u8, b: u8, c: u8) u8 {
+    return switch (kind) {
+        0 => 0,
+        1 => a,
+        2 => b,
+        3 => @intCast((@as(u16, a) + b) / 2),
+        4 => paeth(a, b, c),
+        else => 0,
+    };
+}
+
+fn paeth(a: u8, b: u8, c: u8) u8 {
+    const p = @as(i16, a) + b - c;
+    const pa = @abs(p - a);
+    const pb = @abs(p - b);
+    const pc = @abs(p - c);
+    if (pa <= pb and pa <= pc) return a;
+    if (pb <= pc) return b;
+    return c;
+}
+
+fn chunk(gpa: std.mem.Allocator, out: *std.ArrayList(u8), kind: *const [4]u8, data: []const u8) error{OutOfMemory}!void {
+    var len: [4]u8 = undefined;
+    std.mem.writeInt(u32, &len, @intCast(data.len), .big);
+    try out.appendSlice(gpa, &len);
+    try out.appendSlice(gpa, kind);
+    try out.appendSlice(gpa, data);
+    var crc = std.hash.Crc32.init();
+    crc.update(kind);
+    crc.update(data);
+    var sum: [4]u8 = undefined;
+    std.mem.writeInt(u32, &sum, crc.final(), .big);
+    try out.appendSlice(gpa, &sum);
+}
+
+/// Decodes an 8-bit RGBA or RGB PNG, not interlaced (what `encode` writes). RGB comes back opaque.
+pub fn decode(gpa: std.mem.Allocator, data: []const u8) DecodeError!Picture {
+    if (data.len < 8 or !std.mem.eql(u8, data[0..8], signature)) return error.NotPng;
+    var at: usize = 8;
+    var w: u32 = 0;
+    var h: u32 = 0;
+    var channels: usize = 0;
+    var idat: std.ArrayList(u8) = .empty;
+    defer idat.deinit(gpa);
+    while (true) {
+        if (data.len - at < 12) return error.Corrupt;
+        const len = std.mem.readInt(u32, data[at..][0..4], .big);
+        const kind = data[at + 4 ..][0..4];
+        if (len > data.len - at - 12) return error.Corrupt;
+        const body = data[at + 8 ..][0..len];
+        at += 12 + len;
+        if (std.mem.eql(u8, kind, "IHDR")) {
+            if (len != 13) return error.Corrupt;
+            w = std.mem.readInt(u32, body[0..4], .big);
+            h = std.mem.readInt(u32, body[4..8], .big);
+            if (body[8] != 8 or body[10] != 0 or body[11] != 0 or body[12] != 0) return error.Unsupported;
+            channels = switch (body[9]) {
+                6 => 4,
+                2 => 3,
+                else => return error.Unsupported,
+            };
+            if (w == 0 or h == 0 or @as(u64, w) * h > 1 << 26) return error.Unsupported;
+        } else if (std.mem.eql(u8, kind, "IDAT")) {
+            try idat.appendSlice(gpa, body);
+        } else if (std.mem.eql(u8, kind, "IEND")) break;
+    }
+    if (channels == 0) return error.Corrupt;
+    const stride = @as(usize, w) * channels;
+    const raw = try gpa.alloc(u8, (stride + 1) * h);
+    defer gpa.free(raw);
+    const window = try gpa.alloc(u8, flate.max_window_len);
+    defer gpa.free(window);
+    var in: std.Io.Reader = .fixed(idat.items);
+    var d: flate.Decompress = .init(&in, .zlib, window);
+    d.reader.readSliceAll(raw) catch return error.Corrupt;
+
+    const rgba = try gpa.alloc(u8, @as(usize, w) * h * 4);
+    errdefer gpa.free(rgba);
+    const row = try gpa.alloc(u8, stride * 2);
+    defer gpa.free(row);
+    var prev = row[0..stride];
+    var cur = row[stride..];
+    @memset(prev, 0);
+    for (0..h) |y| {
+        const line = raw[y * (stride + 1) ..][0 .. stride + 1];
+        const kind = line[0];
+        if (kind > 4) return error.Corrupt;
+        for (line[1..], 0..) |v, i| {
+            const a: u8 = if (i >= channels) cur[i - channels] else 0;
+            const c: u8 = if (i >= channels) prev[i - channels] else 0;
+            cur[i] = v +% predict(kind, a, prev[i], c);
+        }
+        for (0..w) |x| {
+            const out = rgba[(y * w + x) * 4 ..][0..4];
+            @memcpy(out[0..channels], cur[x * channels ..][0..channels]);
+            if (channels == 3) out[3] = 255;
+        }
+        std.mem.swap([]u8, &prev, &cur);
+    }
+    return .{ .width = w, .height = h, .rgba = rgba };
+}
+
+test "a picture survives encoding and decoding" {
+    const gpa = std.testing.allocator;
+    var px: [7 * 5 * 4]u8 = undefined;
+    for (&px, 0..) |*b, i| b.* = @truncate(i * 37 + (i / 28) * 11);
+    const bytes = try encode(gpa, 7, 5, &px);
+    defer gpa.free(bytes);
+    try std.testing.expectEqualSlices(u8, signature, bytes[0..8]);
+    try std.testing.expectEqualSlices(u8, "IHDR", bytes[12..16]);
+    var pic = try decode(gpa, bytes);
+    defer pic.deinit(gpa);
+    try std.testing.expectEqual(@as(u32, 7), pic.width);
+    try std.testing.expectEqualSlices(u8, &px, pic.rgba);
+}
+
+test "a flat picture compresses to a few hundred bytes" {
+    const gpa = std.testing.allocator;
+    const px = try gpa.alloc(u8, 200 * 100 * 4);
+    defer gpa.free(px);
+    @memset(px, 0x40);
+    const bytes = try encode(gpa, 200, 100, px);
+    defer gpa.free(bytes);
+    try std.testing.expect(bytes.len < 400);
+}
+
+test "garbage is refused, not crashed on" {
+    const gpa = std.testing.allocator;
+    try std.testing.expectError(error.NotPng, decode(gpa, "hello"));
+    try std.testing.expectError(error.Corrupt, decode(gpa, signature ++ "\x00\x00\x00\x0dIHDR"));
+}

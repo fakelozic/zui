@@ -1,0 +1,108 @@
+# Contributing to zui
+
+This is for people and agents changing zui. Read [docs/architecture.md](docs/architecture.md)
+first: it has the layers and the rules.
+
+## Before every commit: the check
+
+```sh
+scripts/check.sh
+```
+
+It runs each step even when an earlier one fails, and exits non-zero if any failed:
+
+1. `zig fmt --check build.zig src tools`
+2. `zig build test`, with every test run again (not "cached") so the summary has a count. The
+   number of passed tests must reach the minimum in `scripts/min-tests`. A file whose tests were
+   cut off still "passes" with 0 tests, so the exit code alone isn't enough. Raise the minimum when
+   you add tests.
+3. `zig build test -Doptimize=ReleaseSafe`: some mistakes only show when other code paths are
+   compiled, and memory figures are measured in this mode.
+4. `zig build doccheck`: every `pub` declaration has a `///` comment, every file a `//!` header.
+5. `zig build docsnip-check`: every snippet block in the docs matches its source.
+6. `zig build docs`: the API reference builds (into `zig-out/docs`).
+
+Other useful steps: `zig build test-<layer>` (one layer: `os`, `wl`, `draw`, `text`, `zui`),
+`zig build test-tools`, `zig build test -Dtest-filter=<name>` (repeat the option for several),
+and `zig build test -Dfuzz-rounds=1000000` to run the fuzz tests in earnest (the default is 300
+rounds).
+
+## The rules, in short
+
+- Zig **0.17.1**. Zig breaks APIs in every release, and most of what models and blog posts know
+  is older. Read the Zig knowledge bank first (kept outside this repo: its README, the 0.17
+  cheatsheet and `lessons.md`) and trust it, and the installed std source, over memory.
+- **Move code first, then improve it**, keeping every fix from every copy. Say where the code came
+  from in the file's `//!` comment.
+- **No hidden allocations.** The caller passes the allocator; steady paths allocate nothing.
+- **No build-time C dependencies.** Load C libraries with `zui.os.Library` (`dlopen`).
+- **Each layer imports only the layers below it.** The build enforces this.
+- **Doc comments:** `///` on every `pub` declaration, `//!` at the top of every file. Plain English,
+  short sentences, British spelling. Say what was measured and what is an estimate.
+- **Tests come with the code.** Bring an app's tests along when moving code, and add tests where a
+  file had none. Code that reads outside input (the Wayland socket, fonts, D-Bus) gets a fuzz test
+  in two parts: seeded random rounds with `zui.os.fuzz` that run in every `zig build test`
+  (`-Dfuzz-rounds` sets how many), and, for decoders, a `std.testing.fuzz` entry for long runs with
+  `--fuzz` (which needs the LLVM backend; see the wl layer's `fuzz-wl` step). `std.testing.fuzz`
+  alone runs only its corpus in a normal test run.
+- **Tests stay off /tmp** (it is RAM on our machines): `std.testing.tmpDir`, or
+  `zui.os.private_file.testing_dir` when a test needs a real path; both use `.zig-cache/tmp`.
+- **No GUI test touches the real session.** Sandboxed compositor runs use `prlimit --core=1:1` and
+  a private `XDG_RUNTIME_DIR`, never `/run/user/1000`. A run that can't be isolated is skipped and
+  reported as not verified.
+
+## Code samples in the docs: snippet markers
+
+No code block in `docs/` (or the README) is written by hand. Each one is copied from a region of a
+file the build compiles, usually under `examples/`, by `tools/docsnip.zig`.
+
+In the source file, mark the region with two comment lines:
+
+```zig
+// snippet: main
+pub fn main(init: std.process.Init) !void {
+    ...
+}
+// end-snippet
+```
+
+In the Markdown, put a marker right above the code block; the block's contents are replaced by the
+region:
+
+````markdown
+<!-- snippet: examples/counter.zig#main -->
+```zig
+```
+````
+
+- The path is relative to the repo root; the name follows `#`.
+- The region's common indentation is removed. Regions may nest; the inner markers are left out of
+  the outer copy.
+- A block inside a list item keeps its indentation.
+- A marker inside some other code block (like the one above) is only shown, not processed.
+
+Then run `zig build docsnip` to refresh the copies. `zig build docsnip-check` (part of the check)
+fails if a copy is stale, a marker is broken, or its file or region is missing.
+
+## Lessons
+
+When something took effort to learn (a std API that changed, a compositor's quirk, a test that
+lied), add it to the knowledge bank's `lessons.md`, newest first and dated, with how it was
+verified: a probe, a std source line, or an upstream doc.
+
+## Commits
+
+The repo is public. Commit as `fakelozic` with the GitHub no-reply address:
+
+```sh
+git config user.name fakelozic
+git config user.email 121754073+fakelozic@users.noreply.github.com
+```
+
+Before every push, look at what is staged (`git diff --cached --stat`, then the diff). Never
+commit real names, personal email addresses, local paths (`/home/...`), device serials, photos,
+logs, keys or tokens. Log files and core dumps stay out of the repo; test logs and fixtures must not
+contain them either.
+
+Write commit messages in plain English: what changed and why. List breaking changes in
+`CHANGELOG.md` with a migration note.

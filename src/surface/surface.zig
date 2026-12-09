@@ -1,0 +1,499 @@
+//! What every surface role shares: the `wl_surface`, its buffers, its scale, its damage, frame
+//! pacing by frame callbacks, and lull's "unseen" rule.
+//!
+//! **Scale.** With `wp_fractional_scale_v1` and `wp_viewporter`, buffers are drawn at the scale the
+//! compositor prefers in 120ths and shown at the logical size through the viewport; the buffer
+//! scale stays 1. Without them, the whole-number `wl_surface.preferred_buffer_scale` (v6) is used
+//! with `set_buffer_scale`, and the buffer is exactly the logical size times it. The whole scale is
+//! kept even when fractional scaling is offered: that one may never say anything (lull).
+//!
+//! **Frames.** Every `present` asks for a frame callback, and the next frame waits for it, so a
+//! surface draws at most once per refresh and not at all while the compositor isn't showing it.
+//! A configure may be answered at once, callback or not. A configure that changes nothing the
+//! buffer shows (same size, same scale, a buffer already up) is answered by `answer` with a bare
+//! commit, not a new frame: KWin re-configures a window when it gains focus, and drawing that
+//! frame into the second buffer made its pages resident for nothing. If an asked-for callback hasn't come
+//! after `unseen_ns`, the surface counts as unseen (lull: the compositor stops frame callbacks for
+//! a window nobody can see) and says so once; the callback's arrival makes it seen again.
+//!
+//! **Damage.** Logical pixels in, device pixels out: damage is in buffer (device) pixels, as
+//! `damage_buffer` takes it. A resize or a scale change damages everything. With several buffers,
+//! `begin` hands back what the chosen buffer must redraw: everything that changed since it was
+//! last shown (buffer age, PLAN.md §4.5).
+//!
+//! Merged from lull's window (scale choice, frame pacing, unseen, damage), lull's glass
+//! (fractional scale with a viewport, input and blur regions), ryos (whole-scale clamps) and tape
+//! (a failed present must not leave a frame callback that never comes).
+
+const std = @import("std");
+const os = @import("os");
+const wl = @import("wl");
+const draw = @import("draw");
+const shm = @import("shm.zig");
+const display_mod = @import("display.zig");
+
+const p = wl.protocol;
+const Display = display_mod.Display;
+
+/// How long an asked-for frame callback may take before the surface counts as unseen (lull: 30
+/// frames at 30 fps).
+pub const unseen_ns: u64 = std.time.ns_per_s;
+
+/// What a surface can fail with.
+pub const Error = shm.Error;
+
+/// The largest side, in logical pixels, a configure may give; a bigger one is ignored, as one
+/// of 0 is when the app has no size of its own. No real output comes near it (X11 coordinates
+/// stop at 32767, and wlroots, KWin and Mutter don't make outputs past that); a bigger size is a
+/// compositor's mistake, and taking it would mean buffers of gigabytes at once, or sizes that
+/// overflow 32 bits on the way to the device pixels. lull's glass only refused sizes past `i32`,
+/// which kept its `@intCast` safe but not the buffer arithmetic.
+pub const max_side: u32 = 32768;
+
+/// Whether a configure's logical size can be taken: not 0, and at most `max_side` a side.
+pub fn usable(size: [2]u32) bool {
+    return size[0] > 0 and size[1] > 0 and size[0] <= max_side and size[1] <= max_side;
+}
+
+/// What a surface's `handle` (and its role's) tells the app.
+pub const Event = union(enum) {
+    /// The compositor configured the surface: the first time, or a new size or state. Read the
+    /// role's size and states. The surface is ready to draw; a changed size is damaged whole.
+    configure,
+    /// The preferred scale changed; the next frame is drawn whole at it.
+    scale: draw.Scale,
+    /// The frame callback came: the compositor is ready for the next frame.
+    frame,
+    /// The surface became seen (frames flow again; a frame can be drawn now) or unseen (frame
+    /// callbacks stopped). Stop animating while unseen. A toplevel's suspended state comes with
+    /// its `configure` instead: see `Toplevel.visible`.
+    visible: bool,
+    /// The person asked to close the window (`xdg_toplevel.close`).
+    close,
+    /// The compositor took the surface away for good (`zwlr_layer_surface_v1.closed`). Destroy
+    /// it; make a new one if you want it back.
+    closed,
+    /// An activation token asked for with `Toplevel.requestToken`. Valid until the next message.
+    token: []const u8,
+};
+
+/// How a surface draws.
+pub const Options = struct {
+    /// XRGB8888 for an opaque window, premultiplied ARGB8888 for see-through glass.
+    format: draw.Format = .xrgb8888,
+    /// How many buffers to draw into, 1 to `shm.max_buffers`. Two let one be drawn while the
+    /// compositor reads the other.
+    buffers: u8 = 2,
+    /// The finest scale drawn at, in 120ths; past it the compositor stretches (lull draws at 3×
+    /// at most). Also the largest whole scale.
+    max_scale: u32 = 3 * 120,
+    /// The coarsest scale drawn at, in 120ths.
+    min_scale: u32 = 60,
+};
+
+/// A buffer ready to draw into, from `Surface.begin`.
+pub const Frame = struct {
+    /// The buffer's pixels, `width * height`, row after row (stride = width).
+    pixels: []u32,
+    /// Width in device pixels.
+    width: u32,
+    /// Height in device pixels.
+    height: u32,
+    /// The buffer's format.
+    format: draw.Format,
+    /// The scale it is drawn at: logical pixels in, device pixels out.
+    scale: draw.Scale,
+    /// What must be redrawn in this buffer before it is shown (device pixels): the surface's
+    /// damage plus whatever this buffer missed. Redraw exactly this.
+    redraw: draw.Region,
+    /// Which buffer of the pool.
+    index: u8,
+
+    /// A canvas over the buffer at the frame's scale.
+    pub fn canvas(f: *const Frame) draw.Canvas {
+        return .init(f.pixels, f.width, f.height, f.format, f.scale);
+    }
+};
+
+/// One `wl_surface` with its buffers, scale, damage and frame pacing. A role (`Toplevel`; layer
+/// and lock surfaces to come) owns one and sets its size from its configure.
+pub const Surface = struct {
+    /// The display it lives on.
+    display: *Display,
+    /// The `wl_surface`.
+    id: u32 = 0,
+    /// Its `wp_viewport`, or 0 (no viewporter).
+    viewport: u32 = 0,
+    /// Its `wp_fractional_scale_v1`, or 0 (no fractional scaling).
+    fractional: u32 = 0,
+    /// Its `ext_background_effect_surface_v1`, once `setBlur` made one.
+    effect: u32 = 0,
+    /// How it draws.
+    options: Options,
+    /// Its buffers.
+    pool: shm.Pool = .{},
+    /// The logical size, from the role's configure; 0 until then.
+    size: [2]u32 = .{ 0, 0 },
+    /// The scale the current buffers are drawn at.
+    scale: draw.Scale = .one,
+    /// The whole scale the compositor prefers (`preferred_buffer_scale`).
+    whole: u32 = 1,
+    /// The fractional scale it prefers, in 120ths, once said.
+    fractional_scale: ?u32 = null,
+    /// The role has had its first configure: drawing may start.
+    configured: bool = false,
+    /// A configure waits for its commit: the next frame needn't wait for a frame callback.
+    must_commit: bool = false,
+    /// Device rectangles changed since the last present.
+    damage: draw.Region = .{},
+    /// Everything changed (a resize, a scale change, the first frame).
+    damage_all: bool = true,
+    /// The frame callback asked for with the last present, until it comes; 0 for none.
+    frame_callback: u32 = 0,
+    /// When it was asked for (monotonic ns).
+    frame_asked: u64 = 0,
+    /// Frames keep coming even when nothing is damaged (an animation).
+    animating: bool = false,
+    /// Frame callbacks arrive (see `unseen_ns`).
+    seen: bool = true,
+    /// The viewport destination last sent, or the buffer scale last sent without a viewport.
+    sent_destination: [2]u32 = .{ 0, 0 },
+    sent_buffer_scale: u32 = 1,
+    /// A buffer is attached and committed (by `present`): a later commit keeps showing it.
+    shown: bool = false,
+
+    /// Makes the `wl_surface`, and its fractional-scale and viewport objects when both managers
+    /// exist. The role is given afterwards.
+    pub fn init(s: *Surface, d: *Display, options: Options) Error!void {
+        s.* = .{ .display = d, .options = options };
+        if (options.buffers == 0 or options.buffers > shm.max_buffers) return error.BadSize;
+        const c = &d.conn;
+        s.id = try p.wl_compositor.create_surface(c, d.compositor);
+        // A failure below must not leave the `wl_surface` behind (`deinit` skips what is 0).
+        errdefer s.deinit();
+        if (d.fractional != 0 and d.viewporter != 0) {
+            s.fractional = try p.wp_fractional_scale_manager_v1.get_fractional_scale(c, d.fractional, s.id);
+            s.viewport = try p.wp_viewporter.get_viewport(c, d.viewporter, s.id);
+        }
+    }
+
+    /// Destroys its buffers and objects. The role's objects go first (the role's `deinit`).
+    pub fn deinit(s: *Surface) void {
+        const c = &s.display.conn;
+        s.pool.deinit(c);
+        if (s.effect != 0) p.ext_background_effect_surface_v1.destroy(c, s.effect) catch {};
+        if (s.fractional != 0) p.wp_fractional_scale_v1.destroy(c, s.fractional) catch {};
+        if (s.viewport != 0) p.wp_viewport.destroy(c, s.viewport) catch {};
+        if (s.id != 0) p.wl_surface.destroy(c, s.id) catch {};
+        // A callback still out is destroyed with the surface: the compositor sends its delete_id
+        // and no done, and the wire frees only an id it was told is gone. Without this the id is
+        // lost for good (zui review 2026-12-09).
+        if (s.frame_callback != 0) c.forget(s.frame_callback);
+        s.effect = 0;
+        s.fractional = 0;
+        s.viewport = 0;
+        s.id = 0;
+        s.frame_callback = 0;
+        s.shown = false;
+    }
+
+    /// Takes this surface's own messages: scale changes, its frame callback, its buffers'
+    /// releases. Null for anything else.
+    pub fn handle(s: *Surface, m: wl.Message) Error!?Event {
+        if (m.id == s.id and m.is(p.wl_surface)) {
+            switch (try m.decode(p.wl_surface)) {
+                .preferred_buffer_scale => |e| {
+                    const most = @max(s.options.max_scale / 120, 1);
+                    const whole: u32 = @intCast(std.math.clamp(e.factor, 1, @as(i32, @intCast(most))));
+                    if (whole == s.whole) return null;
+                    const before = s.wanted();
+                    s.whole = whole;
+                    return s.scaleChanged(before);
+                },
+                else => return null,
+            }
+        }
+        if (m.id == s.fractional and s.fractional != 0) {
+            switch (try m.decode(p.wp_fractional_scale_v1)) {
+                .preferred_scale => |e| {
+                    const before = s.wanted();
+                    s.fractional_scale = std.math.clamp(e.scale, s.options.min_scale, s.options.max_scale);
+                    return s.scaleChanged(before);
+                },
+            }
+        }
+        if (m.id == s.frame_callback and s.frame_callback != 0 and m.is(p.wl_callback)) {
+            s.frame_callback = 0;
+            if (!s.seen) {
+                s.seen = true;
+                return .{ .visible = true };
+            }
+            return .frame;
+        }
+        _ = s.pool.handle(m);
+        return null;
+    }
+
+    fn scaleChanged(s: *Surface, before: draw.Scale) ?Event {
+        const now = s.wanted();
+        if (now.per120 == before.per120) return null;
+        s.damage_all = true;
+        return .{ .scale = now };
+    }
+
+    /// Draws through a viewport at a fractional scale (true), or at a whole buffer scale.
+    pub fn fractionalMode(s: *const Surface) bool {
+        return s.viewport != 0;
+    }
+
+    /// The scale the next frame is drawn at.
+    pub fn wanted(s: *const Surface) draw.Scale {
+        if (s.fractionalMode()) {
+            const per120 = s.fractional_scale orelse s.whole * 120;
+            return .{ .per120 = std.math.clamp(per120, s.options.min_scale, @max(s.options.max_scale, s.options.min_scale)) };
+        }
+        return .whole(s.whole);
+    }
+
+    /// The buffer size, in device pixels, for the logical size at the wanted scale.
+    /// `error.BadSize` when a side doesn't fit the protocol's 31 bits (never for a size a
+    /// configure gave, which `max_side` bounds; an app's own starting size can be anything).
+    pub fn bufferSize(s: *const Surface) Error![2]u32 {
+        var out: [2]u32 = undefined;
+        for (s.size, &out) |logical, *device| {
+            // In 64 bits, nothing here can overflow: both factors are below 2^32.
+            const v: u64 = if (s.fractionalMode())
+                (@as(u64, logical) * s.wanted().per120 + 60) / 120
+            else
+                @as(u64, logical) * s.whole;
+            if (v > std.math.maxInt(i32)) return error.BadSize;
+            device.* = @intCast(v);
+        }
+        return out;
+    }
+
+    /// The role's configure gave a logical size (0 keeps the current one). A new size damages
+    /// everything. The next frame may be committed without waiting for a frame callback. The
+    /// role then calls `answer`, after its `ack_configure`.
+    pub fn configure(s: *Surface, width: u32, height: u32) void {
+        const w = if (width > 0) width else s.size[0];
+        const h = if (height > 0) height else s.size[1];
+        if (w != s.size[0] or h != s.size[1]) s.damage_all = true;
+        s.size = .{ w, h };
+        s.configured = true;
+        s.must_commit = true;
+    }
+
+    /// Whether the buffer on screen already shows the surface as it is now: one was presented,
+    /// at the current size and the wanted scale, and nothing waits to be drawn whole.
+    pub fn upToDate(s: *const Surface) bool {
+        if (!s.shown or s.damage_all) return false;
+        const size = s.bufferSize() catch return false;
+        return s.pool.fits(size[0], size[1], s.options.format) and s.wanted().per120 == s.scale.per120;
+    }
+
+    /// Answers a configure the role has just acked. When it changes nothing the buffer shows
+    /// (`upToDate`), with a bare commit at once, so no new frame (and no second buffer) is
+    /// needed: xdg-shell asks only for an ack before the commit that answers (`xdg-shell.xml`
+    /// 562-565, 576-578), and a proposed size is a hint the window may keep (1150-1158).
+    /// Otherwise the next frame answers it (`wantsFrame` is true until then).
+    pub fn answer(s: *Surface) Error!void {
+        if (!s.upToDate()) return;
+        try s.commit(false);
+        s.must_commit = false;
+    }
+
+    /// Marks a device rectangle as changed since the last present.
+    pub fn damageRect(s: *Surface, r: draw.DeviceRect) void {
+        s.damage.add(r);
+    }
+
+    /// Marks every rectangle of `region` as changed.
+    pub fn damageRegion(s: *Surface, region: *const draw.Region) void {
+        s.damage.addRegion(region);
+    }
+
+    /// Marks the whole surface as changed (a theme change).
+    pub fn damageAll(s: *Surface) void {
+        s.damage_all = true;
+    }
+
+    /// Keeps frames coming (an animation), or lets them stop. Even with nothing damaged, an
+    /// animating surface wants a frame after each frame callback.
+    pub fn animate(s: *Surface, on: bool) void {
+        s.animating = on;
+    }
+
+    /// Whether drawing a frame now would be shown: configured, the compositor ready for one, and
+    /// something to draw (damage, an animation, or a configure to answer).
+    pub fn wantsFrame(s: *const Surface) bool {
+        if (!s.configured or s.size[0] == 0 or s.size[1] == 0) return false;
+        if (s.frame_callback != 0 and !s.must_commit) return false;
+        return s.must_commit or s.damage_all or !s.damage.isEmpty() or s.animating;
+    }
+
+    /// A buffer to draw the next frame into, sized for the current size and scale (new buffers
+    /// when either changed), with what it must redraw. Null when the surface isn't configured,
+    /// a frame callback is still out, or every buffer is busy (a release brings one back).
+    pub fn begin(s: *Surface) Error!?Frame {
+        if (!s.configured or s.size[0] == 0 or s.size[1] == 0) return null;
+        if (s.frame_callback != 0 and !s.must_commit) return null;
+        const scale = s.wanted();
+        const size = try s.bufferSize();
+        if (!s.pool.fits(size[0], size[1], s.options.format)) {
+            try s.pool.resize(&s.display.conn, s.display.shm, size[0], size[1], s.options.format, s.options.buffers);
+            s.damage_all = true;
+        }
+        if (scale.per120 != s.scale.per120) s.damage_all = true;
+        s.scale = scale;
+        const index = s.pool.acquire() orelse return null;
+        const changed: draw.Region = if (s.damage_all) .of(.whole(size[0], size[1])) else s.damage;
+        const redraw = s.pool.take(index, &changed);
+        return .{
+            .pixels = s.pool.pixels(index),
+            .width = size[0],
+            .height = size[1],
+            .format = s.options.format,
+            .scale = scale,
+            .redraw = redraw,
+            .index = index,
+        };
+    }
+
+    /// Shows a frame from `begin`: asks for a frame callback, attaches the buffer, damages what
+    /// changed and commits. The role's double-buffered state (geometry, regions) is sent before.
+    /// A callback still out (a configure answered before it came) is replaced: its done no longer
+    /// counts. If the present fails, the new callback is forgotten and the old one kept.
+    pub fn present(s: *Surface, f: *const Frame) Error!void {
+        const c = &s.display.conn;
+        const callback = try p.wl_surface.frame(c, s.id);
+        // tape: if this frame never commits, its callback never comes, and nothing would ever be
+        // drawn again. Forgotten, not just dropped, so its id comes back if it went out after all
+        // (zui review 2026-12-09).
+        errdefer c.forget(callback);
+        try s.sendScale();
+        try p.wl_surface.attach(c, s.id, s.pool.buffers[f.index].id, 0, 0);
+        if (s.damage_all) {
+            try p.wl_surface.damage_buffer(c, s.id, 0, 0, @intCast(f.width), @intCast(f.height));
+        } else for (s.damage.items()) |r| {
+            const area = r.meet(.whole(f.width, f.height));
+            if (area.isEmpty()) continue;
+            try p.wl_surface.damage_buffer(c, s.id, area.x0, area.y0, @intCast(area.width()), @intCast(area.height()));
+        }
+        try p.wl_surface.commit(c, s.id);
+        // The one this replaces is forgotten, so its done is dropped and its id still comes back,
+        // even if the surface is destroyed before that done (zui review 2026-12-09).
+        if (s.frame_callback != 0) c.forget(s.frame_callback);
+        s.frame_callback = callback;
+        s.frame_asked = os.sys.monoNs();
+        s.pool.markBusy(f.index);
+        s.damage.clear();
+        s.damage_all = false;
+        s.must_commit = false;
+        s.shown = true;
+    }
+
+    /// Commits pending state (regions, a role's settings) without a new buffer. With `frame`,
+    /// asks for a frame callback too (an animation with nothing to draw this time).
+    pub fn commit(s: *Surface, frame: bool) Error!void {
+        const c = &s.display.conn;
+        const callback = if (frame and s.frame_callback == 0) try p.wl_surface.frame(c, s.id) else 0;
+        // Only a callback asked for here is let go on failure; one already out still comes
+        // (zui review 2026-12-09).
+        errdefer if (callback != 0) c.forget(callback);
+        try p.wl_surface.commit(c, s.id);
+        if (callback != 0) {
+            s.frame_callback = callback;
+            s.frame_asked = os.sys.monoNs();
+        }
+    }
+
+    fn sendScale(s: *Surface) Error!void {
+        const c = &s.display.conn;
+        if (s.fractionalMode()) {
+            if (s.sent_destination[0] != s.size[0] or s.sent_destination[1] != s.size[1]) {
+                try p.wp_viewport.set_destination(c, s.viewport, @intCast(s.size[0]), @intCast(s.size[1]));
+                s.sent_destination = s.size;
+            }
+        } else if (s.sent_buffer_scale != s.scale.per120 / 120) {
+            const whole = s.scale.per120 / 120;
+            try p.wl_surface.set_buffer_scale(c, s.id, @intCast(whole));
+            s.sent_buffer_scale = whole;
+        }
+    }
+
+    /// When `check` next needs to run (monotonic ns), or null: the time an asked-for frame
+    /// callback turns the surface unseen.
+    pub fn deadline(s: *const Surface) ?u64 {
+        if (s.frame_callback == 0 or !s.seen) return null;
+        return s.frame_asked + unseen_ns;
+    }
+
+    /// The unseen rule: once an asked-for frame callback is `unseen_ns` late, says `.visible =
+    /// false`, once. Call it when `deadline` passes (or every pass of the loop; it is cheap).
+    pub fn check(s: *Surface, now: u64) ?Event {
+        const due = s.deadline() orelse return null;
+        if (now < due) return null;
+        s.seen = false;
+        return .{ .visible = false };
+    }
+
+    /// Sets the input region: only `rects` (logical surface pixels: x, y, w, h) take pointer and
+    /// touch input. An empty slice takes none, so every click goes to what is below (lull's
+    /// glass); null takes the whole surface again. Applies at the next commit.
+    pub fn setInputRegion(s: *Surface, rects: ?[]const [4]i32) Error!void {
+        const c = &s.display.conn;
+        const list = rects orelse return p.wl_surface.set_input_region(c, s.id, 0);
+        const region = try s.display.region(list);
+        defer p.wl_region.destroy(c, region) catch {};
+        try p.wl_surface.set_input_region(c, s.id, region);
+    }
+
+    /// Sets the opaque region (logical surface pixels), so the compositor can skip what is behind
+    /// it; null for none. Applies at the next commit.
+    pub fn setOpaqueRegion(s: *Surface, rects: ?[]const [4]i32) Error!void {
+        const c = &s.display.conn;
+        const list = rects orelse return p.wl_surface.set_opaque_region(c, s.id, 0);
+        const region = try s.display.region(list);
+        defer p.wl_region.destroy(c, region) catch {};
+        try p.wl_surface.set_opaque_region(c, s.id, region);
+    }
+
+    /// Asks the compositor to blur what is behind `rects` (logical surface pixels; from the draw
+    /// list's glass shapes, `zui.draw.replay_mod.blurRegion`), or to stop with null. Nothing
+    /// happens without `ext_background_effect`. Applies at the next commit. A toplevel with a
+    /// shadow margin uses `Toplevel.setBlur`, which handles KWin's reading of the region.
+    pub fn setBlur(s: *Surface, rects: ?[]const [4]i32) Error!void {
+        const d = s.display;
+        if (d.effects == 0) return;
+        const c = &d.conn;
+        if (s.effect == 0) {
+            if (rects == null) return;
+            s.effect = try p.ext_background_effect_manager_v1.get_background_effect(c, d.effects, s.id);
+        }
+        const list = rects orelse return p.ext_background_effect_surface_v1.set_blur_region(c, s.effect, 0);
+        const region = try d.region(list);
+        defer p.wl_region.destroy(c, region) catch {};
+        try p.ext_background_effect_surface_v1.set_blur_region(c, s.effect, region);
+    }
+};
+
+/// Logical rectangles (x, y, w, h) from `zui.draw` rectangles of whole logical pixels (what
+/// `draw.replay_mod.blurRegion` gives), moved by `dx`, `dy`. Returns the part of `out` used.
+pub fn rectsOf(from: []const draw.DeviceRect, dx: i32, dy: i32, out: [][4]i32) [][4]i32 {
+    var n: usize = 0;
+    for (from) |r| {
+        if (r.isEmpty() or n == out.len) continue;
+        out[n] = .{ r.x0 + dx, r.y0 + dy, @intCast(r.width()), @intCast(r.height()) };
+        n += 1;
+    }
+    return out[0..n];
+}
+
+test "rectangles convert and move, and empty ones are left out" {
+    var out: [2][4]i32 = undefined;
+    const got = rectsOf(&.{ .{ .x0 = 1, .y0 = 2, .x1 = 4, .y1 = 6 }, .{}, .{ .x0 = 0, .y0 = 0, .x1 = 1, .y1 = 1 }, .{ .x0 = 5, .y0 = 5, .x1 = 6, .y1 = 6 } }, -1, 10, &out);
+    try std.testing.expectEqual(@as(usize, 2), got.len);
+    try std.testing.expectEqual([4]i32{ 0, 12, 3, 4 }, got[0]);
+    try std.testing.expectEqual([4]i32{ -1, 10, 1, 1 }, got[1]);
+}

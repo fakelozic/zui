@@ -1,0 +1,117 @@
+# Compositors
+
+zui aims at three compositors: **KWin 6** (Plasma; lull and tape run there), **Hyprland 0.57**
+(ryos) and **Mutter** (GNOME; the fallback). They differ in which protocols they offer and in a
+few readings of the same protocol. This page lists every difference zui knows about and what zui
+does about it.
+
+Each point says where it was seen. "Seen in <app>" means the app's own tests or use on a real
+compositor showed it, before the code moved into zui; zui's code keeps the app's fix, and zui's
+own tests check that fix against the scripted compositor only. "Read in the code" means it comes
+from a comment or a check in the apps' code, without a test on a real compositor we know of.
+
+## What each one offers
+
+| Protocol | KWin 6 | Hyprland 0.57 | Mutter | zui without it |
+|---|---|---|---|---|
+| `xdg-decoration` (server-side title bar) | v2; zui binds v1 (sandbox) | not checked | **no** (sandbox) | `decorations == .client`: the app draws its own frame |
+| `wlr-layer-shell` (panels, overlays) | v5; zui binds v4 (sandbox) | yes | **no** (sandbox) | no layer surfaces (`display.layer_shell == 0`) |
+| `ext-session-lock` | **not offered in the sandbox**, with or without KWin's lock screen | yes | **not offered in the sandbox** | no lock screen (`display.lock_manager == 0`) |
+| `ext-background-effect` (blur) | v1; headless says it doesn't blur (sandbox) | not checked | v1, and says it blurs (sandbox) | `setBlur` does nothing; glass is just see-through |
+| `wp-fractional-scale` + `wp-viewporter` | v1 + v1 (sandbox) | not checked | v1 + v1 (sandbox) | the whole-number scale |
+| `xdg-output` | v3 (sandbox) | not checked | v3 (sandbox) | names from `wl_output` v4; sizes from the mode |
+| `wp-cursor-shape` | v2 (sandbox) | not checked | v2 (sandbox) | the cursor can only be hidden or left as it is |
+| `xdg-shell`, `wl_seat` | v6, v11 (sandbox) | not checked | v7, v10 (sandbox) | (required) |
+
+Sources: "(sandbox)" means `wayland-info` (the versions offered) and zui's own `examples/probe`
+(the versions zui binds) ran on headless KWin 6.8.4 (`kwin_wayland --virtual`) and headless
+Mutter 51.1 (`mutter --headless`), in `examples/sandbox.sh`, on 2026-12-09. A headless
+compositor may offer less than a real session. KWin offered no session lock either way: run
+with `--no-lockscreen` as lull's sandbox does, or with its lock screen kept
+(`ZUI_KWIN_LOCKSCREEN=1`). The rest: lull's glass needs layer shell and a viewporter from KWin,
+and tape gets blur there; lull found that Mutter draws no title bar ("GNOME has no title bar for
+lull"). ryos's panel, launcher and lock screen run on Hyprland 0.57.2. "Not checked" means
+nobody has looked yet.
+
+## Differences zui handles
+
+### KWin reads the blur region from the window geometry
+
+KWin 6.8 reads an `ext_background_effect` blur region relative to the window geometry
+(`xdg_surface.set_window_geometry`), not to the surface as the protocol says, and cuts it to
+the window. A window with a shadow margin around it would get its blur shifted by the margin.
+`Toplevel.setBlur` takes the margin off when the display is KWin (it offers
+`org_kde_kwin_blur_manager` or `org_kde_plasma_shell`), and only then. Seen in tape
+(`kwin_blur.py`, 9/9, 2026-12-07).
+
+### Mutter wants a client-side frame
+
+Without `xdg-decoration` a window has no title bar unless it draws one. `Toplevel` reports
+`decorations == .client` and offers the pieces a frame needs: `setGeometry` for a shadow margin,
+`move`, `resize` and `showMenu` after a press. tape's frame (shadow, squircle corners, resize
+grips, a title bar) moves into `zui.ui` in phase 3a. Seen in lull and tape.
+
+### Frame callbacks stop for hidden windows
+
+A compositor may stop sending frame callbacks to a window nobody can see. zui's unseen rule
+(see [Surfaces](concepts/surfaces.md)) says so after one second, and xdg-shell version 6's
+`suspended` state says it earlier. Read in the code (lull's window).
+
+### Buffers come back on the next commit
+
+KWin and Mutter keep the buffer on screen until a later commit replaces it, then release it. So
+a window needs two buffers to draw while one is shown. zui uses two by default and tracks what
+each missed (buffer age). The scripted compositor can also release at once, or never. Read in
+the code (lull's window, ryos's `shm.zig`).
+
+### The first configure can wait in the buffer
+
+A roundtrip returns at its own answer; a configure that came right behind it stays in the read
+buffer with the socket quiet. lull's glass on KWin never drew because of this. zui's loop hands
+out buffered messages before every update. Seen in lull (2026-12-08).
+
+### KDE's Show Desktop hides layer surfaces by namespace
+
+During Show Desktop, KWin keeps layer surfaces whose namespace is "dock" and hides the others.
+lull's glass names itself "dock" for this. Read in the code (lull's glass).
+
+### Hyprland gives an on-demand layer's focus away at once
+
+On Hyprland, a layer surface with `on_demand` keyboard focus loses it to the window under the
+pointer straight away. ryos's launcher takes `exclusive` focus instead, and puts an invisible
+full-screen "catcher" below it, so a click outside closes the launcher instead of reaching a
+window. Seen in ryos.
+
+### A dead lock client leaves the session locked
+
+If the lock screen's process dies while locked, the session stays locked (the protocol demands
+it). Hyprland then shows "the lockscreen app died" until a new lock client takes over
+(`allow_session_lock_restore`). Never let a script kill a running lock screen. Seen in ryos
+(2026-12-08).
+
+### Virtual KWin sends no frame callbacks
+
+`kwin_wayland --virtual` doesn't composite, so it never answers a frame callback. zui's probe
+saw its window and layer bar configured and drawn, with no protocol error, but no callback in
+five seconds; `es2gears_wayland` drew no frames there either. zui's unseen rule calls such a
+surface unseen after a second. Test frame pacing, CPU and drawing on headless Mutter, which
+does composite. Seen with zui's probe (2026-12-09); lull's testing notes say the same.
+
+### Headless Mutter drops each virtual device's first event
+
+In a sandbox, headless Mutter's remote desktop drops the first event of each virtual input
+device while it creates it. A test should spend one move and one key first. Seen in lull's
+desktop tests.
+
+## Not known yet
+
+- `xdg_popup` placement (flip and slide) differs most between compositors; it comes with popups
+  in phase 4, and its cases will be listed here.
+- What zui's own code has run on: headless KWin 6.8.4 and headless Mutter 51.1, in the
+  sandbox only. There, the probe's window (both), layer bar and catcher (KWin) were configured
+  and drawn with no protocol error, and the window's frame callback came back on Mutter. It
+  has not run on Hyprland, nor in a real desktop session, and the session lock has not run
+  on any real compositor (neither sandboxed one offers it). Blur was asked for nowhere real.
+  The other points above come from the apps zui was taken from.
+- KWin configured the probe's window at 240×150 when it asked for 240×120; Mutter kept
+  240×120. Why is not known yet.

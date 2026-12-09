@@ -1,0 +1,331 @@
+//! Tests across the draw layer: the three damage rules (PLAN.md §4.5), replay against full
+//! redraws in both pixel formats, buffer age, steady frames allocating nothing, and the canvas
+//! goldens in tests/golden/.
+
+const std = @import("std");
+const testing = std.testing;
+const color_mod = @import("color.zig");
+const geom = @import("geom.zig");
+const canvas_mod = @import("canvas.zig");
+const list_mod = @import("list.zig");
+const damage_mod = @import("damage.zig");
+const replay_mod = @import("replay.zig");
+const golden = @import("golden.zig");
+
+const Color = color_mod.Color;
+const Rect = geom.Rect;
+const DeviceRect = geom.DeviceRect;
+const Scale = geom.Scale;
+const Canvas = canvas_mod.Canvas;
+const List = list_mod.List;
+
+/// What differs between the frames of the damage tests.
+const Variant = struct {
+    /// The badge's colour.
+    badge: Color = Color.hex(0x3d7eff),
+    /// Whether the card is there.
+    card: bool = true,
+    /// Where the chip is.
+    chip_x: f32 = 20,
+};
+
+/// A small screen: a background panel, a card with a shadow, a badge, a chip, and an icon path,
+/// all inside a clip.
+fn scene(l: *List, v: Variant) !void {
+    l.reset();
+    try l.element(1);
+    try l.box(.{ .x = 0, .y = 0, .w = 96, .h = 64 }, .{ .fill = Color.hex(0x202028).withAlpha(0.9) }, null);
+    try l.pushClip(.{ .x = 2, .y = 2, .w = 92, .h = 60 });
+    if (v.card) {
+        try l.element(2);
+        try l.box(.{ .x = 8, .y = 8, .w = 40, .h = 24 }, .{
+            .radius = 6,
+            .fill = Color.hex(0x30303a).withAlpha(0.8),
+            .border = .{ .width = 1, .color = Color.white.withAlpha(0.12) },
+        }, .{ .dy = 2, .blur = 8, .color = Color.black.withAlpha(0.5) });
+    }
+    try l.element(3);
+    try l.box(.{ .x = 60, .y = 10, .w = 20, .h = 12 }, .{ .radius = 6, .exponent = 2, .fill = v.badge }, null);
+    try l.element(4);
+    try l.box(.{ .x = v.chip_x, .y = 44, .w = 18, .h = 10 }, .{ .radius = 3, .fill = Color.hex(0xe0e0e0).withAlpha(0.7) }, null);
+    try l.element(5);
+    try l.path(.{ .x = 70, .y = 36, .w = 16, .h = 16 }, .{ 24, 24 }, &.{&.{ .{ 4, 4 }, .{ 20, 12 }, .{ 4, 20 } }}, .{
+        .fill = Color.hex(0xffcc00),
+        .stroke = Color.white.withAlpha(0.5),
+        .stroke_width = 1.5,
+        .closed = true,
+    });
+    try l.popClip();
+}
+
+fn boundsOf(l: *const List, key: u64, scale: Scale) DeviceRect {
+    var out: DeviceRect = .{};
+    var g = l.groups();
+    var clips: list_mod.ClipStack = .init(.whole(1 << 20, 1 << 20));
+    while (g.next()) |grp| {
+        for (l.commands.items[grp.first..grp.end]) |*cmd| {
+            clips.apply(cmd, scale);
+            if (grp.key == key) out = out.join(list_mod.paintBounds(cmd, scale).meet(clips.top));
+        }
+    }
+    return out;
+}
+
+test "damage: changing one element damages only its paint rect" {
+    var l: List = .init(testing.allocator);
+    defer l.deinit();
+    var d: damage_mod.Damage = .init(testing.allocator);
+    defer d.deinit();
+    const s: Scale = .{ .per120 = 150 };
+    try scene(&l, .{});
+    const first = try d.compute(&l, s, 120, 80);
+    try testing.expectEqual(@as(u64, 120 * 80), first.area()); // a first frame is whole
+    try scene(&l, .{});
+    try testing.expect((try d.compute(&l, s, 120, 80)).isEmpty()); // nothing changed
+    try scene(&l, .{ .badge = Color.hex(0xff5555) });
+    const changed = try d.compute(&l, s, 120, 80);
+    try testing.expectEqual(@as(usize, 1), changed.len);
+    try testing.expectEqual(boundsOf(&l, 3, s), changed.rects[0]);
+}
+
+test "damage: a removed element damages its old rect, shadow included" {
+    var l: List = .init(testing.allocator);
+    defer l.deinit();
+    var d: damage_mod.Damage = .init(testing.allocator);
+    defer d.deinit();
+    try scene(&l, .{});
+    const card = boundsOf(&l, 2, .one);
+    // The paint bounds reach past the card's layout rect (8, 8, 48, 32): the shadow spills.
+    try testing.expect(card.x0 < 8 and card.y1 > 32);
+    _ = try d.compute(&l, .one, 96, 64);
+    try scene(&l, .{ .card = false });
+    const gone = try d.compute(&l, .one, 96, 64);
+    try testing.expectEqual(@as(usize, 1), gone.len);
+    try testing.expectEqual(card, gone.rects[0]);
+}
+
+test "damage: a moved element damages its old and new rects" {
+    var l: List = .init(testing.allocator);
+    defer l.deinit();
+    var d: damage_mod.Damage = .init(testing.allocator);
+    defer d.deinit();
+    try scene(&l, .{});
+    const before = boundsOf(&l, 4, .one);
+    _ = try d.compute(&l, .one, 96, 64);
+    try scene(&l, .{ .chip_x = 50 });
+    const after = boundsOf(&l, 4, .one);
+    const moved = try d.compute(&l, .one, 96, 64);
+    try testing.expectEqual(@as(usize, 2), moved.len);
+    var saw_before = false;
+    var saw_after = false;
+    for (moved.items()) |r| {
+        saw_before = saw_before or r.eql(before);
+        saw_after = saw_after or r.eql(after);
+    }
+    try testing.expect(saw_before and saw_after);
+}
+
+test "damage: a scale change or invalidate damages everything" {
+    var l: List = .init(testing.allocator);
+    defer l.deinit();
+    var d: damage_mod.Damage = .init(testing.allocator);
+    defer d.deinit();
+    try scene(&l, .{});
+    _ = try d.compute(&l, .one, 96, 64);
+    try testing.expectEqual(@as(u64, 144 * 96), (try d.compute(&l, .{ .per120 = 180 }, 144, 96)).area());
+    d.invalidate();
+    try testing.expectEqual(@as(u64, 144 * 96), (try d.compute(&l, .{ .per120 = 180 }, 144, 96)).area());
+}
+
+fn replayMatchesFullRedraw(format: canvas_mod.Format) !void {
+    const s: Scale = .{ .per120 = 180 };
+    const w = 144;
+    const h = 96;
+    const bg = if (format == .xrgb8888) Color.hex(0x101014) else Color.transparent;
+    var a_px: [w * h]u32 = undefined;
+    var b_px: [w * h]u32 = undefined;
+    var a: Canvas = .init(&a_px, w, h, format, s);
+    var b: Canvas = .init(&b_px, w, h, format, s);
+    var l: List = .init(testing.allocator);
+    defer l.deinit();
+    var d: damage_mod.Damage = .init(testing.allocator);
+    defer d.deinit();
+
+    try scene(&l, .{});
+    _ = try d.compute(&l, s, w, h);
+    replay_mod.replayAll(&a, &l, .{ .background = bg });
+
+    for ([_]Variant{ .{ .badge = Color.hex(0xff5555).withAlpha(0.6) }, .{ .card = false }, .{ .chip_x = 44 }, .{} }) |v| {
+        try scene(&l, v);
+        const dirty = try d.compute(&l, s, w, h);
+        try testing.expect(!dirty.isEmpty());
+        // Twice: a second replay of the same rectangles must not build anything up.
+        replay_mod.replay(&a, &l, dirty.items(), .{ .background = bg });
+        replay_mod.replay(&a, &l, dirty.items(), .{ .background = bg });
+        replay_mod.replayAll(&b, &l, .{ .background = bg });
+        try testing.expectEqualSlices(u32, &b_px, &a_px);
+    }
+}
+
+test "replay: dirty rects on ARGB, twice, match a full redraw (no alpha build-up)" {
+    try replayMatchesFullRedraw(.argb8888);
+}
+
+test "replay: dirty rects on XRGB, twice, match a full redraw" {
+    try replayMatchesFullRedraw(.xrgb8888);
+}
+
+test "replay: two buffers drawn from their buffer age match a full redraw" {
+    const s: Scale = .one;
+    const w = 96;
+    const h = 64;
+    var bufs: [2][w * h]u32 = undefined;
+    var full: [w * h]u32 = undefined;
+    var l: List = .init(testing.allocator);
+    defer l.deinit();
+    var d: damage_mod.Damage = .init(testing.allocator);
+    defer d.deinit();
+    var age: damage_mod.BufferAge = .{};
+    const frames = [_]Variant{ .{}, .{ .chip_x = 30 }, .{ .chip_x = 40 }, .{ .badge = Color.hex(0x22aa55) }, .{ .card = false }, .{ .chip_x = 12 } };
+    for (frames, 0..) |v, n| {
+        // snippet: frame
+        try scene(&l, v); // build this frame's list: l.reset(), l.element(key), l.box(...)
+        const changed = try d.compute(&l, s, w, h); // what changed since the last frame
+        age.frame(&changed);
+        const i = n % 2; // the buffer the compositor gave back
+        const todo = age.take(i, w, h); // what that buffer is missing
+        var c: Canvas = .init(&bufs[i], w, h, .argb8888, s);
+        replay_mod.replay(&c, &l, todo.items(), .{});
+        // end-snippet
+        var f: Canvas = .init(&full, w, h, .argb8888, s);
+        replay_mod.replayAll(&f, &l, .{});
+        try testing.expectEqualSlices(u32, &full, &bufs[i]);
+    }
+}
+
+test "steady frames allocate nothing" {
+    var counting: std.testing.FailingAllocator = .init(testing.allocator, .{});
+    const gpa = counting.allocator();
+    var l: List = .init(gpa);
+    defer l.deinit();
+    var d: damage_mod.Damage = .init(gpa);
+    defer d.deinit();
+    var px: [96 * 64]u32 = undefined;
+    var c: Canvas = .init(&px, 96, 64, .argb8888, .one);
+    var at_ten: usize = 0;
+    for (0..21) |frame| {
+        if (frame == 10) at_ten = counting.allocations;
+        // The chip moves every frame, like a clock ticking: damage and replay every time.
+        try scene(&l, .{ .chip_x = 10 + @as(f32, @floatFromInt(frame % 5)) * 4 });
+        const dirty = try d.compute(&l, .one, 96, 64);
+        replay_mod.replay(&c, &l, dirty.items(), .{});
+    }
+    try testing.expect(at_ten > 0);
+    try testing.expectEqual(at_ten, counting.allocations);
+}
+
+test "blur region: the list's glass shape as region rectangles" {
+    var l: List = .init(testing.allocator);
+    defer l.deinit();
+    try l.blurRegion(.{ .rect = .{ .x = 0, .y = 0, .w = 108, .h = 42 }, .radius = 9, .exponent = 2 });
+    var out: [64]DeviceRect = undefined;
+    const rows = replay_mod.blurRegion(&l, &out);
+    try testing.expect(rows.len > 2);
+    try testing.expectEqual(@as(i32, 0), rows[0].y0);
+    try testing.expectEqual(@as(i32, 42), rows[rows.len - 1].y1);
+}
+
+// ── Goldens ─────────────────────────────────────────────────────────────────────────────────
+
+const golden_scales = [_]struct { Scale, []const u8 }{ .{ .one, "1x" }, .{ .{ .per120 = 180 }, "1.5x" }, .{ .whole(2), "2x" } };
+
+fn renderGolden(comptime name: []const u8, format: canvas_mod.Format, bg: Color, comptime w: u32, comptime h: u32, draw: fn (*List) anyerror!void) !void {
+    var l: List = .init(testing.allocator);
+    defer l.deinit();
+    try draw(&l);
+    for (golden_scales) |entry| {
+        const s = entry[0];
+        const size = s.bufferSize(w, h);
+        const px = try testing.allocator.alloc(u32, size[0] * size[1]);
+        defer testing.allocator.free(px);
+        var c: Canvas = .init(px, size[0], size[1], format, s);
+        replay_mod.replayAll(&c, &l, .{ .background = bg });
+        var name_buf: [64]u8 = undefined;
+        const full = try std.fmt.bufPrint(&name_buf, "{s}-{s}", .{ name, entry[1] });
+        try golden.expect(testing.allocator, full, &c);
+    }
+}
+
+fn drawBoxes(l: *List) !void {
+    const fill = Color.hex(0x6a8cff);
+    // Top row: square, G2 radius 8, circular radius 8, G2 radius 14, exponent 3, exponent 10.
+    const radii = [_]struct { f32, f32 }{ .{ 0, 5 }, .{ 8, 5 }, .{ 8, 2 }, .{ 14, 5 }, .{ 10, 3 }, .{ 10, 10 } };
+    for (radii, 0..) |re, i| {
+        try l.box(.{ .x = 6 + @as(f32, @floatFromInt(i)) * 25.5, .y = 6, .w = 21, .h = 28 }, .{ .radius = re[0], .exponent = re[1], .fill = fill }, null);
+    }
+    // Bottom row: borders of 1, 0.5 (hairline) and 2 px, on fills and alone, at an odd x so edges
+    // must snap; then a circle and a half-transparent box over another.
+    try l.box(.{ .x = 6.4, .y = 42.3, .w = 30, .h = 20 }, .{ .radius = 6, .fill = Color.hex(0x2a2a33), .border = .{ .width = 1, .color = Color.hex(0xb0b8ff) } }, null);
+    try l.box(.{ .x = 42.4, .y = 42.3, .w = 30, .h = 20 }, .{ .radius = 6, .border = .{ .width = 0.5, .color = Color.white } }, null);
+    try l.box(.{ .x = 78.4, .y = 42.3, .w = 30, .h = 20 }, .{ .radius = 10, .fill = Color.hex(0x44aa77), .border = .{ .width = 2, .color = Color.hex(0xffffff).withAlpha(0.5) } }, null);
+    try l.add(.{ .box = .{ .rect = .{ .x = 114, .y = 42, .w = 20, .h = 20 }, .style = .{ .radius = 10, .exponent = 2, .fill = Color.hex(0xff7a59) } } });
+    try l.box(.{ .x = 138, .y = 42, .w = 16, .h = 16 }, .{ .radius = 3, .fill = Color.hex(0xffd84a) }, null);
+    try l.box(.{ .x = 144, .y = 48, .w = 12, .h = 12 }, .{ .radius = 3, .fill = Color.hex(0x3050ff).withAlpha(0.5) }, null);
+    // A 1 px rule across.
+    try l.box(.{ .x = 6, .y = 38, .w = 148, .h = 1 }, .{ .fill = Color.white.withAlpha(0.25) }, null);
+}
+
+fn drawShadows(l: *List) !void {
+    const card = Color.hex(0xffffff);
+    try l.box(.{ .x = 12, .y = 12, .w = 40, .h = 30 }, .{ .radius = 8, .fill = card }, .{ .dy = 4, .blur = 12, .color = Color.black.withAlpha(0.35) });
+    try l.box(.{ .x = 66, .y = 14, .w = 36, .h = 14 }, .{ .radius = 7, .exponent = 2, .fill = card }, .{ .dy = 1, .blur = 3, .color = Color.black.withAlpha(0.4) });
+    try l.box(.{ .x = 66, .y = 40, .w = 36, .h = 20 }, .{ .radius = 4, .fill = card }, .{ .blur = 6, .spread = 3, .color = Color.hex(0x3d7eff).withAlpha(0.5) });
+    try l.box(.{ .x = 116, .y = 12, .w = 30, .h = 50 }, .{ .radius = 12, .fill = card, .border = .{ .width = 1, .color = Color.black.withAlpha(0.1) } }, .{ .dx = 3, .dy = 6, .blur = 16, .color = Color.black.withAlpha(0.3) });
+    try l.box(.{ .x = 16, .y = 58, .w = 30, .h = 22 }, .{ .fill = card }, .{ .dy = 2, .blur = 0, .color = Color.black.withAlpha(0.3) });
+}
+
+/// ryos's prototype glass: the glass colour at .62, a hairline highlight border, the frost sheen
+/// (CSS `linear-gradient(160deg, hl .06, hl .015 40%, transparent 65%)`) and a 1 px top highlight.
+fn drawGlass(l: *List) !void {
+    const rect: Rect = .{ .x = 10, .y = 10, .w = 140, .h = 70 };
+    try l.blurRegion(.{ .rect = rect, .radius = 14 });
+    try l.box(rect, .{
+        .radius = 14,
+        .fill = Color.hex(0x16161c).withAlpha(0.62),
+        .border = .{ .width = 1, .color = Color.white.withAlpha(0.10) },
+    }, .{ .dy = 3, .blur = 10, .color = Color.black.withAlpha(0.35) });
+    var g: canvas_mod.Gradient = .{ .rect = rect, .radius = 14, .angle = 160, .stop_count = 3 };
+    g.stops[0] = .{ .at = 0, .color = Color.white.withAlpha(0.06) };
+    g.stops[1] = .{ .at = 0.4, .color = Color.white.withAlpha(0.015) };
+    g.stops[2] = .{ .at = 0.65, .color = Color.white.withAlpha(0) };
+    try l.gradient(g);
+    try l.box(.{ .x = 24, .y = 11, .w = 112, .h = 1 }, .{ .fill = Color.white.withAlpha(0.06) }, null);
+    try l.box(.{ .x = 22, .y = 24, .w = 26, .h = 26 }, .{ .radius = 13, .exponent = 2, .fill = Color.hex(0x7c9cff) }, null);
+    try l.box(.{ .x = 56, .y = 26, .w = 80, .h = 8 }, .{ .radius = 4, .fill = Color.white.withAlpha(0.85) }, null);
+    try l.box(.{ .x = 56, .y = 40, .w = 56, .h = 6 }, .{ .radius = 3, .fill = Color.white.withAlpha(0.4) }, null);
+    try l.box(.{ .x = 22, .y = 60, .w = 114, .h = 10 }, .{ .radius = 5, .fill = Color.white.withAlpha(0.08), .border = .{ .width = 1, .color = Color.white.withAlpha(0.12) } }, null);
+    try l.box(.{ .x = 22, .y = 60, .w = 70, .h = 10 }, .{ .radius = 5, .fill = Color.hex(0x7c9cff).withAlpha(0.9) }, null);
+}
+
+fn drawIcons(l: *List) !void {
+    // tape's "play" triangle and a check mark, as straight-line paths in a 24 × 24 view.
+    try l.path(.{ .x = 8, .y = 8, .w = 24, .h = 24 }, .{ 24, 24 }, &.{&.{ .{ 7.5, 5.4 }, .{ 19.6, 12 }, .{ 7.5, 18.6 } }}, .{ .fill = Color.white });
+    try l.path(.{ .x = 40, .y = 8, .w = 24, .h = 24 }, .{ 24, 24 }, &.{&.{ .{ 5, 12 }, .{ 10, 17 }, .{ 19, 7 } }}, .{ .stroke = Color.hex(0x66dd99), .stroke_width = 2.6 });
+    try l.path(.{ .x = 72, .y = 8, .w = 24, .h = 24 }, .{ 24, 24 }, &.{ &.{ .{ 7, 5 }, .{ 11, 5 }, .{ 11, 19 }, .{ 7, 19 } }, &.{ .{ 13, 5 }, .{ 17, 5 }, .{ 17, 19 }, .{ 13, 19 } } }, .{ .fill = Color.hex(0xffcc55) });
+}
+
+test "golden: boxes, radii, corner exponents and borders" {
+    try renderGolden("boxes", .xrgb8888, Color.hex(0x18181c), 160, 68, drawBoxes);
+}
+
+test "golden: shadows" {
+    try renderGolden("shadows", .xrgb8888, Color.hex(0xe8ebf0), 160, 86, drawShadows);
+}
+
+test "golden: see-through glass on ARGB" {
+    try renderGolden("glass", .argb8888, .transparent, 160, 92, drawGlass);
+}
+
+test "golden: icon paths" {
+    try renderGolden("icons", .xrgb8888, Color.hex(0x202024), 104, 40, drawIcons);
+}

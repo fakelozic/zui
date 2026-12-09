@@ -1,0 +1,150 @@
+//! What the threads share: a lock and a fixed-size queue that can wake a `poll`.
+//! Zig 0.17 moved its mutex into `std.Io`, which wants an Io instance threaded through every call,
+//! so this is a small futex lock instead (Drepper's three-state mutex, "Futexes Are Tricky").
+//! Identical in lull and tape. zui adds `openWake`, `closeWake` and `drainWake` to the queue: the
+//! worker-to-loop pattern tape uses (a worker pushes, the push wakes the UI thread's `poll`).
+
+const std = @import("std");
+const sys = @import("sys.zig");
+const linux = std.os.linux;
+
+/// A lock between threads of one process. Not recursive. `.{}` is unlocked.
+pub const Mutex = struct {
+    /// 0 free, 1 taken, 2 taken and someone waits.
+    state: u32 = 0,
+
+    /// Takes the lock, sleeping in the kernel while another thread holds it.
+    pub fn lock(m: *Mutex) void {
+        if (@cmpxchgStrong(u32, &m.state, 0, 1, .acquire, .monotonic) == null) return;
+        while (@atomicRmw(u32, &m.state, .Xchg, 2, .acquire) != 0) {
+            _ = linux.futex_4arg(&m.state, .{ .cmd = .WAIT, .private = true }, 2, null);
+        }
+    }
+
+    /// Gives the lock back, waking one waiter if there is one.
+    pub fn unlock(m: *Mutex) void {
+        if (@atomicRmw(u32, &m.state, .Sub, 1, .release) != 1) {
+            @atomicStore(u32, &m.state, 0, .release);
+            _ = linux.futex_3arg(&m.state, .{ .cmd = .WAKE, .private = true }, 1);
+        }
+    }
+};
+
+/// A first-in first-out queue of at most `capacity` items, never allocating. Any thread may push
+/// and pop. With a wake descriptor (`openWake`), every push wakes whoever polls it: put
+/// `wake_fd` in the loop's `poll`, and on a wake call `drainWake`, then `pop` until null.
+pub fn Queue(comptime T: type, comptime capacity: usize) type {
+    return struct {
+        const Self = @This();
+
+        mutex: Mutex = .{},
+        items: [capacity]T = undefined,
+        head: usize = 0,
+        len: usize = 0,
+        /// An eventfd that each push wakes, or -1 for none.
+        wake_fd: sys.fd_t = -1,
+
+        /// Makes the wake descriptor (an eventfd, close-on-exec, nonblocking).
+        pub fn openWake(self: *Self) sys.Error!void {
+            if (self.wake_fd < 0) self.wake_fd = try sys.eventFd();
+        }
+
+        /// Closes the wake descriptor. No thread may push after this.
+        pub fn closeWake(self: *Self) void {
+            if (self.wake_fd >= 0) sys.close(self.wake_fd);
+            self.wake_fd = -1;
+        }
+
+        /// Clears a wake, so the next `poll` sleeps again. Call it before popping, so a push that
+        /// lands between the pops and the next `poll` still wakes it.
+        pub fn drainWake(self: *Self) void {
+            if (self.wake_fd >= 0) sys.drain(self.wake_fd);
+        }
+
+        /// Adds `item` only while fewer than `limit` are waiting (and the queue has room): with
+        /// `limit` waiting it refuses. False if it didn't fit.
+        pub fn pushBelow(self: *Self, item: T, limit: usize) bool {
+            self.mutex.lock();
+            const fits = self.len < @min(limit, capacity);
+            if (fits) {
+                self.items[(self.head + self.len) % capacity] = item;
+                self.len += 1;
+            }
+            self.mutex.unlock();
+            if (fits and self.wake_fd >= 0) sys.wake(self.wake_fd);
+            return fits;
+        }
+
+        /// Adds `item` at the back. False if the queue is full.
+        pub fn push(self: *Self, item: T) bool {
+            return self.pushBelow(item, capacity);
+        }
+
+        /// Takes the front item, or null when the queue is empty.
+        pub fn pop(self: *Self) ?T {
+            self.mutex.lock();
+            defer self.mutex.unlock();
+            if (self.len == 0) return null;
+            const item = self.items[self.head];
+            self.head = (self.head + 1) % capacity;
+            self.len -= 1;
+            return item;
+        }
+
+        /// How many items are waiting.
+        pub fn count(self: *Self) usize {
+            self.mutex.lock();
+            defer self.mutex.unlock();
+            return self.len;
+        }
+    };
+}
+
+test "the queue keeps order, refuses past its limit and survives two threads" {
+    var q: Queue(u32, 8) = .{};
+    for (0..8) |i| try std.testing.expect(q.push(@intCast(i)));
+    try std.testing.expect(!q.push(99));
+    try std.testing.expectEqual(@as(?u32, 0), q.pop());
+    try std.testing.expect(!q.pushBelow(5, 4));
+
+    var big: Queue(u64, 64) = .{};
+    const Pusher = struct {
+        fn run(queue: *Queue(u64, 64)) void {
+            var i: u64 = 0;
+            while (i < 20_000) {
+                if (queue.push(i)) i += 1;
+            }
+        }
+    };
+    const thread = try std.Thread.spawn(.{}, Pusher.run, .{&big});
+    var expected: u64 = 0;
+    while (expected < 20_000) {
+        if (big.pop()) |got| {
+            try std.testing.expectEqual(expected, got);
+            expected += 1;
+        }
+    }
+    thread.join();
+}
+
+test "a push wakes the poll of another thread, and the drain puts it back to sleep" {
+    var q: Queue(u32, 4) = .{};
+    try q.openWake();
+    defer q.closeWake();
+    var fds = [_]linux.pollfd{.{ .fd = q.wake_fd, .events = linux.POLL.IN, .revents = 0 }};
+    try sys.poll(&fds, 0);
+    try std.testing.expectEqual(@as(i16, 0), fds[0].revents);
+    const thread = try std.Thread.spawn(.{ .stack_size = 512 * 1024 }, struct {
+        fn run(queue: *Queue(u32, 4)) void {
+            _ = queue.push(7);
+        }
+    }.run, .{&q});
+    try sys.poll(&fds, null);
+    thread.join();
+    try std.testing.expect(fds[0].revents & linux.POLL.IN != 0);
+    q.drainWake();
+    try std.testing.expectEqual(@as(?u32, 7), q.pop());
+    fds[0].revents = 0;
+    try sys.poll(&fds, 0);
+    try std.testing.expectEqual(@as(i16, 0), fds[0].revents);
+}

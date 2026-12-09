@@ -1,0 +1,87 @@
+//! zui.draw: colours, rectangles, the draw list, damage and the CPU canvas.
+//!
+//! - `Color`, `Rect`, `DeviceRect`, `Scale`: the shared types (color.zig, geom.zig). Logical pixels
+//!   in, device pixels out; box edges and 1 px borders snap to whole device pixels.
+//! - `List`: one frame's drawing commands as plain data (list.zig).
+//! - `Damage`, `Region`, `BufferAge`: what changed and what each buffer must redraw (damage.zig).
+//! - `Canvas`, `replay`: the CPU canvas and the replay of a list into dirty rectangles, in XRGB8888
+//!   or premultiplied ARGB8888 (canvas.zig, replay.zig).
+//! - `Raster`: the coverage rasteriser shared with `zui.text` (raster.zig, from font-rs).
+//! - `png`, `golden`: a PNG encoder and decoder, and the golden-image test helper.
+//!
+//! docs/concepts/pixels.md and docs/concepts/drawing.md explain the ideas.
+
+const std = @import("std");
+
+/// Colours: straight `Color`, premultiplied `Premul`.
+pub const color = @import("color.zig");
+/// Logical `Rect`, device `DeviceRect`, and `Scale` in 120ths.
+pub const geom = @import("geom.zig");
+/// The coverage rasteriser (from font-rs).
+pub const raster = @import("raster.zig");
+/// The CPU canvas and its drawing styles.
+pub const canvas = @import("canvas.zig");
+/// The draw list and its commands.
+pub const list = @import("list.zig");
+/// Damage tracking: regions, fingerprints, buffer age.
+pub const damage = @import("damage.zig");
+/// Replaying a draw list into dirty rectangles.
+pub const replay_mod = @import("replay.zig");
+/// A small PNG encoder and decoder.
+pub const png = @import("png.zig");
+/// Golden-image comparison for tests.
+pub const golden = @import("golden.zig");
+
+/// A colour with straight alpha.
+pub const Color = color.Color;
+/// A premultiplied 8-bit colour.
+pub const Premul = color.Premul;
+/// A rectangle in logical pixels.
+pub const Rect = geom.Rect;
+/// A rectangle of whole device pixels.
+pub const DeviceRect = geom.DeviceRect;
+/// The display scale in 120ths.
+pub const Scale = geom.Scale;
+/// The coverage rasteriser.
+pub const Raster = raster.Raster;
+/// The CPU canvas.
+pub const Canvas = canvas.Canvas;
+/// XRGB8888 or ARGB8888.
+pub const Format = canvas.Format;
+/// Fill, border, radius and corner exponent of a box.
+pub const BoxStyle = canvas.BoxStyle;
+/// A border inside a box's edge.
+pub const Border = canvas.Border;
+/// A soft outer shadow.
+pub const Shadow = canvas.Shadow;
+/// A linear gradient in a box shape.
+pub const Gradient = canvas.Gradient;
+/// A premultiplied picture.
+pub const Image = canvas.Image;
+/// The default corner exponent (5, G2).
+pub const g2_exponent = canvas.g2_exponent;
+/// The exponent of a circular corner (2).
+pub const circle_exponent = canvas.circle_exponent;
+/// A frame's drawing commands.
+pub const List = list.List;
+/// One drawing command.
+pub const Command = list.Command;
+/// A set of dirty rectangles.
+pub const Region = damage.Region;
+/// The damage tracker.
+pub const Damage = damage.Damage;
+/// Per-buffer catch-up damage.
+pub const BufferAge = damage.BufferAge;
+/// What draws text runs during a replay (provided by `zui.text`).
+pub const TextRenderer = replay_mod.TextRenderer;
+/// Options for `replay`.
+pub const ReplayOptions = replay_mod.Options;
+/// Redraws dirty rectangles from a list.
+pub const replay = replay_mod.replay;
+/// Redraws a whole buffer from a list.
+pub const replayAll = replay_mod.replayAll;
+
+test {
+    std.testing.refAllDecls(@This());
+    _ = @import("tests.zig");
+}

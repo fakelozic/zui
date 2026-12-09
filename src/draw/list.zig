@@ -1,0 +1,459 @@
+//! The draw list: what a frame draws, as plain data.
+//!
+//! `zui.ui` doesn't draw pixels; it fills a `List` with commands (boxes, gradients, text runs, images,
+//! icon paths, clip push and pop, and the blur-region shape). The CPU canvas replays it
+//! (replay.zig), the damage tracker compares it with the last frame's (damage.zig), and the GPU
+//! painter of phase 7 will read the same list (PLAN.md §4.5).
+//!
+//! Commands are grouped into **elements** (`element`): an element is what the damage tracker
+//! compares between frames, by its key. A widget with an id uses its id; text that only shows
+//! something uses its place in its parent.
+//!
+//! Memory comes from the caller's allocator. `reset` keeps every buffer's capacity, so once a frame
+//! has reached its high-water mark, the next frames allocate nothing.
+
+const std = @import("std");
+const color_mod = @import("color.zig");
+const geom = @import("geom.zig");
+const canvas = @import("canvas.zig");
+
+const Color = color_mod.Color;
+const Rect = geom.Rect;
+const DeviceRect = geom.DeviceRect;
+const Scale = geom.Scale;
+
+/// A part of one of the list's own buffers (text bytes, path points, contour ends).
+pub const Span = struct {
+    start: u32 = 0,
+    len: u32 = 0,
+
+    fn of(comptime T: type, items: []const T, s: Span) []const T {
+        return items[s.start..][0..s.len];
+    }
+};
+
+/// A box: optional shadow, then fill, then border.
+pub const Box = struct {
+    rect: Rect,
+    style: canvas.BoxStyle,
+    shadow: ?canvas.Shadow = null,
+};
+
+/// A line of text, already laid out by `zui.text`: the run is drawn from `x` along `baseline` in
+/// face `face` of the text renderer's fonts. `bounds` is where its ink can reach (for damage).
+pub const Text = struct {
+    /// Where the ink can reach, in logical pixels. `zui.text` works it out; drawing is cut to it.
+    bounds: Rect,
+    x: f32,
+    baseline: f32,
+    face: u8,
+    /// The em size in logical pixels.
+    size: f32,
+    /// Extra space after each character, in logical pixels.
+    spacing: f32 = 0,
+    /// Every digit as wide as the widest, so counting numbers don't shift.
+    tabular: bool = false,
+    color: Color,
+    bytes: Span = .{},
+};
+
+/// A picture in a box, with its corners cut by the box's shape.
+pub const Image = struct {
+    rect: Rect,
+    radius: f32 = 0,
+    exponent: f32 = canvas.g2_exponent,
+    image: canvas.Image,
+    opacity: f32 = 1,
+};
+
+/// How a path is painted: filled, stroked, or both (fill first).
+pub const PathStyle = struct {
+    fill: Color = .transparent,
+    stroke: Color = .transparent,
+    /// Stroke width in logical pixels.
+    stroke_width: f32 = 0,
+    /// Whether the stroke joins each contour's end to its start.
+    closed: bool = false,
+};
+
+/// An icon or other shape made of straight-line contours in a `view` box drawn into `rect`.
+pub const Path = struct {
+    rect: Rect,
+    view: [2]f32,
+    style: PathStyle,
+    points: Span = .{},
+    /// For each contour, the index in `points` where it ends.
+    ends: Span = .{},
+};
+
+/// The shape behind which the compositor blurs (`ext-background-effect`). Draws no pixels.
+pub const BlurRegion = struct {
+    rect: Rect,
+    radius: f32 = 0,
+    exponent: f32 = canvas.g2_exponent,
+};
+
+/// One drawing command.
+pub const Command = union(enum) {
+    box: Box,
+    gradient: canvas.Gradient,
+    text: Text,
+    image: Image,
+    path: Path,
+    /// Clips what follows to this rectangle (snapped to device pixels), within any outer clip.
+    clip_push: Rect,
+    /// Ends the last `clip_push`.
+    clip_pop,
+    blur_region: BlurRegion,
+};
+
+/// Where an element starts in the command list, and how it is known from frame to frame.
+pub const Element = struct {
+    key: u64,
+    first: u32,
+};
+
+/// A frame's commands and the data they point into.
+pub const List = struct {
+    gpa: std.mem.Allocator,
+    commands: std.ArrayList(Command) = .empty,
+    elements: std.ArrayList(Element) = .empty,
+    bytes: std.ArrayList(u8) = .empty,
+    points: std.ArrayList([2]f32) = .empty,
+    ends: std.ArrayList(u32) = .empty,
+
+    /// An empty list whose buffers come from `gpa`.
+    pub fn init(gpa: std.mem.Allocator) List {
+        return .{ .gpa = gpa };
+    }
+
+    /// Frees the buffers.
+    pub fn deinit(l: *List) void {
+        l.commands.deinit(l.gpa);
+        l.elements.deinit(l.gpa);
+        l.bytes.deinit(l.gpa);
+        l.points.deinit(l.gpa);
+        l.ends.deinit(l.gpa);
+        l.* = undefined;
+    }
+
+    /// Empties the list for the next frame, keeping its memory.
+    pub fn reset(l: *List) void {
+        l.commands.clearRetainingCapacity();
+        l.elements.clearRetainingCapacity();
+        l.bytes.clearRetainingCapacity();
+        l.points.clearRetainingCapacity();
+        l.ends.clearRetainingCapacity();
+    }
+
+    /// Starts a new element: the commands added after this, until the next `element`, are
+    /// compared with last frame's element of the same `key` to find what changed. Commands added
+    /// before the first `element` form one element keyed by its place.
+    pub fn element(l: *List, key: u64) error{OutOfMemory}!void {
+        try l.elements.append(l.gpa, .{ .key = key, .first = @intCast(l.commands.items.len) });
+    }
+
+    /// Adds any command. Prefer the helpers below, which also store the data a command points to.
+    pub fn add(l: *List, cmd: Command) error{OutOfMemory}!void {
+        try l.commands.append(l.gpa, cmd);
+    }
+
+    /// A box with an optional shadow.
+    pub fn box(l: *List, rect: Rect, style: canvas.BoxStyle, shadow: ?canvas.Shadow) error{OutOfMemory}!void {
+        try l.add(.{ .box = .{ .rect = rect, .style = style, .shadow = shadow } });
+    }
+
+    /// A linear gradient inside a box shape.
+    pub fn gradient(l: *List, g: canvas.Gradient) error{OutOfMemory}!void {
+        try l.add(.{ .gradient = g });
+    }
+
+    /// A run of text. `words` is copied into the list; `run.bytes` is set here.
+    pub fn text(l: *List, run: Text, words: []const u8) error{OutOfMemory}!void {
+        return l.textParts(run, &.{words});
+    }
+
+    /// A run of text made of several pieces drawn as one (a cut text and its "…"), copied into the
+    /// list one after another.
+    pub fn textParts(l: *List, run: Text, parts: []const []const u8) error{OutOfMemory}!void {
+        var t = run;
+        const start: u32 = @intCast(l.bytes.items.len);
+        for (parts) |p| try l.bytes.appendSlice(l.gpa, p);
+        t.bytes = .{ .start = start, .len = @intCast(l.bytes.items.len - start) };
+        try l.add(.{ .text = t });
+    }
+
+    /// A picture. Its pixels are not copied: keep them alive and unchanged while the list is used,
+    /// and change `image.id` when they change.
+    pub fn image(l: *List, img: Image) error{OutOfMemory}!void {
+        try l.add(.{ .image = img });
+    }
+
+    /// A path of straight-line contours, copied into the list.
+    pub fn path(l: *List, rect: Rect, view: [2]f32, contours: []const []const [2]f32, style: PathStyle) error{OutOfMemory}!void {
+        const points_start: u32 = @intCast(l.points.items.len);
+        const ends_start: u32 = @intCast(l.ends.items.len);
+        var total: u32 = 0;
+        for (contours) |c| {
+            try l.points.appendSlice(l.gpa, c);
+            total += @intCast(c.len);
+            try l.ends.append(l.gpa, total);
+        }
+        try l.add(.{ .path = .{
+            .rect = rect,
+            .view = view,
+            .style = style,
+            .points = .{ .start = points_start, .len = total },
+            .ends = .{ .start = ends_start, .len = @intCast(contours.len) },
+        } });
+    }
+
+    /// Clips what follows to `rect` until `popClip`.
+    pub fn pushClip(l: *List, rect: Rect) error{OutOfMemory}!void {
+        try l.add(.{ .clip_push = rect });
+    }
+
+    /// Ends the last `pushClip`.
+    pub fn popClip(l: *List) error{OutOfMemory}!void {
+        try l.add(.clip_pop);
+    }
+
+    /// The shape the compositor should blur behind.
+    pub fn blurRegion(l: *List, region: BlurRegion) error{OutOfMemory}!void {
+        try l.add(.{ .blur_region = region });
+    }
+
+    /// A text command's bytes.
+    pub fn textOf(l: *const List, t: *const Text) []const u8 {
+        return Span.of(u8, l.bytes.items, t.bytes);
+    }
+
+    /// A path command's points.
+    pub fn pointsOf(l: *const List, p: *const Path) []const [2]f32 {
+        return Span.of([2]f32, l.points.items, p.points);
+    }
+
+    /// A path command's contour ends, relative to its points.
+    pub fn endsOf(l: *const List, p: *const Path) []const u32 {
+        return Span.of(u32, l.ends.items, p.ends);
+    }
+
+    /// The elements, with an implicit first one when commands came before the first `element`.
+    pub fn groups(l: *const List) Groups {
+        return .{ .list = l };
+    }
+
+    /// How many bytes of memory the list holds (its high-water mark).
+    pub fn capacityBytes(l: *const List) usize {
+        return l.commands.capacity * @sizeOf(Command) + l.elements.capacity * @sizeOf(Element) +
+            l.bytes.capacity + l.points.capacity * @sizeOf([2]f32) + l.ends.capacity * @sizeOf(u32);
+    }
+};
+
+/// Walks a list's elements: each is a key and a range of commands.
+pub const Groups = struct {
+    list: *const List,
+    next_index: usize = 0,
+    started: bool = false,
+
+    /// One element: its key and its commands' range.
+    pub const Group = struct { key: u64, first: usize, end: usize };
+
+    /// The key the implicit first element gets.
+    pub const lead_key: u64 = 0x5a55_1ead_0000_0000;
+
+    /// The next element, or null at the end.
+    pub fn next(g: *Groups) ?Group {
+        const l = g.list;
+        const total = l.commands.items.len;
+        if (!g.started) {
+            g.started = true;
+            const first_keyed: usize = if (l.elements.items.len > 0) l.elements.items[0].first else total;
+            if (first_keyed > 0) return .{ .key = lead_key, .first = 0, .end = first_keyed };
+        }
+        if (g.next_index >= l.elements.items.len) return null;
+        const e = l.elements.items[g.next_index];
+        g.next_index += 1;
+        const end: usize = if (g.next_index < l.elements.items.len) l.elements.items[g.next_index].first else total;
+        return .{ .key = e.key, .first = e.first, .end = end };
+    }
+};
+
+/// The clip in force while walking a list: each `clip_push` meets the clip around it. Replay and
+/// damage walk clips the same way, so they always agree on what is visible.
+pub const ClipStack = struct {
+    /// How deep clips nest before the stack stops remembering the outer ones. Deeper pushes still
+    /// clip; their pops then keep the inner clip (drawing less, never outside a clip).
+    pub const max_depth = 32;
+    saved: [max_depth]DeviceRect = undefined,
+    depth: usize = 0,
+    /// The clip now in force.
+    top: DeviceRect,
+
+    /// A stack whose outermost clip is `outer`.
+    pub fn init(outer: DeviceRect) ClipStack {
+        return .{ .top = outer };
+    }
+
+    /// Applies a clip command: `clip_push` narrows, `clip_pop` restores. Other commands are ignored.
+    pub fn apply(s: *ClipStack, cmd: *const Command, scale: Scale) void {
+        switch (cmd.*) {
+            .clip_push => |r| {
+                if (s.depth < max_depth) s.saved[s.depth] = s.top;
+                s.depth += 1;
+                s.top = s.top.meet(r.snap(scale));
+            },
+            .clip_pop => {
+                if (s.depth == 0) return;
+                s.depth -= 1;
+                if (s.depth < max_depth) s.top = s.saved[s.depth];
+            },
+            else => {},
+        }
+    }
+};
+
+/// The device pixels a command can change: its paint bounds (a shadow's spill included), not
+/// its layout rect. Clips and blur regions change none.
+pub fn paintBounds(cmd: *const Command, scale: Scale) DeviceRect {
+    const probe: canvas.Canvas = .{ .pixels = &.{}, .width = 0, .height = 0, .stride = 0, .format = .argb8888, .scale = scale, .clip = .{} };
+    return switch (cmd.*) {
+        .box => |b| blk: {
+            var r = b.rect.snap(scale);
+            if (b.shadow) |s| {
+                if (!s.color.isClear()) r = r.join(probe.shadowBounds(b.rect, s));
+            }
+            break :blk r;
+        },
+        .gradient => |g| g.rect.snap(scale),
+        .text => |t| t.bounds.cover(scale, 1),
+        .image => |i| i.rect.snap(scale),
+        .path => |p| p.rect.cover(scale, geom.toInt(@ceil(scale.px(@max(p.style.stroke_width, 0)) / 2)) + 1),
+        .clip_push, .clip_pop, .blur_region => .{},
+    };
+}
+
+/// Feeds a command's look into a hash: everything that changes its pixels, including the bytes
+/// and points it refers to (not where they sit in the list's buffers).
+pub fn hashCommand(l: *const List, cmd: *const Command, h: *std.hash.Wyhash) void {
+    hashValue(h, std.meta.activeTag(cmd.*));
+    switch (cmd.*) {
+        .text => |*t| {
+            hashValue(h, t.*);
+            h.update(l.textOf(t));
+        },
+        .path => |*p| {
+            hashValue(h, p.*);
+            for (l.pointsOf(p)) |pt| hashValue(h, pt);
+            for (l.endsOf(p)) |e| hashValue(h, e);
+        },
+        inline else => |payload| hashValue(h, payload),
+    }
+}
+
+/// Hashes a plain value field by field: floats by their bits, slices by address and length, list
+/// spans not at all (their contents are hashed by `hashCommand`). Never hashes padding.
+pub fn hashValue(h: *std.hash.Wyhash, v: anytype) void {
+    const T = @TypeOf(v);
+    if (T == Span) return;
+    switch (@typeInfo(T)) {
+        .void => {},
+        .bool => h.update(&.{@intFromBool(v)}),
+        .int => h.update(std.mem.asBytes(&v)),
+        .float => {
+            const bits: @Int(.unsigned, @bitSizeOf(T)) = @bitCast(v);
+            h.update(std.mem.asBytes(&bits));
+        },
+        .@"enum" => hashValue(h, @backingInt(v)),
+        .optional => if (v) |inner| {
+            h.update(&.{1});
+            hashValue(h, inner);
+        } else h.update(&.{0}),
+        .array => for (v) |item| hashValue(h, item),
+        .@"struct" => |info| inline for (info.field_names) |name| hashValue(h, @field(v, name)),
+        .@"union" => switch (v) {
+            inline else => |payload, tag| {
+                hashValue(h, tag);
+                hashValue(h, payload);
+            },
+        },
+        .pointer => |info| switch (info.size) {
+            .slice => {
+                hashValue(h, @intFromPtr(v.ptr));
+                hashValue(h, v.len);
+            },
+            else => hashValue(h, @intFromPtr(v)),
+        },
+        else => @compileError("can't hash " ++ @typeName(T)),
+    }
+}
+
+const testing = std.testing;
+
+test "a list keeps its memory across frames" {
+    var l: List = .init(testing.allocator);
+    defer l.deinit();
+    for (0..3) |_| {
+        l.reset();
+        try l.element(1);
+        try l.box(.{ .x = 1, .y = 1, .w = 10, .h = 10 }, .{ .fill = .white }, null);
+        try l.text(.{ .bounds = .{ .w = 40, .h = 12 }, .x = 0, .baseline = 10, .face = 0, .size = 12, .color = .white }, "hello");
+        try l.path(.{ .w = 8, .h = 8 }, .{ 24, 24 }, &.{&.{ .{ 0, 0 }, .{ 24, 0 }, .{ 12, 24 } }}, .{ .fill = .white });
+    }
+    try testing.expectEqual(@as(usize, 3), l.commands.items.len);
+    try testing.expectEqualStrings("hello", l.textOf(&l.commands.items[1].text));
+    try testing.expectEqual(@as(usize, 3), l.pointsOf(&l.commands.items[2].path).len);
+}
+
+test "groups: commands before the first element form their own" {
+    var l: List = .init(testing.allocator);
+    defer l.deinit();
+    try l.box(.{ .w = 1, .h = 1 }, .{}, null);
+    try l.element(7);
+    try l.box(.{ .w = 1, .h = 1 }, .{}, null);
+    try l.box(.{ .w = 1, .h = 1 }, .{}, null);
+    try l.element(9);
+    var g = l.groups();
+    const a = g.next().?;
+    try testing.expectEqual(Groups.lead_key, a.key);
+    try testing.expectEqual(@as(usize, 1), a.end);
+    const b = g.next().?;
+    try testing.expectEqual(@as(u64, 7), b.key);
+    try testing.expectEqual(@as(usize, 3), b.end);
+    const c = g.next().?;
+    try testing.expectEqual(@as(usize, 3), c.first);
+    try testing.expectEqual(@as(usize, 3), c.end);
+    try testing.expect(g.next() == null);
+}
+
+test "a command's hash follows its text, not where the text sits" {
+    var a: List = .init(testing.allocator);
+    defer a.deinit();
+    var b: List = .init(testing.allocator);
+    defer b.deinit();
+    const run: Text = .{ .bounds = .{ .w = 40, .h = 12 }, .x = 0, .baseline = 10, .face = 0, .size = 12, .color = .white };
+    try a.text(run, "first");
+    try a.text(run, "same");
+    try b.text(run, "another");
+    try b.text(run, "same");
+    var ha: std.hash.Wyhash = .init(0);
+    var hb: std.hash.Wyhash = .init(0);
+    hashCommand(&a, &a.commands.items[1], &ha);
+    hashCommand(&b, &b.commands.items[1], &hb);
+    try testing.expectEqual(ha.final(), hb.final());
+    var hc: std.hash.Wyhash = .init(0);
+    hashCommand(&a, &a.commands.items[0], &hc);
+    try testing.expect(hc.final() != hb.final());
+}
+
+test "paint bounds include the shadow's spill" {
+    const cmd: Command = .{ .box = .{
+        .rect = .{ .x = 10, .y = 10, .w = 20, .h = 20 },
+        .style = .{ .fill = .white },
+        .shadow = .{ .dy = 4, .blur = 8, .color = Color.black.withAlpha(0.3) },
+    } };
+    const b = paintBounds(&cmd, .one);
+    try testing.expect(b.x0 < 10 and b.y1 > 34 and b.x1 > 30);
+    const plain: Command = .{ .box = .{ .rect = .{ .x = 10, .y = 10, .w = 20, .h = 20 }, .style = .{ .fill = .white } } };
+    try testing.expectEqual(DeviceRect{ .x0 = 10, .y0 = 10, .x1 = 30, .y1 = 30 }, paintBounds(&plain, .one));
+}

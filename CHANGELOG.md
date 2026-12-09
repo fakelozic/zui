@@ -1,0 +1,190 @@
+# Changelog
+
+Every change an app might notice, newest first. Breaking changes say how to migrate. Versions are
+`v0.x.y` until 1.0; before 1.0 a minor version may break things, and each break is listed here.
+
+## Unreleased
+
+### Added
+
+- Phase 0: the build (one module per layer, `zig build test-<layer>`), `scripts/check.sh` (format,
+  tests with a minimum count, ReleaseSafe, doc check, snippet check, docs build), `zig build docs`,
+  `zig build doccheck`, `zig build docsnip` and `docsnip-check`, the docs skeleton, MIT licence.
+- `zui.os`, merged from lull and tape: `sys`, `signals`, `spawn`, `private_file`, `sync`
+  (`Mutex`, `Queue`), `why`, `load` (`Library`), `log`, `fuzz`.
+- `zui.input`, merged from lull, ryos and tape: `Seat` (follows the compositor's devices), pointer
+  frames with drags and scrolling, keys by position (`Key`, `Mods`) or through libxkbcommon loaded
+  with `dlopen` (keysyms and text), key repeat on the app's loop (`deadline`, `repeat`), cursor
+  shapes, and `input.testing` (a scripted seat compositor). See docs/concepts/input.md.
+- `zui.input` after its review: `Seat.lastSerial()` (the latest key or button press's serial, for
+  the clipboard and popups), `Seat.canShapeCursor()`, `KeyEvent.label` and `KeyEvent.isKey`;
+  `input.testing.Compositor.movePointer`, `enter_mods`, `problems`, and `Harness.strict`.
+- `zui.surface`, merged from lull, ryos and tape: `Display` (globals and outputs, following
+  hot-plug), `Toplevel`, `Surface` (scale, damage, frame pacing, the unseen rule, blur, input
+  regions), `shm.Pool` with buffer age, `Loop`, layer surfaces (`LayerSurface`, `layer.Set` with
+  one per output, `Catcher`), the session lock (`Lock`, `LockSurface`), and
+  `surface.testing.Compositor` (a scripted compositor that checks the client). See
+  docs/concepts/surfaces.md, docs/concepts/loop.md and docs/compositors.md.
+- `examples/hello` (a themed window with text), `examples/probe` (a smoke test for a real
+  compositor) and `examples/sandbox.sh` (headless Mutter or KWin, private and isolated);
+  `zig build examples`, and plain `zig build`, build them.
+- `wl.testing.Fake`: `call` returns `error.Closed` once the fake has stopped instead of waiting
+  for ever; the fake stops after `idle_ns` without a message, or at `watchdog_ns`, and shuts its
+  socket down, so a test sees the hang-up at once.
+
+### Fixed (zui review, 2026-12-09)
+
+- **Frame callback ids.** A callback still out when its surface is destroyed, or replaced by a
+  configure's frame, is now forgotten, so its id comes back with the compositor's `delete_id`.
+  Before, each such id was lost for good (512 per connection). A failed `present` or
+  `commit(true)` forgets only the callback it asked for and keeps one already out.
+- **`Display.Event.output_removed`** now comes for every output that was bound, also one pulled
+  out before its description arrived (only `output_bound` came): a lock surface made on
+  `output_bound` was left behind. Such an output's `ready` is false and its name may be empty.
+- **`layer.Set.deadline`** gives a time that has already passed, until `fill` runs, as
+  `Surface.deadline` does. Before, a loop that asked just after the time passed (between the
+  update's `fill` and its sleep) slept with no wake-up. `fill` now clears every entry whose time
+  has come.
+- **Window geometry.** After `setGeometry(x)` then `setGeometry(null)`, a frame of a new size
+  sends the new surface size; xdg-shell keeps a geometry until it is sent again, so it went
+  stale.
+- **`Toplevel.requestToken`** clears the old token before asking for a new one, so a failure
+  can't leave a destroyed id to destroy again.
+- **`spawn`** checks every `keep` descriptor in the parent before making its own: a closed
+  number in `keep` could be handed to its error pipe, and a failed start then waited for the
+  child to exit and looked like a start. It returns `error.NotStarted` with `sys.last` (EBADF).
+- **Pointer loss.** A pointer that goes before its `frame` still reports the leave and the
+  ended drag in that frame (`Devices.pointer_left`, `cancelled`); new `Pointer.lose()`.
+- **Rounded boxes with a border** no longer let the background through where the fill meets the
+  border (up to 25%): both shares are added and blended once (`Premul.plus`). The box, glass and
+  shadow goldens were rewritten: only pixels on the fill/border seam changed, by at most 18
+  levels (boxes at 2x), shadows by at most 1.
+- **`Color.premultiplied`** gives `Premul.zero` for a NaN or non-positive alpha (NaN drew opaque)
+  and keeps r, g and b within 0 to 1, so no channel exceeds alpha; gradients too. `isClear` is
+  true for NaN. New `draw.color.unit`.
+- **GPOS kerning:** a pair subtable without an x advance no longer hides later subtables for
+  pairs it doesn't list.
+- **`GlyphCache.get`** no longer empties a warm cache when that can't help (a glyph bigger than
+  the whole arena, or an arena that can't grow for lack of memory); it skips the glyph.
+- **`dbus.Conn.waitReady`** returns `error.Refused` when the bus sends anything before `Hello`'s
+  answer (it hit `unreachable`), and `waitReady` and `waitReply` return `error.Closed` at once on
+  a closed connection instead of sleeping out the timeout.
+- **`text.wrap`** walks each line once: 13 ms instead of 784 ms for 10,000 characters
+  (ReleaseSafe, measured); the lines are the same (a test compares it with the old one on 3,000
+  random texts). A NaN `max` now fits nothing, as in `fit`; it used to fit everything.
+- **`wl.Conn.open`** no longer closes the socket twice when `fromFd` fails.
+- **`dbus.testing.PrivateDaemon`** works under a hard core limit of 0 (`prlimit --core=0:0`
+  then; `--core=1:1` failed with EPERM), and passes `--` before the daemon's path.
+
+### Moving an app's OS code onto `zui.os`
+
+These differ from the apps' copies:
+
+- **No global environment.** `sys.environ = init.environ.block.slice` and `sys.getenv(name)` are
+  gone. Make an `os.Environ` in `main` (`.of(init.environ)`, or `.of(init.minimal.environ)` from
+  `std.process.Init`) and pass it: `env.get(name)`, `spawn.Options.environ`,
+  `spawn.onPath(env, name)`. `env.folder(name)` and `sys.appFolder(env, ...)` replace the apps'
+  own XDG-path helpers for the common case.
+- **`sys.poll` takes `?u64`.** Pass `null` to wait with no timeout (an idle loop then costs
+  nothing); a number works as before.
+- **`why`** is generic: `os.Why(Kind)` with the app's own `Kind` enum, which declares its
+  sentences (`write`) and errors (`Error`, `err`). `why.fail(kind, ...)` becomes
+  `W.fail(kind, ...)` and `why.last` becomes `W.last`, where `const W = os.Why(Kind)`.
+- **`load.Library(Api, soname).get()`** returns `error.LibraryUnavailable`; the words come from
+  `failure(&buf)` instead of the app's `why.last`.
+- **`log.start`** takes `log.Options`: `.app` (the file-name prefix and stderr's `<app>:`),
+  `.process` (any name, not an enum), `.run`, `.folder`, `.home`, `.echo` (`.always` for lull's
+  sound process, `.on_failure` for tape and lull's window) and `.stderr_logged` (lull's window).
+- **`log/record`**: `fileName` and `isExpired` take the app's name as `prefix`; the name buffer
+  is `record.FileName`.
+- **`log/files`**: `Files.open(folder, prefix)`.
+- **`spawn`** copies the child's stdin, stdout and stderr above fd 2 before putting them in
+  place, so a parent started with fd 0, 1 or 2 closed can't lose or cross them; the child starts
+  with no signal blocked (not only the three stop signals). New: `spawn.exitFd(pid)` (a pidfd to
+  `poll`) and `signals.defaultChildSignal()`.
+- **`spawn` closes every other descriptor in the child**, as GLib's `g_spawn` and CPython's
+  `subprocess` do: only 0–2 and the new `Options.keep` reach it, even descriptors opened without
+  close-on-exec. A child that relied on inheriting one (lull's window child gets a socket in phase 6)
+  must list it in `keep`. New error `KeptStdio`; a kept descriptor that isn't open fails with
+  `NotStarted` (`sys.last` is `BADF`).
+- **`log`**: with all 96 event slots in use, a new event takes the slot seen least recently, as
+  journald drops its oldest group, so it is still limited. In lull and tape it went unlimited.
+- **`private_file`**: a folder `fsync` that fails with EINVAL no longer fails a replace (the
+  rename has already happened). `testing_dir` folders are under `.zig-cache/tmp`, not `/tmp`.
+- **`sync.Queue`** gains `openWake`, `closeWake` and `drainWake` around its `wake_fd`.
+
+### Moving an app's input code onto `zui.input`
+
+These differ from the apps' copies:
+
+- **One event per message.** `seat.handle(m)` returns at most one `input.Event`; losing both
+  devices at once is one `.devices` event.
+- **Pointer frames.** Events between `wl_pointer.frame`s come as one `Frame`; lull summed wheel
+  steps the same way. A drag cut short by a leave or a lost pointer says `cancelled`. A frame
+  has one owner (`target()`): a leave and an enter in one `wl_pointer.frame` come out as two
+  frames, and a release before them as a third, the pressed surface's. So a move between
+  surfaces is a leave frame, then an enter frame; `Frame.left` and `entered` are never both set.
+- **Repeat** runs from `seat.deadline()` and `seat.repeat(now)`, not the app's own timer. A late
+  wake-up gives one repeat, not a burst. Keys the compositor repeats itself (`wl_keyboard` v10)
+  are never repeated twice.
+- **Keymaps** are size-checked against the file before they are mapped (a short file could
+  crash the apps with SIGBUS), and libxkbcommon reads them with no include paths and its log
+  quietened.
+- **Shortcuts.** `KeyEvent.is` matches a letter by the key's label in xkb mode, as GTK and Qt
+  do: on a German keyboard `.z` is the key marked Z (lull and tape matched by position). With a
+  non-Latin layout the label comes from a Latin layout on the same key; with none, by position.
+  Other keys still go by position.
+- **Modifiers** count when held, latched or locked, in both key modes (tape's xkb mode did this;
+  lull's positional mode ignored a locked Shift). Caps Lock and Num Lock are ignored by shortcuts.
+- **Cursor.** `setCursor` returns a `bool` (`canShapeCursor()`): write `_ = try
+  seat.setCursor(...)`. Without `wp_cursor_shape_v1` it sends nothing, not even `.hidden` (tape
+  hid the cursor and could never show it again there).
+- **Repeat** rates are clamped to 200 a second and delays to 5000 ms (KDE's settings range;
+  ryos clamped the rate to 100).
+- **Text** drops C1 control characters (U+0080 to U+009F) and invalid UTF-8, not only C0 and DEL.
+
+### Moving an app's window code onto `zui.surface`
+
+These differ from the apps' copies:
+
+- **Every message goes to everyone.** `display.handle(m)` and each surface's `handle(m)` take
+  every message and ignore what isn't theirs; `Set.displayEvent` and `Lock.displayEvent` take
+  what `display.handle` returns.
+- **A toplevel's configure is applied on `xdg_surface.configure`**, not on
+  `xdg_toplevel.configure` (lull acked at once and applied nothing).
+- **`Loop` hands out buffered messages before every update**, so a configure that arrived with
+  a roundtrip's answer is not left waiting (lull's glass never drew on KWin because of it).
+- **Layer surfaces.** A size of 0 without anchors on both edges of that axis is
+  `error.BadSize`, not a protocol error; `on_demand` focus and `setLayer` on a shell too old for
+  them are `error.Unsupported`. `setSize` and `setAnchor` only stage: `apply` or the next
+  `present` sends them as a pair and checks it there (`error.BadSize` sends nothing), so a top
+  bar can become a left bar. A configure that changes nothing is answered with a bare commit. A
+  configure of 0 with no size asked, or past `surface.max_side`, is acked and ignored (lull).
+- **A `Set` destroys a surface the compositor closed, and `fill` brings it back only after
+  `layer.come_back_ns`** (one second, lull's `come_back`); `deadline()` says when. A `Set` named
+  for one output also follows `output_changed`, for an output whose name comes late. It copies
+  its `namespace` and input rectangles.
+- **The catcher without a viewporter** answers later changes with bare commits (it used to stop
+  committing after its first frame).
+- **The lock.** `Lock.deinit` on a locked lock leaves the session locked; only `unlock` unlocks,
+  and `error.NotLocked` before `locked`. `deinit` before the answer withdraws the lock only when
+  the compositor's `finished` is already in the read buffer. A hot-plugged output is covered on
+  the new `Display.Event.output_bound`, before its description (ryos); a `switch` on
+  `Display.Event` needs that case. Lock surfaces draw at the output's scale (ryos drew at 1).
+- **`surface.testing.Compositor`** applies double-buffered state at the commit, as a real
+  compositor does, so a test can see a missing commit.
+
+### Text
+
+- **`GlyphCache` grows to what is drawn**, up to its `Options`, instead of allocating all of it
+  in `init`: its defaults cost 92 kB instead of 2.28 MB in ReleaseSafe (measured), where `alloc`
+  writes every byte. `deinit()` takes no allocator now; `init` keeps the one it is given. A
+  `Glyph`'s coverage is good until the next `get`. Running out of memory skips the glyph.
+
+### Examples
+
+- `examples/hello` uses a 128 KiB signal stack (`std_options`), half std's default, and the
+  glyph cache's defaults: 3.17–3.22 MB resident on headless Mutter and KWin, from 3.3–3.7 MB.
+- `examples/probe` prints the version it bound each global at. `examples/sandbox.sh` removes a
+  stale compositor socket before it waits, and keeps KWin's lock screen with
+  `ZUI_KWIN_LOCKSCREEN=1`.
