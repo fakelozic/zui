@@ -15,6 +15,7 @@ const State = @import("state.zig").State;
 const perf_mod = @import("perf.zig");
 const editor = @import("editor.zig");
 const db_mod = @import("db.zig");
+const notify = @import("notify.zig");
 
 const id_events = 1;
 const id_input = 2;
@@ -139,6 +140,15 @@ const App = struct {
             },
             .resumed => {
                 self.resumed = true;
+                // Back in front: the app shows the session and reminders itself.
+                if (self.env) |env| notify.clear(env, self.glue.activity.*.clazz);
+                // Done and Snooze pressed on notifications while away, before the reminders
+                // are looked at (so a done one shows no banner).
+                if (self.glue.activity.*.internalDataPath) |dir| {
+                    var buf: [4096]u8 = undefined;
+                    const text = notify.takeActions(std.mem.span(dir), &buf);
+                    if (text.len > 0) log.info("notify: {d} notification action(s) applied", .{self.ui.applyActions(text, log.now())});
+                }
                 self.ui.st.rollDay(ui_mod.dayKey(wallMs()));
                 self.ui.tick(log.now(), wallMs());
                 self.bars_light = null;
@@ -149,6 +159,11 @@ const App = struct {
                 self.resumed = false;
                 if (self.ui.sheet_open) self.glue.editor.send(editor.Cmd.hide, "");
                 self.save();
+                // Going away: alarms for the session's end and reminders still to come.
+                if (self.env) |env| {
+                    const n = notify.schedule(env, self.glue.activity.*.clazz, &self.ui.st, wallMs());
+                    log.info("notify: {d} alarm(s) set", .{n});
+                }
                 self.logStats("pause");
             },
             .destroy => {
@@ -375,7 +390,7 @@ const App = struct {
         const gpu_s = self.perf.stats(true, perf_mod.ring);
         const now = log.now();
         log.info("perf ({s}): {d} frames total, {d} in last window; CPU build+submit median {d:.3} ms p95 {d:.3} ms; GPU median {d:.3} ms p95 {d:.3} ms (n={d}); {d} passes, {d} instances; {d} heap allocs inside frames; {d} GL errors", .{
-            why,                    self.perf.frames, self.perf.window_frames, cpu.median / 1000, cpu.p95 / 1000,
+            why,                    self.perf.frames, self.perf.window_frames, cpu.median / 1000,    cpu.p95 / 1000,
             gpu_s.median / 1000,    gpu_s.p95 / 1000, gpu_s.n,                 self.perf.draw_calls, self.perf.instances,
             self.perf.frame_allocs, self.gl_errors,
         });
@@ -495,6 +510,7 @@ pub fn run(glue: *main.Glue) void {
     self.choreographer = c.AChoreographer_getInstance();
     self.env = jni.attach(glue.activity.*.vm) catch null;
     defer if (self.env != null) jni.detach(glue.activity.*.vm);
+    if (self.env) |env| notify.channels(env, glue.activity.*.clazz);
     _ = c.ALooper_addFd(looper, glue.bell.fd, id_events, c.ALOOPER_EVENT_INPUT, null, null);
 
     while (!self.quit) {

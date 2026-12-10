@@ -100,7 +100,7 @@ pub const State = extern struct {
     }
 
     pub fn durationMs(s: *const State) i64 {
-        return @as(i64, s.minutes[@intFromEnum(s.mode)]) * 60_000;
+        return @as(i64, s.minutes[@backingInt(s.mode)]) * 60_000;
     }
 
     /// Milliseconds left in the session, at wall-clock `now`.
@@ -280,6 +280,33 @@ pub const State = extern struct {
         return null;
     }
 
+    /// Applies the notification buttons pressed while Tempo was away. Alarm.java writes one line
+    /// per press: `done <index> <due_ms>` or `snooze <index> <due_ms> <new_due_ms>`. A line counts
+    /// only while task `index` is not done and still has that due time, so a stale, repeated or
+    /// garbled line changes nothing; chained snoozes match one after the other. Returns how many
+    /// lines were applied.
+    pub fn applyActions(s: *State, text: []const u8) usize {
+        var applied: usize = 0;
+        var lines = std.mem.tokenizeScalar(u8, text, '\n');
+        while (lines.next()) |line| {
+            var f = std.mem.tokenizeScalar(u8, line, ' ');
+            const verb = f.next() orelse continue;
+            const i = std.fmt.parseInt(usize, f.next() orelse continue, 10) catch continue;
+            const due_ms = std.fmt.parseInt(i64, f.next() orelse continue, 10) catch continue;
+            if (i >= s.task_count) continue;
+            const t = &s.tasks[i];
+            if (t.done != 0 or t.due_ms != due_ms) continue;
+            if (std.mem.eql(u8, verb, "done")) {
+                t.done = 1;
+            } else if (std.mem.eql(u8, verb, "snooze")) {
+                const next = std.fmt.parseInt(i64, f.next() orelse continue, 10) catch continue;
+                s.snoozeTask(i, next);
+            } else continue;
+            applied += 1;
+        }
+        return applied;
+    }
+
     /// Milliseconds until the soonest future unalerted incomplete reminder.
     pub fn nextReminderMs(s: *const State, now_ms: i64) ?i64 {
         var best: ?i64 = null;
@@ -369,4 +396,30 @@ test "due reminder detection and snooze reset" {
     try testing.expectEqual(@as(?usize, null), s.nextDueTask(1_000_000 + 25 * 60_000));
     s.snoozeTask(0, 1_000_000 + 40 * 60_000);
     try testing.expectEqual(@as(?usize, 0), s.nextDueTask(1_000_000 + 40 * 60_000));
+}
+
+test "notification actions apply only to the task they were made for" {
+    var s: State = .seeded(1_000_000);
+    const due0 = s.tasks[0].due_ms;
+    const due1 = s.tasks[1].due_ms;
+    try testing.expect(due0 > 0);
+    var buf: [256]u8 = undefined;
+    // Snoozed twice from the notification, then done from the second snooze's notification.
+    const text = try std.fmt.bufPrint(&buf, "snooze 0 {d} 5000000\nsnooze 0 5000000 6000000\ndone 0 6000000\n", .{due0});
+    try testing.expectEqual(@as(usize, 3), s.applyActions(text));
+    try testing.expectEqual(@as(u8, 1), s.tasks[0].done);
+    try testing.expectEqual(@as(i64, 6_000_000), s.tasks[0].due_ms);
+
+    // Stale due time, another index, garbage, unknown verbs and out-of-range indexes do nothing.
+    const before = s;
+    const junk = try std.fmt.bufPrint(&buf, "done 1 {d}\nsnooze 0 {d} 1\nfly 1 {d}\ndone 99 {d}\ndone x y\n\ndone 1\n", .{ due1 + 1, due0, due1, due1 });
+    try testing.expectEqual(@as(usize, 0), s.applyActions(junk));
+    try testing.expectEqualSlices(u8, std.mem.asBytes(&before), std.mem.asBytes(&s));
+
+    // A snooze clears the alert, so the reminder comes again.
+    s.tasks[1].alerted = 1;
+    const one = try std.fmt.bufPrint(&buf, "snooze 1 {d} 7000000", .{due1});
+    try testing.expectEqual(@as(usize, 1), s.applyActions(one));
+    try testing.expectEqual(@as(u8, 0), s.tasks[1].alerted);
+    try testing.expectEqual(@as(i64, 7_000_000), s.tasks[1].due_ms);
 }

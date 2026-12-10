@@ -9,8 +9,21 @@ The text code started from zui's `font.zig`.
 
 ## What it shows
 
-- **No Java of its own, and no Gradle.** It's a `NativeActivity` app (`hasCode="false"`). The
-  soft keyboard, system bars, haptics and refresh rate go through JNI.
+- **Almost no Java, and no Gradle.** It's a `NativeActivity` app. The soft keyboard, system
+  bars, haptics and refresh rate go through JNI. The only Java is two small classes for
+  notifications (see below).
+- **Notifications while it's away:** when a session ends and when a reminder comes due. Android
+  freezes a backgrounded app within seconds, so when Tempo goes to the background it sets exact
+  alarms (`src/notify.zig`). An alarm starts the `Alarm` receiver, which posts the notification.
+  When Tempo comes back, it cancels the alarms and clears its notifications.
+  - A reminder's notification has the in-app banner's buttons, **+15 min** and **Done**. The
+    receiver doesn't touch the SQLite database (two copies of SQLite in one process can corrupt
+    it): it writes each press as a line to `files/actions.txt`, which Tempo applies when it comes
+    back (`State.applyActions`). +15 min also sets the next alarm straight away.
+  - When the phone is locked or asleep, the alert opens Tempo itself over the lock screen, with
+    the reminder's real banner. `TempoActivity` (NativeActivity plus this) shows over the lock
+    screen only when an alert opened it, and stops when it leaves the screen. With the phone
+    in use, the alert is a normal pop-up notification.
 - **One instanced draw call per frame** with OpenGL ES 3.2: rounded boxes, shadows, rings and
   text as signed-distance shapes, plus a frosted-glass blur.
 - **Text and icons rasterised in Zig** from TrueType fonts and vector paths, into one atlas.
@@ -36,7 +49,9 @@ You need:
 - Zig 0.17.1;
 - the Android SDK, with `platforms;android-37.0`, `build-tools;37.0.0` and `ndk;30.0.16248370`,
   in `~/Android/Sdk` or `$ANDROID_HOME`;
-- a Java runtime, for `keytool` and `apksigner` (no `javac` needed).
+- a JDK, for `keytool`, `apksigner` and compiling the receiver. A runtime that includes the
+  `jdk.compiler` module is enough: the script runs `java -m jdk.compiler/...` and needs no
+  `javac` command.
 
 ```sh
 scripts/apk.sh            # zig-out/tempo.apk, release-safe build
@@ -45,8 +60,20 @@ zig build test            # the parts that don't need a phone, run on the PC
 ```
 
 The APK is signed with the standard Android debug key. The script creates the key if it's
-missing. The app needs Android 12 (API 31) or later and a 64-bit ARM phone. Its only
-permission is `VIBRATE`.
+missing. The app needs Android 12 (API 31) or later and a 64-bit ARM phone. Its permissions are
+`VIBRATE`, `POST_NOTIFICATIONS` (asked for on first start), exact alarms (`USE_EXACT_ALARM`,
+which Android grants to timer apps without asking) and full-screen alerts
+(`USE_FULL_SCREEN_INTENT`). On Android 14 and later, the last one may need switching on by
+hand for an app installed outside the Play Store: Settings, Apps, Tempo, "Full screen
+notifications", or `adb shell appops set io.github.fakelozic.tempo USE_FULL_SCREEN_INTENT allow`.
+
+Alarms don't survive a reboot: open Tempo once after restarting the phone.
+
+To check notifications without waiting for a session to end:
+`adb shell setprop debug.tempo.notify 8`, then send Tempo to the background. A test reminder
+arrives 8 seconds later, with working buttons, for a task that doesn't exist, so pressing them
+changes nothing real. Lock the phone first to see the lock-screen alert. Set it back to `0`
+afterwards.
 
 To read the app's log: `adb logcat -s tempo`.
 
@@ -78,6 +105,9 @@ positions are for a 1080×2400 screen.
 | `src/intent.zig` | gesture state machines and reminder times |
 | `src/editor.zig` | the soft keyboard, through a hidden Android `EditText` |
 | `src/jni.zig` | JNI calls: insets, system bars, haptics, refresh rate |
+| `src/notify.zig` | notification channels and permission, and the alarms set while Tempo is away |
+| `android/java/.../Alarm.java` | the receiver: posts a notification when an alarm goes off, and handles its buttons |
+| `android/java/.../TempoActivity.java` | NativeActivity, plus showing over the lock screen for an alert |
 | `src/state.zig`, `src/db.zig` | what Tempo remembers, saved in SQLite |
 | `src/perf.zig` | per-frame CPU and GPU timing |
 | `src/sync.zig`, `src/log.zig` | a small futex mutex, and logging to logcat |

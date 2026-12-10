@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Builds zig-out/tempo.apk: libtempo.so (zig build) plus the manifest and icon, signed with the
-# Android debug key. No Gradle: aapt2, zipalign and apksigner from the SDK's build-tools.
+# Android debug key. No Gradle: javac, d8, aapt2, zipalign and apksigner.
 #   scripts/apk.sh            release-safe build
 #   scripts/apk.sh install    ... then install it on the phone over adb
 set -euo pipefail
@@ -26,6 +26,14 @@ rm -rf "$OUT" && mkdir -p "$OUT/stage/lib/arm64-v8a"
 cp zig-out/lib/libtempo.so "$OUT/stage/lib/arm64-v8a/"
 "$TOOLS/aapt2" compile --dir android/res -o "$OUT/res.zip"
 "$TOOLS/aapt2" link -I "$ANDROID_JAR" --manifest android/AndroidManifest.xml -o "$OUT/base.apk" "$OUT/res.zip"
+# The Alarm receiver (Tempo's only Java). javac comes from the JDK's own module, so a Java
+# runtime with jdk.compiler is enough; d8 turns the classes into classes.dex.
+mkdir -p "$OUT/classes" "$OUT/dex"
+java -m jdk.compiler/com.sun.tools.javac.Main -source 17 -target 17 -Xlint:-options \
+    -classpath "$ANDROID_JAR" \
+    -d "$OUT/classes" $(find android/java -name '*.java')
+"$TOOLS/d8" --min-api 31 --lib "$ANDROID_JAR" --output "$OUT/dex" $(find "$OUT/classes" -name '*.class')
+(cd "$OUT/dex" && zip -q ../base.apk classes.dex)
 # Stored, not compressed, so Android maps the library straight from the APK.
 (cd "$OUT/stage" && zip -q -0 -r ../base.apk lib)
 "$TOOLS/zipalign" -f -P 16 4 "$OUT/base.apk" "$OUT/aligned.apk"

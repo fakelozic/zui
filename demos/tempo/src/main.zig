@@ -13,6 +13,7 @@ const jni = @import("jni.zig");
 const log = @import("log.zig");
 const sync = @import("sync.zig");
 const editor = @import("editor.zig");
+const notify = @import("notify.zig");
 
 pub const std_options: std.Options = .{ .logFn = log.stdLog };
 pub const panic = std.debug.FullPanic(log.panic);
@@ -51,6 +52,8 @@ pub const Glue = struct {
     editor: editor.Editor = .{},
     /// Whether the status/nav bar icons should be dark (Paper theme = 1, Dark/Frosted = 0).
     bars_light: u8 = 0,
+    /// The notification permission was asked for already, this time the app is open.
+    asked_notify: bool = false,
     created_at: u64,
 
     fn post(self: *Glue, event: Event, wait: bool) void {
@@ -113,7 +116,14 @@ fn glueOf(activity: [*c]c.ANativeActivity) *Glue {
 
 fn onResume(activity: [*c]c.ANativeActivity) callconv(.c) void {
     const glue = glueOf(activity);
-    jni.showStatusBar(.{ .e = activity.*.env }, activity.*.clazz, @atomicLoad(u8, &glue.bars_light, .acquire) != 0);
+    const env = jni.Env{ .e = activity.*.env };
+    jni.showStatusBar(env, activity.*.clazz, @atomicLoad(u8, &glue.bars_light, .acquire) != 0);
+    // For a session's end and reminders while Tempo is away (notify.zig). Asked once per run;
+    // Android itself stops asking after the user says no twice.
+    if (!glue.asked_notify and !notify.allowed(env, activity.*.clazz)) {
+        glue.asked_notify = true;
+        notify.ask(env, activity.*.clazz);
+    }
     glue.post(.resumed, false);
 }
 

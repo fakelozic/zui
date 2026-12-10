@@ -322,12 +322,12 @@ pub const Ui = struct {
         if (u.st.dark > 2) u.st.dark = 0;
         if (u.st.task_count > max_tasks) u.st.task_count = 0;
         u.st.fixCurrent();
-        const m = @intFromEnum(st.mode);
+        const m = @backingInt(st.mode);
         for (&u.mode_w, 0..) |*a, i| a.set(if (i == m) 1 else 0);
         u.seg_x.set(@floatFromInt(m));
         u.theme_t.set(@floatFromInt(u.st.dark));
-        u.tab_t.set(@floatFromInt(@intFromEnum(st.tab)));
-        u.fab_t.set(@floatFromInt(@intFromEnum(st.tab)));
+        u.tab_t.set(@floatFromInt(@backingInt(st.tab)));
+        u.fab_t.set(@floatFromInt(@backingInt(st.tab)));
         u.chev.set(@floatFromInt(st.completed_open));
         for (0..u.st.task_count) |i| {
             const f = &u.rows[u.ids[i]];
@@ -351,7 +351,7 @@ pub const Ui = struct {
     }
 
     fn feel(u: *Ui, k: Haptic) void {
-        if (u.fx.haptic) |have| if (@intFromEnum(have) >= @intFromEnum(k)) return;
+        if (u.fx.haptic) |have| if (@backingInt(have) >= @backingInt(k)) return;
         u.fx.haptic = k;
     }
 
@@ -425,7 +425,7 @@ pub const Ui = struct {
 
     fn passesFilter(u: *const Ui, i: usize) bool {
         const ft = u.st.filter_tag;
-        return ft == 0 or @intFromEnum(u.st.tasks[i].tag) == ft - 1;
+        return ft == 0 or @backingInt(u.st.tasks[i].tag) == ft - 1;
     }
 
     // ---------------------------------------------------------------------------------------
@@ -450,7 +450,7 @@ pub const Ui = struct {
     }
 
     fn syncMode(u: *Ui, now: u64) void {
-        const mi = @intFromEnum(u.st.mode);
+        const mi = @backingInt(u.st.mode);
         for (&u.mode_w, 0..) |*a, i| a.to(if (i == mi) 1 else 0, now);
         u.seg_x.to(@floatFromInt(mi), now);
         u.run_t.to(if (u.st.run == .running) 1 else 0, now);
@@ -459,7 +459,7 @@ pub const Ui = struct {
     fn setTab(u: *Ui, tab: Tab, now: u64) void {
         if (u.st.tab == tab) return;
         u.st.tab = tab;
-        const v: f32 = @floatFromInt(@intFromEnum(tab));
+        const v: f32 = @floatFromInt(@backingInt(tab));
         u.tab_t.to(v, now);
         u.fab_t.to(v, now);
         u.fx.save = true;
@@ -491,7 +491,7 @@ pub const Ui = struct {
                 u.feel(.tick);
             },
             .seg => {
-                const m: Mode = @enumFromInt(h.idx);
+                const m: Mode = @fromBackingInt(@intCast(h.idx));
                 if (m == u.st.mode) return;
                 const was_on = u.st.run != .idle;
                 if (was_on) u.snapshot();
@@ -526,7 +526,7 @@ pub const Ui = struct {
                 const dy = y - u.dial_geo[1];
                 if (dx * dx + dy * dy > (u.dial_geo[2] * 0.5) * (u.dial_geo[2] * 0.5)) return;
                 if (u.taps.tap(1, now, x, y, u.d(40))) {
-                    const mi = @intFromEnum(u.st.mode);
+                    const mi = @backingInt(u.st.mode);
                     u.st.minutes[mi] = @min(u.st.minutes[mi] + 5, 60);
                     u.pulse.set(0);
                     u.pulse.toWith(0, 0, 4, now);
@@ -621,11 +621,11 @@ pub const Ui = struct {
                 u.feel(.detent);
             },
             .prio_chip => {
-                u.prio_pick = @enumFromInt(h.idx);
+                u.prio_pick = @fromBackingInt(@intCast(h.idx));
                 u.feel(.detent);
             },
             .tag_chip => {
-                u.tag_pick = @enumFromInt(h.idx);
+                u.tag_pick = @fromBackingInt(@intCast(h.idx));
                 u.feel(.detent);
             },
             .add => u.submitSheet(now, wall),
@@ -697,7 +697,7 @@ pub const Ui = struct {
         u.field_len = 0;
         u.due_pick = 4;
         u.prio_pick = .none;
-        u.tag_pick = if (u.st.filter_tag > 0) @enumFromInt(u.st.filter_tag - 1) else .inbox;
+        u.tag_pick = if (u.st.filter_tag > 0) @fromBackingInt(@intCast(u.st.filter_tag - 1)) else .inbox;
         u.caret_t0 = now;
         u.fx.ime = true;
         u.feel(.tick);
@@ -729,7 +729,7 @@ pub const Ui = struct {
             return;
         }
         u.syncRows(now);
-        if (u.st.filter_tag != 0 and u.st.filter_tag != @intFromEnum(u.tag_pick) + 1) u.st.filter_tag = 0;
+        if (u.st.filter_tag != 0 and u.st.filter_tag != @backingInt(u.tag_pick) + 1) u.st.filter_tag = 0;
         u.scroll[1].pos = 0;
         u.scroll[1].mode = .idle;
         var short: [40]u8 = undefined;
@@ -832,7 +832,7 @@ pub const Ui = struct {
             },
             3 => {
                 const p = u.st.cyclePriority(i);
-                u.say(now, false, "Priority \u{00B7} {s}", .{prio_names[@intFromEnum(p)]});
+                u.say(now, false, "Priority \u{00B7} {s}", .{prio_names[@backingInt(p)]});
             },
             4 => u.removeRow(i, now, 0),
             else => {},
@@ -894,6 +894,17 @@ pub const Ui = struct {
     }
 
     /// Time passing: the session running out, reminders coming due, presses becoming holds.
+    /// Applies the notification buttons pressed while Tempo was away (`State.applyActions`) and
+    /// lets the rows follow. Returns how many applied.
+    pub fn applyActions(u: *Ui, text: []const u8, now: u64) usize {
+        const n = u.st.applyActions(text);
+        if (n > 0) {
+            u.syncRows(now);
+            u.fx.save = true;
+        }
+        return n;
+    }
+
     pub fn tick(u: *Ui, now: u64, wall: i64) void {
         const tm = localTime(wall);
         u.tz = @as(i64, tm.tm_gmtoff) * 1000;
@@ -909,7 +920,7 @@ pub const Ui = struct {
             u.feel(.confirm);
             u.fx.save = true;
             if (was == .focus) {
-                u.say(now, false, "Focus done \u{00B7} {d} today. Take {d} min.", .{ u.st.sessions, u.st.minutes[@intFromEnum(u.st.mode)] });
+                u.say(now, false, "Focus done \u{00B7} {d} today. Take {d} min.", .{ u.st.sessions, u.st.minutes[@backingInt(u.st.mode)] });
             } else u.say(now, false, "Break over \u{00B7} ready when you are", .{});
         }
 
@@ -1039,7 +1050,7 @@ pub const Ui = struct {
 
     pub fn down(u: *Ui, x: f32, y: f32, now: u64) void {
         var g: Gesture = .{ .x0 = x, .y0 = y, .x = x, .y = y, .last_y = y, .t0 = now };
-        const tab: usize = @intFromEnum(u.st.tab);
+        const tab: usize = @backingInt(u.st.tab);
         const sc = &u.scroll[tab];
         if (sc.mode == .fling or sc.mode == .spring) {
             const fast = sc.mode == .spring or @abs(sc.decay.velocity(now)) > 150;
@@ -1070,7 +1081,7 @@ pub const Ui = struct {
                 const radius = u.dial_geo[2];
                 if (dist > radius * 0.5 and dist < radius + u.d(10)) {
                     g.kind = .dial;
-                    g.last_minute = u.st.minutes[@intFromEnum(u.st.mode)];
+                    g.last_minute = u.st.minutes[@backingInt(u.st.mode)];
                     u.dragging_dial = true;
                     u.handle.to(1, now);
                     u.dialTo(&g, x, y, cx, cy, now);
@@ -1109,7 +1120,7 @@ pub const Ui = struct {
         if (mm != g.last_minute) {
             u.feel(.detent);
             g.last_minute = mm;
-            u.st.minutes[@intFromEnum(u.st.mode)] = mm;
+            u.st.minutes[@backingInt(u.st.mode)] = mm;
         }
         u.sweep.to(@as(f32, @floatFromInt(mm)) / 60.0, now);
     }
@@ -1122,7 +1133,7 @@ pub const Ui = struct {
         const dx = x - g.x0;
         const dy = y - g.y0;
         const slop = u.d(8);
-        const tab: usize = @intFromEnum(u.st.tab);
+        const tab: usize = @backingInt(u.st.tab);
         switch (g.kind) {
             .pending => if (dx * dx + dy * dy > slop * slop) {
                 u.press.to(0, now);
@@ -1131,7 +1142,7 @@ pub const Ui = struct {
                     g.kind = .swipe;
                 } else if (g.hit.id == .panel or g.hit.id == .hold_hz or g.hit.id == .toast or g.hit.id == .undo or
                     g.hit.id == .banner or g.hit.id == .banner_done or g.hit.id == .banner_snooze or
-                    @intFromEnum(g.hit.id) >= @intFromEnum(Hit.sheet_scrim) or g.hit.id == .nav_focus or
+                    @backingInt(g.hit.id) >= @backingInt(Hit.sheet_scrim) or g.hit.id == .nav_focus or
                     g.hit.id == .nav_tasks or g.hit.id == .fab)
                 {
                     g.kind = .dead;
@@ -1177,7 +1188,7 @@ pub const Ui = struct {
         const g = u.gesture orelse return;
         u.gesture = null;
         u.press.to(0, now);
-        const tab: usize = @intFromEnum(u.st.tab);
+        const tab: usize = @backingInt(u.st.tab);
         switch (g.kind) {
             .pending => {
                 if (g.hit.contains(x, y, u.d(12)) and !g.caught) u.activate(g.hit, x, y, now, wall);
@@ -1236,7 +1247,7 @@ pub const Ui = struct {
             u.press.to(0, now);
             switch (g.kind) {
                 .swipe => u.rows[g.slot].swipe.to(0, now),
-                .scroll => u.scroll[@intFromEnum(u.st.tab)].release(0, now),
+                .scroll => u.scroll[@backingInt(u.st.tab)].release(0, now),
                 .dial => {
                     u.dragging_dial = false;
                     u.handle.to(0, now);
@@ -1441,7 +1452,7 @@ pub const Ui = struct {
         const left = u.st.remainingMs(wall);
         if (!u.dragging_dial) {
             const target: f32 = if (u.st.run == .idle)
-                @as(f32, @floatFromInt(u.st.minutes[@intFromEnum(u.st.mode)])) / 60.0
+                @as(f32, @floatFromInt(u.st.minutes[@backingInt(u.st.mode)])) / 60.0
             else
                 @as(f32, @floatFromInt(left)) / 3_600_000.0;
             if (@abs(target - u.sweep.target) > 1e-5) u.sweep.to(target, now);
@@ -1482,7 +1493,7 @@ pub const Ui = struct {
         const tab_k = std.math.clamp(u.tab_t.get(now), -0.1, 1.1);
         const slide = u.d(36);
         inline for (.{ Tab.focus, Tab.tasks }) |tab| {
-            const ti: usize = @intFromEnum(tab);
+            const ti: usize = @backingInt(tab);
             const vis: f32 = if (tab == .focus) 1 - tab_k else tab_k;
             if (vis > 0.004) {
                 u.base_dx = (if (tab == .focus) -tab_k else 1 - tab_k) * slide;
@@ -1879,7 +1890,7 @@ pub const Ui = struct {
             .long => "Long rest",
         };
         t.drawCentered(b, .headline, cx, cy - u.d(44), u.accent, head);
-        const secs: i64 = if (u.dragging_dial) @as(i64, u.st.minutes[@intFromEnum(u.st.mode)]) * 60 else @divFloor(left_ms + 999, 1000);
+        const secs: i64 = if (u.dragging_dial) @as(i64, u.st.minutes[@backingInt(u.st.mode)]) * 60 else @divFloor(left_ms + 999, 1000);
         var tb: [16]u8 = undefined;
         const time = std.fmt.bufPrint(&tb, "{d:0>2}:{d:0>2}", .{ @as(u64, @intCast(@divFloor(secs, 60))), @as(u64, @intCast(@mod(secs, 60))) }) catch "";
         t.drawCentered(b, .timer, cx, t.baselineFor(.timer, cy + u.d(8)), pal.ink, time);
@@ -1958,7 +1969,7 @@ pub const Ui = struct {
                 const ink = color.mix(pal.ink, pal.inverse_ink, on);
                 var tx = xs[i] + u.d(14);
                 if (i > 0) {
-                    circle(b, tx + u.d(3.5), cy + hgt / 2, u.d(4), u.tagColor(@enumFromInt(i - 1)));
+                    circle(b, tx + u.d(3.5), cy + hgt / 2, u.d(4), u.tagColor(@fromBackingInt(@intCast(i - 1))));
                     tx += u.d(14);
                 }
                 _ = t.draw(b, .label, tx, t.baselineFor(.label, cy + hgt / 2), ink, name);
@@ -1972,7 +1983,7 @@ pub const Ui = struct {
         var counts: [3]usize = @splat(0);
         var totals: [3]usize = @splat(0);
         for (0..n) |i| {
-            const s = @intFromEnum(u.rowSection(i, now, wall));
+            const s = @backingInt(u.rowSection(i, now, wall));
             if (u.passesFilter(i)) totals[s] += 1;
         }
         const header_h = u.d(42);
@@ -1980,7 +1991,7 @@ pub const Ui = struct {
         var card_top: [3]f32 = @splat(0);
         var card_h: [3]f32 = @splat(0);
         for (0..3) |s| {
-            const sec: Section = @enumFromInt(s);
+            const sec: Section = @fromBackingInt(@intCast(s));
             const shown = switch (sec) {
                 .today => true,
                 .upcoming => totals[s] > 0,
@@ -2006,7 +2017,7 @@ pub const Ui = struct {
         }
         // Each reminder's place.
         for (0..n) |i| {
-            const s = @intFromEnum(u.rowSection(i, now, wall));
+            const s = @backingInt(u.rowSection(i, now, wall));
             const f = u.rowFx(i);
             const open = s != 2 or u.st.completed_open == 1;
             const visible = u.passesFilter(i) and open;
@@ -2025,7 +2036,7 @@ pub const Ui = struct {
         for (0..3) |s| {
             const sv = std.math.clamp(u.sec_vis[s].get(now), 0, 1);
             if (sv < 0.01) continue;
-            const sec: Section = @enumFromInt(s);
+            const sec: Section = @fromBackingInt(@intCast(s));
             u.op(b, sv);
             const top = y0 + u.sec_top[s].get(now);
             const ch = @max(u.sec_h[s].get(now), 0);
@@ -2094,7 +2105,7 @@ pub const Ui = struct {
         for (0..n) |i| {
             const slot = u.ids[i];
             const f = &u.rows[slot];
-            const s = @intFromEnum(u.rowSection(i, now, wall));
+            const s = @backingInt(u.rowSection(i, now, wall));
             const vis = std.math.clamp(f.vis.get(now), 0, 1);
             const visible_target = f.vis.target > 0.5;
             if (visible_target) shown[s] += 1;
@@ -2170,7 +2181,7 @@ pub const Ui = struct {
         }
         if (n < 2) return;
         const centre = dr.y - dr.grab + row_h / 2 - y0;
-        const rel = (centre - u.sec_card[@intFromEnum(s)]) / row_h;
+        const rel = (centre - u.sec_card[@backingInt(s)]) / row_h;
         const want: usize = @intFromFloat(std.math.clamp(@floor(rel), 0, @as(f32, @floatFromInt(n - 1))));
         if (want == pos) return;
         u.listMove(i, list[want]);
@@ -2311,7 +2322,7 @@ pub const Ui = struct {
             }
         }
         circle(b, mx + u.d(3), my, u.d(3.2), u.tagColor(tk.tag));
-        const tag_w = t.draw(b, .tiny, mx + u.d(10), t.baselineFor(.tiny, my), pal.muted, tag_names[@intFromEnum(tk.tag)]);
+        const tag_w = t.draw(b, .tiny, mx + u.d(10), t.baselineFor(.tiny, my), pal.muted, tag_names[@backingInt(tk.tag)]);
         mx += tag_w + u.d(20);
         if (tk.est > 0 and mx + u.d(40) < x + w - u.d(96)) {
             for (0..tk.est) |k| {
@@ -2743,7 +2754,7 @@ pub const Ui = struct {
         {
             var x = x0;
             for (prio_names, 0..) |q, i| {
-                const p: Priority = @enumFromInt(i);
+                const p: Priority = @fromBackingInt(@intCast(i));
                 x += u.chip(b, t, x, cy, q, u.prioColor(p), if (u.prio_pick == p) 1 else 0, .prio_chip, @intCast(i), now) + u.d(6);
             }
             cy += u.d(36) + u.d(10);
@@ -2752,7 +2763,7 @@ pub const Ui = struct {
         {
             var x = x0;
             for (tag_names, 0..) |q, i| {
-                const tg: Tag = @enumFromInt(i);
+                const tg: Tag = @fromBackingInt(@intCast(i));
                 x += u.chip(b, t, x, cy, q, u.tagColor(tg), if (u.tag_pick == tg) 1 else 0, .tag_chip, @intCast(i), now) + u.d(6);
             }
             cy += u.d(36) + u.d(18);

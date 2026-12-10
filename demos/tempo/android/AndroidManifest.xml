@@ -1,6 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Tempo has no Java or Kotlin of its own (hasCode="false"): Android's NativeActivity loads
-     libtempo.so and hands it the window, input and lifecycle. -->
+<!-- Android's NativeActivity loads libtempo.so and hands it the window, input and lifecycle.
+     Tempo's only Java is TempoActivity (NativeActivity, plus showing over the lock screen for an
+     alert) and the Alarm receiver, which posts notifications while the app is away. -->
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="io.github.fakelozic.tempo"
     android:versionCode="1"
@@ -9,28 +10,49 @@
     <uses-sdk android:minSdkVersion="31" android:targetSdkVersion="37" />
 
     <uses-permission android:name="android.permission.VIBRATE" />
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <!-- An alert opens Tempo over the lock screen. On Android 14+ the user may have to allow it
+         (Settings, Apps, Tempo, "Full screen notifications"); without it the alert is a normal
+         pop-up notification. -->
+    <uses-permission android:name="android.permission.USE_FULL_SCREEN_INTENT" />
+    <!-- Exact alarms, so a session's end and a reminder arrive on time. A timer app gets
+         USE_EXACT_ALARM without asking (Android 13+); Android 12 uses SCHEDULE_EXACT_ALARM. -->
+    <uses-permission android:name="android.permission.USE_EXACT_ALARM" />
+    <uses-permission android:name="android.permission.SCHEDULE_EXACT_ALARM" android:maxSdkVersion="32" />
     <uses-feature android:glEsVersion="0x00030002" android:required="true" />
 
     <application
         android:label="Tempo"
         android:icon="@mipmap/icon"
         android:roundIcon="@mipmap/icon"
-        android:hasCode="false"
+        android:hasCode="true"
         android:allowBackup="false"
         android:enableOnBackInvokedCallback="false"
         android:extractNativeLibs="false"
         android:theme="@android:style/Theme.Black.NoTitleBar">
+        <!-- TempoActivity is NativeActivity plus showing over the lock screen for an alert. -->
         <activity
-            android:name="android.app.NativeActivity"
-            android:exported="true"
+            android:name="io.github.fakelozic.tempo.TempoActivity"
+            android:exported="false"
             android:launchMode="singleTask"
             android:screenOrientation="portrait"
             android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboard|keyboardHidden|navigation|uiMode|density">
+            <meta-data android:name="android.app.lib_name" android:value="tempo" />
+        </activity>
+        <!-- The launcher entry keeps its old name (Tempo used to be a plain NativeActivity), so
+             home-screen icons and `am start -n .../android.app.NativeActivity` keep working. -->
+        <activity-alias
+            android:name="android.app.NativeActivity"
+            android:targetActivity="io.github.fakelozic.tempo.TempoActivity"
+            android:exported="true">
             <meta-data android:name="android.app.lib_name" android:value="tempo" />
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
-        </activity>
+        </activity-alias>
+        <receiver
+            android:name="io.github.fakelozic.tempo.Alarm"
+            android:exported="false" />
     </application>
 </manifest>
