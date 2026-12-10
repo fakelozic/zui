@@ -67,7 +67,8 @@ future app starts on zui and is easy to write**, and zui ships with **proper doc
 
 ### Not now
 
-- X11, Windows, macOS, Android. still (the Android camera) keeps its own GPU code.
+- X11 and macOS. (Android and Windows moved into scope on 2026-12-09: see §13.) still (the Android camera)
+  keeps its own GPU code.
 - IME (`text-input-v3`) and multi-line rich text editing. Single-line text fields are in scope (§6, phase 4).
 - Accessibility. It stays a spike, but the element tree is designed so a screen-reader bridge can be added later
   (§4.4).
@@ -497,3 +498,23 @@ or this machine before the plan was changed.
 | Phase 3 is too big | its row listed 13 widget families, the harness, three examples and the ryos port | **Accepted:** split into 3a (core, `zui.run`, counter) and 3b (settings kit, ryos Settings port) |
 | ryos has no OS layer beyond `sys` | ryos has `sys.zig` and its own `run.zig`, none of lull's other OS files | **Accepted:** phase 1 row corrected |
 | Min and max size, edge snapping at fractional scales, popup positioning | missing from §3 and §4.8 | **Accepted** |
+
+---
+
+## 13. Platforms (decided 2026-12-09)
+
+- **Linux 6.x is the base**, because Android phones run 6.x kernels. No code is kept for kernels before 6. (The one fallback left in `os.spawn`, marking
+  descriptors close-on-exec one by one, stays: a seccomp sandbox can refuse `close_range` on any kernel.)
+- **Android is the next platform.** Windows comes only once everything works and is stable. So `ui` and `zui.run`
+  (phase 3a) sit on a platform layer that Wayland and Android implement (and Windows later). `draw` and `text` are already portable; `os`, `wl`, `surface`,
+  `input` and `dbus` become the Linux side of that layer.
+- The layer's shape comes from how well-regarded libraries split platform and UI (Slint, winit, SDL3, sokol, Flutter's
+  embedder, Gio), researched in [docs/research-2026-12-09-android.md](docs/research-2026-12-09-android.md) and
+  [docs/research-2026-12-10-cross-platform.md](docs/research-2026-12-10-cross-platform.md). Hardware findings from the
+  standalone pure-Zig Android spike (`zui-android-demo` / Tempo, validated on Moto G52 / Adreno 610 @ 90 Hz and Nothing
+  Phone (2a) / Mali-G610 MC4 @ 120 Hz / `0.87 ms` GPU) are captured in §10 of
+  [docs/research-2026-12-10-cross-platform.md](docs/research-2026-12-10-cross-platform.md#L378) so zui's GPU painter,
+  typography/AA pipeline, Android IME/status-bar/haptics bridge, and 120 Hz+ frame loop inherit them directly. Phase
+  3a starts after that design is written down here, with a "hello on Android" milestone measured like hello on Linux
+  (size, start time, RSS, frame time).
+

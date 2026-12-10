@@ -175,15 +175,16 @@ fn aboveStdio(fd: sys.fd_t) sys.Error!sys.fd_t {
 }
 
 /// Marks every descriptor above 2 close-on-exec in one call (`close_range` with
-/// `CLOSE_RANGE_CLOEXEC`). False on kernels before 5.11, or where a sandbox refuses it.
+/// `CLOSE_RANGE_CLOEXEC`). False where a seccomp sandbox refuses it (zui needs Linux 6.x, which
+/// always has it, but a sandbox can still say no).
 fn closeRangeOnExec() bool {
     const rc = linux.close_range(3, std.math.maxInt(sys.fd_t), .{ .UNSHARE = false, .CLOEXEC = true });
     return linux.errno(rc) == .SUCCESS;
 }
 
 /// The fallback: marks descriptors 3 up to the soft `RLIMIT_NOFILE` close-on-exec one at a time,
-/// as Qt does. It stops at 65536, so a descriptor above that would still reach the child (only on
-/// a kernel without `close_range` and with that many descriptors allowed).
+/// as Qt does. It stops at 65536, so a descriptor above that would still reach the child (only
+/// where a sandbox refuses `close_range` and that many descriptors are allowed).
 fn eachOnExec() void {
     var limit: linux.rlimit = .{ .cur = 1024, .max = 1024 };
     _ = linux.getrlimit(.NOFILE, &limit);

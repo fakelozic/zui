@@ -3,8 +3,13 @@
 A small Zig UI library for Wayland desktop apps, built from code that already ships in
 [lull](https://github.com/fakelozic/lull) and [tape](https://github.com/fakelozic/tape).
 
-**Status: planning.** There is no code yet. This repo holds the research and the plan. The research is in
-[docs/research-2026-12-08.md](docs/research-2026-12-08.md).
+**Status: phases 0–2 built** (`os`, `wl`, `draw`, `text`, `surface`, `input`, `dbus`), with docs and 371 tests.
+Widgets (`ui`, `zui.run`) come next. See [Getting started](docs/getting-started.md) and the [plan](PLAN.md).
+
+**Platforms:** Linux 6.x or newer on Wayland today. Android is next; the platform layer for it is being designed
+before the widgets. Windows comes once everything works and is stable ([research](docs/research-2026-12-09-android.md)).
+[demos/tempo](demos/tempo) is a standalone Android spike (not built on zui yet) that tries out what the Android
+backend will need on real phones.
 
 ## Why
 
