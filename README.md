@@ -8,8 +8,9 @@ Widgets (`ui`, `zui.run`) come next. See [Getting started](docs/getting-started.
 
 **Platforms:** Linux 6.x or newer on Wayland today. Android is next; the platform layer for it is being designed
 before the widgets. Windows comes once everything works and is stable ([research](docs/research-2026-12-09-android.md)).
-[demos/tempo](demos/tempo) is a standalone Android spike (not built on zui yet) that tries out what the Android
-backend will need on real phones.
+[Tempo](https://github.com/fakelozic/zroid-tools/tree/main/apps/tempo), a standalone Android app (not built on
+zui yet), tries out what the Android backend will need on real phones. It lives in
+[zroid-tools](https://github.com/fakelozic/zroid-tools) now.
 
 ## Why
 

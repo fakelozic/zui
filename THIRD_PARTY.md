@@ -29,19 +29,6 @@ licences. Each is listed here with where it lives in this repository and what wa
 - **Licence:** SIL Open Font License, Version 1.1. The full text is in
   `assets/fonts/OFL-Inter.txt`, next to the fonts.
 
-## The Tempo demo (`demos/tempo`)
-
-The Android demo is a separate program, not part of the zui library. It carries its own copies:
-
-- **font-rs rasteriser (Apache License 2.0):** `demos/tempo/src/raster.zig`, the same port as
-  zui's `src/draw/raster.zig` above, with the notice in the file.
-- **SQLite 3.55.0 (public domain):** `demos/tempo/third_party/sqlite3.c` and `sqlite3.h`,
-  unchanged, from <https://sqlite.org>.
-- **Inter (SIL Open Font License 1.1):** `demos/tempo/src/fonts/Inter-*.ttf` and
-  `InterDisplay-Light.ttf`, licence in `demos/tempo/src/fonts/LICENSE-Inter.txt`.
-- **Noto Serif (SIL Open Font License 1.1):** `demos/tempo/src/fonts/NotoSerif-Italic.ttf`,
-  licence in `demos/tempo/src/fonts/LICENSE-NotoSerif.txt`.
-
 ## Ideas used, no code copied
 
 - **Analytic box shadows** (`src/draw/canvas.zig`, `Canvas.shadow`): the idea of blurring a
