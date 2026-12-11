@@ -9,6 +9,9 @@ zui is a small Wayland UI library for Zig 0.17.1. It is being built in phases (s
   app.
 - [Architecture](architecture.md): the layers, the module map, how the build keeps the layers
   apart, and the rules every change follows.
+- [Working at scale](working-at-scale.md): how zui stays workable across Linux, Android, Windows
+  and iOS: one core and a backend per platform, a code map, testing four platforms from one PC,
+  one platform at a time.
 
 ## Concepts
 
