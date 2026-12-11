@@ -12,6 +12,21 @@ threads there. The Android window and GPU layer is being designed before the wid
 works and is stable ([research](docs/research-2026-12-09-android.md)). Tempo and the other apps in
 [zroid-tools](https://github.com/fakelozic/zroid-tools) try out what that layer will need on real phones.
 
+## Try it
+
+zui is an early preview: no widgets yet, and the API will change before 1.0 (the
+[changelog](CHANGELOG.md) lists every break and how to migrate). You need Linux on Wayland and exactly
+[Zig 0.17.1](https://ziglang.org/download/).
+
+```sh
+git clone https://github.com/fakelozic/zui && cd zui
+zig build test               # 391 tests, no screen needed
+zig build && ./zig-out/bin/hello   # a themed window with text
+```
+
+Then read [Getting started](docs/getting-started.md): what works today, and how to add zui to your own app
+(`zig fetch --save "git+https://github.com/fakelozic/zui#v0.0.1"`).
+
 ## Made with zui
 
 - [lull](https://github.com/fakelozic/lull): a small, calm player for focus sounds. Its window, the focus timer's
@@ -22,6 +37,10 @@ works and is stable ([research](docs/research-2026-12-09-android.md)). Tempo and
   over with `zui.os.sync`. Its camera, GPU drawing and Android glue are its own until zui has an Android layer.
 
 ## Why
+
+Linux comes first. Apple has SwiftUI and Android has Compose, but a Linux app today picks between GTK with
+libadwaita, Qt or a web view, each large and each tied to one desktop's look. zui aims to be a small, native
+toolkit for Linux apps, and then for Android and the rest.
 
 lull and tape were written separately, and each has its own copy of the same pieces: the OS layer, a Wayland protocol
 scanner, logging and process handling. The copies have already drifted, so a fix made in one app doesn't reach the

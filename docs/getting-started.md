@@ -55,16 +55,21 @@ PLAN.md §6 lists every phase.
 
 ## Adding zui to an app
 
-While zui moves code out of the apps, use a path dependency next to your app's checkout: in
-your `build.zig.zon`, under `.dependencies`, add `.zui = .{ .path = "../zui" }`.
-
-Once it settles, pin a commit. Fetching by git works with zui's SHA-256 object ids (checked
-2026-12-09 with Zig 0.17.1), but the id must be the full 64 hex digits; a short id fails with
-"ref not found":
+Pin a release. In your app's folder:
 
 ```sh
-zig fetch --save "git+https://github.com/fakelozic/zui.git#<full commit id>"
+zig fetch --save "git+https://github.com/fakelozic/zui#v0.0.1"
 ```
+
+This adds `.zui` with a `.url` and a `.hash` to your `build.zig.zon`, and Zig checks the hash on
+every build. Zig 0.17 unpacks dependencies into `zig-pkg/` in your project, so add that folder to
+your `.gitignore`. To pin a commit instead of a release, give its full 64-digit id: zui's git
+objects use SHA-256, and a short id fails with "ref not found".
+
+While you change zui and an app together, a path dependency is quicker: under `.dependencies`,
+`.zui = .{ .path = "../zui" }`. Don't run `zig fetch --save` over a `.path` entry: Zig 0.17.1
+writes the URL into `.path`. Edit `.url` and `.hash` by hand instead, taking the hash from
+`zig fetch <url>`.
 
 Then, in `build.zig`, import the `zui` module from the dependency into your executable's module.
 zui links libc (for `dlopen`) and needs no other library at build time.

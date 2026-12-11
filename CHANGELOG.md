@@ -5,6 +5,14 @@ Every change an app might notice, newest first. Breaking changes say how to migr
 
 ## Unreleased
 
+Nothing yet.
+
+## v0.0.1 (2026-12-11)
+
+The first preview, to try out and experiment with. Phases 0 to 2: the layers below the widgets
+(`os`, `wl`, `draw`, `text`, `surface`, `input`, `dbus`), with docs and 391 tests. There are no
+widgets yet, and the API will change before 1.0.
+
 ### Added
 
 - Phase 0: the build (one module per layer, `zig build test-<layer>`), `scripts/check.sh` (format,
