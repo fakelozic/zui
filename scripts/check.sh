@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # zui's check: run it before every commit. Each step runs even when an earlier one fails, and the
 # script exits non-zero if any failed. Steps: formatting, every test (the passed count must reach
-# the minimum in scripts/min-tests), a ReleaseSafe build of the tests, the doc-comment check, the
-# docs snippet check, and the API docs build.
+# the minimum in scripts/min-tests), a ReleaseSafe build of the tests, the tests under
+# ThreadSanitizer (any race fails the run), the doc-comment check, the docs snippet check, and the
+# API docs build.
 #
 # Usage: scripts/check.sh            (from anywhere inside the repo)
 # Build caches stay in the repo's .zig-cache and ~/.cache/zig; nothing is written to /tmp.
@@ -59,9 +60,16 @@ release() {
     zig build test -Doptimize=ReleaseSafe -Dcheck-run="$run_id-safe" --summary line
 }
 
+# The fake compositor's thread and the test's share state, ordered by sockets; `wl/sys.zig`'s
+# `order` tells ThreadSanitizer about that order (2026-12-11).
+races() {
+    zig build test -Dsanitize-thread=true -Dcheck-run="$run_id-tsan" --summary line
+}
+
 step "zig fmt --check" zig fmt --check build.zig src tools examples
 step "tests" tests
 step "ReleaseSafe build and tests" release
+step "ThreadSanitizer" races
 step "doccheck" zig build doccheck
 step "docsnip-check" zig build docsnip-check
 step "docs build" zig build docs

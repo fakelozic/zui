@@ -18,14 +18,20 @@ It runs each step even when an earlier one fails, and exits non-zero if any fail
    you add tests.
 3. `zig build test -Doptimize=ReleaseSafe`: some mistakes only show when other code paths are
    compiled, and memory figures are measured in this mode.
-4. `zig build doccheck`: every `pub` declaration has a `///` comment, every file a `//!` header.
-5. `zig build docsnip-check`: every snippet block in the docs matches its source.
-6. `zig build docs`: the API reference builds (into `zig-out/docs`).
+4. `zig build test -Dsanitize-thread=true`: any data race ThreadSanitizer finds fails the run. The
+   fake compositor runs on its own thread, ordered with the test's by sockets that zui drives with
+   raw syscalls, which ThreadSanitizer can't see into; `order` in `src/wl/sys.zig` tells it.
+   Code that hands data between threads through a socket of its own says so the same way.
+5. `zig build doccheck`: every `pub` declaration has a `///` comment, every file a `//!` header.
+6. `zig build docsnip-check`: every snippet block in the docs matches its source.
+7. `zig build docs`: the API reference builds (into `zig-out/docs`).
 
 Other useful steps: `zig build test-<layer>` (one layer: `os`, `wl`, `draw`, `text`, `zui`),
 `zig build test-tools`, `zig build test -Dtest-filter=<name>` (repeat the option for several),
-and `zig build test -Dfuzz-rounds=1000000` to run the fuzz tests in earnest (the default is 300
-rounds).
+`zig build test -Dfuzz-rounds=1000000` to run the fuzz tests in earnest (the default is 300
+rounds), `zig build fuzz-wl --fuzz=1M` and `zig build fuzz-text --fuzz=1M` for the coverage-guided
+fuzzer, and `-Dsanitize-thread=true` to run zui's tests under ThreadSanitizer. An app built with
+ThreadSanitizer needn't pass the option on: zui's modules take the app's setting.
 
 ## The rules, in short
 
@@ -43,7 +49,7 @@ rounds).
   file had none. Code that reads outside input (the Wayland socket, fonts, D-Bus) gets a fuzz test
   in two parts: seeded random rounds with `zui.os.fuzz` that run in every `zig build test`
   (`-Dfuzz-rounds` sets how many), and, for decoders, a `std.testing.fuzz` entry for long runs with
-  `--fuzz` (which needs the LLVM backend; see the wl layer's `fuzz-wl` step). `std.testing.fuzz`
+  `--fuzz` (which needs the LLVM backend; see the `fuzz-wl` and `fuzz-text` steps). `std.testing.fuzz`
   alone runs only its corpus in a normal test run.
 - **Tests stay off /tmp** (it is RAM on our machines): `std.testing.tmpDir`, or
   `zui.os.private_file.testing_dir` when a test needs a real path; both use `.zig-cache/tmp`.

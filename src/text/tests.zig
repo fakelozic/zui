@@ -101,6 +101,46 @@ test "text: the baseline lands on a whole device pixel at 1.5×" {
     try testing.expect(ink_on < 60);
 }
 
+test "text: drawText paints what addText and a replay paint, cut or not" {
+    const fonts = try testFonts();
+    var cache: cache_mod.GlyphCache = try .init(testing.allocator, .{});
+    defer cache.deinit();
+    var renderer: render.Renderer = .{ .fonts = &fonts, .cache = &cache };
+    var l: draw.List = .init(testing.allocator);
+    defer l.deinit();
+    const s: draw.Scale = .{ .per120 = 150 };
+    const size = s.bufferSize(160, 40);
+    const a_px = try testing.allocator.alloc(u32, size[0] * size[1]);
+    defer testing.allocator.free(a_px);
+    const b_px = try testing.allocator.alloc(u32, size[0] * size[1]);
+    defer testing.allocator.free(b_px);
+    const style: layout.Style = .{ .size = 13, .spacing = 0.3 };
+    for ([_]?f32{ null, 150, 60 }) |most| {
+        @memset(a_px, 0xff000000);
+        @memset(b_px, 0xff000000);
+        var a: draw.Canvas = .init(a_px, size[0], size[1], .xrgb8888, s);
+        var b: draw.Canvas = .init(b_px, size[0], size[1], .xrgb8888, s);
+        const words = "Focus follows the mouse";
+        l.reset();
+        const listed = try render.addText(&l, &fonts, style, 4.3, 7.6, Color.white, words, most);
+        draw.replayAll(&a, &l, .{ .text = renderer.textRenderer() });
+        const drawn = renderer.drawText(&b, style, 4.3, 7.6, Color.white, words, most);
+        try testing.expectEqual(listed, drawn);
+        try testing.expectEqualSlices(u32, a_px, b_px);
+    }
+}
+
+test "text: a 78 px face draws at 5x (the glyph cache's box limit)" {
+    var fonts: layout.Fonts = .{};
+    _ = try fonts.add(inter_medium);
+    var cache: cache_mod.GlyphCache = try .init(testing.allocator, .{});
+    defer cache.deinit();
+    const px_size: f32 = 78 * 5;
+    const g = cache.get(0, fonts.get(0), px_size, fonts.get(0).font.glyphIndex('8'), 0) orelse return error.TestUnexpectedResult;
+    // An 8 is most of the cap height tall: about 0.7 em.
+    try testing.expect(@as(f32, @floatFromInt(g.h)) > px_size * 0.6);
+}
+
 fn drawTextGolden(l: *draw.List, fonts: *const layout.Fonts) !void {
     l.reset();
     try l.box(.{ .x = 0, .y = 0, .w = 200, .h = 84 }, .{ .fill = Color.hex(0x1b1b21) }, null);

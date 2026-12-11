@@ -30,8 +30,9 @@ helper ([decision 0004](../decisions/0004-interface-descriptors.md)).
 2. `WAYLAND_DISPLAY`: a socket name in `XDG_RUNTIME_DIR`, or an absolute path.
 3. Otherwise `wayland-0` in `XDG_RUNTIME_DIR`.
 
-It takes the raw environment, so it works from `std.process.Init.Minimal` (`init.environ`) as
-well as from `std.process.Init` (`init.minimal.environ`).
+It takes a `zui.os.Environ`, as every zui call that reads the environment does: make one with
+`.of(init.environ)` from `std.process.Init.Minimal` (or `.of(init.minimal.environ)` from
+`std.process.Init`). Nothing in zui reads a global environment.
 
 ## Sending requests
 

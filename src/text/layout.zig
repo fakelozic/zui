@@ -175,8 +175,9 @@ pub fn measure(fonts: *const Fonts, style: Style, words: []const u8) f32 {
     return pen.x;
 }
 
-/// Text cut to fit: `text` is the part to draw, followed by "…" when `cut`.
-pub const Fit = struct { text: []const u8, cut: bool };
+/// Text cut to fit: `text` is the part to draw, followed by "…" when `cut`. `width` is how wide
+/// `text` is (without the "…"), exactly what `measure` gives for it, so drawing needn't measure again.
+pub const Fit = struct { text: []const u8, cut: bool, width: f32 };
 
 /// `words` cut on a character boundary so that it and a following "…" fit in `max` logical pixels
 /// (ryos's `ui.fit`), or whole if it fits.
@@ -184,14 +185,18 @@ pub fn fit(fonts: *const Fonts, style: Style, words: []const u8, max: f32) Fit {
     const dots = measure(fonts, style, ellipsis);
     var pen: Pen = .init(fonts, style, words);
     var end: usize = 0;
+    // Kerning looks back one glyph only, so the pen at a character's end has measured exactly
+    // the text up to it.
+    var end_x: f32 = 0;
     var fits_with_dots = true;
     while (pen.next()) |p| {
         if (fits_with_dots and pen.x + dots <= max) {
             end = p.char.end;
+            end_x = pen.x;
         } else fits_with_dots = false;
     }
-    if (pen.x <= max) return .{ .text = words, .cut = false };
-    return .{ .text = words[0..end], .cut = true };
+    if (pen.x <= max) return .{ .text = words, .cut = false, .width = pen.x };
+    return .{ .text = words[0..end], .cut = true, .width = end_x };
 }
 
 /// Breaks `words` into at most `lines.len` lines of at most `max` logical pixels, at spaces; a word
@@ -329,6 +334,21 @@ test "fit cuts on a character boundary and leaves room for the dots" {
     try testing.expect(measure(&f, style, part.text) + measure(&f, style, ellipsis) <= max);
     // Nothing fits: an empty cut, not a crash.
     try testing.expectEqualStrings("", fit(&f, style, words, 1).text);
+}
+
+test "fit's width is exactly what measure gives for the part it keeps" {
+    const f = try testFonts();
+    // Kerned pairs (AV, To), spacing, and tabular digits that turn kerning off around them.
+    const styles = [_]Style{ .{ .size = 14 }, .{ .size = 13, .spacing = 0.3 }, .{ .size = 16, .tabular = true } };
+    const words = "AVATAR To 12:07 Wävy ÿ\u{fffd} end";
+    for (styles) |style| {
+        const full = measure(&f, style, words);
+        var max: f32 = 0;
+        while (max < full + 20) : (max += 0.75) {
+            const got = fit(&f, style, words, max);
+            try testing.expectEqual(measure(&f, style, got.text), got.width);
+        }
+    }
 }
 
 test "wrap breaks at spaces, cuts long words, and leaves the rest on the last line" {

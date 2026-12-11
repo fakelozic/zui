@@ -32,7 +32,8 @@ defer display.deinit();
 ```
 
 `Display.init` connects the way libwayland does (`WAYLAND_SOCKET`, then `WAYLAND_DISPLAY` in
-`XDG_RUNTIME_DIR`). It takes the raw environment, so it works from `std.process.Init.Minimal`.
+`XDG_RUNTIME_DIR`). It takes a `zui.os.Environ` (`.of(init.environ)` in `main`), which must
+outlive the display: it borrows the activation token from it.
 Then it waits for the compositor twice, a few milliseconds in all:
 
 1. The first roundtrip collects the globals. Each one is bound at the newest version zui knows,
@@ -201,7 +202,7 @@ with `draw` and `text`. Its `main` is the pieces above in order:
 <!-- snippet: examples/hello/main.zig#hello-main -->
 ```zig
 var display: surface.Display = undefined;
-try display.init(init.environ);
+try display.init(.of(init.environ));
 defer display.deinit();
 var app: App = .{ .display = &display, .theme = .pick(init.environ), .fonts = &fonts, .renderer = &renderer, .scene = &scene };
 try app.window.init(&display, .{ .title = "Hello", .app_id = "org.zui.hello", .size = .{ 360, 180 } });
@@ -242,7 +243,12 @@ buffer scale stays 1. Without them, the whole-number scale (`wl_surface.preferre
 `wl_compositor` version 6) is used, and the buffer is the logical size times it.
 
 - The scale drawn at is kept between `Options.min_scale` and `max_scale` (0.5× and 3× by
-  default). Past the finest one the compositor stretches the buffer.
+  default). Past the finest one the compositor stretches the buffer. Without a viewport the
+  scale is whole: `max_scale` rounds down, never below 1×.
+- `surface.setMaxScale(per120)` changes the finest scale later and keeps what the compositor
+  said, so raising it again goes straight back to the compositor's scale. lull lowers it to keep
+  its two buffers within the memory the sound process grants, and raises it when the grant
+  grows. A change that moves the scale drawn at redraws the next frame whole.
 - The whole scale is kept even when fractional scaling is offered: the fractional one may
   never be sent (lull).
 - A changed scale comes as `.scale` and damages the whole surface.
@@ -257,6 +263,12 @@ exceptions:
   That frame's callback replaces the one still out, whose `done` then no longer counts.
 - An **animation** (`surface.animate(true)`) wants a frame after every callback, damaged or
   not. `commit(true)` asks for a callback without a new buffer.
+
+A surface that only changes on its own slow clock (a clock's seconds, lull's floating timer) can
+set `Options.frame_callbacks = false`. Each callback wakes the app once more: for lull's glass
+in the tray that was 3 wake-ups a second instead of 2. Then `begin` waits only for a free buffer,
+nothing paces the frames, the surface is never unseen and `animate` keeps nothing coming. Keep
+callbacks on for anything that animates.
 
 Compositors may stop sending frame callbacks to a window nobody can see (lull's window relies on
 this). If

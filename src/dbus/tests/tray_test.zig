@@ -160,6 +160,7 @@ test "the item takes its name, follows the watcher and registers; offline when i
     const failed = try fake_bus.nextOf(&c);
     try testing.expect(app.tray.handle(&c, &failed));
     try testing.expect(!app.tray.online());
+    try testing.expectEqual(false, app.tray.nextEvent().?.registered);
 
     // A watcher comes: registered again, and online.
     var w = fake.signal(bus.bus_name, bus.bus_path, bus.bus_name, "NameOwnerChanged", "sss");
@@ -170,6 +171,7 @@ test "the item takes its name, follows the watcher and registers; offline when i
     const came = try fake_bus.nextOf(&c);
     try testing.expect(app.tray.handle(&c, &came));
     try testing.expect(app.tray.online());
+    try testing.expectEqual(true, app.tray.nextEvent().?.watcher);
     const again = try fake.receiveOther();
     try testing.expect(again.is(tray.watcher_name, "RegisterStatusNotifierItem"));
     var answer = fake.replyFrom(":1.30", &again, "");
@@ -177,6 +179,8 @@ test "the item takes its name, follows the watcher and registers; offline when i
     const registered = try fake_bus.nextOf(&c);
     try testing.expect(app.tray.handle(&c, &registered));
     try testing.expect(app.tray.online());
+    try testing.expectEqual(true, app.tray.nextEvent().?.registered);
+    try testing.expect(app.tray.nextEvent() == null);
 
     // Someone else's name changing, or a forged change, isn't the tray's.
     w = fake.signal(bus.bus_name, bus.bus_path, bus.bus_name, "NameOwnerChanged", "sss");
@@ -220,6 +224,8 @@ test "a late failure from the watcher that went away leaves the new one's tray o
     const late = try fake_bus.nextOf(&c);
     try testing.expect(app.tray.handle(&c, &late));
     try testing.expect(app.tray.online());
+    // The old watcher's answer says nothing, and a restart isn't a watcher coming or going.
+    try testing.expect(app.tray.nextEvent() == null);
     // The new one's answer still counts.
     fake.failFrom(bus.bus_name, &second, bus.errors.service_unknown, "gone too");
     const now = try fake_bus.nextOf(&c);
@@ -236,6 +242,8 @@ test "a late failure from the watcher that went away leaves the new one's tray o
     const gone = try fake_bus.nextOf(&c);
     try testing.expect(app.tray.handle(&c, &gone));
     try testing.expect(!app.tray.online());
+    try testing.expectEqual(false, app.tray.nextEvent().?.registered);
+    try testing.expectEqual(false, app.tray.nextEvent().?.watcher);
 }
 
 test "clicks and scrolls become events, with the newest activation token" {

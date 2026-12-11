@@ -36,8 +36,11 @@ pub const GlyphCache = struct {
         /// The most bytes of coverage kept. The arena grows to it as glyphs are drawn.
         bytes: usize = 1 << 20,
         /// The biggest glyph box rasterised, in device pixels a side. Bigger glyphs aren't drawn.
-        /// The scratch grows to the biggest box drawn so far (8 bytes a pixel).
-        max_side: u32 = 384,
+        /// The scratch grows to the biggest box drawn so far (8 bytes a pixel), so a high limit
+        /// costs nothing until big text is drawn. A glyph's box is about 1.6 em tall, so 1024
+        /// takes text up to about 640 device pixels an em: a 78 px timer at 5x. It was 384, which
+        /// dropped a 78 px face from 3.1x up without a word (Tempo, a Galaxy S24 Ultra at 3.75x).
+        max_side: u32 = 1024,
     };
 
     /// The smallest step the arena grows by.

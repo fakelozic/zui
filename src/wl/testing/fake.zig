@@ -148,6 +148,7 @@ pub const Fake = struct {
         const address: usize = @intFromPtr(&one);
         // MSG_NOSIGNAL: a fake that has stopped shut its end down, and a plain write would raise
         // SIGPIPE and end the test process.
+        f.handOver();
         const sent = sys.check(std.os.linux.sendto(f.control[0], std.mem.asBytes(&address), @sizeOf(usize), std.os.linux.MSG.NOSIGNAL, null, 0)) catch return error.Closed;
         if (sent != @sizeOf(usize)) return error.Closed;
         // A stopped fake shuts its end down, so this returns 0 instead of waiting forever. The
@@ -162,6 +163,7 @@ pub const Fake = struct {
             if (got != 1) return error.Closed;
             break;
         }
+        f.takeOver();
         if (one.failure) |err| return err;
     }
 
@@ -171,13 +173,25 @@ pub const Fake = struct {
     fn answerCall(f: *Fake) !void {
         var address: usize = 0;
         if (try sys.check(std.os.linux.read(f.control[1], std.mem.asBytes(&address), @sizeOf(usize))) != @sizeOf(usize)) return error.Closed;
+        f.takeOver();
         const one: *Call = @ptrFromInt(address);
         while (try f.conn.next()) |m| try f.request(m);
         one.run(f, one.context) catch |err| {
             one.failure = err;
         };
         try f.conn.flushBlocking();
+        f.handOver();
         _ = try sys.check(std.os.linux.sendto(f.control[1], "!", 1, std.os.linux.MSG.NOSIGNAL, null, 0));
+    }
+
+    // The control socket orders the test's thread and the fake's; `sys.order` tells
+    // ThreadSanitizer so.
+    fn handOver(f: *Fake) void {
+        sys.order.released(&f.control);
+    }
+
+    fn takeOver(f: *Fake) void {
+        sys.order.acquired(&f.control);
     }
 
     /// The `i`th object the client bound of interface `I`, if any.

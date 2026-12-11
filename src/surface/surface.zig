@@ -42,6 +42,10 @@ pub const unseen_ns: u64 = std.time.ns_per_s;
 /// What a surface can fail with.
 pub const Error = shm.Error;
 
+/// The largest whole scale kept from the compositor (fractional ones likewise, in 120ths). No
+/// display comes near it; it only keeps a wrong value from reaching the size arithmetic.
+pub const most_said: u32 = 16;
+
 /// The largest side, in logical pixels, a configure may give; a bigger one is ignored, as one
 /// of 0 is when the app has no size of its own. No real output comes near it (X11 coordinates
 /// stop at 32767, and wlroots, KWin and Mutter don't make outputs past that); a bigger size is a
@@ -85,10 +89,17 @@ pub const Options = struct {
     /// compositor reads the other.
     buffers: u8 = 2,
     /// The finest scale drawn at, in 120ths; past it the compositor stretches (lull draws at 3×
-    /// at most). Also the largest whole scale.
+    /// at most). Also the largest whole scale. Change it later with `Surface.setMaxScale`.
     max_scale: u32 = 3 * 120,
     /// The coarsest scale drawn at, in 120ths.
     min_scale: u32 = 60,
+    /// Ask for a frame callback with each `present`: frames at most once per refresh and none
+    /// while the compositor isn't showing the surface, and the unseen rule. Off for a surface that
+    /// only changes on its own slow clock (a clock's seconds, lull's glass): each callback is one
+    /// more wake-up for the app, a third of lull's while its glass counted down in the tray. Then
+    /// nothing paces the frames (each `begin` waits only for a free buffer), the surface is never
+    /// unseen, and `animate` keeps nothing coming.
+    frame_callbacks: bool = true,
 };
 
 /// A buffer ready to draw into, from `Surface.begin`.
@@ -136,9 +147,11 @@ pub const Surface = struct {
     size: [2]u32 = .{ 0, 0 },
     /// The scale the current buffers are drawn at.
     scale: draw.Scale = .one,
-    /// The whole scale the compositor prefers (`preferred_buffer_scale`).
+    /// The whole scale the compositor prefers (`preferred_buffer_scale`), as it said it (up to
+    /// `most_said`); `wanted` applies the options' limits.
     whole: u32 = 1,
-    /// The fractional scale it prefers, in 120ths, once said.
+    /// The fractional scale it prefers, in 120ths, once said (up to `most_said` whole); `wanted`
+    /// applies the options' limits.
     fractional_scale: ?u32 = null,
     /// The role has had its first configure: drawing may start.
     configured: bool = false,
@@ -203,8 +216,7 @@ pub const Surface = struct {
         if (m.id == s.id and m.is(p.wl_surface)) {
             switch (try m.decode(p.wl_surface)) {
                 .preferred_buffer_scale => |e| {
-                    const most = @max(s.options.max_scale / 120, 1);
-                    const whole: u32 = @intCast(std.math.clamp(e.factor, 1, @as(i32, @intCast(most))));
+                    const whole: u32 = @intCast(std.math.clamp(e.factor, 1, @as(i32, most_said)));
                     if (whole == s.whole) return null;
                     const before = s.wanted();
                     s.whole = whole;
@@ -217,7 +229,7 @@ pub const Surface = struct {
             switch (try m.decode(p.wp_fractional_scale_v1)) {
                 .preferred_scale => |e| {
                     const before = s.wanted();
-                    s.fractional_scale = std.math.clamp(e.scale, s.options.min_scale, s.options.max_scale);
+                    s.fractional_scale = std.math.clamp(e.scale, 1, most_said * 120);
                     return s.scaleChanged(before);
                 },
             }
@@ -246,13 +258,26 @@ pub const Surface = struct {
         return s.viewport != 0;
     }
 
-    /// The scale the next frame is drawn at.
+    /// The scale the next frame is drawn at: the compositor's, within `min_scale` and
+    /// `max_scale`. Without a viewport it is whole, at most `max_scale` rounded down (and at
+    /// least 1).
     pub fn wanted(s: *const Surface) draw.Scale {
         if (s.fractionalMode()) {
             const per120 = s.fractional_scale orelse s.whole * 120;
             return .{ .per120 = std.math.clamp(per120, s.options.min_scale, @max(s.options.max_scale, s.options.min_scale)) };
         }
-        return .whole(s.whole);
+        return .whole(@min(s.whole, @max(s.options.max_scale / 120, 1)));
+    }
+
+    /// Changes the finest scale drawn at (`Options.max_scale`, in 120ths), keeping what the
+    /// compositor prefers: lull lowers it to keep its pixels within the memory the sound process
+    /// grants, and raises it again when the grant grows, so the window turns sharp without
+    /// waiting for the compositor to say anything. If the wanted scale changes, the next frame is
+    /// drawn whole at it.
+    pub fn setMaxScale(s: *Surface, per120: u32) void {
+        const before = s.wanted();
+        s.options.max_scale = per120;
+        if (s.wanted().per120 != before.per120) s.damage_all = true;
     }
 
     /// The buffer size, in device pixels, for the logical size at the wanted scale.
@@ -265,7 +290,7 @@ pub const Surface = struct {
             const v: u64 = if (s.fractionalMode())
                 (@as(u64, logical) * s.wanted().per120 + 60) / 120
             else
-                @as(u64, logical) * s.whole;
+                @as(u64, logical) * (s.wanted().per120 / 120);
             if (v > std.math.maxInt(i32)) return error.BadSize;
             device.* = @intCast(v);
         }
@@ -366,11 +391,11 @@ pub const Surface = struct {
     /// counts. If the present fails, the new callback is forgotten and the old one kept.
     pub fn present(s: *Surface, f: *const Frame) Error!void {
         const c = &s.display.conn;
-        const callback = try p.wl_surface.frame(c, s.id);
+        const callback = if (s.options.frame_callbacks) try p.wl_surface.frame(c, s.id) else 0;
         // tape: if this frame never commits, its callback never comes, and nothing would ever be
         // drawn again. Forgotten, not just dropped, so its id comes back if it went out after all
         // (zui review 2026-12-09).
-        errdefer c.forget(callback);
+        errdefer if (callback != 0) c.forget(callback);
         try s.sendScale();
         try p.wl_surface.attach(c, s.id, s.pool.buffers[f.index].id, 0, 0);
         if (s.damage_all) {
@@ -385,7 +410,7 @@ pub const Surface = struct {
         // even if the surface is destroyed before that done (zui review 2026-12-09).
         if (s.frame_callback != 0) c.forget(s.frame_callback);
         s.frame_callback = callback;
-        s.frame_asked = os.sys.monoNs();
+        if (callback != 0) s.frame_asked = os.sys.monoNs();
         s.pool.markBusy(f.index);
         s.damage.clear();
         s.damage_all = false;

@@ -229,6 +229,12 @@ while (app.tray.nextEvent()) |e| switch (e) {
         app.quit = true;
     },
     .secondary_activate => {},
+    // The icon shown (or refused), and the watcher coming and going: an app that hides
+    // in the tray quits on close while there is no tray.
+    .registered => |shown| app.hides = shown,
+    .watcher => |here| if (!here) {
+        app.hides = false;
+    },
 };
 ```
 
@@ -250,7 +256,9 @@ while (app.tray.nextEvent()) |e| switch (e) {
   them up into whole notches, at most 4 per delta; turning back drops what was left over.
 - **Online or not.** `online()` is true from `start` until the watcher says otherwise (no
   watcher, or it went away), and true again when a watcher comes and the tray registers with
-  it. An answer from a watcher that has since restarted doesn't count.
+  it. An answer from a watcher that has since restarted doesn't count. Each change also comes
+  as an event, to log or act on: `.registered` (the watcher's answer) and `.watcher` (one came
+  or went; a restart says nothing).
 - **Text is made safe.** The tooltip is escaped (`&`, `<`, `>`) because Plasma reads it as
   markup, unless `tooltip_markup` says it already is. Every string the app gives is cut where
   it stops being UTF-8: the bus drops a sender of bad UTF-8, and a file name mustn't take the

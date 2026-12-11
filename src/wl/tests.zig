@@ -491,9 +491,9 @@ test "open finds the compositor from the environment" {
     try std.testing.expectError(error.NoDisplay, Conn.open(environ(&.{ runtime.ptr, "WAYLAND_DISPLAY=nothing-here" })));
 }
 
-/// A raw environment block, as the kernel gives it to `main`.
-fn environ(block: [:null]const ?[*:0]const u8) std.process.Environ {
-    return .{ .block = .{ .slice = block } };
+/// An environment of just these variables.
+fn environ(block: [:null]const ?[*:0]const u8) @import("os").Environ {
+    return .{ .block = block };
 }
 
 test "a Conn is about 33 KB, all inline (docs/concepts/protocols.md)" {

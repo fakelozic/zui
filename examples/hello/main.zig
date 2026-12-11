@@ -148,7 +148,7 @@ pub fn main(init: std.process.Init.Minimal) !void {
 
     // snippet: hello-main
     var display: surface.Display = undefined;
-    try display.init(init.environ);
+    try display.init(.of(init.environ));
     defer display.deinit();
     var app: App = .{ .display = &display, .theme = .pick(init.environ), .fonts = &fonts, .renderer = &renderer, .scene = &scene };
     try app.window.init(&display, .{ .title = "Hello", .app_id = "org.zui.hello", .size = .{ 360, 180 } });

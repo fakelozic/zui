@@ -17,8 +17,13 @@
 
 const std = @import("std");
 const sys = @import("sys.zig");
+const os = @import("os");
 const types = @import("types.zig");
 const protocol = @import("protocol");
+
+/// ThreadSanitizer's key for every Wayland socket (`sys.order`). One key for all of them: the two
+/// ends of a socket are two `Conn`s, and only the fake compositor's tests have both in one process.
+var wire_order: u8 = 0;
 const linux = std.os.linux;
 
 const Interface = types.Interface;
@@ -243,21 +248,21 @@ pub const Conn = struct {
 
     /// Connects to the compositor named by the environment, as libwayland does:
     /// `WAYLAND_SOCKET` (an inherited fd, once per process), else `WAYLAND_DISPLAY` (a name in
-    /// `XDG_RUNTIME_DIR`, or an absolute path), else "wayland-0". Takes the raw environment, so
-    /// it works from `std.process.Init.Minimal` (`init.environ`) and `Init` (`init.minimal.environ`).
-    pub fn open(environ: std.process.Environ) Error!Conn {
+    /// `XDG_RUNTIME_DIR`, or an absolute path), else "wayland-0". Takes the environment as every
+    /// zui call does (`os.Environ.of(init.environ)` in `main`).
+    pub fn open(environ: os.Environ) Error!Conn {
         // An inherited socket is good for one connection: a reconnect must not adopt whatever
         // descriptor has that number by then. Don't pass the variable on to children.
-        const inherited = if (socket_taken) null else environ.getPosix("WAYLAND_SOCKET");
+        const inherited = if (socket_taken) null else environ.get("WAYLAND_SOCKET");
         socket_taken = true;
         if (inherited) |text| {
             const fd = std.fmt.parseInt(i32, text, 10) catch return error.NoDisplay;
             _ = sys.check(linux.fcntl(fd, linux.F.SETFD, linux.FD_CLOEXEC)) catch return error.NoDisplay;
             return fromFd(fd, .client);
         }
-        const name = environ.getPosix("WAYLAND_DISPLAY") orelse "wayland-0";
+        const name = environ.get("WAYLAND_DISPLAY") orelse "wayland-0";
         const absolute = name.len > 0 and name[0] == '/';
-        const dir = if (absolute) null else environ.getPosix("XDG_RUNTIME_DIR") orelse return error.NoDisplay;
+        const dir = if (absolute) null else environ.get("XDG_RUNTIME_DIR") orelse return error.NoDisplay;
         const addr = try sys.unixAddress(dir, name);
         const fd: sys.fd_t = @intCast(try sys.check(linux.socket(linux.AF.UNIX, linux.SOCK.STREAM | linux.SOCK.CLOEXEC, 0)));
         // Closed here only on this failure: `fromFd` takes the fd and closes it on its own
@@ -452,6 +457,7 @@ pub const Conn = struct {
                 msg.control = &control;
                 msg.controllen = cmsgSpace(data_len);
             }
+            sys.order.released(&wire_order);
             const sent = sys.check(linux.sendmsg(self.fd, &msg, linux.MSG.NOSIGNAL | linux.MSG.DONTWAIT)) catch |err| switch (err) {
                 error.Interrupted => continue,
                 error.WouldBlock => return error.WouldBlock,
@@ -504,6 +510,7 @@ pub const Conn = struct {
             };
         };
         if (got == 0) return error.Closed;
+        sys.order.acquired(&wire_order);
         self.in_end += got;
         // Any descriptors that came along, in order. Descriptors lost on the way (more than the
         // control buffer holds, or more than `in_fds` keeps) would leave a message waiting for an

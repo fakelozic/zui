@@ -114,7 +114,7 @@ fn ver(d: *const surface.Display, id: u32) u32 {
 /// Prints what the compositor offers, runs the surfaces, and says how each one did.
 pub fn main(init: std.process.Init.Minimal) !u8 {
     var display: surface.Display = undefined;
-    try display.init(init.environ);
+    try display.init(.of(init.environ));
     defer display.deinit();
     const d = &display;
     std.debug.print("globals, the version bound (0: not offered): layer-shell {d}, session-lock {d}, xdg-decoration {d}, viewporter {d}, fractional-scale {d}, background-effect {d} (blurs: {}), xdg-output {d}, kwin {}\n", .{

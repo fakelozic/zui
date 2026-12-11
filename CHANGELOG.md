@@ -32,6 +32,44 @@ Every change an app might notice, newest first. Breaking changes say how to migr
   for ever; the fake stops after `idle_ns` without a message, or at `watchdog_ns`, and shuts its
   socket down, so a test sees the hang-up at once.
 
+- From porting lull (2026-12-11): `Surface.setMaxScale` (a lower finest scale applies at once),
+  `surface.Options.frame_callbacks` (off: frames wait only for a free buffer, for a surface that
+  must wake rarely), `text.system` (the system's fonts by name), `Renderer.drawText` (one line
+  straight into a canvas), the tray's `.registered` and `.watcher` events, `docs/porting.md`.
+- `text.Fit.width`: the width of the part `fit` keeps, exactly what `measure` gives for it. Code
+  that builds a `Fit` itself must now give it.
+- `-Dsanitize-thread=true` runs zui's own tests under ThreadSanitizer, and `scripts/check.sh` now
+  does, failing on any race. An app needn't pass it: left unset, zui's modules take the app's
+  setting. The Wayland socket and the fake compositor's control socket tell ThreadSanitizer the
+  order they give (`wl/sys.zig`'s `order`; nothing in other builds), which took the tests from
+  835 false races to none. `zig build fuzz-text --fuzz=1M` runs the
+  coverage-guided fuzzer on the TrueType parser, as `fuzz-wl` does on the Wayland decoder (the
+  text docs used to point at `zig build test-text --fuzz`, which has no coverage to steer by).
+
+### Faster (2026-12-11)
+
+Every change here draws the same bytes as before, checked pixel by pixel against the old
+per-pixel code (also on ARM64 under qemu). A full 1920×1200 frame at 1.5× went from 66 ms to
+17.5 ms; a 42-character line of text from 78 µs to 14 µs.
+
+- The canvas blends 8 pixels at a time with AVX2, 4 with SSE2 or NEON (`@Vector`): spans, images,
+  glyph masks, path masks, shadows, and the middle of gradients.
+- Rounded boxes are drawn in spans: the part of a row that is surely inside needs no distance
+  maths (boxes did this already; gradients and shadows now do too). On a box's top and bottom
+  edges the pixels between the corners share one colour and are blended as a span
+  (`Shape.flatSpan`). A shadow skips the corner
+  maths for pixels a whole pixel clear of its box, and rows where its blur is whole.
+- Kerning searches the font's class and coverage ranges by halves, as HarfBuzz does. `drawText`
+  and `addText` measure a line once instead of again after fitting it.
+- A shadow leaves pixels whose share rounds to 0 untouched. Before, it blended a zero colour
+  there, which changed only an XRGB pixel's unused alpha byte.
+
+### Fixed (2026-12-11)
+
+- `Shape.distance` overflowed f32 far from a corner with a high exponent (20) and said 0: a
+  shadow's box showed at half strength pixels away. It now falls back to `hypot` only then, so
+  every other distance is unchanged.
+
 ### Fixed (zui review, 2026-12-09)
 
 - **Frame callback ids.** A callback still out when its surface is destroyed, or replaced by a
@@ -180,6 +218,7 @@ These differ from the apps' copies:
   in `init`: its defaults cost 92 kB instead of 2.28 MB in ReleaseSafe (measured), where `alloc`
   writes every byte. `deinit()` takes no allocator now; `init` keeps the one it is given. A
   `Glyph`'s coverage is good until the next `get`. Running out of memory skips the glyph.
+- `GlyphCache.Options.max_side` defaults to 1024 (was 384), so lull's 78 px digits draw at 5×.
 
 ### Examples
 

@@ -100,3 +100,24 @@ test "a socket address joins its folder and name, and must leave room for the NU
     try std.testing.expectError(error.NameTooLong, unixAddress(null, &long));
     _ = try unixAddress(null, long[0..107]);
 }
+
+/// ThreadSanitizer's view of a socket. A socket orders its two ends: what a thread did before a
+/// send happens before what another does after the receive that takes it. ThreadSanitizer learns
+/// that only through libc's calls, and these are raw syscalls, so under it a send `released` and a
+/// receive `acquired` say so, keyed by `key`. Only tests ever put both ends of a socket in one
+/// process (the fake compositor's thread and the test's); without this, `zig build test
+/// -Dsanitize-thread=true` gave 835 false races (2026-12-11). In other builds these are nothing.
+pub const order = struct {
+    extern fn __tsan_acquire(addr: *const anyopaque) void;
+    extern fn __tsan_release(addr: *const anyopaque) void;
+
+    /// Before a send.
+    pub inline fn released(key: *const anyopaque) void {
+        if (@import("builtin").sanitize_thread) __tsan_release(key);
+    }
+
+    /// After a receive that got something.
+    pub inline fn acquired(key: *const anyopaque) void {
+        if (@import("builtin").sanitize_thread) __tsan_acquire(key);
+    }
+};

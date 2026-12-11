@@ -620,7 +620,73 @@ test "without fractional scaling the whole preferred scale sets the buffer scale
     try h.finish();
 }
 
+test "a lowered finest scale applies at once, and raising it again goes back to the compositor's" {
+    // lull's grant: the sound process says how many bytes the window may keep, and the window
+    // draws lower until its buffers fit, then sharp again when the grant grows.
+    for ([_]bool{ true, false }) |fractional| {
+        var h: Harness = .{};
+        h.comp.offer_fractional = fractional;
+        if (fractional) h.comp.fractional_scale = 270 else h.comp.whole_scale = 3;
+        try h.start();
+        defer h.finish() catch {};
+        var t: Toplevel = undefined;
+        try t.init(&h.display, .{ .size = .{ 100, 50 } });
+        defer t.deinit();
+        _ = try h.pump(&t);
+        const said: u32 = if (fractional) 270 else 360;
+        var f = try drawFrame(&t, 0xff000000);
+        try testing.expectEqual(said * 100 / 120, f.width);
+        _ = try h.pump(&t);
+
+        // Lowered: a whole surface rounds down to a whole scale; the frame is drawn whole.
+        t.surface.setMaxScale(200);
+        try testing.expect(t.wantsFrame());
+        f = try drawFrame(&t, 0xff000000);
+        const low: u32 = if (fractional) 200 else 120;
+        try testing.expectEqual((low * 100 + 60) / 120, f.width);
+        try testing.expectEqual(@as(u64, f.width) * f.height, f.redraw.area());
+        try h.sync();
+        if (!fractional) try testing.expectEqual(@as(i32, 1), h.comp.surface(t.surface.id).?.buffer_scale);
+        _ = try h.pump(&t);
+
+        // A cap above what is drawn changes nothing; raised past the compositor's, its scale again.
+        t.surface.setMaxScale(low);
+        try testing.expect(!t.wantsFrame());
+        t.surface.setMaxScale(480);
+        try testing.expectEqual(said, t.surface.wanted().per120);
+        f = try drawFrame(&t, 0xff000000);
+        try testing.expectEqual(said * 100 / 120, f.width);
+        try h.finish();
+    }
+}
+
 // ---- Frame callbacks ----
+
+test "without frame callbacks, frames wait only for a free buffer and nothing turns unseen" {
+    // lull's glass changes once a second: a callback per second was a third of its wake-ups.
+    var h: Harness = .{};
+    h.comp.frames = .held;
+    try h.start();
+    defer h.finish() catch {};
+    var t: Toplevel = undefined;
+    try t.init(&h.display, .{ .surface = .{ .frame_callbacks = false } });
+    defer t.deinit();
+    _ = try h.pump(&t);
+    for (0..2) |_| {
+        t.surface.damageAll();
+        try testing.expect(t.wantsFrame());
+        _ = try drawFrame(&t, 0xff000000);
+        try testing.expect(t.surface.deadline() == null);
+        try testing.expect(t.surface.check(std.math.maxInt(u64)) == null);
+    }
+    try h.sync();
+    const s = h.comp.surface(t.surface.id).?;
+    for (s.requested ++ s.waiting) |cb| try testing.expectEqual(@as(u32, 0), cb);
+    // Both buffers are on their way to the compositor until it lets one go.
+    t.surface.damageAll();
+    try testing.expect(try t.begin() == null);
+    try h.finish();
+}
 
 test "a late frame callback makes the window unseen once, and its arrival seen again" {
     var h: Harness = .{};

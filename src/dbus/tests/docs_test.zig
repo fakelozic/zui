@@ -154,6 +154,8 @@ const TrayApp = struct {
     volume: i32 = 50,
     shown: bool = false,
     quit: bool = false,
+    /// Closing the window hides it in the tray (true while a tray shows the icon) or quits.
+    hides: bool = false,
 
     fn setUp(app: *TrayApp) void {
         // snippet: tray-start
@@ -183,6 +185,12 @@ const TrayApp = struct {
                 app.quit = true;
             },
             .secondary_activate => {},
+            // The icon shown (or refused), and the watcher coming and going: an app that hides
+            // in the tray quits on close while there is no tray.
+            .registered => |shown| app.hides = shown,
+            .watcher => |here| if (!here) {
+                app.hides = false;
+            },
         };
         // end-snippet
     }

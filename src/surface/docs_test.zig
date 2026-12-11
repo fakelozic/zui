@@ -18,7 +18,7 @@ const linux = std.os.linux;
 const watchdog_ns = 5 * std.time.ns_per_s;
 
 /// The real start, against the compositor named by the environment. Compiled, never run here.
-fn connect(environ: std.process.Environ) !void {
+fn connect(environ: os.Environ) !void {
     // snippet: connect
     var display: surface.Display = undefined;
     try display.init(environ); // connects, binds the globals, learns the outputs

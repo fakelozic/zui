@@ -133,12 +133,13 @@ pub const Display = struct {
     activation_token: ?[]const u8 = null,
 
     /// Connects as libwayland does (see `wl.Conn.open`), binds the globals and learns the outputs.
-    /// Waits for the compositor's answers, a few ms. Takes the raw environment (it works from
-    /// `std.process.Init.Minimal`).
-    pub fn init(d: *Display, environ: std.process.Environ) Error!void {
+    /// Waits for the compositor's answers, a few ms. Takes the environment as every zui call does
+    /// (`os.Environ.of(init.environ)` in `main`); it must outlive the display, which borrows the
+    /// activation token from it.
+    pub fn init(d: *Display, environ: os.Environ) Error!void {
         var conn = try wl.Conn.open(environ);
         errdefer conn.deinit();
-        d.* = .{ .conn = conn, .activation_token = environ.getPosix("XDG_ACTIVATION_TOKEN") };
+        d.* = .{ .conn = conn, .activation_token = environ.get("XDG_ACTIVATION_TOKEN") };
         try d.setup();
     }
 

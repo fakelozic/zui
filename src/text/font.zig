@@ -509,12 +509,27 @@ pub const Kerning = struct {
             return null;
         }
         if (format == 2) {
-            for (0..try u16At(d, at + 2)) |i| {
-                const range = at + 4 + i * 6;
-                const start = try u16At(d, range);
-                const end = try u16At(d, range + 2);
-                if (glyph >= start and glyph <= end) return @as(usize, try u16At(d, range + 4)) + (glyph - start);
-            }
+            const range = try findRange(d, at + 2, glyph) orelse return null;
+            return @as(usize, try u16At(d, range + 4)) + (glyph - try u16At(d, range));
+        }
+        return null;
+    }
+
+    /// The range record (start, end, value; 6 bytes each, after a u16 count at `at`) holding
+    /// `glyph`, by binary search: the spec keeps them in start order, and HarfBuzz searches them
+    /// the same way. A linear scan cost 84% of drawing a line of Inter (2026-12-11). A font that
+    /// breaks the order loses some kerning, nothing else.
+    fn findRange(d: []const u8, at: usize, glyph: u16) Error!?usize {
+        var lo: usize = 0;
+        var hi: usize = try u16At(d, at);
+        while (lo < hi) {
+            const mid = lo + (hi - lo) / 2;
+            const range = at + 2 + mid * 6;
+            if (glyph < try u16At(d, range)) {
+                hi = mid;
+            } else if (glyph > try u16At(d, range + 2)) {
+                lo = mid + 1;
+            } else return range;
         }
         return null;
     }
@@ -528,10 +543,8 @@ pub const Kerning = struct {
             return try u16At(d, at + 6 + @as(usize, glyph - start) * 2);
         }
         if (format == 2) {
-            for (0..try u16At(d, at + 2)) |i| {
-                const range = at + 4 + i * 6;
-                if (glyph >= try u16At(d, range) and glyph <= try u16At(d, range + 2)) return try u16At(d, range + 4);
-            }
+            const range = try findRange(d, at + 2, glyph) orelse return 0;
+            return try u16At(d, range + 4);
         }
         return 0;
     }
@@ -565,6 +578,85 @@ test "a pair subtable with no x advance doesn't hide a later one that has it" {
     // It has one for (5, 9): that pair is the first subtable's, which moves nothing sideways.
     try testing.expectEqual(@as(i16, 0), k.pair(5, 9));
     try testing.expectEqual(@as(i16, 0), k.pair(6, 7));
+}
+
+test "the range search finds what a scan finds, in every range table of Inter's kerning" {
+    const inter = try Font.init(@embedFile("inter_medium"));
+    const k = Kerning.init(inter.data) orelse return error.NoKerning;
+    const d = inter.data;
+    var tables: usize = 0;
+    for (k.subtables[0..k.count]) |sub| {
+        // Coverage, and for class pairs both class tables: every one in range-record form.
+        var at: [3]usize = .{ sub + try u16At(d, sub + 2), 0, 0 };
+        if (try u16At(d, sub) == 2) {
+            at[1] = sub + try u16At(d, sub + 8);
+            at[2] = sub + try u16At(d, sub + 10);
+        }
+        for (at) |t| {
+            if (t == 0 or try u16At(d, t) != 2) continue;
+            tables += 1;
+            for (0..inter.glyph_count + 1) |g| {
+                const glyph: u16 = @intCast(g);
+                // The scan the search replaced.
+                var want: ?usize = null;
+                for (0..try u16At(d, t + 2)) |i| {
+                    const range = t + 4 + i * 6;
+                    if (glyph >= try u16At(d, range) and glyph <= try u16At(d, range + 2)) {
+                        want = range;
+                        break;
+                    }
+                }
+                try testing.expectEqual(want, try Kerning.findRange(d, t + 2, glyph));
+            }
+        }
+    }
+    // Inter's kerning is all class pairs: the search must really have been tried.
+    try testing.expect(tables >= 2);
+}
+
+test "a damaged range table loses kerning, never memory safety" {
+    // The search trusts the start order, so a broken table is the case to try: random bytes over
+    // the records and counts past the end of the font. Every answer must still be one of the
+    // table's own records, inside the font, or null or an error (the memory check of 2026-12-11).
+    const inter = try Font.init(@embedFile("inter_medium"));
+    const k = Kerning.init(inter.data) orelse return error.NoKerning;
+    const d = try testing.allocator.dupe(u8, inter.data);
+    defer testing.allocator.free(d);
+    var prng: std.Random.DefaultPrng = .init(0x2026_1211);
+    const rnd = prng.random();
+    var tried: usize = 0;
+    for (k.subtables[0..k.count]) |sub| {
+        if (try u16At(inter.data, sub) != 2) continue;
+        for ([_]usize{ 2, 8, 10 }) |field| {
+            const t = sub + try u16At(inter.data, sub + field);
+            if (try u16At(inter.data, t) != 2) continue;
+            const count = try u16At(inter.data, t + 2);
+            for (0..200) |round| {
+                @memcpy(d, inter.data);
+                // A count up to 0xffff, often running past the end of the font.
+                if (round % 3 == 0) std.mem.writeInt(u16, d[t + 2 ..][0..2], rnd.int(u16), .big);
+                for (0..rnd.uintAtMost(usize, 16)) |_| {
+                    d[t + 4 + rnd.uintLessThan(usize, @as(usize, count) * 6)] = rnd.int(u8);
+                }
+                // The table cut short, too.
+                const len = if (round % 5 == 0) t + 4 + rnd.uintLessThan(usize, @as(usize, count) * 6) else d.len;
+                const cut = d[0..len];
+                const records = std.mem.readInt(u16, d[t + 2 ..][0..2], .big);
+                for (0..inter.glyph_count + 2) |g| {
+                    const found = Kerning.findRange(cut, t + 2, @intCast(g)) catch continue orelse continue;
+                    try testing.expect(found + 6 <= cut.len);
+                    try testing.expect(found >= t + 4 and (found - t - 4) % 6 == 0);
+                    try testing.expect((found - t - 4) / 6 < records);
+                }
+                // And the whole pair lookup on the damaged font.
+                if (Kerning.init(cut)) |broken| {
+                    for (0..64) |_| _ = broken.pair(rnd.uintAtMost(u16, inter.glyph_count), rnd.uintAtMost(u16, inter.glyph_count));
+                }
+                tried += 1;
+            }
+        }
+    }
+    try testing.expect(tried >= 400);
 }
 
 test "the bundled fonts read, draw and kern" {

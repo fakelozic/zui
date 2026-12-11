@@ -24,7 +24,10 @@ there is no synthetic bold. `fonts.byWeight(700)` picks the nearest face by the 
 file states.
 
 The fonts are borrowed bytes; zui never copies them. A font can be embedded with `@embedFile`
-or mapped from disk.
+or mapped from disk: `text.system.first(&text.system.sans)` maps the first of the usual sans
+fonts (Inter, Noto Sans, DejaVu Sans) that parses, read-only and private, and gives its path for
+the log. A font file must be a plain file of at most 16 MB. Keep the mapping as long as the
+fonts use it; an app that falls back to an embedded face when none is found never fails here.
 
 The tests use Inter Medium and Inter Bold (SIL Open Font License, see `THIRD_PARTY.md`).
 
@@ -33,9 +36,21 @@ The tests use Inter Medium and Inter Bold (SIL Open Font License, see `THIRD_PAR
 | Need | Call |
 |---|---|
 | width of a string | `text.measure(&fonts, style, words)` |
-| the part that fits a width, followed by "…" when cut | `text.fit(&fonts, style, words, max)` |
+| the part that fits a width, followed by "…" when cut, and its width | `text.fit(&fonts, style, words, max)` |
 | lines that fit a width (the last one holds the rest) | `text.wrap(&fonts, style, words, max, lines)` |
 | add a run to a draw list | `text.addText(&list, &fonts, style, x, top, color, words, max_width)` |
+| draw a line now, on a canvas | `renderer.drawText(&canvas, style, x, top, color, words, max_width)` |
+
+`drawText` draws exactly what `addText` and a replay draw (the same fit, the same "…"), for code
+that paints straight into a frame without a draw list, as lull's window does. Both return the
+width drawn.
+
+`fit` returns the width of the part it keeps (without the "…"), exactly what `measure` gives for
+it, so a caller needn't measure again. `drawText` walks a line once when it has no width limit
+(the pen that draws it measures it) and twice when it has one. A 42-character line of Inter at
+15 px takes about 14 µs (78 µs before; ReleaseSafe). Most of that time used to be kerning: the
+class and coverage tables are now searched by halves, as HarfBuzz does, since the OpenType spec
+keeps their ranges in order.
 
 Cuts are always on a UTF-8 character boundary. Bad UTF-8 never fails: each bad byte becomes
 U+FFFD. A NaN width fits nothing, in `fit` and `wrap` alike.
@@ -71,5 +86,7 @@ Draw lists store text as plain bytes. `text.Renderer` is the bridge: pass
 
 The font reader treats every font as hostile. Every offset is checked, composite glyphs have a
 depth and part limit, and kerning lookups have a work budget. A fuzz test feeds it broken fonts
-on every test run (`-Dfuzz-rounds` sets how many), and `zig build test-text --fuzz` runs the
-coverage-guided fuzzer.
+on every test run (`-Dfuzz-rounds` sets how many), and `zig build fuzz-text --fuzz=1M` runs the
+coverage-guided fuzzer. A range table out of order, cut short or with a count past the end of the
+font loses kerning and nothing else: the binary search reads through the same checked reads, and a
+test damages every range table of Inter to prove it.

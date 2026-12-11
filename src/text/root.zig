@@ -16,6 +16,8 @@ pub const layout = @import("layout.zig");
 pub const cache = @import("cache.zig");
 /// Putting text into a draw list and drawing it.
 pub const render = @import("render.zig");
+/// Fonts from the system: a font file mapped read-only, shared with every program that maps it.
+pub const system = @import("system.zig");
 
 /// A parsed TrueType font.
 pub const Font = font.Font;
@@ -50,5 +52,6 @@ pub const ellipsis = layout.ellipsis;
 
 test {
     std.testing.refAllDecls(@This());
+    std.testing.refAllDecls(system);
     _ = @import("tests.zig");
 }

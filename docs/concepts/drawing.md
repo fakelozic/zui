@@ -51,7 +51,8 @@ plain round corner. Any value from 1 to 20 works.
 A shadow is a blurred copy of the box's shape. zui works it out with a formula, not by
 blurring pixels, so a big shadow costs about the same as a small one. The blur is CSS's: a blur
 of 16 gives a Gaussian with σ = 8. The shadow is left out under the box itself, like CSS, so a
-see-through box shows what is behind it, not its own shadow.
+see-through box shows what is behind it, not its own shadow. A pixel whose share of the shadow
+rounds to nothing is not touched at all.
 
 ## Damage
 
@@ -97,6 +98,29 @@ keep it. A failed comparison saves the new picture in `.zig-cache/golden-actual/
 
 - No gamma-correct blending and no dithering: gradients may show bands on 8-bit screens.
 - It is single-threaded. Paths and glyphs share one scratch buffer.
-- Speed: a full 1920×1200 frame at 1.5× with twenty shadowed cards takes about 450 ms in
-  ReleaseSafe on the development machine; a 100×40 dirty rectangle takes under 0.2 ms. Damage
-  is what keeps frames fast, so keep it accurate.
+- It doesn't skip work you ask for: damage is what keeps frames fast, so keep it accurate.
+
+## Speed
+
+The hot loops work on several pixels at once with Zig's `@Vector`: 8 at a time with AVX2, 4 with
+SSE2 or ARM NEON (`std.simd.suggestVectorLength`). They cover blending one colour over a span,
+images, glyph masks, path masks, shadows and the middle of gradients. Zig 0.17 never turns a plain
+loop into vector code by itself, so the code says it.
+
+The vector code gives exactly the bytes the plain code gives: the same integer arithmetic, and
+the same float operations in the same order. The tests check this pixel for pixel against the
+plain versions, on random boxes, scales, clips, stops and shadows, in both formats, and the draw
+and text tests also run on ARM64 under qemu.
+
+Rounded boxes are drawn in spans. On each row, the part that is surely inside the shape needs no
+distance to the edge: a box fills it in one go, a gradient takes it 8 pixels at a time, and a
+shadow skips what the box covers. A shadow pixel a whole pixel clear of its box skips the box's
+corner maths too. On a box's top and bottom edges, every pixel between the corners is the same
+distance from the edge, so it gets one colour, worked out once and blended as a span.
+
+Measured in ReleaseSafe on the development machine (an i5-12400F), a full 1920×1200 frame at 1.5×
+with a big see-through window, a gradient and twenty shadowed cards takes about 17.5 ms (66 ms
+before the vector paths). Most of what is left is the shadows' blurred corners and the gradient's
+colour per pixel; both do their float maths in the order the plain per-pixel code does, so the
+pixels stay exactly the same. Redrawing a 100×40 clock takes 0.02 ms. lull's 300 px ring image, half
+see-through, takes 26 µs a frame, down from 206 µs.

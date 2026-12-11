@@ -15,6 +15,10 @@ pub fn build(b: *std.Build) void {
         .optimize = b.standardOptimizeOption(.{}),
         .filters = b.option([]const []const u8, "test-filter", "Run only the tests whose names contain this") orelse &.{},
         .test_all = b.step("test", "Run every test"),
+        // For zui's own tests. Left unset (null), each module takes the setting of the module that
+        // imports it, so an app built with ThreadSanitizer gets zui's code watched too. An explicit
+        // false would take that away from zui's code (probe tsan-inherit, 2026-12-11).
+        .sanitize_thread = b.option(bool, "sanitize-thread", "Build with ThreadSanitizer, to look for races"),
     };
 
     // ── os ──────────────────────────────────────────────────────── owner: os agent
@@ -61,11 +65,16 @@ pub fn build(b: *std.Build) void {
     draw_options.addOption([]const u8, "golden_actual_dir", b.root.joinString(b.allocator, ".zig-cache/golden-actual") catch @panic("OOM"));
     const draw = ctx.layer("draw", &.{.{ .name = "draw_options", .module = draw_options.createModule() }});
     const text = ctx.layer("text", &.{
+        .{ .name = "os", .module = os },
         .{ .name = "draw", .module = draw },
         .{ .name = "build_options", .module = build_options },
     });
     text.addAnonymousImport("inter_medium", .{ .root_source_file = b.path("assets/fonts/Inter-Medium.ttf") });
     text.addAnonymousImport("inter_bold", .{ .root_source_file = b.path("assets/fonts/Inter-Bold.ttf") });
+    // `zig build fuzz-text --fuzz=1M`: the TrueType parser's coverage-guided fuzz test, on the
+    // LLVM backend for the same reason as `fuzz-wl`.
+    const fuzz_text = b.addTest(.{ .name = "fuzz-text", .root_module = text, .filters = &.{"fuzz: TrueType parser"}, .use_llvm = true });
+    b.step("fuzz-text", "Fuzz the TrueType parser (add --fuzz=1M)").dependOn(&b.addRunArtifact(fuzz_text).step);
 
     // ── surface (and Loop) ──────────────────────────────────────── owner: surface agent
     // `Loop` lives in this layer: it routes frame callbacks and buffer releases to surfaces, and
@@ -90,6 +99,7 @@ pub fn build(b: *std.Build) void {
         .target = ctx.target,
         .optimize = ctx.optimize,
         .link_libc = true,
+        .sanitize_thread = ctx.sanitize_thread,
         .imports = &.{
             .{ .name = "os", .module = os },
             .{ .name = "dbus", .module = dbus },
@@ -166,6 +176,7 @@ const Ctx = struct {
     optimize: std.builtin.OptimizeMode,
     filters: []const []const u8,
     test_all: *std.Build.Step,
+    sanitize_thread: ?bool,
 
     /// A layer's module, rooted at `src/<name>/root.zig`, with its own `test-<name>` step.
     fn layer(ctx: Ctx, comptime name: []const u8, imports: []const std.Build.Module.Import) *std.Build.Module {
@@ -174,6 +185,7 @@ const Ctx = struct {
             .target = ctx.target,
             .optimize = ctx.optimize,
             .link_libc = true,
+            .sanitize_thread = ctx.sanitize_thread,
             .imports = imports,
         });
         ctx.addTests(name, module);

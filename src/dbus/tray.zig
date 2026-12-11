@@ -13,7 +13,9 @@
 //! (lull's fix); `ContextMenu` refused, since the host shows the dbusmenu itself; tooltip
 //! text escaped, because Plasma reads it as markup; "assumed online until the watcher says
 //! otherwise", as ksni did. New: nested menus, check and radio items, icon names, any
-//! pixmaps, and the scroll accumulator as a helper (`Notches`).
+//! pixmaps, and the scroll accumulator as a helper (`Notches`). Added when lull moved onto
+//! it: the watcher coming and going and the registration's answer as events, which lull logs
+//! and acts on.
 
 const std = @import("std");
 const os = @import("os");
@@ -221,6 +223,14 @@ pub const Event = union(enum) {
         /// The activation token, if one came.
         token: Token,
     },
+    /// The watcher answered the item's registration: true, it shows the icon; false, it refused
+    /// or there is none (the bus failed the call). An app that hides its window in the tray
+    /// should quit on close while there is no tray (lull).
+    registered: bool,
+    /// A watcher came (true: the item registers with it at once, and `registered` follows) or
+    /// went (false: the icon is gone until one comes). A watcher that restarts says nothing
+    /// here; the item registers with the new one.
+    watcher: bool,
 };
 
 /// Turns scroll deltas into whole wheel notches: touchpads send many small deltas, wheels send
@@ -319,6 +329,7 @@ pub const Tray = struct {
                 .name, .match => {},
                 .register => if (ask.watcher == t.watcher) {
                     t.is_online = m.kind == .reply;
+                    t.push(.{ .registered = t.is_online });
                 },
             }
             return true;
@@ -328,9 +339,13 @@ pub const Tray = struct {
         t.watcher +%= 1;
         if (change.new.len == 0) {
             t.is_online = false;
+            t.push(.{ .watcher = false });
             return true;
         }
-        if (change.old.len == 0) t.is_online = true;
+        if (change.old.len == 0) {
+            t.is_online = true;
+            t.push(.{ .watcher = true });
+        }
         _ = t.register(c);
         return true;
     }
