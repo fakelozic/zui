@@ -65,6 +65,11 @@ const specs = std.enums.EnumArray(Style, Spec).init(.{
 
 const subpixel_phases = 4;
 
+/// The atlas is one R8 texture this wide; its height is what the bake uses.
+const atlas_w: u32 = 2048;
+/// The most rows the atlas may take, if the GPU allows that many. GLES 3 promises only 2048.
+const atlas_cap_h: u32 = 8192;
+
 const Glyph = struct {
     /// Atlas box in texels (with a 1-texel clear gutter).
     uv: [4]f32 = @splat(0),
@@ -112,6 +117,19 @@ pub const Text = struct {
     /// and every vector icon at `dp` pixels per dp, and uploads the single shared R8 atlas.
     pub fn init(t: *Text, gpa: std.mem.Allocator, g: *gpu.Gpu, dp: f32) !void {
         const start = @import("log.zig").now();
+        // The atlas grows down to the GPU's limit: a 2048-row cap overflowed on dense screens
+        // (a Galaxy S24 Ultra drew no text or icons at all).
+        const max_h = @min(g.maxTextureSize(), atlas_cap_h);
+        const atlas = try gpa.alloc(u8, atlas_w * max_h);
+        defer gpa.free(atlas);
+        const used_h = try t.bake(gpa, dp, atlas);
+        g.uploadAtlas(atlas[0 .. atlas_w * used_h], atlas_w, used_h);
+        log.info("text: atlas {d}x{d} for {d} styles (4x subpixel) + {d} vector icons in {d:.1} ms", .{ atlas_w, used_h, specs.values.len, icons.count, log.ms(start, log.now()) });
+    }
+
+    /// Rasterises every style and icon at `dp` into `atlas` (`atlas_w` wide, as many rows as
+    /// fit) and returns the rows used. Needs no GPU, so the PC tests it.
+    pub fn bake(t: *Text, gpa: std.mem.Allocator, dp: f32, atlas: []u8) !u32 {
         for (&t.faces, font_files) |*f, data| {
             f.font = try Font.init(data);
             const k = Kerning.init(data);
@@ -121,10 +139,7 @@ pub const Text = struct {
             f.cap_units = capHeight(data) orelse f.font.units_per_em * 0.7;
         }
 
-        const atlas_w: u32 = 2048;
-        const atlas_max_h: u32 = 2048;
-        const atlas = try gpa.alloc(u8, atlas_w * atlas_max_h);
-        defer gpa.free(atlas);
+        const atlas_max_h: u32 = @intCast(atlas.len / atlas_w);
         @memset(atlas, 0);
         const side = 640;
         const acc = try gpa.alloc(f32, (side + 2) * side);
@@ -246,9 +261,7 @@ pub const Text = struct {
             row_h = @max(row_h, h);
         }
 
-        const used_h = pen_y + row_h;
-        g.uploadAtlas(atlas[0 .. atlas_w * used_h], atlas_w, used_h);
-        log.info("text: atlas {d}x{d} for {d} styles (4x subpixel) + {d} vector icons in {d:.1} ms", .{ atlas_w, used_h, specs.values.len, icons.count, log.ms(start, log.now()) });
+        return pen_y + row_h;
     }
 
     pub fn metrics(t: *const Text, style: Style) struct { ascent: f32, descent: f32, cap: f32, px: f32 } {
@@ -422,3 +435,16 @@ const Utf8 = struct {
         return ch;
     }
 };
+
+test "the atlas fits at every screen density Android ships" {
+    const gpa = std.testing.allocator;
+    const atlas = try gpa.alloc(u8, atlas_w * atlas_cap_h);
+    defer gpa.free(atlas);
+    // ldpi to xxxhdpi, plus the user's largest display size on a QHD+ phone (640 dpi × 1.3).
+    for ([_]f32{ 0.75, 1, 1.5, 2, 2.625, 2.8125, 3, 3.5, 3.75, 4, 5.2 }) |dp| {
+        var t: Text = .{};
+        const h = try t.bake(gpa, dp, atlas);
+        std.debug.print("dp {d:.4}: atlas rows {d}\n", .{ dp, h });
+        try std.testing.expect(h > 0 and h <= atlas_cap_h);
+    }
+}

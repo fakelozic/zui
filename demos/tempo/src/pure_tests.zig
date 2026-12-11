@@ -9,4 +9,5 @@ test {
     _ = @import("db.zig");
     _ = @import("glass_upgrade.zig");
     _ = @import("icons.zig");
+    _ = @import("text.zig");
 }

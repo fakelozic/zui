@@ -954,6 +954,14 @@ pub const Gpu = struct {
         return g.surface != null;
     }
 
+    /// GL_MAX_TEXTURE_SIZE of the current context (at least 2048 on any GLES 3 GPU).
+    pub fn maxTextureSize(g: *const Gpu) u32 {
+        _ = g;
+        var n: c.GLint = 0;
+        c.glGetIntegerv(c.GL_MAX_TEXTURE_SIZE, &n);
+        return @intCast(@max(n, 2048));
+    }
+
     pub fn attach(g: *Gpu, window: *c.ANativeWindow) !void {
         if (g.display == null) try g.start();
         g.surface = c.eglCreateWindowSurface(g.display, g.config, window, null);
