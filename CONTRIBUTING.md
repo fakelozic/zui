@@ -33,6 +33,14 @@ rounds), `zig build fuzz-wl --fuzz=1M` and `zig build fuzz-text --fuzz=1M` for t
 fuzzer, and `-Dsanitize-thread=true` to run zui's tests under ThreadSanitizer. An app built with
 ThreadSanitizer needn't pass the option on: zui's modules take the app's setting.
 
+`scripts/android-tests.sh` runs every layer's tests on an Android phone over adb (`OPTIMIZE=ReleaseSafe`
+for a release build, or name layers: `scripts/android-tests.sh draw text`). It needs the NDK in
+`$ANDROID_HOME` (or `~/Android/Sdk`). It builds with `zig build device-tests`, which installs the test
+binaries instead of running them, and `-Dlibc-file`, which points Zig at the NDK's Bionic. The phone's
+own CPU runs the NEON code, and the goldens are pushed too, so the canvas must draw the PC's bytes
+there. Tests that need what Android doesn't give the adb shell (FIFOs and socket files, which its
+SELinux refuses; `/bin/sh` is `/system/bin/sh`) skip or adapt only on Android.
+
 ## The rules, in short
 
 - Zig **0.17.1**. Zig breaks APIs in every release, and most of what models and blog posts know

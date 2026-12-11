@@ -10,7 +10,9 @@ in phase 3a, when `zui.run` exists.
   (see [Compositors](compositors.md)). Older kernels aren't supported, and the code doesn't keep
   fallbacks for them.
 - **Zig 0.17.1.** At run time, glibc (for `dlopen`) and libxkbcommon if the app uses xkb keys.
-- **Android** is next; it doesn't work yet. **Windows** comes once everything works and is stable.
+- **Android** is next. The layers below the window (`os`, `draw`, `text`, and the rest) build for 64-bit ARM
+  Android and pass their tests on a phone (`scripts/android-tests.sh`), but there is no Android window yet.
+  **Windows** comes once everything works and is stable.
 
 ## What works today
 

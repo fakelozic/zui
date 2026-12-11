@@ -3,6 +3,8 @@
 //! so this is a small futex lock instead (Drepper's three-state mutex, "Futexes Are Tricky").
 //! Identical in lull and tape. zui adds `openWake`, `closeWake` and `drainWake` to the queue: the
 //! worker-to-loop pattern tape uses (a worker pushes, the push wakes the UI thread's `poll`).
+//! From still (the Android camera): `Queue.popNewest`, `Bell` (one thread rings, another polls or
+//! waits) and `Counter` (wait until a number reaches a value), which its main-thread handoff uses.
 
 const std = @import("std");
 const sys = @import("sys.zig");
@@ -91,6 +93,16 @@ pub fn Queue(comptime T: type, comptime capacity: usize) type {
             return item;
         }
 
+        /// Takes the back item (the one pushed last), or null when the queue is empty. For a
+        /// queue where the newest is the one to undo, such as a shutter press that was refused.
+        pub fn popNewest(self: *Self) ?T {
+            self.mutex.lock();
+            defer self.mutex.unlock();
+            if (self.len == 0) return null;
+            self.len -= 1;
+            return self.items[(self.head + self.len) % capacity];
+        }
+
         /// How many items are waiting.
         pub fn count(self: *Self) usize {
             self.mutex.lock();
@@ -98,6 +110,118 @@ pub fn Queue(comptime T: type, comptime capacity: usize) type {
             return self.len;
         }
     };
+}
+
+/// An eventfd one thread rings and another polls or blocks on: a wake with no data. Rings before
+/// the wait aren't lost, and several rings before a `take` count as one.
+pub const Bell = struct {
+    fd: sys.fd_t,
+
+    /// Makes the eventfd (close-on-exec, nonblocking).
+    pub fn open() sys.Error!Bell {
+        return .{ .fd = try sys.eventFd() };
+    }
+
+    /// Closes it. Nobody may ring it afterwards.
+    pub fn close(b: Bell) void {
+        sys.close(b.fd);
+    }
+
+    /// Wakes whoever polls or waits on it.
+    pub fn ring(b: Bell) void {
+        sys.wake(b.fd);
+    }
+
+    /// Clears it without waiting; true if it had rung. For a loop that polls `fd`.
+    pub fn take(b: Bell) bool {
+        var n: u64 = 0;
+        // A nonblocking eventfd that hasn't rung fails the read (EAGAIN) rather than give 0.
+        return linux.errno(linux.read(b.fd, std.mem.asBytes(&n), 8)) == .SUCCESS;
+    }
+
+    /// Blocks until it rings, then clears it. For a thread with nothing else to watch.
+    pub fn wait(b: Bell) void {
+        var fds = [1]linux.pollfd{.{ .fd = b.fd, .events = linux.POLL.IN, .revents = 0 }};
+        sys.poll(&fds, null) catch {};
+        _ = b.take();
+    }
+};
+
+/// A number that only goes up, which threads can wait on until it reaches a value. One thread
+/// counts what it has handled; another posts work and waits until its item is counted.
+pub const Counter = struct {
+    value: u32 = 0,
+
+    /// Adds one and wakes every waiter.
+    pub fn add(c: *Counter) void {
+        _ = @atomicRmw(u32, &c.value, .Add, 1, .release);
+        _ = linux.futex_3arg(&c.value, .{ .cmd = .WAKE, .private = true }, std.math.maxInt(i32));
+    }
+
+    /// Blocks until the count is at least `target`.
+    pub fn waitFor(c: *Counter, target: u32) void {
+        while (true) {
+            const now = @atomicLoad(u32, &c.value, .acquire);
+            if (now >= target) return;
+            _ = linux.futex_4arg(&c.value, .{ .cmd = .WAIT, .private = true }, now, null);
+        }
+    }
+
+    /// The count now.
+    pub fn get(c: *const Counter) u32 {
+        return @atomicLoad(u32, &c.value, .acquire);
+    }
+};
+
+test "popNewest takes the back item and leaves the order of the rest" {
+    var q: Queue(u32, 4) = .{};
+    // Wrapped round the end of the ring, so the back isn't at the array's end.
+    for (0..3) |i| try std.testing.expect(q.push(@intCast(i)));
+    _ = q.pop();
+    _ = q.pop();
+    for (3..6) |i| try std.testing.expect(q.push(@intCast(i)));
+    try std.testing.expectEqual(@as(?u32, 5), q.popNewest());
+    try std.testing.expectEqual(@as(?u32, 2), q.pop());
+    try std.testing.expectEqual(@as(?u32, 4), q.popNewest());
+    try std.testing.expectEqual(@as(?u32, 3), q.pop());
+    try std.testing.expectEqual(@as(?u32, null), q.popNewest());
+}
+
+test "a bell rung before the wait isn't lost, and rings since the last take count once" {
+    const bell = try Bell.open();
+    defer bell.close();
+    try std.testing.expect(!bell.take());
+    bell.ring();
+    bell.ring();
+    try std.testing.expect(bell.take());
+    try std.testing.expect(!bell.take());
+    bell.ring();
+    bell.wait(); // rang already: returns at once
+    try std.testing.expect(!bell.take());
+    const thread = try std.Thread.spawn(.{ .stack_size = 512 * 1024 }, Bell.ring, .{bell});
+    bell.wait();
+    thread.join();
+}
+
+test "a counter wakes a waiter once it reaches the target, and not before" {
+    var handled: Counter = .{};
+    var seen = std.atomic.Value(u32).init(0);
+    const Waiter = struct {
+        fn run(c: *Counter, out: *std.atomic.Value(u32)) void {
+            c.waitFor(3);
+            out.store(c.get(), .release);
+        }
+    };
+    const thread = try std.Thread.spawn(.{ .stack_size = 512 * 1024 }, Waiter.run, .{ &handled, &seen });
+    handled.add();
+    handled.add();
+    // Time for a waiter that wrongly woke early to say so.
+    sys.sleepNs(20 * std.time.ns_per_ms);
+    try std.testing.expectEqual(@as(u32, 0), seen.load(.acquire));
+    handled.add();
+    thread.join();
+    try std.testing.expect(seen.load(.acquire) >= 3);
+    handled.waitFor(2); // already past: returns at once
 }
 
 test "the queue keeps order, refuses past its limit and survives two threads" {

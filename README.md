@@ -3,20 +3,23 @@
 A small Zig UI library for Wayland desktop apps, built from code that already ships in
 [lull](https://github.com/fakelozic/lull) and [tape](https://github.com/fakelozic/tape).
 
-**Status: phases 0–2 built** (`os`, `wl`, `draw`, `text`, `surface`, `input`, `dbus`), with docs and 388 tests.
+**Status: phases 0–2 built** (`os`, `wl`, `draw`, `text`, `surface`, `input`, `dbus`), with docs and 391 tests.
 Widgets (`ui`, `zui.run`) come next. See [Getting started](docs/getting-started.md) and the [plan](PLAN.md).
 
-**Platforms:** Linux 6.x or newer on Wayland today. Android is next; the platform layer for it is being designed
-before the widgets. Windows comes once everything works and is stable ([research](docs/research-2026-12-09-android.md)).
-[Tempo](https://github.com/fakelozic/zroid-tools/tree/main/apps/tempo), a standalone Android app (not built on
-zui yet), tries out what the Android backend will need on real phones. It lives in
-[zroid-tools](https://github.com/fakelozic/zroid-tools) now.
+**Platforms:** Linux 6.x or newer on Wayland today. Android is next. Every layer already builds for 64-bit ARM
+Android and passes its tests on a phone (`scripts/android-tests.sh`), and still, a camera app, uses zui's text and
+threads there. The Android window and GPU layer is being designed before the widgets. Windows comes once everything
+works and is stable ([research](docs/research-2026-12-09-android.md)). Tempo and the other apps in
+[zroid-tools](https://github.com/fakelozic/zroid-tools) try out what that layer will need on real phones.
 
 ## Made with zui
 
 - [lull](https://github.com/fakelozic/lull): a small, calm player for focus sounds. Its window, the focus timer's
   floating glass, the tray and media keys all run on zui. Moving it over took about 5,000 lines out of lull, and
   sped zui up on the way: a full frame went from 66 to 17.5 ms. [Porting an app](docs/porting.md) has the steps.
+- [still](https://github.com/fakelozic/zroid-tools/tree/main/apps/still): a fast, no-processing camera for Android.
+  Its text comes from zui's font reader and rasteriser, baked per size so it stays sharp, and its threads hand work
+  over with `zui.os.sync`. Its camera, GPU drawing and Android glue are its own until zui has an Android layer.
 
 ## Why
 

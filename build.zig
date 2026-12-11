@@ -19,6 +19,12 @@ pub fn build(b: *std.Build) void {
         // imports it, so an app built with ThreadSanitizer gets zui's code watched too. An explicit
         // false would take that away from zui's code (probe tsan-inherit, 2026-12-11).
         .sanitize_thread = b.option(bool, "sanitize-thread", "Build with ThreadSanitizer, to look for races"),
+        // For a target whose C library Zig doesn't bring, such as Android's Bionic (from the NDK):
+        // `zig build --libc` can't be used, because it applies to the build script too.
+        .libc_file = b.option([]const u8, "libc-file", "A libc paths file for the test binaries (zig libc), e.g. for Android"),
+        // `zig build device-tests`: the test binaries in zig-out/test/, to run on another machine
+        // (scripts/android-tests.sh runs them on a phone over adb).
+        .device_tests = b.step("device-tests", "Install the test binaries in zig-out/test/, to run elsewhere"),
     };
 
     // ── os ──────────────────────────────────────────────────────── owner: os agent
@@ -61,8 +67,12 @@ pub fn build(b: *std.Build) void {
     // test shares the os section's `-Dfuzz-rounds`.
     const draw_options = b.addOptions();
     draw_options.addOption(bool, "update_goldens", b.option(bool, "update-goldens", "Rewrite tests/golden/*.png from the current output") orelse false);
-    draw_options.addOption([]const u8, "golden_dir", b.root.joinString(b.allocator, "tests/golden") catch @panic("OOM"));
-    draw_options.addOption([]const u8, "golden_actual_dir", b.root.joinString(b.allocator, ".zig-cache/golden-actual") catch @panic("OOM"));
+    // Absolute by default; a phone run (scripts/android-tests.sh) gives paths relative to where it
+    // pushed the goldens.
+    draw_options.addOption([]const u8, "golden_dir", b.option([]const u8, "golden-dir", "Where the goldens are read from (default: tests/golden in this repo)") orelse
+        b.root.joinString(b.allocator, "tests/golden") catch @panic("OOM"));
+    draw_options.addOption([]const u8, "golden_actual_dir", b.option([]const u8, "golden-actual-dir", "Where a failed golden's picture goes (default: .zig-cache/golden-actual)") orelse
+        b.root.joinString(b.allocator, ".zig-cache/golden-actual") catch @panic("OOM"));
     const draw = ctx.layer("draw", &.{.{ .name = "draw_options", .module = draw_options.createModule() }});
     const text = ctx.layer("text", &.{
         .{ .name = "os", .module = os },
@@ -177,6 +187,8 @@ const Ctx = struct {
     filters: []const []const u8,
     test_all: *std.Build.Step,
     sanitize_thread: ?bool,
+    libc_file: ?[]const u8,
+    device_tests: *std.Build.Step,
 
     /// A layer's module, rooted at `src/<name>/root.zig`, with its own `test-<name>` step.
     fn layer(ctx: Ctx, comptime name: []const u8, imports: []const std.Build.Module.Import) *std.Build.Module {
@@ -195,9 +207,14 @@ const Ctx = struct {
     /// `zig build test-<name>` runs this module's tests; `zig build test` runs them too.
     fn addTests(ctx: Ctx, comptime name: []const u8, module: *std.Build.Module) void {
         const tests = ctx.b.addTest(.{ .name = "test-" ++ name, .root_module = module, .filters = ctx.filters });
+        if (ctx.libc_file) |file| tests.setLibCFile(.{ .cwd_relative = file });
+        // The NDK has Bionic for dynamic linking only (no crtbegin_static.o for an API level).
+        if (ctx.target.result.abi.isAndroid()) tests.linkage = .dynamic;
         const run = ctx.b.addRunArtifact(tests);
         ctx.b.step("test-" ++ name, "Run the " ++ name ++ " tests").dependOn(&run.step);
         ctx.test_all.dependOn(&run.step);
+        const install = ctx.b.addInstallArtifact(tests, .{ .dest_dir = .{ .override = .{ .custom = "test" } } });
+        ctx.device_tests.dependOn(&install.step);
     }
 };
 

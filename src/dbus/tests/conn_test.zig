@@ -392,7 +392,11 @@ test "connect finds a bus listening at a path, and fails where nothing listens" 
     const listener: sys.fd_t = @intCast(try sys.check(linux.socket(linux.AF.UNIX, linux.SOCK.STREAM | linux.SOCK.CLOEXEC, 0)));
     defer sys.close(listener);
     const address = try conn.Address.path(socket_path.slice());
-    _ = try sys.check(linux.bind(listener, @ptrCast(&address.sockaddr), address.len));
+    const bound = linux.bind(listener, @ptrCast(&address.sockaddr), address.len);
+    // Android's SELinux refuses socket files to the adb shell, where these tests also run
+    // (scripts/android-tests.sh; logcat shows the avc denial).
+    if (@import("builtin").abi.isAndroid() and linux.errno(bound) == .ACCES) return error.SkipZigTest;
+    _ = try sys.check(bound);
     _ = try sys.check(linux.listen(listener, 4));
     // Through the environment, as an app does it: the address variable wins.
     var value: [160]u8 = undefined;

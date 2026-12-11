@@ -85,11 +85,14 @@ pub fn Library(comptime Api: type, comptime soname: [:0]const u8) type {
     };
 }
 
+/// libc's file name: glibc's is versioned, Bionic's (Android) is not.
+const libc_name = if (@import("builtin").abi.isAndroid()) "libc.so" else "libc.so.6";
+
 test "a library is loaded by name and its functions called; a missing one says why" {
     // libc itself is always there when zui links libc.
     const C = Library(struct {
         strlen: *const fn ([*:0]const u8) callconv(.c) usize,
-    }, "libc.so.6");
+    }, libc_name);
     const c = try C.get();
     try std.testing.expectEqual(@as(usize, 3), c.strlen("zui"));
     C.unload();
@@ -100,7 +103,7 @@ test "a library is loaded by name and its functions called; a missing one says w
     try std.testing.expectError(error.LibraryUnavailable, Missing.get());
     try std.testing.expect(std.mem.startsWith(u8, Missing.failure(&buf), "libzui-no-such-library.so.0 ("));
 
-    const NoSymbol = Library(struct { zui_no_such_symbol: *const fn () callconv(.c) void }, "libc.so.6");
+    const NoSymbol = Library(struct { zui_no_such_symbol: *const fn () callconv(.c) void }, libc_name);
     try std.testing.expectError(error.LibraryUnavailable, NoSymbol.get());
-    try std.testing.expectEqualStrings("libc.so.6 (zui_no_such_symbol is missing)", NoSymbol.failure(&buf));
+    try std.testing.expectEqualStrings(libc_name ++ " (zui_no_such_symbol is missing)", NoSymbol.failure(&buf));
 }

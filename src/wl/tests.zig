@@ -470,7 +470,11 @@ test "open finds the compositor from the environment" {
     const listener: sys.fd_t = @intCast(try sys.check(linux.socket(linux.AF.UNIX, linux.SOCK.STREAM | linux.SOCK.CLOEXEC, 0)));
     defer sys.close(listener);
     const addr = try sys.unixAddress(dir, "wl-test");
-    _ = try sys.check(linux.bind(listener, @ptrCast(&addr), @sizeOf(linux.sockaddr.un)));
+    const bound = linux.bind(listener, @ptrCast(&addr), @sizeOf(linux.sockaddr.un));
+    // Android's SELinux refuses socket files to the adb shell, where these tests also run
+    // (scripts/android-tests.sh; logcat shows the avc denial).
+    if (@import("builtin").abi.isAndroid() and linux.errno(bound) == .ACCES) return error.SkipZigTest;
+    _ = try sys.check(bound);
     _ = try sys.check(linux.listen(listener, 4));
 
     // WAYLAND_SOCKET first: it is good for one connection per process.

@@ -210,6 +210,15 @@ test "a bare name is replaced in the current folder, through its own temporary f
     try std.testing.expectEqualStrings("theirs", try read("bare.json.tmp", &buf));
 }
 
+/// Makes a FIFO for a test, or says it can't: Android's SELinux refuses one to the adb shell
+/// (`mkfifo` there: permission denied), where these tests also run.
+fn testFifo(path: [*:0]const u8) !bool {
+    const rc = std.os.linux.mknodat(std.os.linux.AT.FDCWD, path, std.os.linux.S.IFIFO | 0o600, 0);
+    if (@import("builtin").abi.isAndroid() and std.os.linux.errno(rc) == .ACCES) return false;
+    _ = try sys.check(rc);
+    return true;
+}
+
 test "links, pipes and huge files are harmless" {
     const folder = try testing_dir.make("private-file");
     defer testing_dir.removeTree(folder.slice()) catch {};
@@ -223,11 +232,11 @@ test "links, pipes and huge files are harmless" {
     try std.testing.expectEqualStrings("new", try read(state.z(), buf[0..10]));
     try std.testing.expectEqualStrings("untouched", try read(victim.z(), buf[0..16]));
     try std.testing.expectError(error.TooLarge, read(victim.z(), buf[0..4]));
-    const pipe = try sys.Path.join(&.{ folder.slice(), "pipe" });
-    _ = try sys.check(std.os.linux.mknodat(std.os.linux.AT.FDCWD, pipe.z(), std.os.linux.S.IFIFO | 0o600, 0));
-    try std.testing.expectError(error.NotAFile, read(pipe.z(), buf[0..10]));
     // The old fixed temporary name is left as it was: still a link, its target untouched.
     try std.testing.expectEqual(sys.Kind.link, (try sys.stat(state_tmp.z(), false)).kind);
+    const pipe = try sys.Path.join(&.{ folder.slice(), "pipe" });
+    if (!try testFifo(pipe.z())) return;
+    try std.testing.expectError(error.NotAFile, read(pipe.z(), buf[0..10]));
     // No reader, so the kernel refuses to open it at all: any error will do.
     if (forLock(pipe.z())) |fd| {
         sys.close(fd);
@@ -254,8 +263,7 @@ test "a file read into memory is sized by itself, and says which version it was"
     const exact = try readAlloc(gpa, path.z(), 12, null);
     gpa.free(exact);
     const pipe = try sys.Path.join(&.{ folder.slice(), "pipe" });
-    _ = try sys.check(std.os.linux.mknodat(std.os.linux.AT.FDCWD, pipe.z(), std.os.linux.S.IFIFO | 0o600, 0));
-    try std.testing.expectError(error.NotAFile, readAlloc(gpa, pipe.z(), 64, null));
+    if (try testFifo(pipe.z())) try std.testing.expectError(error.NotAFile, readAlloc(gpa, pipe.z(), 64, null));
     // Never the same as anything: what couldn't be read.
     try std.testing.expect(!(sys.Version{ .unknown = {} }).same(.unknown));
 }

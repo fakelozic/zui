@@ -16,7 +16,7 @@ pub const signals = @import("signals.zig");
 pub const spawn = @import("spawn.zig");
 /// Small files of the app's own: safe reads, atomic replaces, lock files.
 pub const private_file = @import("private_file.zig");
-/// A futex `Mutex` and a fixed-size `Queue` that wakes `poll`.
+/// A futex `Mutex`, a fixed-size `Queue` that wakes `poll`, a `Bell` and a `Counter`.
 pub const sync = @import("sync.zig");
 /// Failures with their words: `Why(Kind)`, fixed size.
 pub const why = @import("why.zig");

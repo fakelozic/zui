@@ -46,6 +46,14 @@ Every change an app might notice, newest first. Breaking changes say how to migr
   coverage-guided fuzzer on the TrueType parser, as `fuzz-wl` does on the Wayland decoder (the
   text docs used to point at `zig build test-text --fuzz`, which has no coverage to steer by).
 
+- Android: every layer builds for 64-bit ARM Android (API 31) and passes its tests on a phone, in
+  Debug and ReleaseSafe: `scripts/android-tests.sh`, `zig build device-tests`, `-Dlibc-file` (a libc
+  paths file for the test binaries, such as the NDK's Bionic), `-Dgolden-dir` and
+  `-Dgolden-actual-dir`. The goldens match on the phone, so the NEON canvas draws the PC's bytes.
+- `os.sync`, from still (the Android camera): `Queue.popNewest` (take the item pushed last), `Bell`
+  (an eventfd one thread rings and another polls or waits on) and `Counter` (wait until a number
+  reaches a value).
+
 ### Faster (2026-12-11)
 
 Every change here draws the same bytes as before, checked pixel by pixel against the old

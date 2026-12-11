@@ -291,10 +291,24 @@ const test_env = struct {
     }
 };
 
+/// Where the tests find a shell and the small tools. Android keeps them in /system/bin (toybox),
+/// not /bin and /usr/bin; the tests run there over adb (scripts/android-tests.sh).
+const bin = if (@import("builtin").abi.isAndroid()) struct {
+    const sh = "/system/bin/sh";
+    const @"true" = "/system/bin/true";
+    const @"false" = "/system/bin/false";
+    const env = "/system/bin/env";
+} else struct {
+    const sh = "/bin/sh";
+    const @"true" = "/usr/bin/true";
+    const @"false" = "/usr/bin/false";
+    const env = "/usr/bin/env";
+};
+
 test "a child's output comes through a pipe, and a group can be signalled" {
     var fds: [2]sys.fd_t = undefined;
     _ = try sys.check(linux.pipe2(&fds, .{ .CLOEXEC = true }));
-    const pid = try spawn("/bin/sh", &.{ "sh", "-c", "echo out; exec sleep 30" }, .{ .environ = test_env.get(), .stdout = fds[1], .own_group = true });
+    const pid = try spawn(bin.sh, &.{ "sh", "-c", "echo out; exec sleep 30" }, .{ .environ = test_env.get(), .stdout = fds[1], .own_group = true });
     sys.close(fds[1]);
     defer sys.close(fds[0]);
     var buf: [16]u8 = undefined;
@@ -305,16 +319,16 @@ test "a child's output comes through a pipe, and a group can be signalled" {
 }
 
 test "only files we may run count as runnable" {
-    try std.testing.expect(runnable("/bin/sh"));
+    try std.testing.expect(runnable(bin.sh));
     try std.testing.expect(!runnable("/"));
     try std.testing.expect(!runnable("/nonexistent/program"));
     try std.testing.expect(!runnable("/etc/passwd"));
 }
 
 test "it runs a program and sees how it ended" {
-    const ok = try spawn("/usr/bin/true", &.{"true"}, .{ .environ = test_env.get() });
+    const ok = try spawn(bin.true, &.{"true"}, .{ .environ = test_env.get() });
     try std.testing.expect((try wait(ok)).success());
-    const bad = try spawn("/usr/bin/false", &.{"false"}, .{ .environ = test_env.get() });
+    const bad = try spawn(bin.false, &.{"false"}, .{ .environ = test_env.get() });
     try std.testing.expectEqual(Exit{ .code = 1 }, try wait(bad));
     try std.testing.expectError(error.NotStarted, spawn("/nonexistent/program", &.{"x"}, .{ .environ = test_env.get() }));
 }
@@ -323,7 +337,7 @@ test "the child gets the environment it was given, minus removals, plus what was
     const block = [_:null]?[*:0]const u8{ "KEEP=1", "DROP=2", "WAYLAND_SOCKET=5", "CHANGE=old", "PATH=/usr/bin:/bin" };
     var fds: [2]sys.fd_t = undefined;
     _ = try sys.check(linux.pipe2(&fds, .{ .CLOEXEC = true }));
-    const pid = try spawn("/usr/bin/env", &.{"env"}, .{
+    const pid = try spawn(bin.env, &.{"env"}, .{
         .environ = .{ .block = &block },
         .stdout = fds[1],
         .remove = &.{"DROP"},
@@ -348,7 +362,7 @@ test "stdout and stderr can be swapped onto each other's descriptor numbers" {
     var err_pipe: [2]sys.fd_t = undefined;
     _ = try sys.check(linux.pipe2(&out, .{ .CLOEXEC = true }));
     _ = try sys.check(linux.pipe2(&err_pipe, .{ .CLOEXEC = true }));
-    const pid = try spawn("/bin/sh", &.{ "sh", "-c", "echo o; echo e >&2" }, .{
+    const pid = try spawn(bin.sh, &.{ "sh", "-c", "echo o; echo e >&2" }, .{
         .environ = test_env.get(),
         .stdout = err_pipe[1],
         .stderr = out[1],
@@ -364,7 +378,7 @@ test "stdout and stderr can be swapped onto each other's descriptor numbers" {
 }
 
 test "an exit descriptor wakes poll when the child ends, and programs are found on PATH" {
-    const pid = try spawn("/bin/sh", &.{ "sh", "-c", "exit 3" }, .{ .environ = test_env.get() });
+    const pid = try spawn(bin.sh, &.{ "sh", "-c", "exit 3" }, .{ .environ = test_env.get() });
     const fd = exitFd(pid) catch {
         // A kernel before 5.3: nothing to test here.
         _ = try wait(pid);
@@ -392,7 +406,7 @@ test "the child keeps only its stdio and the descriptors in keep" {
     // `[` is built into sh, so /proc/self is the child itself.
     var script: [160]u8 = undefined;
     const text = try std.fmt.bufPrintSentinel(&script, "if [ -e /proc/self/fd/{d} ]; then echo leaked; fi; echo kept >&{d}", .{ loose[0], loose[1] }, 0);
-    const pid = try spawn("/bin/sh", &.{ "sh", "-c", text }, .{ .environ = test_env.get(), .stdout = out[1], .keep = &.{loose[1]} });
+    const pid = try spawn(bin.sh, &.{ "sh", "-c", text }, .{ .environ = test_env.get(), .stdout = out[1], .keep = &.{loose[1]} });
     sys.close(out[1]);
     try std.testing.expect((try wait(pid)).success());
     var buf: [16]u8 = undefined;
@@ -401,9 +415,9 @@ test "the child keeps only its stdio and the descriptors in keep" {
 }
 
 test "keep refuses 0 to 2, and a kept descriptor that isn't open stops the start" {
-    try std.testing.expectError(error.KeptStdio, spawn("/usr/bin/true", &.{"true"}, .{ .environ = test_env.get(), .keep = &.{1} }));
+    try std.testing.expectError(error.KeptStdio, spawn(bin.true, &.{"true"}, .{ .environ = test_env.get(), .keep = &.{1} }));
     // Nothing is open this high in a test process.
-    try std.testing.expectError(error.NotStarted, spawn("/usr/bin/true", &.{"true"}, .{ .environ = test_env.get(), .keep = &.{999} }));
+    try std.testing.expectError(error.NotStarted, spawn(bin.true, &.{"true"}, .{ .environ = test_env.get(), .keep = &.{999} }));
     try std.testing.expectEqual(linux.E.BADF, sys.last);
 }
 
@@ -414,7 +428,7 @@ test "a kept descriptor that isn't open is refused before spawn's own descriptor
     var free: [3]sys.fd_t = undefined;
     for (&free) |*fd| fd.* = @intCast(try sys.check(linux.fcntl(0, linux.F.DUPFD_CLOEXEC, 3)));
     for (free) |fd| sys.close(fd);
-    const started = spawn("/usr/bin/true", &.{"true"}, .{ .environ = test_env.get(), .keep = &free });
+    const started = spawn(bin.true, &.{"true"}, .{ .environ = test_env.get(), .keep = &free });
     if (started) |pid| _ = try wait(pid) else |_| {}
     try std.testing.expectError(error.NotStarted, started);
     try std.testing.expectEqual(linux.E.BADF, sys.last);
