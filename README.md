@@ -1,4 +1,9 @@
-# zui
+<h1>
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/brand/wordmark-dark.svg">
+    <img src="docs/brand/wordmark.svg" width="178" height="68" alt="zui">
+  </picture>
+</h1>
 
 A small Zig UI library for Wayland desktop apps, built from code that already ships in
 [lull](https://github.com/fakelozic/lull) and [tape](https://github.com/fakelozic/tape).
