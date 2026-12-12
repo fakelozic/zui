@@ -9,6 +9,19 @@ Fixes from the review of v0.0.1 (2026-12-11, 25 findings, all checked twice and 
 
 ### Breaking
 
+- `ui.Ui` hands out clicks in the order they came, one per build across all widgets. It used to count
+  them per widget, so "Years, Days" between two frames could arrive as "Days, Years". `ui.ui.max_pending`
+  is now how many clicks can wait (32), not how many widgets. A widget of your own that calls `claim`
+  must ask `clicked` in the same build, as `button` does. A click nobody asks for is dropped.
+  Clicks and drag updates keep their arrival order, including when timestamps match. The runner
+  and replay use `Ui.buildLimit()` to process a burst of queued input before presenting.
+- `ui.Error` has `BadMotion`, `ui.Role` has `handle` and `ui.Output` has `next`: an exhaustive `switch`
+  needs the first two, and code that makes an `Output` itself the third.
+- `ui.anim.Anim.set` with a duration of 0 ends a fade that is already on its way to the same value. It
+  left it running, so turning on reduced motion half way didn't take hold.
+- `ui.testing.Harness.settle` also waits for the times a view asked for, and gives up after 500 frames, not
+  100. Input sent through the harness carries its fake clock's time.
+
 - `Toplevel.setGeometry` is gone. A window drawn with room for its shadow gives it as a margin
   instead: `Options.margin` or `Toplevel.setMargin(.all(20))` (a `surface.Margin`). The
   compositor's sizes are the window's, as xdg-shell says, and the surface grows by the margin
@@ -26,6 +39,32 @@ Fixes from the review of v0.0.1 (2026-12-11, 25 findings, all checked twice and 
 
 ### Added
 
+- `zig build bench-canvas -Doptimize=ReleaseSafe` times clears, full redraws and small updates
+  at 1080p and 4K. Opaque fills use the target's vector width. Large redraws of boxes and
+  gradients can finish in strips, and partial redraws reuse cached shadow masks.
+- **`zui.motion`: animation as maths**, a layer of its own that imports nothing. `Track` is one animated
+  number: a spring that turns round half way with its place and speed (`to`, `throwTo`), a fling
+  (`fling`, `keepWithin`, which turns it round at the exact moment it passes an end), a `tween`. Also
+  `Part`, `Timeline` and `Keyframes`, `Clock` (pause, seek, rate), `mix`, `Transform` and `Pose`, and
+  `Grip` for the speed of a drag. Values depend only on the last edit and the time asked for, so every
+  frame rate gives the same motion. The spring maths and `Grip` come from Tempo. See
+  [docs/concepts/motion.md](docs/concepts/motion.md).
+- **Motion in a view:** `Ui.animate`, `follow`, `followWithin`, `progress`, `show`, `request`, `time` and
+  `eventTime`; `Ui.handle` and `dragged` for dragging; `Ui.setMotion` to reduce motion at any time;
+  `Ui.inputAt` for events with their time; `needsFrameAt` and `deadline` for an app with its own loop.
+  `zui.run` uses all of it: it wakes at the time a view asked for, builds nothing while the compositor
+  isn't ready, and times events with `runner.stamp`.
+- **`ui.testing.Replay`:** a script of timed events played at any frame rate, with missed frames if you
+  like, to an exact instant, and a JSON trace of every event, frame, track and damaged rectangle.
+  `Harness.png` and `Harness.handle`.
+- `examples/motion`, with `zig build motion-replay -- --script reversal --at 73 --png FILE --trace -`, and
+  `examples/curves`, which draws motion with a terminal's characters and no `Ui`.
+- `docs/api/*.json`: every public name of `motion`, `ui` and `run` as data (`zig build api`), checked against
+  the compiler (`zig build api-check`).
+- `evals/motion`: three small tasks for someone new to the API, with checks that say what is wrong
+  (`zig build eval-motion`).
+- `zig build bench-motion` (headless) and `zig build bench-motion-live` (a private KWin, then Mutter at 144 Hz).
+- `ui.button.widthOf`: how wide a button will be.
 - **The first widgets, and `zui.run`** (phase 3a begins). `zui.ui` is the immediate-mode core:
   `Ui` with frames, input, focus (Tab, Shift+Tab, a focus-visible ring), ids with `.key` and
   `scope`, one-pass `column` and `row`, automatic damage, and fades. `ui.button` comes in
@@ -72,6 +111,10 @@ Fixes from the review of v0.0.1 (2026-12-11, 25 findings, all checked twice and 
 
 ### Fixed
 
+- A drag now reaches the release point even if the final coordinates arrive only on button up.
+  Repeating the last position no longer changes the speed of a fling.
+- The counter setup now pins a published revision with the widget API. The original tag
+  predates `zui.Ui` and `zui.run`.
 - A button made exactly as wide as its label could cut it ("Res…" for "Reset") when the label's
   width wasn't a round number. Static Inter at whole sizes never did.
 - Damage: two unchanged elements that swap paint order now damage where they overlap. Raising

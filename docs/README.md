@@ -9,6 +9,9 @@ zui is a small Wayland UI library for Zig 0.17.1. It is being built in phases (s
   app.
 - [Architecture](architecture.md): the layers, the module map, how the build keeps the layers
   apart, and the rules every change follows.
+- [Motion](concepts/motion.md): animate something, replay any instant of it, and find out why it is
+  wrong. The [motion and agent tooling plan](motion-plan.md) covers the primitives, replay tools,
+  performance targets and acceptance tests for animation; the guide ends with the results.
 - [Porting an app onto zui](porting.md): moving an app with its own Wayland, D-Bus and font code
   onto zui, in the order that worked for lull, and what caught us.
 - [Working at scale](working-at-scale.md): how zui stays workable across Linux, Android, Windows
@@ -31,6 +34,7 @@ How zui thinks. One page per idea.
 | [Input](concepts/input.md) | The seat, pointer frames and drags, scrolling, keys by position or by layout (xkb), key repeat on the loop, cursor shapes |
 | [D-Bus](concepts/dbus.md) | The session bus without libdbus, serving an object, the portal's theme, a tray icon with a menu |
 | [Widgets](concepts/ui.md) | `Ui` and `zui.run`: the counter app, a frame, ids, keys and scopes, the button, the theme, testing a view without a window |
+| [Motion](concepts/motion.md) | Springs that turn round, flings, sequences, transforms, the event's time, reduced motion, replaying one instant, debugging, what it costs |
 
 Planned (PLAN.md §5.1): their own pages for layout, focus and theming, as the phase 3a widgets
 grow.
@@ -52,6 +56,12 @@ One short page per big decision: the context, what was decided, and what follows
 - **API reference:** `zig build docs` writes it to `zig-out/docs` from the doc comments. Open
   `zig-out/docs/index.html` through a local web server (for example `python3 -m http.server -d
   zig-out/docs`); browsers won't load its WebAssembly from a `file://` page.
+- **The API as data:** [motion](api/motion.json), [ui](api/ui.json) and [run](api/run.json) list every public
+  name of those layers with its signature, fields, doc comment, source line and tested examples, for
+  programs and coding agents. `zig build api` writes them from the source; `zig build api-check`
+  compares them with the source and the compiler.
+- [Motion evaluations](../evals/motion/README.md): three small tasks, with checks that run, for someone
+  new to `zui.motion`.
 - [Compositors](compositors.md): how KWin, Hyprland and Mutter differ, and what zui does about it.
 - [Changelog](../CHANGELOG.md): what changed in each version, with migration notes.
 - [Contributing](../CONTRIBUTING.md): the check script, the rules, snippet markers, commit identity.

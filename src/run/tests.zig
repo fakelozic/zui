@@ -5,6 +5,8 @@ const std = @import("std");
 const wl = @import("wl");
 const surface = @import("surface");
 const input = @import("input");
+const motion = @import("motion");
+const os = @import("os");
 const ui = @import("ui");
 const run = @import("root.zig");
 const testing = std.testing;
@@ -124,7 +126,7 @@ test "the counter runs on the scripted compositor and draws its button" {
     try testing.expectEqual(@as(usize, 0), comp.problem_count);
 }
 
-test "once drawn, the counter is idle; a resize builds and draws it again" {
+test "the counter settles after a resize and drains a burst of clicks before sleeping" {
     const gpa = testing.allocator;
     var comp: Compositor = .{ .watchdog_ns = 10 * std.time.ns_per_s };
     var display: surface.Display = undefined;
@@ -174,9 +176,162 @@ test "once drawn, the counter is idle; a resize builds and draws it again" {
         loop.deadline = null;
         try r.update(&loop);
         try testing.expect(loop.deadline == null and !r.ui.needsFrame());
+
+        // No fades to wake the runner again. The label precedes the button, so
+        // even the last click must get a follow-up build before this present.
+        r.ui.setMotion(false);
+        const b = (r.ui.find(.button, "Add one") orelse return error.NoButton).rect;
+        for (0..ui.ui.max_pending) |_| {
+            _ = r.ui.input(.{ .pointer_press = .{ .x = b.x + 4, .y = b.y + 4 } });
+            _ = r.ui.input(.{ .pointer_release = .{ .x = b.x + 4, .y = b.y + 4 } });
+        }
+        try r.update(&loop);
+        try testing.expectEqual(@as(u32, ui.ui.max_pending), state.count);
+        try testing.expectEqual(@as(u64, 3), r.presents);
+        try testing.expect(!r.ui.needsFrame() and r.ui.deadline() == null);
     }
     display.deinit();
     try comp.join();
     try testing.expectEqual(@as(usize, 0), comp.problem_count);
     _ = wl;
+}
+
+test "an event's own time is used when it reads as just now on our clock, else its arrival" {
+    const ms = std.time.ns_per_ms;
+    const now: u64 = 5_000_000 * ms + 123;
+    const at = struct {
+        fn pointer(time: u32, t: u64) u64 {
+            return run.stamp(.{ .pointer = .{ .surface = window, .time = time } }, t);
+        }
+    };
+    try testing.expectEqual(4_999_993 * ms, at.pointer(4_999_993, now));
+    try testing.expectEqual(5_000_000 * ms, at.pointer(5_000_000, now)); // this very ms
+    try testing.expectEqual(4_999_750 * ms, at.pointer(4_999_750, now)); // the oldest believed
+    try testing.expectEqual(now, at.pointer(4_999_749, now));
+    try testing.expectEqual(now, at.pointer(5_000_001, now)); // ahead of us: another clock
+    try testing.expectEqual(now, at.pointer(77, now));
+    try testing.expectEqual(now, at.pointer(0, now)); // no time at all
+    try testing.expectEqual(@as(u64, 100 * ms), at.pointer(0xffff_fff0, 100 * ms)); // before we began
+    // The compositor's 32 bits of ms wrap after 49.7 days; ours don't.
+    const wrapped: u64 = (@as(u64, 1) << 32) + 5;
+    try testing.expectEqual((wrapped - 15) * ms, at.pointer(0xffff_fff6, wrapped * ms));
+    try testing.expectEqual(4_999_993 * ms, run.stamp(.{ .key = .{ .key = .tab, .state = .pressed, .time = 4_999_993 } }, now));
+    try testing.expectEqual(now, run.stamp(.{ .focus = .{ .surface = window, .in = true, .serial = 1 } }, now));
+}
+
+/// A bar that slides to `to`, and a second, later look at `wait_until`.
+const Slide = struct {
+    x: motion.Track = .{ .spring = .{ .duration = motion.ms(60) }, .tolerance = .pixels },
+    to: f32 = 0,
+    wait_until: ?u64 = null,
+    /// The frame time of the last build, and of the first one at or after `wait_until`.
+    seen: u64 = 0,
+    woke: ?u64 = null,
+
+    fn view(u: *ui.Ui, s: *Slide) void {
+        const x = u.animate(&s.x, s.to);
+        const r = u.place(10, 10);
+        u.list.element(1) catch |e| return u.fail(e);
+        u.list.box(.{ .x = r.x + x, .y = r.y, .w = 10, .h = 10 }, .{ .fill = .white }, null) catch |e| u.fail(e);
+        s.seen = u.time();
+        const at = s.wait_until orelse return;
+        if (s.seen < at) u.request(.{ .at = at }) else if (s.woke == null) s.woke = s.seen;
+    }
+};
+
+/// A `Slide` in a window on a scripted compositor.
+const Live = struct {
+    comp: Compositor,
+    display: surface.Display = undefined,
+    state: Slide = .{},
+    r: run.Runner(Slide) = undefined,
+    loop: surface.Loop = undefined,
+
+    fn start(l: *Live, comp: Compositor) !void {
+        l.* = .{ .comp = comp };
+        const conn = try l.comp.start();
+        errdefer l.comp.join() catch {};
+        try l.display.initConn(conn);
+        errdefer l.display.deinit();
+        try l.r.init(testing.allocator, &l.display, &l.state, .{ .size = .{ 200, 60 }, .view = Slide.view }, &ui.Theme.dark);
+        l.loop = .init(&l.display.conn);
+    }
+
+    fn stop(l: *Live) void {
+        l.r.deinit();
+        l.display.deinit();
+        l.comp.join() catch {};
+    }
+
+    /// Everything sent both ways, then the app's turn, `n` times, never sleeping.
+    fn turn(l: *Live, n: usize) !void {
+        for (0..n) |_| {
+            try l.comp.sync(&l.display.conn);
+            try l.loop.dispatch(&l.r);
+            l.loop.deadline = null;
+            try l.r.update(&l.loop);
+        }
+    }
+};
+
+test "motion waits for the compositor: nothing is built while a frame callback is out" {
+    var l: Live = undefined;
+    try l.start(.{ .frames = .held, .watchdog_ns = 10 * std.time.ns_per_s });
+    defer l.stop();
+    try l.turn(6);
+    const id = l.r.window.surface.id;
+    try testing.expectEqual(@as(u64, 1), l.r.presents);
+    const builds = l.r.builds;
+    // The app's state changes and something waits for a time that passes; no callback comes.
+    l.state.to = 150;
+    l.state.wait_until = os.sys.monoNs();
+    l.r.ui.needs = true;
+    for (0..20) |_| {
+        try l.turn(1);
+        // Never a deadline that has passed: the loop would spin on it.
+        if (l.loop.deadline) |d| try testing.expect(d > os.sys.monoNs());
+    }
+    try testing.expectEqual(builds, l.r.builds);
+    // One callback, one frame.
+    try l.comp.send(&l.display.conn, Compositor.sendFrames, .{id});
+    try l.turn(8);
+    try testing.expectEqual(builds + 1, l.r.builds);
+    try testing.expectEqual(@as(u64, 2), l.r.presents);
+    try testing.expect(l.r.ui.animating);
+    // The next callback comes after it has long come to rest: the settled frame is still shown.
+    os.sys.sleepNs(120 * std.time.ns_per_ms);
+    try l.comp.send(&l.display.conn, Compositor.sendFrames, .{id});
+    try l.turn(4);
+    try testing.expectEqual(@as(u64, 3), l.r.presents);
+    try testing.expectEqual(@as(?u32, 0xffffffff), l.comp.pixel(id, 155, 5));
+    // And that is the end of it.
+    try l.comp.send(&l.display.conn, Compositor.sendFrames, .{id});
+    const done = l.r.builds;
+    try l.turn(6);
+    try testing.expectEqual(done, l.r.builds);
+    try testing.expectEqual(@as(u64, 3), l.r.presents);
+    try testing.expect(l.loop.deadline == null and !l.r.ui.needsFrame() and !l.r.window.wantsFrame());
+}
+
+test "a view that waits for a time sleeps until then, and is built once for it" {
+    var l: Live = undefined;
+    try l.start(.{ .watchdog_ns = 10 * std.time.ns_per_s });
+    defer l.stop();
+    try l.turn(6);
+    const builds = l.r.builds;
+    const presents = l.r.presents;
+    const at = os.sys.monoNs() + 60 * std.time.ns_per_ms;
+    l.state.wait_until = at;
+    l.r.ui.needs = true;
+    while (l.state.woke == null) {
+        try l.loop.dispatch(&l.r);
+        try l.r.update(&l.loop);
+        if (l.state.woke == null) try l.loop.wait();
+    }
+    try testing.expect(l.state.woke.? >= at);
+    // One build to ask, one when it came: no polling in between, and no frame where nothing changed.
+    try testing.expectEqual(builds + 2, l.r.builds);
+    try testing.expectEqual(presents, l.r.presents);
+    try l.turn(1);
+    try testing.expect(l.loop.deadline == null);
 }

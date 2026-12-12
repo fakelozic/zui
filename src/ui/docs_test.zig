@@ -133,3 +133,51 @@ test "docs: Tab skips the disabled button" {
         try testing.expect((try h.button(want)).focused);
     }
 }
+
+const motion = @import("motion");
+
+/// A card that comes in, and a badge that pops on it once it is there.
+const Saved = struct {
+    opened: ?u64 = null,
+    badge: motion.Track = .{ .spring = .bouncy },
+    drawn: [2]f32 = .{ 0, 0 },
+};
+
+const saved_card: motion.Part = .{ .length = motion.ms(240) };
+
+fn savedView(ui: *Ui, s: *Saved) void {
+    if (ui.button("Save", .{})) {
+        s.opened = ui.eventTime();
+        s.badge = .{ .spring = .bouncy };
+    }
+    const opened = s.opened orelse return;
+    // shows: Ui.request Ui.follow Ui.time Part.end Track.to
+    // snippet: part-then-spring
+    const card = ui.progress(saved_card, opened);
+    // The badge springs from the moment the card is there, whenever a frame finds that out.
+    const pop_at = opened + saved_card.end();
+    if (ui.time() < pop_at) {
+        ui.request(.{ .at = pop_at });
+    } else s.badge.to(1, pop_at) catch unreachable; // 1 is a number
+    const badge = ui.follow(&s.badge).value;
+    // end-snippet
+    s.drawn = .{ card, badge };
+}
+
+test "docs: a spring that a sequence starts is the same however late the frame that starts it" {
+    const ms = motion.ms;
+    var want: ?[2]f32 = null;
+    for ([_]u32{ 144, 60, 3 }) |hz| {
+        var h: Harness = undefined;
+        try h.init(testing.allocator, .{});
+        defer h.deinit();
+        var s: Saved = .{};
+        var r: root.testing.Replay(Saved) = .{ .harness = &h, .state = &s, .view = savedView, .steps = &.{.{ .at = ms(5), .do = .{ .click = "Save" } }}, .schedule = .{ .hz = hz } };
+        try r.run(ms(400));
+        try testing.expect(s.drawn[0] == 1 and s.drawn[1] > 0.5);
+        try testing.expectEqual(want orelse s.drawn, s.drawn);
+        want = s.drawn;
+        _ = try h.settle(savedView, &s);
+        try testing.expectEqual([2]f32{ 1, 1 }, s.drawn);
+    }
+}

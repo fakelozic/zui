@@ -1,0 +1,241 @@
+//! Drags: what happens between a press on a `Ui.handle` and its release, kept in order with its
+//! times until the view takes it.
+//!
+//! Pointer events come between frames, sometimes a whole drag at once. Each is noted as it comes, so
+//! the speed at the release is the pointer's, not what the frames happened to see of it. Moves that
+//! wait are joined into one up to the next click: only the last place matters.
+
+const std = @import("std");
+const motion = @import("motion");
+const id_mod = @import("id.zig");
+
+const Id = id_mod.Id;
+
+/// A draggable area as the view made it this frame: `Ui.handle`.
+pub const Handle = struct {
+    /// Its id.
+    id: Id,
+    /// It is being dragged.
+    held: bool,
+    /// The pointer is over it, and no other control holds the press.
+    hovered: bool,
+};
+
+/// One thing that happened to a drag.
+pub const Drag = struct {
+    /// What happened.
+    phase: Phase,
+    /// When, in the frames' clock. Meaningless unless `timed`.
+    at: u64 = 0,
+    /// The event came with its time (`Ui.inputAt`).
+    timed: bool = false,
+    /// Where the pointer is, logical pixels.
+    x: f32 = 0,
+    /// See `x`.
+    y: f32 = 0,
+    /// How far it has moved across since the grab.
+    dx: f32 = 0,
+    /// How far down.
+    dy: f32 = 0,
+    /// For `.release`: how fast it was going, logical pixels per second, across and down. 0 when it
+    /// was held still first, or when the events came without times.
+    velocity: [2]f32 = .{ 0, 0 },
+
+    /// What can happen to a drag.
+    pub const Phase = enum {
+        /// Pressed. Whatever it moves stops here.
+        grab,
+        /// Moved, including a final change of position reported only on release.
+        move,
+        /// Let go.
+        release,
+        /// Taken away: by Escape, or by the compositor. Nothing was let go on purpose.
+        cancel,
+    };
+};
+
+/// The drag going on in a window, and what the view hasn't taken yet.
+pub const Drags = struct {
+    id: Id = 0,
+    /// A drag is going on.
+    held: bool = false,
+    start: [2]f32 = .{ 0, 0 },
+    last: [2]f32 = .{ 0, 0 },
+    across: motion.Grip = .{},
+    down: motion.Grip = .{},
+    queue: [capacity]Waiting = undefined,
+    len: usize = 0,
+    /// Incremented by Ui for each queued click, even if its time is shared or unknown.
+    last_click: u64 = 0,
+
+    /// How many things can wait. Five whole drags between two frames; after that the oldest go.
+    pub const capacity = 16;
+
+    const Waiting = struct { id: Id, after_click: u64, drag: Drag };
+
+    /// A press on the handle `id`.
+    pub fn grab(d: *Drags, id: Id, x: f32, y: f32, at: ?u64) void {
+        d.id = id;
+        d.held = true;
+        d.start = .{ x, y };
+        d.across.reset();
+        d.down.reset();
+        d.push(.grab, x, y, at, .{ 0, 0 });
+    }
+
+    /// True if the position changed during a drag. An adapter may repeat the position
+    /// with a button event. That isn't a new sample of the pointer's speed.
+    pub fn move(d: *Drags, x: f32, y: f32, at: ?u64) bool {
+        if (!d.held or (x == d.last[0] and y == d.last[1])) return false;
+        d.push(.move, x, y, at, .{ 0, 0 });
+        return true;
+    }
+
+    /// The press was let go; true if it was a drag's.
+    pub fn release(d: *Drags, x: f32, y: f32, at: ?u64) bool {
+        if (!d.held) return false;
+        // Some adapters deliver the final position only with the button up.
+        // Let the view move there before it starts a fling.
+        _ = d.move(x, y, at);
+        d.held = false;
+        d.push(.release, x, y, at, if (at) |t| .{ d.across.velocity(t), d.down.velocity(t) } else .{ 0, 0 });
+        return true;
+    }
+
+    /// The drag was taken away.
+    pub fn cancel(d: *Drags, at: ?u64) void {
+        if (!d.held) return;
+        d.held = false;
+        d.push(.cancel, d.start[0], d.start[1], at, .{ 0, 0 });
+    }
+
+    /// The handle `id` is gone: so is its drag.
+    pub fn drop(d: *Drags, id: Id) void {
+        if (d.id == id) d.held = false;
+        var kept: usize = 0;
+        for (d.queue[0..d.len]) |w| if (w.id != id) {
+            d.queue[kept] = w;
+            kept += 1;
+        };
+        d.len = kept;
+    }
+
+    /// Whether anything waits to be taken.
+    pub fn waiting(d: *const Drags) bool {
+        return d.len > 0;
+    }
+
+    /// Takes the oldest thing that happened to `id`.
+    pub fn next(d: *Drags, id: Id) ?Drag {
+        if (d.len == 0 or d.queue[0].id != id) return null;
+        const first = d.queue[0].drag;
+        d.remove(0);
+        return first;
+    }
+
+    fn remove(d: *Drags, i: usize) void {
+        d.len -= 1;
+        std.mem.copyForwards(Waiting, d.queue[i..d.len], d.queue[i + 1 ..][0 .. d.len - i]);
+    }
+
+    fn note(d: *Drags, x: f32, y: f32, at: ?u64) void {
+        d.last = .{ x, y };
+        const t = at orelse return;
+        d.across.add(t, x);
+        d.down.add(t, y);
+    }
+
+    fn push(d: *Drags, phase: Drag.Phase, x: f32, y: f32, at: ?u64, velocity: [2]f32) void {
+        if (phase == .grab or phase == .move) d.note(x, y, at);
+        const w: Waiting = .{ .id = d.id, .after_click = d.last_click, .drag = .{
+            .phase = phase,
+            .at = at orelse 0,
+            .timed = at != null,
+            .x = x,
+            .y = y,
+            .dx = x - d.start[0],
+            .dy = y - d.start[1],
+            .velocity = velocity,
+        } };
+        if (phase == .move and d.len > 0) {
+            const last = &d.queue[d.len - 1];
+            if (last.id == d.id and last.drag.phase == .move and last.after_click == d.last_click) {
+                last.* = w;
+                return;
+            }
+        }
+        if (d.len == capacity) d.remove(0);
+        d.queue[d.len] = w;
+        d.len += 1;
+    }
+};
+
+test "a drag is told in order, its moves joined, with the speed it was let go at" {
+    const t = std.testing;
+    const ms = std.time.ns_per_ms;
+    var d: Drags = .{};
+    try t.expect(!d.move(1, 1, 0) and !d.release(1, 1, 0));
+    d.grab(7, 100, 50, 0);
+    for (1..6) |i| try t.expect(d.move(100 + @as(f32, @floatFromInt(i)) * 8, 50, i * 8 * ms));
+    try t.expect(d.release(140, 50, 40 * ms)); // where the last move was
+    try t.expect(d.next(8) == null);
+    try t.expectEqual(Drag.Phase.grab, d.next(7).?.phase);
+    const moved = d.next(7).?;
+    try t.expectEqual(Drag.Phase.move, moved.phase);
+    try t.expectEqual(@as(f32, 40), moved.dx);
+    const gone = d.next(7).?;
+    try t.expectEqual(Drag.Phase.release, gone.phase);
+    try t.expectApproxEqRel(@as(f32, 1000), gone.velocity[0], 0.02);
+    try t.expectEqual(@as(f32, 0), gone.velocity[1]);
+    try t.expect(d.next(7) == null and !d.waiting());
+}
+
+test "a release can be the first move, and a stationary release adds no move" {
+    const t = std.testing;
+    for ([_]?u64{ null, 123 }) |at| {
+        var d: Drags = .{};
+        d.grab(7, 8, 5, at);
+        _ = d.next(7);
+        try t.expect(d.release(8, 13, at));
+        const m = d.next(7).?;
+        try t.expectEqual(Drag.Phase.move, m.phase);
+        try t.expectEqual(@as(f32, 8), m.dy);
+        try t.expectEqual(at != null, m.timed);
+        try t.expectEqual(Drag.Phase.release, d.next(7).?.phase);
+        d.grab(7, 1, 1, at);
+        _ = d.next(7);
+        try t.expect(d.release(1, 1, at));
+        try t.expectEqual(Drag.Phase.release, d.next(7).?.phase);
+        try t.expect(!d.waiting());
+    }
+}
+
+test "a drag held still flings nothing; one without times has no speed; a handle that goes takes its drag" {
+    const t = std.testing;
+    const ms = std.time.ns_per_ms;
+    var d: Drags = .{};
+    d.grab(7, 0, 0, 0);
+    _ = d.move(50, 0, 8 * ms);
+    try t.expect(!d.move(50, 0, 100 * ms));
+    _ = d.release(50, 0, 100 * ms);
+    _ = d.next(7);
+    _ = d.next(7);
+    try t.expectEqual([2]f32{ 0, 0 }, d.next(7).?.velocity);
+    d.grab(7, 0, 0, null);
+    _ = d.move(50, 0, null);
+    _ = d.release(90, 0, null);
+    _ = d.next(7);
+    try t.expectEqual(@as(f32, 90), d.next(7).?.dx);
+    const last = d.next(7).?;
+    try t.expect(!last.timed and last.velocity[0] == 0 and last.dx == 90);
+    d.grab(7, 0, 0, 0);
+    d.drop(7);
+    try t.expect(!d.waiting() and !d.move(1, 1, 1));
+    // More than fits: the oldest go, the newest stay.
+    for (0..20) |_| {
+        d.grab(7, 0, 0, 0);
+        d.cancel(0);
+    }
+    try t.expectEqual(Drags.capacity, d.len);
+    try t.expectEqual(Drag.Phase.cancel, d.queue[d.len - 1].drag.phase);
+}

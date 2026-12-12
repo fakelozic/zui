@@ -105,12 +105,17 @@ pub fn build(b: *std.Build) void {
         .{ .name = "wl", .module = wl },
     });
 
+    // ── motion ────────────────────────────────────────────────────── owner: motion
+    // Animation as maths: no imports at all, so any renderer and any loop can use it.
+    const motion = ctx.layer("motion", &.{});
+
     // ── ui ──────────────────────────────────────────────────────── owner: ui (phase 3a)
-    // Portable: only `draw` and `text`, no platform (docs/working-at-scale.md §1). Its headless
+    // Portable: only `draw`, `text` and `motion`, no platform (docs/working-at-scale.md §1). Its headless
     // harness draws with Inter; the faces are embedded only where the harness is used.
     const ui = ctx.layer("ui", &.{
         .{ .name = "draw", .module = draw },
         .{ .name = "text", .module = text },
+        .{ .name = "motion", .module = motion },
     });
     ui.addAnonymousImport("inter_medium", .{ .root_source_file = b.path("assets/fonts/Inter-Medium.ttf") });
     ui.addAnonymousImport("inter_bold", .{ .root_source_file = b.path("assets/fonts/Inter-Bold.ttf") });
@@ -126,6 +131,7 @@ pub fn build(b: *std.Build) void {
         .{ .name = "text", .module = text },
         .{ .name = "surface", .module = surface },
         .{ .name = "input", .module = input },
+        .{ .name = "motion", .module = motion },
         .{ .name = "ui", .module = ui },
     });
 
@@ -144,6 +150,7 @@ pub fn build(b: *std.Build) void {
             .{ .name = "text", .module = text },
             .{ .name = "surface", .module = surface },
             .{ .name = "input", .module = input },
+            .{ .name = "motion", .module = motion },
             .{ .name = "ui", .module = ui },
             .{ .name = "run", .module = run_layer },
         },
@@ -157,7 +164,7 @@ pub fn build(b: *std.Build) void {
     const examples = b.step("examples", "Build the examples into zig-out/bin");
     b.getInstallStep().dependOn(examples);
     const test_examples = b.step("test-examples", "Run the examples' tests");
-    inline for (.{ "hello", "probe", "counter", "typography" }) |name| {
+    inline for (.{ "hello", "probe", "counter", "typography", "motion", "curves" }) |name| {
         const module = b.createModule(.{
             .root_source_file = b.path("examples/" ++ name ++ "/main.zig"),
             .target = ctx.target,
@@ -170,6 +177,21 @@ pub fn build(b: *std.Build) void {
         test_examples.dependOn(&run.step);
         ctx.test_all.dependOn(&run.step);
     }
+
+    // `zig build motion-replay -- --help`: the motion example headless, at any instant.
+    const replay = b.addRunArtifact(b.addExecutable(.{
+        .name = "motion-replay",
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("examples/motion/replay.zig"),
+            .target = ctx.target,
+            .optimize = ctx.optimize,
+            .imports = &.{.{ .name = "zui", .module = zui }},
+        }),
+    }));
+    replay.addPassthruArgs();
+    replay.setCwd(b.path("."));
+    replay.has_side_effects = true;
+    b.step("motion-replay", "Play the motion example headless to an exact time (-- --help)").dependOn(&replay.step);
 
     // Opt in to real frame callbacks. The ordinary tests need no compositor.
     const pace = b.addExecutable(.{
@@ -186,7 +208,41 @@ pub fn build(b: *std.Build) void {
     bench.has_side_effects = true;
     b.step("bench-counter", "Measure the counter on a private 144 Hz Mutter display").dependOn(&bench.step);
 
+    // The same for motion: headless, and on private compositors.
+    inline for (.{ "bench", "pace" }) |name| {
+        const exe = b.addExecutable(.{
+            .name = "motion-" ++ name,
+            .root_module = b.createModule(.{
+                .root_source_file = b.path("examples/motion/" ++ name ++ ".zig"),
+                .target = ctx.target,
+                .optimize = ctx.optimize,
+                .imports = &.{.{ .name = "zui", .module = zui }},
+            }),
+        });
+        const live = comptime std.mem.eql(u8, name, "pace");
+        const run = if (live) b.addSystemCommand(&.{ "sh", "examples/motion/bench.sh" }) else b.addRunArtifact(exe);
+        if (live) run.addArtifactArg(exe);
+        run.has_side_effects = true;
+        const step = if (live)
+            b.step("bench-motion-live", "Measure the motion example's pacing on a private KWin, then Mutter at 144 Hz")
+        else
+            b.step("bench-motion", "Measure what motion costs, headless (use -Doptimize=ReleaseSafe)");
+        step.dependOn(&run.step);
+    }
+
     // Headless: no compositor, no window.
+    const bench_canvas = b.addRunArtifact(b.addExecutable(.{
+        .name = "canvas-bench",
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("tools/bench_canvas.zig"),
+            .target = ctx.target,
+            .optimize = ctx.optimize,
+            .imports = &.{.{ .name = "zui", .module = zui }},
+        }),
+    }));
+    bench_canvas.has_side_effects = true;
+    b.step("bench-canvas", "Measure CPU fills and redraws (use -Doptimize=ReleaseSafe)").dependOn(&bench_canvas.step);
+
     const bench_typography = b.addRunArtifact(b.addExecutable(.{
         .name = "typography-bench",
         .root_module = b.createModule(.{
@@ -199,7 +255,34 @@ pub fn build(b: *std.Build) void {
     bench_typography.has_side_effects = true;
     b.step("bench-typography", "Measure what variable fonts cost, headless").dependOn(&bench_typography.step);
 
-    // ── tools: docs, doccheck, docsnip ─────────────────────────── owner: os agent (phase 0)
+    // ── evals ──────────────────────────────────────────────────────── owner: motion
+    // Small tasks for a new user of `zui.motion`, person or coding agent (evals/motion/README.md).
+    // `zig build eval-motion` proves the checks: they pass the working answers, and fail the starting
+    // points and the broken answers with the reason. `zig build eval-motion-<task> -Danswer=FILE`
+    // checks one answer. No network, no model.
+    const answer = b.option([]const u8, "answer", "The answer for zig build eval-motion-<task> (a .zig file)");
+    const eval_motion = b.step("eval-motion", "Check the motion evaluations against known answers");
+    ctx.test_all.dependOn(eval_motion);
+    inline for (.{
+        .{ "reversal", "the motion starts with a frame, not with the click" },
+        .{ "fling", "the turn at the end depends on which frame sees it" },
+        .{ "sequence", "frames were drawn in 1.5 s and nothing moved" },
+    }) |task| {
+        const dir = "evals/motion/" ++ task[0] ++ "/";
+        inline for (.{ "solution", "start", "broken" }) |which| {
+            const run = addEval(ctx, zui, task[0], which, b.path(dir ++ which ++ ".zig"));
+            if (comptime std.mem.eql(u8, which, "solution")) run.expectExitCode(0) else {
+                run.expectExitCode(1);
+                run.addCheck(.{ .expect_stderr_match = if (comptime std.mem.eql(u8, which, "broken")) task[1] else ": wrong: " });
+            }
+            eval_motion.dependOn(&run.step);
+        }
+        const given = addEval(ctx, zui, task[0], "answer", if (answer) |path| .{ .cwd_relative = path } else b.path(dir ++ "start.zig"));
+        given.has_side_effects = true;
+        b.step("eval-motion-" ++ task[0], "Check -Danswer=FILE against evals/motion/" ++ task[0]).dependOn(&given.step);
+    }
+
+    // ── tools: docs, doccheck, docsnip, apidoc ──────────────────────── owner: os agent (phase 0)
     // `zig build docs`: the API reference from the doc comments, into zig-out/docs.
     const docs_lib = b.addLibrary(.{ .name = "zui", .linkage = .static, .root_module = zui });
     const docs = b.addInstallDirectory(.{ .source_dir = docs_lib.getEmittedDocs(), .install_dir = .prefix, .install_subdir = "docs" });
@@ -208,7 +291,7 @@ pub fn build(b: *std.Build) void {
     // The tools run on the build machine, so they are built for it, whatever -Dtarget says.
     // Their arguments are paths under the build root; they read files the build can't track,
     // so they always run.
-    const test_tools = b.step("test-tools", "Run the tests of the tools (doccheck, docsnip)");
+    const test_tools = b.step("test-tools", "Run the tests of the tools (doccheck, docsnip, apidoc)");
     const doccheck = addTool(ctx, test_tools, "doccheck");
     const doccheck_run = b.addRunArtifact(doccheck);
     doccheck_run.addDirectoryArg(b.path("src"));
@@ -225,6 +308,27 @@ pub fn build(b: *std.Build) void {
         run.has_side_effects = true;
         b.step(s[0], s[1]).dependOn(&run.step);
     }
+
+    // `zig build api`: docs/api/*.json, every public name of the layers an app animates with, for
+    // programs and coding agents. tests/api.zig compares it with the compiler's own list.
+    const apidoc = addTool(ctx, test_tools, "apidoc");
+    inline for (.{ .{ "api", "Write docs/api/*.json, the public API as data", false }, .{ "api-check", "Fail if docs/api/*.json differs from the source, or names something that isn't there", true } }) |s| {
+        const run = b.addRunArtifact(apidoc);
+        if (s[2]) run.addArg("--check");
+        run.addDirectoryArg(b.path("."));
+        run.has_side_effects = true;
+        b.step(s[0], s[1]).dependOn(&run.step);
+    }
+    const api_module = b.createModule(.{
+        .root_source_file = b.path("tests/api.zig"),
+        .target = ctx.target,
+        .optimize = ctx.optimize,
+        .imports = &.{.{ .name = "zui", .module = zui }},
+    });
+    inline for (.{ "motion", "ui", "run" }) |name| api_module.addAnonymousImport(name ++ ".json", .{ .root_source_file = b.path("docs/api/" ++ name ++ ".json") });
+    const api_test = b.addRunArtifact(b.addTest(.{ .name = "test-api", .root_module = api_module, .filters = ctx.filters }));
+    b.top_level_steps.get("api-check").?.step.dependOn(&api_test.step);
+    ctx.test_all.dependOn(&api_test.step);
 
     // `-Dcheck-run=<id>`: scripts/check.sh passes a fresh id, so every test run step runs again
     // and prints its count instead of "cached" (only the run is redone, not the compile).
@@ -273,6 +377,29 @@ const Ctx = struct {
         ctx.device_tests.dependOn(&install.step);
     }
 };
+
+/// Runs an evaluation's check on one answer.
+fn addEval(ctx: Ctx, zui: *std.Build.Module, comptime task: []const u8, comptime which: []const u8, answer: std.Build.LazyPath) *std.Build.Step.Run {
+    const b = ctx.b;
+    const imports = [_]std.Build.Module.Import{
+        .{ .name = "zui", .module = zui },
+        .{ .name = "answer", .module = b.createModule(.{
+            .root_source_file = answer,
+            .target = ctx.target,
+            .optimize = ctx.optimize,
+            .imports = &.{.{ .name = "zui", .module = zui }},
+        }) },
+    };
+    return b.addRunArtifact(b.addExecutable(.{
+        .name = "eval-" ++ task ++ "-" ++ which,
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("evals/motion/" ++ task ++ "/check.zig"),
+            .target = ctx.target,
+            .optimize = ctx.optimize,
+            .imports = &imports,
+        }),
+    }));
+}
 
 /// A tool in `tools/<name>.zig`, built for the build machine in Debug, with its tests in
 /// `zig build test-tools` (and so in `zig build test`). Owner: os agent (phase 0 tooling).

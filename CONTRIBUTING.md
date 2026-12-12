@@ -11,7 +11,7 @@ scripts/check.sh
 
 It runs each step even when an earlier one fails, and exits non-zero if any failed:
 
-1. `zig fmt --check build.zig src tools`
+1. `zig fmt --check` on `build.zig`, `src`, `tools`, `tests`, `examples` and `evals`
 2. `zig build test`, with every test run again (not "cached") so the summary has a count. The
    number of passed tests must reach the minimum in `scripts/min-tests`. A file whose tests were
    cut off still "passes" with 0 tests, so the exit code alone isn't enough. Raise the minimum when
@@ -24,9 +24,13 @@ It runs each step even when an earlier one fails, and exits non-zero if any fail
    Code that hands data between threads through a socket of its own says so the same way.
 5. `zig build doccheck`: every `pub` declaration has a `///` comment, every file a `//!` header.
 6. `zig build docsnip-check`: every snippet block in the docs matches its source.
-7. `zig build docs`: the API reference builds (into `zig-out/docs`).
+7. `zig build api-check`: `docs/api/*.json` matches the source and the compiler's own list of names. Run
+   `zig build api` after changing a public declaration in `motion`, `ui` or `run`, or moving one: the
+   files have line numbers.
+8. `scripts/check-consumer.sh` builds the guide's counter in a fresh app from a local archive, offline.
+9. `zig build docs`: the API reference builds (into `zig-out/docs`).
 
-Other useful steps: `zig build test-<layer>` (one layer: `os`, `wl`, `draw`, `text`, `zui`),
+Other useful steps: `zig build test-<layer>` (one layer: `os`, `wl`, `draw`, `text`, `motion`, `ui`, `zui`),
 `zig build test-tools`, `zig build test -Dtest-filter=<name>` (repeat the option for several),
 `zig build test -Dfuzz-rounds=1000000` to run the fuzz tests in earnest (the default is 300
 rounds), `zig build fuzz-wl --fuzz=1M` and `zig build fuzz-text --fuzz=1M` for the coverage-guided
@@ -93,6 +97,8 @@ region:
 - The region's common indentation is removed. Regions may nest; the inner markers are left out of
   the outer copy.
 - A block inside a list item keeps its indentation.
+- A line `// shows: Track.to Ui.animate` right above `// snippet:` links the region from those names in
+  `docs/api/*.json`. `zig build api-check` fails on a name that isn't public, or that means two things.
 - A marker inside some other code block (like the one above) is only shown, not processed.
 
 Then run `zig build docsnip` to refresh the copies. `zig build docsnip-check` (part of the check)

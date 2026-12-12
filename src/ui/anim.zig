@@ -4,8 +4,13 @@
 //! so a hover that comes and goes quickly never jumps. Time is absolute (monotonic ns, one
 //! reading per frame), so a late frame shows the value it should have, and the animation never
 //! runs longer than its duration. At or past the end the value is exactly the target.
+//!
+//! This is what the button's hover and press fade with: 24 bytes, always cubic ease-out, no
+//! velocity. For anything that is interrupted, thrown or composed, use `zui.motion`, which this
+//! takes its curve from.
 
 const std = @import("std");
+const motion = @import("motion");
 
 /// A scalar animated with an ease-out curve.
 pub const Anim = struct {
@@ -28,13 +33,14 @@ pub const Anim = struct {
     }
 
     /// Heads for `target`, taking `duration` ns from the value at `now`. The same target again
-    /// changes nothing; a duration of 0 jumps.
+    /// changes nothing; a duration of 0 jumps, also when it was already on its way there (reduced
+    /// motion turned on half way).
     pub fn set(a: *Anim, target: f32, now: u64, duration: u64) void {
-        if (a.to == target) return;
         if (duration == 0) {
             a.* = .at(target);
             return;
         }
+        if (a.to == target) return;
         a.* = .{ .from = a.value(now), .to = target, .start = now, .duration = duration };
     }
 
@@ -49,10 +55,9 @@ pub const Anim = struct {
     }
 };
 
-/// Cubic ease-out: fast at first, settling gently.
+/// Cubic ease-out: fast at first, settling gently. `motion.Curve.ease_out` is the same curve.
 pub fn easeOut(t: f32) f32 {
-    const u = 1 - std.math.clamp(t, 0, 1);
-    return 1 - u * u * u;
+    return motion.curve.easeOut(f32, t);
 }
 
 test "an animation starts at its target, eases, and ends exactly" {
@@ -85,4 +90,36 @@ test "a duration of 0 jumps" {
     a.set(1, 10, 0);
     try std.testing.expectEqual(@as(f32, 1), a.value(10));
     try std.testing.expect(!a.moving(10));
+}
+
+test "the shared curve gives the bits the fades always had" {
+    // The formula as it was before the curve moved to `zui.motion` (2f60fb0).
+    const old = struct {
+        fn easeOut(t: f32) f32 {
+            const u = 1 - std.math.clamp(t, 0, 1);
+            return 1 - u * u * u;
+        }
+        fn value(from: f32, to: f32, start: u64, duration: u64, now: u64) f32 {
+            if (now >= start +| duration) return to;
+            if (now <= start) return from;
+            const t: f32 = @as(f32, @floatFromInt(now - start)) / @as(f32, @floatFromInt(duration));
+            return from + (to - from) * @This().easeOut(t);
+        }
+    };
+    const ns_per_ms = std.time.ns_per_ms;
+    for ([_]u64{ 90, 140, 160 }) |duration| {
+        var a: Anim = .at(0.25);
+        a.set(1, 1000, duration * ns_per_ms);
+        for (0..2000) |i| {
+            const now = i * 100_003;
+            try std.testing.expectEqual(old.value(0.25, 1, 1000, duration * ns_per_ms, now), a.value(now));
+        }
+    }
+}
+
+test "a duration of 0 ends a fade already on its way to the same place" {
+    var a: Anim = .at(0);
+    a.set(1, 0, 100);
+    a.set(1, 50, 0);
+    try std.testing.expect(a.value(50) == 1 and !a.moving(50));
 }

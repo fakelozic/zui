@@ -3,8 +3,8 @@
 zui's widget layer is immediate mode ([decision 0001](../decisions/0001-immediate-mode.md)): the
 app describes its screen from its own state every frame, and a widget call that was activated
 returns `true`. This page covers what exists today: the `Ui` core, the button, the window runner
-and the headless test harness. The code is in `src/ui/` (portable: it imports only `draw` and
-`text`) and `src/run/` (the Wayland side).
+and the headless test harness. The code is in `src/ui/` (portable: it imports only `draw`,
+`text` and `motion`) and `src/run/` (the Wayland side).
 
 ## The first app
 
@@ -55,13 +55,20 @@ A widget call can't fail. The first error of a frame (out of memory, a duplicate
 left open) is kept and returned by `endFrame`. The frame after an error is drawn whole.
 
 **Frames only when needed.** `Ui.input` takes each event as it comes and says whether a frame is
-needed. A pointer moving over nothing needs none. A hover fade or a release fade asks for frames
-until it ends, then stops. A window with nothing changing sleeps in `poll` with no timeout: no
+needed. A pointer moving over nothing needs none. A hover fade, a release fade or [something that
+moves](motion.md) asks for frames until it ends, then stops. A view can also ask for one frame at a later
+time (`Ui.request`): the window sleeps until then (`Ui.deadline`). A window with nothing changing sleeps in `poll` with no timeout: no
 CPU and no wake-ups (measured on Mutter, below).
+
+**Events have their time.** `Ui.inputAt(event, at)` takes an event with the moment it happened, and what
+it starts (a fade, a track, a timeline) starts then and not with the next frame. `zui.run` and the
+harness always use it. With `Ui.input` the next frame's time stands in.
 
 **A click shows at once.** A click is counted in the next frame that builds its button, and that
 frame asks for one more, so anything the click changed above the button (the count here) is
-drawn in the same presented frame. The runner builds up to three times before it presents.
+drawn in the same presented frame. The runner handles queued clicks in order before presenting.
+If you run your own loop, read `Ui.buildLimit()` once before the first build. Repeat while
+`ui.needs` is true, up to that limit, accumulating damage from every build.
 
 ## Ids and state
 
@@ -130,7 +137,8 @@ How it behaves:
   activate. Escape, Tab away or the window losing focus cancels a held Space.
 - **Focus ring.** A click focuses the button without a ring; the ring shows once the keyboard is
   used, and hides while the window doesn't have keyboard focus.
-- **One activation per click.** Two clicks that arrive before a frame are counted one per frame.
+- **One activation per click.** Clicks that arrive before a frame are handed out in the order they came,
+  across all buttons, one per build.
 - **Motion.** Hover fades in over 90 ms and out over 160 ms; the press shows at once and the
   release fades over 140 ms. `Options.motion = false` (reduced motion) jumps to each state.
 - **Size.** The label's width plus padding, at least 64 px wide and 36 px tall. A label too long
@@ -220,7 +228,9 @@ try std.testing.expectEqual(@as(u32, 2), state.count);
 ```
 
 `settle` builds frames until nothing more is needed, stepping the clock 16 ms at a time while
-something fades. `zig build test-ui -Dupdate-goldens=true` rewrites the pictures; look at every
+something moves or fades, and straight to the time a view waits for. `Replay` plays a script of timed
+events at any frame rate and stops at an exact instant, with a trace if you want one
+([motion](motion.md#look-at-one-instant)). `zig build test-ui -Dupdate-goldens=true` rewrites the pictures; look at every
 one before committing it.
 
 ## Measuring frame pacing

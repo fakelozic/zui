@@ -25,6 +25,11 @@ const fonts_mod = @import("fonts.zig");
 
 const Ui = ui_mod.Ui;
 
+/// Plays timed events into a view at any frame rate, to any instant, and writes down what happened.
+pub const replay = @import("replay.zig");
+/// See `replay`.
+pub const Replay = replay.Replay;
+
 /// How a harness starts.
 pub const Options = struct {
     /// The window's logical size.
@@ -140,17 +145,21 @@ pub const Harness = struct {
         return out;
     }
 
-    /// Builds frames until nothing more is needed: no input waits and no fade runs. A frame
-    /// that only animates comes 16 ms after the last. Returns how many were built.
+    /// Builds frames until nothing more is needed: no input waits, nothing moves or fades, and no
+    /// time is waited for. A frame that only animates comes 16 ms after the last, and one that waits
+    /// for a time comes then. Returns how many were built; `error.NotSettled` after `settle_limit`.
     pub fn settle(h: *Harness, view: anytype, state: anytype) !usize {
         var n: usize = 0;
-        while (h.ui.needsFrame()) : (n += 1) {
-            if (n == 100) return error.NotSettled;
-            if (!h.ui.needs) h.advance(16 * std.time.ns_per_ms);
+        while (h.ui.needsFrame() or h.ui.deadline() != null) : (n += 1) {
+            if (n == settle_limit) return error.NotSettled;
+            if (h.ui.needs) {} else if (h.ui.animating) h.advance(16 * std.time.ns_per_ms) else h.now = @max(h.now, h.ui.deadline().?);
             _ = try h.frame(view, state);
         }
         return n;
     }
+
+    /// How many frames `settle` builds before it gives up: 8 seconds of motion.
+    pub const settle_limit = 500;
 
     /// Empties `damage_total`.
     pub fn forget(h: *Harness) void {
@@ -162,9 +171,9 @@ pub const Harness = struct {
         h.now += ns;
     }
 
-    /// Sends one input event; true if a frame is needed.
+    /// Sends one input event that happens now, by the fake clock; true if a frame is needed.
     pub fn send(h: *Harness, ev: event.Event) bool {
-        return h.ui.input(ev);
+        return h.ui.inputAt(ev, h.now);
     }
 
     /// The pointer moves to (x, y).
@@ -204,6 +213,19 @@ pub const Harness = struct {
         h.move(c[0], c[1]);
         h.press(c[0], c[1]);
         h.release(c[0], c[1]);
+    }
+
+    /// The handle `key` in the frame on screen.
+    pub fn handle(h: *Harness, key_name: []const u8) Error!ui_mod.Node {
+        return h.ui.find(.handle, key_name) orelse error.NotFound;
+    }
+
+    /// The buffer as a PNG file's bytes. The caller frees them.
+    pub fn png(h: *Harness, gpa: std.mem.Allocator) ![]u8 {
+        const c = h.canvas();
+        const rgba = try draw.golden.toRgba(gpa, &c);
+        defer gpa.free(rgba);
+        return draw.png.encode(gpa, @intCast(h.width), @intCast(h.height), rgba);
     }
 
     /// The pixel at device (x, y).

@@ -115,9 +115,15 @@ keep it. A failed comparison saves the new picture in `.zig-cache/golden-actual/
 ## Speed
 
 The hot loops work on several pixels at once with Zig's `@Vector`: 8 at a time with AVX2, 4 with
-SSE2 or ARM NEON (`std.simd.suggestVectorLength`). They cover blending one colour over a span,
-images, glyph masks, path masks, shadows and the middle of gradients. Zig 0.17 never turns a plain
-loop into vector code by itself, so the code says it.
+SSE2 or ARM NEON. Zig picks the width at build time with `std.simd.suggestVectorLength`.
+Targets where Zig recommends 16 pixels use that wider path too. The loops cover solid fills,
+blending one colour over a span, images, glyph masks, path masks, shadows and the middle of
+gradients. No CPU extension is required beyond the chosen build target.
+
+For solid fills, inspecting the ReleaseSafe binaries built with Zig 0.17.1 showed four
+pixels per store on baseline x86-64 and ARM64 Android, eight on the i5-12400F and sixteen
+on the Zen 5 target (`-Dcpu=znver5`). The last build emits AVX-512 instructions. Only the
+baseline and native x86-64 builds were timed here.
 
 The vector code gives exactly the bytes the plain code gives: the same integer arithmetic, and
 the same float operations in the same order. The tests check this pixel for pixel against the
@@ -125,7 +131,7 @@ plain versions, on random boxes, scales, clips, stops and shadows, in both forma
 and text tests also run on ARM64 under qemu.
 
 Rounded boxes are drawn in spans. On each row, the part that is surely inside the shape needs no
-distance to the edge: a box fills it in one go, a gradient takes it 8 pixels at a time, and a
+distance to the edge. A box fills it in one go, a gradient takes a vector at a time, and a
 shadow skips what the box covers. A shadow pixel a whole pixel clear of its box skips the box's
 corner maths too. On a box's top and bottom edges, every pixel between the corners is the same
 distance from the edge, so it gets one colour, worked out once and blended as a span.
@@ -141,9 +147,43 @@ The cache reserves about 570 KiB in static storage and allocates nothing per fra
 draws directly if the cache is busy. Set `canvas.cache = null` to turn it off or point the
 field at a private cache initialised with `.{}`.
 
+Small redraws reuse shadow masks that are already available. A small clip alone won't cause
+the renderer to build a mask. A first opaque, square-cornered box with no border or shadow
+can replace the clear when it covers the dirty rectangle.
+
+For dirty areas of at least 4,194,304 pixels, replay can finish a strip at a time so the
+background stays in the CPU cache while painting over it. Each strip keeps the same command
+order and clip stack. This is limited to short lists of boxes, gradients and clips with warm
+shadow masks. A list with text, images or paths always takes the usual single pass, so a custom
+text renderer sees the same calls. The strips need no extra buffer.
+
 ### Frame times
 
-At 144 Hz a frame lasts 6.94 ms. These are CPU times for replaying a whole draw list on one
+At 144 Hz a frame lasts 6.94 ms. Run `zig build bench-canvas -Doptimize=ReleaseSafe` to
+measure the CPU cost of drawing a solid background with 20 shadowed cards and translucent
+buttons. The benchmark also measures a clear alone and a small update to the same scene.
+It times drawing into memory. Layout, the compositor and the display are outside the timer.
+
+On 2026-12-13, both builds ran on the same i5-12400F core with Zig 0.17.1. Each build ran
+four times in alternating order, with 12 warm-up frames and 120 timed frames per run.
+Times below are the median of the four run medians. The counts include all timed frames.
+The output hashes matched across both builds and both CPU targets.
+
+| Scene | Before | After | Before over 6.94 ms | After over 6.94 ms |
+|---|---:|---:|---:|---:|
+| 1920×1080 cards | 1.739 ms | 1.085 ms | 0/480 | 0/480 |
+| 3840×2160 cards | 9.038 ms | 5.475 ms | 480/480 | 21/480 |
+| 3840×2160 small update | 0.042 ms | 0.028 ms | 0/480 | 0/480 |
+| 3840×2160 clear alone | 1.994 ms | 2.097 ms | 0/480 | 0/480 |
+| 3840×2160 cards, `-Dcpu=baseline` | 10.672 ms | 6.356 ms | 480/480 | 12/480 |
+
+The clear alone varied across runs. Explicit vector stores helped at 1080p but slowed the
+4K clear in repeated trials. Large clears retain the original `@memset` loop. A lower
+median for the cards does not guarantee 144 frames per second.
+
+### Earlier settings and glass measurements
+
+These are CPU times for replaying a different set of draw lists on one
 i5-12400F core in ReleaseSafe, in device pixels. Each run warmed up for 10 frames and timed
 120 more. The before and after builds produced identical final pixel buffers for these scenes.
 

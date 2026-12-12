@@ -184,7 +184,13 @@ pub const Canvas = struct {
         var p = background.premultiplied();
         if (c.format == .xrgb8888) p = opaqueOf(background);
         const value = p.pixel();
-        for (@intCast(area.y0)..@intCast(area.y1)) |y| @memset(c.row(y)[@intCast(area.x0)..@intCast(area.x1)], value);
+        // Streaming a whole 4K buffer with explicit vector stores regressed on
+        // Alder Lake. Keep the original memset for large clears (bench-canvas).
+        const large = area.area() >= 4 * 1024 * 1024;
+        for (@intCast(area.y0)..@intCast(area.y1)) |y| {
+            const line = c.row(y)[@intCast(area.x0)..@intCast(area.x1)];
+            if (large) @memset(line, value) else fillWords(line, value);
+        }
     }
 
     /// Blends one premultiplied colour over pixel (`x`, `y`). No clip check.
@@ -197,7 +203,7 @@ pub const Canvas = struct {
         if (x1 <= x0 or src.a == 0) return;
         const line = c.row(y)[x0..x1];
         if (src.a == 255) {
-            @memset(line, src.pixel());
+            fillWords(line, src.pixel());
             return;
         }
         overSpan(c.format, line, src);
@@ -220,6 +226,8 @@ pub const Canvas = struct {
     /// A box: filled, with an optional border inside its edge. Corners are superellipses.
     pub fn box(c: *Canvas, rect: Rect, style: BoxStyle) void {
         const outer = rect.snap(c.scale);
+        // Snapped square edges cover whole pixels. No distance calculation is needed.
+        if (style.radius == 0 and style.border.width == 0) return c.fillRect(outer, style.fill);
         const area = c.bounds(outer);
         if (area.isEmpty()) return;
         const shape = Shape.init(outer, c.scale.px(style.radius), style.exponent);
@@ -282,15 +290,7 @@ pub const Canvas = struct {
         return moved.cover(c.scale, 1);
     }
 
-    /// A soft shadow outside the box `rect` (with corners `radius`, `exponent`), as CSS `box-shadow`
-    /// draws one: a Gaussian blur of the box, worked out per pixel from the error function (no blur
-    /// pass), and left out under the box itself so see-through glass doesn't show it.
-    pub fn shadow(c: *Canvas, rect: Rect, radius: f32, exponent: f32, sh: Shadow) void {
-        const p = sh.color.premultiplied();
-        if (p.a == 0 or rect.isEmpty()) return;
-        const bounds_rect = c.shadowBounds(rect, sh);
-        const area = c.bounds(bounds_rect);
-        if (area.isEmpty()) return;
+    fn shadowShapes(c: *const Canvas, rect: Rect, radius: f32, exponent: f32, sh: Shadow) struct { Shape, Blurred } {
         const s = c.scale.factor();
         const owner = Shape.init(rect.snap(c.scale), c.scale.px(radius), exponent);
         const spread = sh.spread * s;
@@ -305,6 +305,30 @@ pub const Canvas = struct {
             .e = clampExponent(exponent),
             .sigma = @max(sh.blur, 0) * s / 2,
         };
+        return .{ owner, blurred };
+    }
+
+    /// Whether this shadow can be replayed in small clips without rebuilding the mask.
+    /// A hint only. Another painter can use or evict the mask before the next draw.
+    pub fn shadowCached(c: *const Canvas, rect: Rect, style: BoxStyle, sh: Shadow) bool {
+        if (rect.isEmpty()) return false;
+        const cache = c.tryCache() orelse return false;
+        defer cache.busy.unlock();
+        const owner, const blur = c.shadowShapes(rect, style.radius, style.exponent, sh);
+        const key = ShadowTiles.keyOf(c.shadowBounds(rect, sh), owner, blur) orelse return false;
+        return cache.shadows.find(key) != null;
+    }
+
+    /// A soft shadow outside the box `rect` (with corners `radius`, `exponent`), as CSS `box-shadow`
+    /// draws one: a Gaussian blur of the box, worked out per pixel from the error function (no blur
+    /// pass), and left out under the box itself so see-through glass doesn't show it.
+    pub fn shadow(c: *Canvas, rect: Rect, radius: f32, exponent: f32, sh: Shadow) void {
+        const p = sh.color.premultiplied();
+        if (p.a == 0 or rect.isEmpty()) return;
+        const bounds_rect = c.shadowBounds(rect, sh);
+        const area = c.bounds(bounds_rect);
+        if (area.isEmpty()) return;
+        const owner, const blurred = c.shadowShapes(rect, radius, exponent, sh);
         if (blurred.hw <= 0 or blurred.hh <= 0) return;
         if (c.tryCache()) |cache| {
             defer cache.busy.unlock();
@@ -627,6 +651,19 @@ const Wide = @Vector(lanes * 4, u16);
 const Words = @Vector(lanes, u32);
 const Floats = @Vector(lanes, f32);
 const PerPixel = @Vector(lanes, u8);
+
+// A run of equal pixels can end with an overlapping store, unlike a blend.
+// Keep every store within the slice, including on clipped and padded rows.
+fn fillWords(line: []u32, pixel: u32) void {
+    if (line.len < lanes) return @memset(line, pixel);
+    const batch: Words = @splat(pixel);
+    var i: usize = 0;
+    while (i + 4 * lanes <= line.len) : (i += 4 * lanes) {
+        inline for (0..4) |j| line[i + j * lanes ..][0..lanes].* = batch;
+    }
+    while (i + lanes <= line.len) : (i += lanes) line[i..][0..lanes].* = batch;
+    if (i < line.len) line[line.len - lanes ..][0..lanes].* = batch;
+}
 
 /// Shuffle masks: each pixel's alpha (byte 3 of its little-endian word) to all four of its bytes,
 /// and one byte per pixel (a `PerPixel`) to all four bytes of that pixel.
@@ -1036,17 +1073,21 @@ const ShadowTiles = struct {
         }
     };
 
-    fn paint(cache: *ShadowTiles, c: *Canvas, bounds: DeviceRect, area: DeviceRect, owner: Shape, blur: Blurred, p: Premul) bool {
-        // A small clip is cheaper to draw directly than to build a whole mask for.
+    fn keyOf(bounds: DeviceRect, owner: Shape, blur: Blurred) ?Key {
         if (blur.sigma < 0.25 or bounds.width() > 16384 or bounds.height() > 16384 or
-            bounds.x1 > 1 << 22 or bounds.y1 > 1 << 22 or
-            area.area() * 2 < bounds.area()) return false;
+            bounds.x1 > 1 << 22 or bounds.y1 > 1 << 22) return null;
         var key: Key = .{ .owner = owner, .blur = blur, .w = bounds.width(), .h = bounds.height() };
         // Only normalise a centre if translating it by whole pixels loses
         // no precision. A fractional shift changes the coverage.
         if (!relative(&key.owner.cx, bounds.x0) or !relative(&key.owner.cy, bounds.y0) or
-            !relative(&key.blur.cx, bounds.x0) or !relative(&key.blur.cy, bounds.y0)) return false;
-        const tile = cache.get(key) orelse return false;
+            !relative(&key.blur.cx, bounds.x0) or !relative(&key.blur.cy, bounds.y0)) return null;
+        return key;
+    }
+
+    fn paint(cache: *ShadowTiles, c: *Canvas, bounds: DeviceRect, area: DeviceRect, owner: Shape, blur: Blurred, p: Premul) bool {
+        const key = keyOf(bounds, owner, blur) orelse return false;
+        // Reuse the mask on partial redraws too, but don't build one for a small clip.
+        const tile = cache.get(key, area.area() * 2 >= bounds.area()) orelse return false;
         const left: usize = @intCast(area.x0 - bounds.x0);
         const right: usize = @intCast(area.x1 - bounds.x0);
         const mid0 = std.math.clamp(tile.x.first, left, right);
@@ -1068,10 +1109,16 @@ const ShadowTiles = struct {
         return @abs(v.*) <= 32768 and @as(f64, v.*) == exact;
     }
 
-    fn get(cache: *ShadowTiles, key: Key) ?*const Tile {
+    fn find(cache: *ShadowTiles, key: Key) ?*const Tile {
         for (&cache.tiles) |*tile| if (tile.key) |k| {
             if (std.meta.eql(k, key)) return tile;
         };
+        return null;
+    }
+
+    fn get(cache: *ShadowTiles, key: Key, build: bool) ?*const Tile {
+        if (cache.find(key)) |tile| return tile;
+        if (!build) return null;
         const o = key.owner;
         const b = key.blur;
         const r = @max(o.r, 1);
@@ -1482,6 +1529,31 @@ test "blending is premultiplied source-over in both formats" {
     try testing.expectEqual(@as(u32, 0x80800000), over(.argb8888, 0, Color.hex(0xff0000).withAlpha(0.5).premultiplied()));
     // XRGB keeps its alpha byte at 0xff.
     try testing.expectEqual(@as(u32, 0xff800000), over(.xrgb8888, 0, Color.hex(0xff0000).withAlpha(0.5).premultiplied()));
+}
+
+test "solid fills stay inside unaligned clips, including short lines and row padding" {
+    const width = 7 * lanes;
+    const stride = width + 3;
+    var pixels: [stride * 4]u32 = undefined;
+    var want: [pixels.len]u32 = undefined;
+    const bg = Color.hexAlpha(0x3478bc, 0.5);
+    const ink = Color.hex(0xaccafe);
+    for ([_]Format{ .argb8888, .xrgb8888 }) |format| {
+        var c = Canvas.init(&pixels, width, 4, format, .one);
+        c.stride = stride;
+        const cleared = if (format == .xrgb8888) opaqueOf(bg).pixel() else bg.premultiplied().pixel();
+        for (0..lanes) |start| for (0..6 * lanes + 1) |len| {
+            @memset(&want, 0x12345678);
+            pixels = want;
+            c.clip = .sized(@intCast(start), 1, @intCast(len), 2);
+            c.clear(c.whole(), bg);
+            for (1..3) |y| @memset(want[y * stride + start ..][0..len], cleared);
+            try testing.expectEqualSlices(u32, &want, &pixels);
+            c.fillRect(c.whole(), ink);
+            for (1..3) |y| @memset(want[y * stride + start ..][0..len], ink.premultiplied().pixel());
+            try testing.expectEqualSlices(u32, &want, &pixels);
+        };
+    }
 }
 
 test "the vector blends give what over gives, pixel for pixel" {

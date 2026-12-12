@@ -12,7 +12,7 @@
 //! when they clicked (research 2026-12-09 §2). A button press captures the pointer; the click
 //! counts on release over the same button, and a release elsewhere, a cancel, or Escape drops
 //! it. Each click activates exactly once: `button` returns true in the next frame that builds
-//! that button, and a second click that came before it is kept for the frame after.
+//! that button. Clicks that came before one frame are handed out in their order, one a build.
 //! `input` says whether a frame is needed: a pointer moving over nothing changes nothing, so an
 //! idle window stays asleep.
 //!
@@ -30,6 +30,10 @@
 //! (or, for text with no id, by its place in its parent), and `draw.Damage` compares them with
 //! the last frame's.
 //!
+//! **Motion** belongs to the app (`motion.Track`s in its state); `animate`, `follow` and `progress`
+//! show it in a frame and gather what it needs next into one answer. An event given with its time
+//! (`inputAt`) counts from then, not from the frame that shows it.
+//!
 //! **Memory.** Everything grows to a high-water mark (the widget table, the draw list, the damage
 //! tracker) and is reused; steady frames allocate nothing (tested). A widget call can't fail:
 //! the first error of a frame (out of memory, a duplicate id, an unclosed container) is kept and
@@ -43,10 +47,13 @@ const theme_mod = @import("theme.zig");
 const event_mod = @import("event.zig");
 const feel_mod = @import("feel.zig");
 const button_mod = @import("button.zig");
+const drag_mod = @import("drag.zig");
+const motion_mod = @import("motion");
 
 const Id = id_mod.Id;
 const Theme = theme_mod.Theme;
 const Event = event_mod.Event;
+const Next = motion_mod.Next;
 
 /// What a frame can fail with.
 pub const Error = error{
@@ -61,12 +68,16 @@ pub const Error = error{
     Unbalanced,
     /// `endFrame` without `beginFrame`.
     NoFrame,
+    /// `animate` got a target that isn't a finite number, or a track whose spring or tolerance
+    /// can't be used. The track is left as it was. Only safe builds report it; others go on with
+    /// the old target.
+    BadMotion,
 };
 
 /// How deep containers and scopes nest.
 pub const max_depth = 32;
-/// How many different widgets can have clicks waiting at once.
-pub const max_pending = 8;
+/// How many clicks can wait at once. They are handed out in the order they came, one a build.
+pub const max_pending = 32;
 /// Frames a widget's state is kept after it was last built.
 pub const keep_frames = 3;
 
@@ -74,6 +85,8 @@ pub const keep_frames = 3;
 pub const Role = enum {
     /// A push button.
     button,
+    /// Something that can be dragged (`Ui.handle`).
+    handle,
 };
 
 /// How a `Ui` starts.
@@ -103,9 +116,12 @@ pub const Output = struct {
     /// What changed since the last frame, in device pixels of a buffer of the frame's size and
     /// scale. Add it to the surface's damage before taking a buffer.
     damage: draw.Region,
-    /// A hover or press is still fading: build another frame when the display is ready for one
+    /// Something is still moving or fading: build another frame when the display is ready for one
     /// (`Surface.animate(true)`), until this is false.
     animating: bool,
+    /// When the next frame is due without any input: at the next one the display is ready for, at a
+    /// time (`Loop.wakeAt`), or never.
+    next: Next,
 };
 
 /// Alignment across a column.
@@ -162,7 +178,9 @@ pub const WidgetState = struct {
     feel: feel_mod.Feel = .{},
 };
 
-const Click = struct { id: Id, count: u8 };
+/// A click waiting to be taken, and when it happened (null: nobody said).
+const Click = struct { id: Id, at: ?u64, serial: u64 };
+const Taken = enum { none, click, drag };
 
 const Open = struct {
     kind: enum { column, row, scope },
@@ -190,7 +208,8 @@ pub const Ui = struct {
     theme: *const Theme,
     /// The fonts.
     fonts: *const text.Fonts,
-    /// Hover and press fade (false: reduced motion).
+    /// Things move and fade. False is reduced motion: `animate`, `follow` and `progress` show
+    /// where they would end, and a button's states show at once. Change it with `setMotion`.
     motion: bool,
     /// This frame's commands.
     list: draw.List,
@@ -231,10 +250,22 @@ pub const Ui = struct {
     armed: ?Id = null,
     clicks: [max_pending]Click = undefined,
     click_len: usize = 0,
+    /// The drag of a handle, and what of it waits to be taken.
+    drags: drag_mod.Drags = .{},
+    /// When the event happened that this build (or the one it follows up) took.
+    cause: ?u64 = null,
+    /// Give each click its own build. Consecutive drag updates can be taken together.
+    took: Taken = .none,
     /// A frame is needed: input changed something, or a follow-up is due.
     needs: bool = true,
-    /// The last frame left a fade running.
+    /// The last frame left something moving or fading.
     animating: bool = false,
+    /// The last frame left a button fading.
+    fading: bool = false,
+    /// What the views of this frame asked for with `request`; then, what the last one did.
+    asked: Next = .rest,
+    /// When a frame is due though nothing moves until then, or null.
+    wake: ?u64 = null,
     /// The frame's first error.
     err: ?Error = null,
     /// The label of the last duplicate id (cut to fit).
@@ -262,9 +293,36 @@ pub const Ui = struct {
     }
 
     /// Whether a frame should be built: input changed something, a click waits, a follow-up is
-    /// due, or a fade runs (build that one when the display is ready for a frame).
+    /// due, or something moves or fades (build that one when the display is ready for a frame).
     pub fn needsFrame(ui: *const Ui) bool {
         return ui.needs or ui.animating;
+    }
+
+    /// `needsFrame`, or a time something waits for has come (`deadline`).
+    pub fn needsFrameAt(ui: *const Ui, now: u64) bool {
+        return ui.needsFrame() or (if (ui.wake) |t| now >= t else false);
+    }
+
+    /// Maximum builds for one presentation. Read once before the first build, then stop as
+    /// soon as `needs` is false. Allow one build per queued event, one to show its effect
+    /// above the widget and one to update hover after layout moves. The queues are bounded,
+    /// so a view that invalidates itself every build cannot keep the runner here forever.
+    pub fn buildLimit(ui: *const Ui) usize {
+        return @max(3, ui.click_len + ui.drags.len + 2);
+    }
+
+    /// When to wake with nothing else going on, or null: give it to `Loop.wakeAt`. Once it has
+    /// passed but the display isn't ready for a frame, don't: the display's own message wakes the
+    /// loop, and a deadline in the past would keep it spinning.
+    pub fn deadline(ui: *const Ui) ?u64 {
+        return ui.wake;
+    }
+
+    /// Turns motion on, or off for reduced motion. What moves now ends at once in the next frame.
+    pub fn setMotion(ui: *Ui, on: bool) void {
+        if (ui.motion == on) return;
+        ui.motion = on;
+        ui.needs = true;
     }
 
     /// Draws everything again next frame (a theme change, or new fonts).
@@ -280,20 +338,35 @@ pub const Ui = struct {
 
     // ── input ────────────────────────────────────────────────────────────────────────────────
 
-    /// Takes one input event, now. Returns whether it changed anything a frame would show (also
-    /// kept in `needsFrame`).
+    /// Takes one input event that nobody timed: what it starts, starts with the next frame. Returns
+    /// whether it changed anything a frame would show (also kept in `needsFrame`).
     pub fn input(ui: *Ui, ev: Event) bool {
+        return ui.take(ev, null);
+    }
+
+    /// Takes one input event that happened at `at` (monotonic ns, the frames' clock, not later than
+    /// the next frame's `now`). What it starts, starts then, so a late or missed frame changes
+    /// nothing but itself. A drag needs this to know its speed.
+    pub fn inputAt(ui: *Ui, ev: Event, at: u64) bool {
+        return ui.take(ev, at);
+    }
+
+    fn take(ui: *Ui, ev: Event, at: ?u64) bool {
         const before = ui.needs;
+        const before_holds = ui.holds();
         ui.needs = false;
         switch (ev) {
-            .pointer_move => |pt| ui.movePointer(pt),
+            .pointer_move => |pt| {
+                ui.movePointer(pt);
+                if (ui.drags.move(pt.x, pt.y, at)) ui.needs = true;
+            },
             .pointer_press => |pr| {
                 ui.movePointer(.{ .x = pr.x, .y = pr.y });
-                if (pr.button == .left) ui.press(pr.x, pr.y);
+                if (pr.button == .left) ui.press(pr.x, pr.y, at);
             },
             .pointer_release => |pr| {
                 if (pr.button == .left) if (ui.active) |a| {
-                    if (ui.hitTest(pr.x, pr.y) == a) ui.addClick(a);
+                    if (!ui.drags.release(pr.x, pr.y, at) and ui.hitTest(pr.x, pr.y) == a) ui.addClick(a, at);
                     ui.active = null;
                     ui.needs = true;
                 };
@@ -307,12 +380,13 @@ pub const Ui = struct {
             .pointer_cancel => {
                 ui.pointer = null;
                 if (ui.active != null) {
+                    ui.drags.cancel(at);
                     ui.active = null;
                     ui.needs = true;
                 }
                 ui.rehover();
             },
-            .key => |k| ui.onKey(k),
+            .key => |k| ui.onKey(k, at),
             .window_focus => |in| {
                 if (ui.window_focused != in) ui.needs = true;
                 ui.window_focused = in;
@@ -322,9 +396,24 @@ pub const Ui = struct {
                 }
             },
         }
+        if (at) |t| ui.react(before_holds, t);
         const changed = ui.needs;
         ui.needs = before or changed;
         return changed;
+    }
+
+    /// Starts the fades of the widgets an event at `at` touched, at `at`. Without this they start
+    /// with the next frame (`button` sees to that), which is all an untimed event can have.
+    fn react(ui: *Ui, before: feel_mod.Holds, at: u64) void {
+        const after = ui.holds();
+        if (std.meta.eql(before, after)) return;
+        const timing: feel_mod.Timing = .of(ui.theme, ui.motion);
+        for ([_]?Id{ before.hot, before.active, before.armed, after.hot, after.active, after.armed }) |touched| {
+            const id = touched orelse continue;
+            for (ui.states.items) |*st| if (st.id == id and st.seen == ui.shown_frame and st.enabled and st.role == .button) {
+                st.feel.update(after.on(id, true), timing, at);
+            };
+        }
     }
 
     fn movePointer(ui: *Ui, pt: event_mod.Point) void {
@@ -340,19 +429,20 @@ pub const Ui = struct {
         }
     }
 
-    fn press(ui: *Ui, x: f32, y: f32) void {
+    fn press(ui: *Ui, x: f32, y: f32, at: ?u64) void {
         const hit = ui.hitTest(x, y) orelse return;
         const st = ui.shown(hit) orelse return;
         // A disabled widget takes the press (nothing behind it gets it) but does nothing.
         if (!st.enabled) return;
         ui.active = hit;
         ui.armed = null;
+        if (st.role == .handle) ui.drags.grab(hit, x, y, at);
         if (st.focusable) ui.focus = hit;
         ui.focus_visible = false;
         ui.needs = true;
     }
 
-    fn onKey(ui: *Ui, k: event_mod.KeyEvent) void {
+    fn onKey(ui: *Ui, k: event_mod.KeyEvent, at: ?u64) void {
         const plain = !k.mods.ctrl and !k.mods.alt and !k.mods.super;
         switch (k.key) {
             .tab => if (k.down and plain) {
@@ -363,7 +453,7 @@ pub const Ui = struct {
             },
             .enter => if (k.down and !k.repeat and plain) {
                 if (ui.focusedEnabled()) |f| {
-                    ui.addClick(f);
+                    ui.addClick(f, at);
                     ui.focus_visible = true;
                     ui.needs = true;
                 }
@@ -376,7 +466,7 @@ pub const Ui = struct {
                     ui.needs = true;
                 }
             } else if (ui.armed) |a| {
-                if (ui.focusedEnabled() == a) ui.addClick(a);
+                if (ui.focusedEnabled() == a) ui.addClick(a, at);
                 ui.armed = null;
                 ui.needs = true;
             },
@@ -385,6 +475,7 @@ pub const Ui = struct {
                     ui.armed = null;
                     ui.needs = true;
                 } else if (ui.active != null) {
+                    ui.drags.cancel(at);
                     ui.active = null;
                     ui.needs = true;
                 }
@@ -440,39 +531,46 @@ pub const Ui = struct {
         ui.focus = if (to) |t| t.id else null;
     }
 
-    fn addClick(ui: *Ui, id: Id) void {
+    fn addClick(ui: *Ui, id: Id, at: ?u64) void {
         ui.needs = true;
-        for (ui.clicks[0..ui.click_len]) |*c| if (c.id == id) {
-            c.count +|= 1;
-            return;
-        };
         if (ui.click_len == max_pending) return;
-        ui.clicks[ui.click_len] = .{ .id = id, .count = 1 };
+        ui.drags.last_click += 1;
+        ui.clicks[ui.click_len] = .{ .id = id, .at = at, .serial = ui.drags.last_click };
         ui.click_len += 1;
     }
 
-    /// Takes one waiting click of `id`, and asks for another frame: the app's state has
-    /// probably changed, and widgets built before this one (a count above its button) show it
-    /// only then. A second waiting click is taken in that frame.
+    // Merge the two bounded queues by arrival order. Timestamps may be equal or absent.
+    fn dragFirst(ui: *const Ui) bool {
+        return ui.drags.waiting() and (ui.click_len == 0 or ui.drags.queue[0].after_click < ui.clicks[0].serial);
+    }
+
+    /// Takes the click of `id` if it is the one that has waited longest, and asks for another
+    /// frame: the app's state has probably changed, and widgets built before this one (a count
+    /// above its button) show it only then. The next click waiting, this widget's or another's, is
+    /// taken in that frame, so the app sees clicks in the order they were made.
     fn takeClick(ui: *Ui, id: Id) bool {
-        for (ui.clicks[0..ui.click_len], 0..) |*c, i| if (c.id == id) {
-            c.count -= 1;
-            if (c.count == 0) {
-                ui.click_len -= 1;
-                ui.clicks[i] = ui.clicks[ui.click_len];
-            }
-            ui.needs = true;
-            return true;
-        };
-        return false;
+        if (ui.click_len == 0 or ui.clicks[0].id != id or ui.took != .none or ui.dragFirst()) return false;
+        ui.caused(.click, ui.clicks[0].at);
+        ui.click_len -= 1;
+        std.mem.copyForwards(Click, ui.clicks[0..ui.click_len], ui.clicks[1..][0..ui.click_len]);
+        return true;
+    }
+
+    /// This build took an event that happened at `at`: what the app changes now, it changes because
+    /// of it, in this build or (above the widget) in the next.
+    fn caused(ui: *Ui, kind: Taken, at: ?u64) void {
+        ui.cause = at;
+        ui.took = kind;
+        ui.needs = true;
     }
 
     fn dropClicks(ui: *Ui, id: Id) void {
-        for (ui.clicks[0..ui.click_len], 0..) |c, i| if (c.id == id) {
-            ui.click_len -= 1;
-            ui.clicks[i] = ui.clicks[ui.click_len];
-            return;
+        var kept: usize = 0;
+        for (ui.clicks[0..ui.click_len]) |c| if (c.id != id) {
+            ui.clicks[kept] = c;
+            kept += 1;
         };
+        ui.click_len = kept;
     }
 
     // ── frames ───────────────────────────────────────────────────────────────────────────────
@@ -483,6 +581,10 @@ pub const Ui = struct {
         ui.building = true;
         ui.info = info;
         ui.needs = false;
+        // The build after one that took an event shows what that event changed.
+        if (ui.took == .none) ui.cause = null;
+        ui.took = .none;
+        ui.asked = .rest;
         ui.err = null;
         ui.next_order = 0;
         ui.overflow = 0;
@@ -511,13 +613,22 @@ pub const Ui = struct {
         const now = ui.info.now;
         const frame = ui.frame_no;
 
+        // If nobody asked for the oldest event, don't let it block the queue. Do this
+        // before removing vanished widgets so we don't discard the next widget's event.
+        if (ui.took == .none) {
+            if (ui.dragFirst()) {
+                ui.drags.drop(ui.drags.queue[0].id);
+            } else if (ui.click_len > 0) ui.dropClicks(ui.clicks[0].id);
+        }
+
         // Widgets that are gone: their clicks go, and a press, Space or focus on them ends.
-        var animating = false;
+        var fading = false;
         var i: usize = 0;
         while (i < ui.states.items.len) {
             const st = &ui.states.items[i];
             if (st.seen != frame) {
                 ui.dropClicks(st.id);
+                ui.drags.drop(st.id);
                 if (ui.active == st.id) ui.active = null;
                 if (ui.armed == st.id) ui.armed = null;
                 if (ui.focus == st.id) ui.focus = ui.nextFocusAfter(st.order, frame);
@@ -525,11 +636,15 @@ pub const Ui = struct {
                     _ = ui.states.swapRemove(i);
                     continue;
                 }
-            } else if (st.feel.moving(now)) animating = true;
+            } else if (st.feel.moving(now)) fading = true;
             i += 1;
         }
         ui.shown_frame = frame;
-        ui.animating = animating;
+        const next: Next = if (fading) .frame else ui.asked;
+        ui.animating = next == .frame;
+        ui.fading = fading;
+        ui.wake = next.deadline();
+        if (ui.click_len > 0 or ui.drags.waiting()) ui.needs = true;
         // The layout may have moved a widget under a still pointer: one more frame shows the
         // new hover (research 2026-12-09 §2).
         ui.rehover();
@@ -544,7 +659,7 @@ pub const Ui = struct {
             ui.needs = true;
             return e;
         }
-        return .{ .list = &ui.list, .damage = region, .animating = animating };
+        return .{ .list = &ui.list, .damage = region, .animating = ui.animating, .next = next };
     }
 
     /// Where focus goes when its widget disappears: the first focusable widget built after the
@@ -565,6 +680,99 @@ pub const Ui = struct {
     /// Keeps the frame's first error.
     pub fn fail(ui: *Ui, e: Error) void {
         if (ui.err == null) ui.err = e;
+    }
+
+    // ── motion ───────────────────────────────────────────────────────────────────────────────
+
+    /// This frame's time, monotonic ns: the one reading everything in it is drawn for.
+    pub fn time(ui: *const Ui) u64 {
+        return ui.info.now;
+    }
+
+    /// When what this build changes happened: the time of the click or drag it took (or that the
+    /// build it follows up took), or this frame's time when there was none or nobody timed it. Give
+    /// it to a track's edits or keep it as a timeline's start, so the frame rate doesn't matter.
+    pub fn eventTime(ui: *const Ui) u64 {
+        return @min(ui.cause orelse ui.info.now, ui.info.now);
+    }
+
+    /// Where `track` is in this frame on its way to `target`, asking for frames until it is there. A
+    /// new target turns it round at `eventTime`, keeping its place and speed. The app owns the
+    /// track; not calling this (the thing isn't shown) asks for nothing. With reduced motion it is
+    /// at `target` at once.
+    pub fn animate(ui: *Ui, track: *motion_mod.Track, target: f32) f32 {
+        if (ui.motion) track.to(target, ui.eventTime()) catch ui.badMotion() else track.jump(target) catch ui.badMotion();
+        return ui.follow(track).value;
+    }
+
+    /// Where a track that was set going elsewhere (a fling, a drag) is in this frame, asking for
+    /// frames until it rests. With reduced motion it is where it would end.
+    pub fn follow(ui: *Ui, track: *motion_mod.Track) motion_mod.Sample {
+        if (!ui.motion) track.finish();
+        const s = track.sample(ui.info.now);
+        ui.request(s.next);
+        return s;
+    }
+
+    /// `follow` for a fling between two ends (a list, a knob on a rail): past `min` or `max` it springs
+    /// back from the moment and speed it passed it. With reduced motion it rests inside them.
+    pub fn followWithin(ui: *Ui, track: *motion_mod.Track, min: f32, max: f32) motion_mod.Sample {
+        _ = track.keepWithin(min, max, if (ui.motion) ui.info.now else std.math.maxInt(u64)) catch ui.badMotion();
+        return ui.follow(track);
+    }
+
+    /// How far `part` of a timeline that started at `origin` has got in this frame, 0 to 1, asking
+    /// for a frame while it moves and for its start while it waits. With reduced motion, 1.
+    pub fn progress(ui: *Ui, part: motion_mod.Part, origin: u64) f32 {
+        if (!ui.motion) return 1;
+        return ui.show(part.sample(origin, ui.info.now));
+    }
+
+    /// The value of any sample taken at `time`, asking for what it needs next. The way in for
+    /// keyframes, clocks and an app's own motion. It doesn't look at `motion`: for reduced motion,
+    /// sample the end.
+    pub fn show(ui: *Ui, s: motion_mod.Sample) f32 {
+        ui.request(s.next);
+        return s.value;
+    }
+
+    /// Asks for the next frame, or for one at a time. Everything asked for in a frame becomes one
+    /// need, `Output.next`; it holds for this frame only, so something no longer drawn keeps
+    /// nothing awake.
+    pub fn request(ui: *Ui, next: Next) void {
+        ui.asked = ui.asked.sooner(next);
+    }
+
+    fn badMotion(ui: *Ui) void {
+        if (std.debug.runtime_safety) ui.fail(error.BadMotion);
+    }
+
+    /// Makes `rect` something that can be dragged, known by `key` in the current scope: a press on
+    /// it starts a drag that goes on wherever the pointer goes until the release. It draws nothing
+    /// and takes no place in the layout (`place` does). Later ones are on top. Take what happened to
+    /// it with `dragged`.
+    pub fn handle(ui: *Ui, key: []const u8, rect: draw.Rect) drag_mod.Handle {
+        const id = id_mod.of(ui.scopeId(), key);
+        if (ui.claim(id, .handle, key)) |st| {
+            st.rect = rect;
+            st.enabled = true;
+            st.focusable = false;
+        }
+        const r = ui.holds().on(id, true);
+        return .{ .id = id, .held = ui.active == id, .hovered = r.hovered };
+    }
+
+    /// The next thing that happened to the drag of `h`, oldest first, or null: grabbed, moved, let
+    /// go, cancelled. Call it in a loop. `eventTime` is its time until the next one is taken.
+    ///
+    /// ```zig
+    /// while (ui.dragged(knob)) |d| switch (d.phase) { ... }
+    /// ```
+    pub fn dragged(ui: *Ui, h: drag_mod.Handle) ?drag_mod.Drag {
+        if (ui.took == .click or !ui.dragFirst()) return null;
+        const d = ui.drags.next(h.id) orelse return null;
+        ui.caused(.drag, if (d.timed) d.at else null);
+        return d;
     }
 
     // ── layout ───────────────────────────────────────────────────────────────────────────────
@@ -800,6 +1008,12 @@ pub const Ui = struct {
     pub fn focused(ui: *const Ui) ?Node {
         const f = ui.focus orelse return null;
         return ui.node(ui.shown(f) orelse return null);
+    }
+
+    /// The widget the pointer holds pressed, as the frame on screen shows it.
+    pub fn held(ui: *const Ui) ?Node {
+        const a = ui.active orelse return null;
+        return ui.node(ui.shown(a) orelse return null);
     }
 
     fn node(ui: *const Ui, st: *const WidgetState) Node {

@@ -61,8 +61,7 @@ pub fn button(ui: *Ui, label: []const u8, options: Options) bool {
     const id = id_mod.of(ui.scopeId(), options.key orelse label);
     const style: text.Style = .{ .face = ui.faces.button, .size = t.button.size };
     const label_w = text.measure(ui.fonts, style, label);
-    const most = ui.available();
-    const w = @min(@max(label_w + 2 * t.control_pad, t.control_min_width), most);
+    const w = @min(widthOf(ui, label), ui.available());
     // Drawn without state (a duplicate id), it is known by its place, as text is.
     const place_key = ui.placeKey();
     const rect = ui.place(w, t.control_height);
@@ -96,6 +95,14 @@ pub fn button(ui: *Ui, label: []const u8, options: Options) bool {
     };
     paint(ui, rect, label, label_w, options, shown, ring) catch ui.fail(error.OutOfMemory);
     return clicked;
+}
+
+/// How wide the button labelled `label` is where there is room: for placing it, or something beside or
+/// behind it, before it is made.
+pub fn widthOf(ui: *const Ui, label: []const u8) f32 {
+    const t = ui.theme;
+    const label_w = text.measure(ui.fonts, .{ .face = ui.faces.button, .size = t.button.size }, label);
+    return @max(label_w + 2 * t.control_pad, t.control_min_width);
 }
 
 /// The colours a button shows: its kind's tokens mixed by hover and press, faded when disabled.

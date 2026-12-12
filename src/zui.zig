@@ -22,8 +22,13 @@ pub const surface = @import("surface");
 /// Input: the seat, pointer frames, keys by position or through libxkbcommon (`dlopen`), key
 /// repeat and cursor shapes.
 pub const input = @import("input");
+/// Animation as maths: springs, flings, curves, timelines, keyframes, a clock and 2D transforms.
+/// Values depend only on their last edit and the time asked for. It imports nothing, so it works
+/// with any renderer and any loop; `Ui.animate` joins it to a window.
+pub const motion = @import("motion");
 /// The immediate-mode widget layer: `Ui`, the theme, focus, fades, damage, the first widgets
-/// and a headless test harness. Portable: it imports only `draw` and `text`.
+/// and a headless test harness. Portable: it imports only `draw`, `text`
+/// and `motion`.
 pub const ui = @import("ui");
 /// One window's immediate-mode UI (`ui.Ui`): what an app's view draws into.
 pub const Ui = ui.Ui;

@@ -8,8 +8,9 @@
 A small Zig UI library for Wayland desktop apps, built from code that already ships in
 [lull](https://github.com/fakelozic/lull) and [tape](https://github.com/fakelozic/tape).
 
-**Status: phases 0–2 built** (`os`, `wl`, `draw`, `text`, `surface`, `input`, `dbus`), with docs and 522 tests.
-Phase 3a, the widgets, has begun: `zui.run` and a polished button run `examples/counter`. See [Getting started](docs/getting-started.md) and the [plan](PLAN.md).
+**Status: phases 0–2 built** (`os`, `wl`, `draw`, `text`, `surface`, `input`, `dbus`), with docs and 623 tests.
+Phase 3a, the widgets, has begun: `zui.run` and a polished button run `examples/counter`, and
+[`zui.motion`](docs/concepts/motion.md) moves things the same way at any frame rate (`examples/motion`). See [Getting started](docs/getting-started.md) and the [plan](PLAN.md).
 
 **Platforms:** Linux 6.x or newer on Wayland today. Android is next. The phase 0–2 layers have passed
 tests on a 64-bit ARM phone (`scripts/android-tests.sh`). The new `ui` and `run` tests cross-compile
@@ -26,18 +27,21 @@ zui is an early preview: one widget so far (the button), and the API will change
 
 ```sh
 git clone https://github.com/fakelozic/zui && cd zui
-zig build test               # 522 tests, no screen needed
+zig build test               # 623 tests, no screen needed
 zig build && ./zig-out/bin/hello   # a themed window with text
 ./zig-out/bin/counter        # PLAN.md's first app: a count and a button
 ./zig-out/bin/typography     # one variable font, any weight and optical size
+./zig-out/bin/motion         # springs, a throw and a timeline
 ```
 
 To measure [frame pacing](docs/concepts/ui.md#measuring-frame-pacing), run
 `zig build bench-counter -Doptimize=ReleaseSafe`. It uses a private 144 Hz virtual display.
-See [CPU frame times](docs/concepts/drawing.md#frame-times) for full-window redraws.
+For CPU [drawing times](docs/concepts/drawing.md#frame-times), run
+`zig build bench-canvas -Doptimize=ReleaseSafe`. This works without a display.
 
-Then read [Getting started](docs/getting-started.md): what works today, and how to add zui to your own app
-(`zig fetch --save "git+https://github.com/fakelozic/zui#v0.0.1"`).
+To add zui to an app, follow the [tested counter setup](docs/getting-started.md#adding-zui-to-an-app).
+The `v0.0.1` tag predates the widget API. The guide pins a revision with `Ui` and `run` and
+explains how to use a local checkout for motion.
 
 ## Made with zui
 

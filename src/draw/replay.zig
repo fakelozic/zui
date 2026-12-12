@@ -1,7 +1,7 @@
 //! Replays a draw list onto the CPU canvas, only inside the dirty rectangles.
 //!
 //! Each dirty rectangle starts with the background, usually transparent on ARGB. An opaque first
-//! gradient covering the rectangle can replace that clear. Commands draw clipped to it. Since every pixel
+//! box or gradient covering the rectangle can replace that clear. Commands draw clipped to it. Since every pixel
 //! depends only on the commands that touch it, this gives the same pixels as drawing the whole frame,
 //! and drawing the same rectangle twice gives the same pixels as once (no alpha build-up).
 
@@ -32,10 +32,12 @@ pub const Options = struct {
     text: ?TextRenderer = null,
 };
 
-/// A first, opaque rectangular gradient replaces the background. Its paint
-/// covers the entire dirty rectangle, so the initial clear would be wasted.
+/// Can the first command overwrite every dirty pixel regardless of the previous frame?
 fn covers(cmd: *const list_mod.Command, area: DeviceRect, scale: geom.Scale) bool {
     switch (cmd.*) {
+        // Exactly the fillRect path in Canvas.box, with no paint before it.
+        .box => |b| return b.shadow == null and b.style.radius == 0 and b.style.border.width == 0 and
+            b.style.fill.a == 1 and b.rect.snap(scale).holds(area),
         .gradient => |g| {
             if (g.radius != 0 or g.stop_count == 0 or !std.math.isFinite(g.angle * std.math.pi)) return false;
             for (g.stops[0..@min(g.stop_count, g.stops.len)]) |s| {
@@ -57,24 +59,55 @@ pub fn replay(c: *Canvas, l: *const List, dirty: []const DeviceRect, opts: Optio
     for (dirty) |raw| {
         const area = raw.meet(saved).meet(c.whole());
         if (area.isEmpty()) continue;
-        c.clip = area;
-        if (l.commands.items.len == 0 or !covers(&l.commands.items[0], area, c.scale)) c.clear(area, opts.background);
-        var clips: list_mod.ClipStack = .init(c.whole());
-        for (l.commands.items) |*cmd| {
-            switch (cmd.*) {
-                .clip_push, .clip_pop => {
-                    clips.apply(cmd, c.scale);
-                    continue;
-                },
-                .blur_region => continue,
-                else => {},
-            }
-            const reach = list_mod.paintBounds(cmd, c.scale).meet(clips.top).meet(area);
-            if (reach.isEmpty()) continue;
-            c.clip = reach;
-            draw(c, l, cmd, opts);
+        // On a large redraw, finish each strip while its background is hot in cache.
+        // Keep the normal single pass for small damage and cold or complex scenes.
+        if (area.area() >= 4 * 1024 * 1024 and canBand(c, l)) {
+            paintBands(c, l, area, opts);
+        } else paintArea(c, l, area, opts);
+    }
+}
+
+fn canBand(c: *const Canvas, l: *const List) bool {
+    // Bound the cost of walking the list again. Never split application callbacks
+    // or repeat the setup of a path, image or uncached shadow on every strip.
+    if (l.commands.items.len < 2 or l.commands.items.len > 256) return false;
+    for (l.commands.items) |*cmd| switch (cmd.*) {
+        .box => |b| if (b.shadow) |sh| {
+            if (!c.shadowCached(b.rect, b.style, sh)) return false;
+        },
+        .gradient, .clip_push, .clip_pop, .blur_region => {},
+        .text, .path, .image => return false,
+    };
+    return true;
+}
+
+fn paintBands(c: *Canvas, l: *const List, area: DeviceRect, opts: Options) void {
+    // Aim for at most 1 MiB of pixels per strip, with at least 32 rows of useful work.
+    const rows: i32 = @intCast(@max(32, (256 * 1024) / area.width()));
+    var strip = area;
+    while (strip.y0 < area.y1) : (strip.y0 = strip.y1) {
+        strip.y1 = @min(area.y1, strip.y0 +| rows);
+        paintArea(c, l, strip, opts);
+    }
+}
+
+fn paintArea(c: *Canvas, l: *const List, area: DeviceRect, opts: Options) void {
+    c.clip = area;
+    if (l.commands.items.len == 0 or !covers(&l.commands.items[0], area, c.scale)) c.clear(area, opts.background);
+    var clips: list_mod.ClipStack = .init(c.whole());
+    for (l.commands.items) |*cmd| {
+        switch (cmd.*) {
+            .clip_push, .clip_pop => {
+                clips.apply(cmd, c.scale);
+                continue;
+            },
+            .blur_region => continue,
+            else => {},
         }
-        c.clip = area;
+        const reach = list_mod.paintBounds(cmd, c.scale).meet(clips.top).meet(area);
+        if (reach.isEmpty()) continue;
+        c.clip = reach;
+        draw(c, l, cmd, opts);
     }
 }
 
@@ -112,6 +145,95 @@ pub fn blurRegion(l: *const List, out: []DeviceRect) []DeviceRect {
         else => {},
     };
     return out[0..n];
+}
+
+test "strips match a single uncached pass across clips, shadows and the last short strip" {
+    const t = std.testing;
+    const w = 1029;
+    const h = 541;
+    const pixels = try t.allocator.alloc(u32, w * h);
+    defer t.allocator.free(pixels);
+    const want = try t.allocator.alloc(u32, w * h);
+    defer t.allocator.free(want);
+    const cache = try t.allocator.create(canvas_mod.PaintCache);
+    defer t.allocator.destroy(cache);
+    var list = List.init(t.allocator);
+    defer list.deinit();
+    const rect: geom.Rect = .{ .x = 35.5, .y = 31, .w = 714, .h = 371 };
+    var g: canvas_mod.Gradient = .{ .rect = rect, .angle = 47, .stop_count = 2 };
+    g.stops[0] = .{ .at = 0, .color = .hex(0x2a3052) };
+    g.stops[1] = .{ .at = 1, .color = .hex(0x3a4161) };
+    try list.gradient(g);
+    try list.pushClip(.{ .x = 40, .y = 1, .w = 768, .h = 421 });
+    try list.box(rect, .{ .radius = 12, .fill = .hexAlpha(0x447755, 0.3) }, .{
+        .dy = 2,
+        .blur = 8,
+        .color = .hexAlpha(0x123456, 0.4),
+    });
+    try list.popClip();
+    const area = DeviceRect.sized(2, 3, 1024, 531);
+    for ([_]canvas_mod.Format{ .argb8888, .xrgb8888 }) |format| {
+        var c = Canvas.init(pixels, w, h, format, .{ .per120 = 150 });
+        cache.* = .{};
+        c.cache = cache;
+        var ref = c;
+        ref.pixels = want;
+        ref.cache = null;
+        @memset(want, 0xff345678);
+        @memcpy(pixels, want);
+        try t.expect(!canBand(&c, &list));
+        paintArea(&ref, &list, area, .{});
+        paintArea(&c, &list, area, .{});
+        try t.expectEqualSlices(u32, want, pixels);
+        try t.expect(canBand(&c, &list));
+        @memset(pixels, 0xff345678);
+        paintBands(&c, &list, area, .{});
+        try t.expectEqualSlices(u32, want, pixels);
+        try t.expect(!canBand(&ref, &list));
+    }
+    // A custom text renderer must still be called once for the whole run.
+    try list.text(.{ .bounds = rect, .x = 0, .baseline = 100, .face = 0, .size = 18, .color = .white }, "abc");
+    var mixed = Canvas.init(pixels, w, h, .xrgb8888, .{ .per120 = 150 });
+    mixed.cache = cache;
+    try t.expect(!canBand(&mixed, &list));
+}
+
+test "only a covering opaque rectangle skips the clear, even at fractional scale" {
+    const t = std.testing;
+    var list = List.init(t.allocator);
+    defer list.deinit();
+    var pixels: [37 * 23]u32 = undefined;
+    var want: [pixels.len]u32 = undefined;
+    const bg = Color.hexAlpha(0x123456, 0.35);
+    const area = DeviceRect.sized(3, 4, 30, 16);
+    for ([_]canvas_mod.Format{ .argb8888, .xrgb8888 }) |format| {
+        var c = Canvas.init(&pixels, 37, 23, format, .{ .per120 = 150 });
+        var ref = Canvas.init(&want, 37, 23, format, c.scale);
+        ref.clip = area;
+        for (0..6) |i| {
+            var rect: geom.Rect = .{ .x = 2, .y = 3, .w = 24, .h = 13 };
+            var style: canvas_mod.BoxStyle = .{ .fill = .hex(0x303844) };
+            var shadow: ?canvas_mod.Shadow = null;
+            switch (i) {
+                1 => style.radius = 4,
+                2 => style.fill.a = 0.8,
+                3 => style.border.width = 1,
+                4 => rect.w -= 1,
+                5 => shadow = .{ .blur = 2, .color = .black },
+                else => {},
+            }
+            list.reset();
+            try list.box(rect, style, shadow);
+            try t.expectEqual(i == 0, covers(&list.commands.items[0], area, c.scale));
+            @memset(&want, 0xff883311);
+            pixels = want;
+            ref.clear(area, bg);
+            if (shadow) |s| ref.shadow(rect, style.radius, style.exponent, s);
+            ref.box(rect, style);
+            replay(&c, &list, &.{area}, .{ .background = bg });
+            try t.expectEqualSlices(u32, &want, &pixels);
+        }
+    }
 }
 
 test "an opaque background replaces the clear only when it covers the whole dirty rectangle" {

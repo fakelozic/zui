@@ -1,14 +1,43 @@
 # zui: the plan
 
+The [motion and agent tooling plan](docs/motion-plan.md) expands the animation work in
+phase 3a. It covers the independent maths layer, its use in a view and how to verify both.
+
 Written 2026-12-09, revised the same day after a review (each point was checked against the code; see §12).
 Zig 0.17.1. **Status: approved 2026-12-09, with the §11 recommendations.** Wave 1 is in progress: phase 0, phase 1
 and the `draw` and `text` half of phase 2, built by three agents in parallel.
 **Update 2026-12-12:** phases 0 to 2 are done, and phase 3a has begun: the `Ui` core, the button, `zui.run` and the
-headless harness, compiled and tested as `examples/counter` (§4.2; [Widgets](docs/concepts/ui.md)).
+headless harness, compiled and tested as `examples/counter` (§4.2; [Widgets](docs/concepts/ui.md)). The motion
+plan is built too: `zui.motion`, its use in a view, replay, the API index and the evaluations, with results and what is
+still unmeasured in [Motion](docs/concepts/motion.md#results).
 
 This plan builds on the [research](docs/research-2026-12-08.md). The research is still right about *what* to build
 from (our own code, not someone else's toolkit). This plan changes *how far* to go: the goal is now that **every
 future app starts on zui and is easy to write**, and zui ships with **proper documentation**.
+
+### Quality checklist for phase 3a
+
+The current desktop target is KDE Plasma on Wayland. Mutter provides a second, isolated
+display for measuring frame pacing. Keep physical display results separate from CPU timings.
+
+- [x] Build the counter in a new Zig project with the [published dependency](docs/getting-started.md#adding-zui-to-an-app).
+  Build it again from the local package on every `scripts/check.sh` run.
+- [x] Make a drag reach the release point even when it arrives between frames. Replay one
+  million pointer events with varied timing, missed frames, releases and cancellations.
+- [x] Compare [CPU fills and redraws](docs/concepts/drawing.md#frame-times) with the previous
+  renderer on the same core. Check fractional scale, clipped shadows, padded rows and both
+  buffer formats.
+- [x] Run the full suite in Debug, ReleaseSafe and ThreadSanitizer. Run the drawing tests
+  on baseline x86-64, then the drawing, text and UI tests under ARM64 emulation.
+- [x] Inspect the compiled solid fills for SSE2, AVX2, ARM NEON and AVX-512. Keep one
+  portable Zig implementation and let the build target select its width.
+- [x] Exercise the motion window on private KWin and Mutter displays. Verify it sleeps while
+  waiting for KWin and at rest on Mutter.
+- [ ] Measure visible presentation and input latency at 144 Hz on KDE. Virtual KWin in the
+  software sandbox does not supply the callbacks needed to measure pacing.
+- [ ] Measure AVX-512 on a compatible CPU before choosing any processor-specific fast path.
+- [ ] Review the remaining phase 3a work and publish a versioned package with the new APIs
+  once the interface is ready. The current widget API is still a preview.
 
 ---
 

@@ -10,16 +10,20 @@
 //! `surface.Loop`, and a `ui.Ui`. Each pass of the loop:
 //!
 //! 1. Every Wayland message is handled first (buffered ones too). Pointer frames, keys and
-//!    keyboard focus for the window become `ui.Event`s, taken at once (`translate`).
+//!    keyboard focus for the window become `ui.Event`s, taken at once (`translate`), each with the
+//!    time it happened (`stamp`).
 //! 2. A frame is built only when something needs one: input that changed what is shown, a new
-//!    size or scale, or a fade, and only when the compositor is ready for a frame (no frame
-//!    callback out). A click usually changes the app's state, and anything built before the
-//!    button shows it only in the next build, so up to three builds run back to back before
-//!    one is shown. Each build's damage goes to the surface.
+//!    size or scale, something moving or fading, or a time the view waits for (`Ui.deadline`), and
+//!    only when the compositor is ready for a frame (no frame callback out). The clock is read once
+//!    for all of it. A click usually changes the app's state, and anything built before the
+//!    button shows it only in the next build. `Ui.buildLimit` allows follow-up builds and
+//!    enough to process queued input. Each build's damage goes to the surface.
 //! 3. If the surface wants a frame, the draw list is replayed into just the rectangles the
 //!    buffer must redraw, and presented.
-//! 4. The loop sleeps. With no input, no fade and no held key, it sleeps in `poll` with no
-//!    timeout: an idle window costs nothing.
+//! 4. The loop sleeps. While the compositor isn't ready nothing is built, however much moves: the
+//!    motion is worked out for the time of the next frame there is. With no input, nothing moving,
+//!    no time waited for and no held key, it sleeps in `poll` with no timeout: an idle window costs
+//!    nothing.
 //!
 //! An app with its own loop does the same with the pieces: `ui.Ui.input`, `beginFrame`,
 //! `endFrame`, `Surface.damageRegion`, `draw.replay`.
@@ -52,7 +56,7 @@ pub fn Options(comptime State: type) type {
         /// they must outlive the window, and the view may move a variable face to another weight
         /// before it draws any text (`text.Fonts.vary`).
         fonts: ?*const text.Fonts = null,
-        /// Hover and press fades (false: reduced motion).
+        /// Motion and fades (false: reduced motion). The view can change it with `Ui.setMotion`.
         motion: bool = true,
     };
 }
@@ -174,7 +178,10 @@ pub fn Runner(comptime State: type) type {
 
         fn feed(r: *Self, ev: input.Event) void {
             var buf: [max_events]ui.Event = undefined;
-            for (translate(ev, r.window.surface.id, &buf)) |e| _ = r.ui.input(e);
+            const events = translate(ev, r.window.surface.id, &buf);
+            if (events.len == 0) return;
+            const at = stamp(ev, os.sys.monoNs());
+            for (events) |e| _ = r.ui.inputAt(e, at);
         }
 
         /// After the messages: key repeats, then a build if one is needed and the compositor is
@@ -190,7 +197,7 @@ pub fn Runner(comptime State: type) type {
             const fresh = size[0] != r.built[0] or size[1] != r.built[1] or scale.per120 != r.built[2];
             const ready = s.configured and size[0] > 0 and size[1] > 0 and !r.window.states.suspended and
                 (s.frame_callback == 0 or s.must_commit);
-            if (ready and (fresh or r.ui.needsFrame())) try r.build(size, scale, now);
+            if (ready and (fresh or r.ui.needsFrameAt(now))) try r.build(size, scale, now);
             s.animate(r.ui.animating);
             if (r.window.wantsFrame()) if (try r.window.begin()) |frame| {
                 var canvas = frame.canvas();
@@ -203,11 +210,13 @@ pub fn Runner(comptime State: type) type {
             };
             loop.wakeAt(s.deadline());
             loop.wakeAt(r.seat.deadline());
+            // A time the view waits for. Once it has passed while the compositor isn't ready, its
+            // next message is what to wait for: a deadline in the past would spin the loop.
+            if (r.ui.deadline()) |t| if (t > now) loop.wakeAt(t);
         }
 
         fn build(r: *Self, size: [2]u32, scale: draw.Scale, now: u64) !void {
-            var n: usize = 0;
-            while (true) : (n += 1) {
+            for (0..r.ui.buildLimit()) |_| {
                 r.ui.beginFrame(.{ .size = size, .scale = scale, .now = now });
                 r.view(&r.ui, r.state);
                 const out = r.ui.endFrame() catch |err| {
@@ -217,12 +226,34 @@ pub fn Runner(comptime State: type) type {
                 r.window.surface.damageRegion(&out.damage);
                 r.builds += 1;
                 // A click changed the app's state: show a frame that agrees with it.
-                if (!r.ui.needs or n == 2) break;
+                if (!r.ui.needs) break;
             }
             r.built = .{ size[0], size[1], scale.per120 };
         }
     };
 }
+
+/// When a seat event happened, on our clock, for one received at `now` (monotonic ns).
+///
+/// Wayland gives pointer and key events a time in ms whose base is the compositor's business. Mutter's
+/// is the monotonic clock (checked on 51.2, 2026-12-12); others are expected to be. When it reads as at most `stamp_window`
+/// ago on that clock it is used, so motion starts when the button was pressed and not when we got
+/// to read it. Otherwise, and for events without a time, it is `now`.
+pub fn stamp(ev: input.Event, now: u64) u64 {
+    const ms: u32 = switch (ev) {
+        .pointer => |f| f.time,
+        .key => |k| k.time,
+        else => 0,
+    };
+    if (ms == 0) return now;
+    const now_ms = now / std.time.ns_per_ms;
+    const ago = @as(u32, @truncate(now_ms)) -% ms;
+    if (ago > stamp_window / std.time.ns_per_ms or ago > now_ms) return now;
+    return (now_ms - ago) * std.time.ns_per_ms;
+}
+
+/// How old an event's own time may be to be believed: a quarter of a second.
+pub const stamp_window: u64 = 250 * std.time.ns_per_ms;
 
 /// The most `ui.Event`s one input event becomes.
 pub const max_events = 2 * input.pointer.max_frame_buttons + 4;

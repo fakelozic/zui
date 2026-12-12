@@ -12,7 +12,10 @@
 //! - `testing.Harness`: the app's real view with scripted input, a fake clock and the CPU
 //!   canvas, without a window.
 //!
-//! **Portable.** This layer imports only `draw` and `text`: no Wayland, no system calls. A
+//! - Motion: `Ui.animate`, `follow`, `progress` and `request` show `zui.motion`'s tracks and
+//!   timelines in a view; `Ui.handle` and `dragged` are for dragging (drag.zig).
+//!
+//! **Portable.** This layer imports only `draw`, `text` and `motion`: no Wayland, no system calls. A
 //! platform adapter feeds it events and shows its draw list: `zui.run` does that on Wayland,
 //! the harness in tests (docs/working-at-scale.md §1).
 //!
@@ -30,6 +33,8 @@ pub const theme = @import("theme.zig");
 pub const event = @import("event.zig");
 /// Fades on the frame clock.
 pub const anim = @import("anim.zig");
+/// Drags of a `Ui.handle`.
+pub const drag = @import("drag.zig");
 /// How a button feels, without drawing it: for apps with their own renderer.
 pub const feel = @import("feel.zig");
 /// The button.
@@ -63,6 +68,10 @@ pub const Theme = theme.Theme;
 pub const Event = event.Event;
 /// One control's hover and press between frames.
 pub const Feel = feel.Feel;
+/// Something that can be dragged, as `Ui.handle` made it this frame.
+pub const Handle = drag.Handle;
+/// One thing that happened to a drag (`Ui.dragged`).
+pub const Drag = drag.Drag;
 /// How a button is made.
 pub const ButtonOptions = button.Options;
 /// A button's look: primary, normal, plain.
@@ -74,4 +83,5 @@ test {
     std.testing.refAllDecls(testing.Harness);
     _ = @import("tests.zig");
     _ = @import("docs_test.zig");
+    _ = @import("motion_test.zig");
 }
