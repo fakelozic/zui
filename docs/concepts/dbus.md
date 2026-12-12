@@ -38,9 +38,9 @@ KiB, and with a small buffer the whole notification is dropped (lesson 2026-12-0
 
 ## Connecting
 
-`conn.connectSession(env)` finds the session bus the way libdbus does: the first usable `unix:`
-entry of `DBUS_SESSION_BUS_ADDRESS` (a `path=` or an `abstract=` name), or else
-`$XDG_RUNTIME_DIR/bus`. It takes an `os.Environ`, so it works from `std.process.Init.Minimal`.
+`conn.connectSession(env)` finds the session bus the way libdbus does: each `unix:` entry of
+`DBUS_SESSION_BUS_ADDRESS` with a `path=` or an `abstract=` name, in turn, until one connects
+(the spec's list of addresses), or else `$XDG_RUNTIME_DIR/bus`. It takes an `os.Environ`, so it works from `std.process.Init.Minimal`.
 
 It returns at once. The sign-in (`AUTH EXTERNAL`, which proves our user id through the socket)
 and `Hello` finish as the app pumps the connection. Calls made before then wait in the buffer
@@ -174,9 +174,12 @@ returns which values changed, so the app restyles only then.
 - It asks with `ReadOne`, and falls back to the older `Read` on a portal that lacks it
   (unwrapping the extra variant some portals put around the answer).
 - It follows `SettingChanged`, but only from the portal's current owner: any program can send
-  us a signal. When the portal restarts, it reads everything again.
-- A setting the portal doesn't have stays at its default, and `known` stays false. An accent
-  colour out of range means "no accent", as the spec says.
+  us a signal. When the portal restarts, it reads everything again, and forgets the reads still
+  out: an answer counts only from the current owner, so the old portal's late answer can't undo
+  the new one's.
+- A setting the portal doesn't have is at its default, even if an earlier portal had it; if no
+  read has been answered, `known` stays false. An accent colour out of range means "no accent",
+  as the spec says.
 
 ## A tray icon
 
@@ -212,6 +215,18 @@ app.server = .{ .objects = &app.objects };
 _ = app.tray.start(&app.conn); // takes its name, follows the watcher, registers
 ```
 
+An app with objects of its own on the same connection (MPRIS, say) puts them in the same
+`Server`:
+
+<!-- snippet: src/dbus/tests/docs_test.zig#tray-and-own -->
+```zig
+// One server for everything the connection serves. `handle` answers every call (with
+// UnknownObject for a path it doesn't have), so a second dispatcher after it never runs.
+const tray_objects = app.tray.objects();
+app.all = .{ tray_objects[0], tray_objects[1], &app.object };
+app.server = .{ .objects = &app.all };
+```
+
 In the loop, give the tray every message the server didn't take, then read what the user did:
 
 <!-- snippet: src/dbus/tests/docs_test.zig#tray-loop -->
@@ -240,10 +255,16 @@ while (app.tray.nextEvent()) |e| switch (e) {
 
 - **Changing it.** `update(conn, new_look)` swaps the look and tells the tray only what changed
   (`NewTitle`, `NewIcon`, `NewToolTip`, `NewStatus`, a new menu revision), so it fetches only
-  that. The look's slices are the app's: they must stay valid until the next `update`.
+  that. The look's slices are the app's: they must stay valid until the next `update`. If the
+  send queue is full, what couldn't go is kept (`behind()` says so) and sent by `resend`, the
+  next `update` or the next `handle`: call `resend` once the connection has flushed.
 - **Icons.** An `icon_name` from the theme, or `icon` pixmaps (ARGB, not premultiplied; see
   `argbFromRgba`) at every size you have, so the tray never scales one into a blur. A pixmap
-  whose length doesn't match its size, or bigger than 1024 px, is left out.
+  whose length doesn't match its size, or bigger than 1024 px, is left out. So is one that
+  doesn't fit the reply: each pixmap must leave `pixmap_reserve` (16 KiB) of the connection's
+  `scratch` free (192 KiB by default), so the rest of the item still answers. Sizes 16 to 128
+  px take 87 KiB; a 256 px pixmap alone takes 256 KiB, so to send one, make `scratch` bigger
+  (`Buffers.alloc(gpa, .{ .scratch = ... })`).
 - **The menu** is a flat list: `parent` puts an item in another's submenu. Items can be
   `checkmark` or `radio` (with `checked`), `separator`s, greyed out (`enabled = false`) or
   hidden. A click on an item that can't be clicked is dropped. Menu choices come back as
@@ -256,13 +277,16 @@ while (app.tray.nextEvent()) |e| switch (e) {
   them up into whole notches, at most 4 per delta; turning back drops what was left over.
 - **Online or not.** `online()` is true from `start` until the watcher says otherwise (no
   watcher, or it went away), and true again when a watcher comes and the tray registers with
-  it. An answer from a watcher that has since restarted doesn't count. Each change also comes
+  it. It is false while a registration waits for room in a full send queue. An answer from a watcher that has since restarted doesn't count. Each change also comes
   as an event, to log or act on: `.registered` (the watcher's answer) and `.watcher` (one came
   or went; a restart says nothing).
 - **Text is made safe.** The tooltip is escaped (`&`, `<`, `>`) because Plasma reads it as
   markup, unless `tooltip_markup` says it already is. Every string the app gives is cut where
   it stops being UTF-8: the bus drops a sender of bad UTF-8, and a file name mustn't take the
   whole connection down.
+- **One tray per connection.** The item and its menu live at fixed paths (`/StatusNotifierItem`,
+  `/MenuBar`), which is where trays look, so two trays on one connection would answer for each
+  other. A second tray needs a connection of its own, with `instance` 2 for its bus name.
 - **Left out.** `ContextMenu` is refused, since the tray shows the dbusmenu itself. Overlay
   icons and attention movies are always empty. Events beyond 16 waiting are dropped.
 

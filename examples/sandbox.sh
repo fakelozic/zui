@@ -5,7 +5,8 @@
 #
 # Usage: examples/sandbox.sh mutter|kwin OUT_DIR COMMAND [ARGS...]
 #   The repo is read-only at /zui inside; OUT_DIR (on disk, created if missing) is /out, and the
-#   compositor's log lands there. WAYLAND_DISPLAY is set for COMMAND. KWin runs without its lock
+#   compositor's log lands there. ZUI_MUTTER_MONITOR selects a mode such as 1280x800@144.
+#   WAYLAND_DISPLAY is set for COMMAND. KWin runs without its lock
 #   screen, as lull's sandbox runs it; ZUI_KWIN_LOCKSCREEN=1 keeps it.
 #
 # Inside: no GPU, no sound devices, no network, no real runtime folder, no real session bus.
@@ -29,4 +30,5 @@ exec prlimit --core=1:1 -- bwrap --die-with-parent --unshare-all --new-session \
   --ro-bind "$root" /zui --bind "$out" /out --bind "$out/run" /sandbox/run \
   --clearenv --setenv KDE_DEBUG 1 --setenv KWIN_COMPOSE "${KWIN_COMPOSE:-}" --setenv ZUI_KWIN_LOCKSCREEN "${ZUI_KWIN_LOCKSCREEN:-0}" --setenv PATH /usr/bin --setenv LANG C.UTF-8 --setenv HOME /sandbox/home \
   --setenv XDG_RUNTIME_DIR /sandbox/run --setenv ZUI_COMPOSITOR "$which" --chdir /sandbox \
+  --setenv ZUI_MUTTER_MONITOR "${ZUI_MUTTER_MONITOR:-1280x800}" \
   /bin/sh /zui/examples/sandbox-init.sh "$@"

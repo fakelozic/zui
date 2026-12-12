@@ -5,7 +5,10 @@
 //! compositor prefers in 120ths and shown at the logical size through the viewport; the buffer
 //! scale stays 1. Without them, the whole-number `wl_surface.preferred_buffer_scale` (v6) is used
 //! with `set_buffer_scale`, and the buffer is exactly the logical size times it. The whole scale is
-//! kept even when fractional scaling is offered: that one may never say anything (lull).
+//! kept even when fractional scaling is offered: that one may never say anything (lull). A
+//! `wl_compositor` older than v6 never says a preferred scale, so the whole scale is then the
+//! largest scale of the outputs the surface is on (`wl_surface.enter`/`leave`, and each output's
+//! `scale`), as GTK and Qt do; before the first `enter` it is 1 (zui review 2026-12-11, ZUI-07).
 //!
 //! **Frames.** Every `present` asks for a frame callback, and the next frame waits for it, so a
 //! surface draws at most once per refresh and not at all while the compositor isn't showing it.
@@ -85,8 +88,11 @@ pub const Event = union(enum) {
 pub const Options = struct {
     /// XRGB8888 for an opaque window, premultiplied ARGB8888 for see-through glass.
     format: draw.Format = .xrgb8888,
-    /// How many buffers to draw into, 1 to `shm.max_buffers`. Two let one be drawn while the
-    /// compositor reads the other.
+    /// How many buffers to draw into, 2 to `shm.max_buffers`. One is drawn while the compositor
+    /// holds the other: KWin keeps a committed `wl_shm` buffer until a later commit replaces it,
+    /// so a window with only one would freeze after its first frame (measured on headless KWin
+    /// 6.8.4; Mutter copies and releases at once). A third or fourth helps only a compositor that
+    /// is slow to release.
     buffers: u8 = 2,
     /// The finest scale drawn at, in 120ths; past it the compositor stretches (lull draws at 3×
     /// at most). Also the largest whole scale. Change it later with `Surface.setMaxScale`.
@@ -116,6 +122,10 @@ pub const Frame = struct {
     scale: draw.Scale,
     /// What must be redrawn in this buffer before it is shown (device pixels): the surface's
     /// damage plus whatever this buffer missed. Redraw exactly this.
+    ///
+    /// A frame you give up on (drawing failed halfway) needs no undoing: nothing is recorded
+    /// until `present`, so the next `begin` asks for the same again. The pixels are yours until
+    /// `present`, the next `begin` (which may make new buffers) or `deinit`.
     redraw: draw.Region,
     /// Which buffer of the pool.
     index: u8,
@@ -153,6 +163,11 @@ pub const Surface = struct {
     /// The fractional scale it prefers, in 120ths, once said (up to `most_said` whole); `wanted`
     /// applies the options' limits.
     fractional_scale: ?u32 = null,
+    /// The outputs it is on (`wl_surface.enter` minus `leave`), for the whole scale when the
+    /// compositor is older than `wl_compositor` v6.
+    entered: [display_mod.max_outputs]u32 = @splat(0),
+    /// How many of `entered` are in use.
+    entered_len: u8 = 0,
     /// The role has had its first configure: drawing may start.
     configured: bool = false,
     /// A configure waits for its commit: the next frame needn't wait for a frame callback.
@@ -179,7 +194,7 @@ pub const Surface = struct {
     /// exist. The role is given afterwards.
     pub fn init(s: *Surface, d: *Display, options: Options) Error!void {
         s.* = .{ .display = d, .options = options };
-        if (options.buffers == 0 or options.buffers > shm.max_buffers) return error.BadSize;
+        if (options.buffers < 2 or options.buffers > shm.max_buffers) return error.BadSize;
         const c = &d.conn;
         s.id = try p.wl_compositor.create_surface(c, d.compositor);
         // A failure below must not leave the `wl_surface` behind (`deinit` skips what is 0).
@@ -217,13 +232,35 @@ pub const Surface = struct {
             switch (try m.decode(p.wl_surface)) {
                 .preferred_buffer_scale => |e| {
                     const whole: u32 = @intCast(std.math.clamp(e.factor, 1, @as(i32, most_said)));
-                    if (whole == s.whole) return null;
-                    const before = s.wanted();
-                    s.whole = whole;
-                    return s.scaleChanged(before);
+                    return s.setWhole(whole);
+                },
+                .enter => |e| {
+                    for (s.entered[0..s.entered_len]) |id| if (id == e.output) return null;
+                    if (s.entered_len == s.entered.len) return null;
+                    s.entered[s.entered_len] = e.output;
+                    s.entered_len += 1;
+                    return s.outputsChanged();
+                },
+                .leave => |e| {
+                    for (s.entered[0..s.entered_len], 0..) |id, i| if (id == e.output) {
+                        s.entered_len -= 1;
+                        s.entered[i] = s.entered[s.entered_len];
+                        return s.outputsChanged();
+                    };
+                    return null;
                 },
                 else => return null,
             }
+        }
+        // An output it is on was described again: its scale may have changed. The display has
+        // taken the `scale` event already (every message goes to it, and `done` comes after).
+        if (m.is(p.wl_output) and s.entered_len > 0) {
+            for (s.entered[0..s.entered_len]) |id| if (id == m.id) {
+                switch (try m.decode(p.wl_output)) {
+                    .done => return s.outputsChanged(),
+                    else => return null,
+                }
+            };
         }
         if (m.id == s.fractional and s.fractional != 0) {
             switch (try m.decode(p.wp_fractional_scale_v1)) {
@@ -244,6 +281,29 @@ pub const Surface = struct {
         }
         _ = s.pool.handle(m);
         return null;
+    }
+
+    /// Whether the compositor says a preferred whole scale per surface (`wl_compositor` v6).
+    /// Without it, the outputs the surface is on decide.
+    pub fn saysScale(s: *const Surface) bool {
+        return s.display.conn.version(s.display.compositor) >= 6;
+    }
+
+    fn setWhole(s: *Surface, whole: u32) ?Event {
+        if (whole == s.whole) return null;
+        const before = s.wanted();
+        s.whole = whole;
+        return s.scaleChanged(before);
+    }
+
+    /// The largest scale of the outputs it is on, when the compositor says no preferred scale.
+    fn outputsChanged(s: *Surface) ?Event {
+        if (s.saysScale()) return null;
+        var most: i32 = 1;
+        for (s.entered[0..s.entered_len]) |id| if (s.display.output(id)) |o| {
+            most = @max(most, o.scale);
+        };
+        return s.setWhole(@intCast(std.math.clamp(most, 1, @as(i32, most_said))));
     }
 
     fn scaleChanged(s: *Surface, before: draw.Scale) ?Event {
@@ -307,6 +367,14 @@ pub const Surface = struct {
         s.size = .{ w, h };
         s.configured = true;
         s.must_commit = true;
+    }
+
+    /// Changes the logical size outside a configure (a role's margin changed): the next frame is
+    /// drawn whole at it. A configure goes through `configure` instead.
+    pub fn resize(s: *Surface, width: u32, height: u32) void {
+        if (width == s.size[0] and height == s.size[1]) return;
+        s.size = .{ width, height };
+        s.damage_all = true;
     }
 
     /// Whether the buffer on screen already shows the surface as it is now: one was presented,
@@ -373,7 +441,9 @@ pub const Surface = struct {
         s.scale = scale;
         const index = s.pool.acquire() orelse return null;
         const changed: draw.Region = if (s.damage_all) .of(.whole(size[0], size[1])) else s.damage;
-        const redraw = s.pool.take(index, &changed);
+        // Only looked at: `present` records it, so a frame given up on loses nothing (zui review
+        // 2026-12-11, ZUI-06).
+        const redraw = s.pool.needs(index, &changed);
         return .{
             .pixels = s.pool.pixels(index),
             .width = size[0],
@@ -411,6 +481,8 @@ pub const Surface = struct {
         if (s.frame_callback != 0) c.forget(s.frame_callback);
         s.frame_callback = callback;
         if (callback != 0) s.frame_asked = os.sys.monoNs();
+        const changed: draw.Region = if (s.damage_all) .of(.whole(f.width, f.height)) else s.damage;
+        s.pool.shown(f.index, &changed);
         s.pool.markBusy(f.index);
         s.damage.clear();
         s.damage_all = false;
@@ -433,7 +505,9 @@ pub const Surface = struct {
         }
     }
 
-    fn sendScale(s: *Surface) Error!void {
+    /// Sends the scale the buffers are drawn at: the viewport's destination, or the buffer
+    /// scale. `present` does this; a role attaching a buffer of its own (the catcher) calls it.
+    pub fn sendScale(s: *Surface) Error!void {
         const c = &s.display.conn;
         if (s.fractionalMode()) {
             if (s.sent_destination[0] != s.size[0] or s.sent_destination[1] != s.size[1]) {

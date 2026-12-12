@@ -1,7 +1,7 @@
 //! Replays a draw list onto the CPU canvas, only inside the dirty rectangles.
 //!
-//! Each dirty rectangle is cleared first (the background on XRGB, a transparent "source" write on
-//! ARGB), then every command whose paint bounds touch it is drawn, clipped to it. Since every pixel
+//! Each dirty rectangle starts with the background, usually transparent on ARGB. An opaque first
+//! gradient covering the rectangle can replace that clear. Commands draw clipped to it. Since every pixel
 //! depends only on the commands that touch it, this gives the same pixels as drawing the whole frame,
 //! and drawing the same rectangle twice gives the same pixels as once (no alpha build-up).
 
@@ -32,6 +32,23 @@ pub const Options = struct {
     text: ?TextRenderer = null,
 };
 
+/// A first, opaque rectangular gradient replaces the background. Its paint
+/// covers the entire dirty rectangle, so the initial clear would be wasted.
+fn covers(cmd: *const list_mod.Command, area: DeviceRect, scale: geom.Scale) bool {
+    switch (cmd.*) {
+        .gradient => |g| {
+            if (g.radius != 0 or g.stop_count == 0 or !std.math.isFinite(g.angle * std.math.pi)) return false;
+            for (g.stops[0..@min(g.stop_count, g.stops.len)]) |s| {
+                if (s.color.a != 1 or !(s.at >= 0 and s.at <= 1)) return false;
+            }
+            const r = g.rect.snap(scale);
+            // Half-pixel centres must still be exact in f32.
+            return r.holds(area) and r.x0 >= -1048576 and r.y0 >= -1048576 and r.x1 <= 1048576 and r.y1 <= 1048576;
+        },
+        else => return false,
+    }
+}
+
 /// Redraws `dirty` (device rectangles) from `l`. The canvas's own clip still applies and is left as
 /// it was.
 pub fn replay(c: *Canvas, l: *const List, dirty: []const DeviceRect, opts: Options) void {
@@ -41,7 +58,7 @@ pub fn replay(c: *Canvas, l: *const List, dirty: []const DeviceRect, opts: Optio
         const area = raw.meet(saved).meet(c.whole());
         if (area.isEmpty()) continue;
         c.clip = area;
-        c.clear(area, opts.background);
+        if (l.commands.items.len == 0 or !covers(&l.commands.items[0], area, c.scale)) c.clear(area, opts.background);
         var clips: list_mod.ClipStack = .init(c.whole());
         for (l.commands.items) |*cmd| {
             switch (cmd.*) {
@@ -95,4 +112,43 @@ pub fn blurRegion(l: *const List, out: []DeviceRect) []DeviceRect {
         else => {},
     };
     return out[0..n];
+}
+
+test "an opaque background replaces the clear only when it covers the whole dirty rectangle" {
+    const testing = std.testing;
+    var l = List.init(testing.allocator);
+    defer l.deinit();
+    var g: canvas_mod.Gradient = .{ .rect = .{ .w = 192, .h = 56 }, .angle = 134, .stop_count = 2 };
+    g.stops[0] = .{ .at = 0, .color = .hex(0x182739) };
+    g.stops[1] = .{ .at = 1, .color = .hex(0x142833) };
+    var a: [192 * 56]u32 = undefined;
+    var b: [192 * 56]u32 = undefined;
+    for ([_]canvas_mod.Format{ .argb8888, .xrgb8888 }) |format| {
+        var fast = Canvas.init(&a, 192, 56, format, .one);
+        var plain = Canvas.init(&b, 192, 56, format, .one);
+        for (0..6) |i| {
+            var grad = g;
+            switch (i) {
+                1 => grad.radius = 12,
+                2 => grad.stops[1].color.a = 0.7,
+                3 => grad.rect.w = 180,
+                4 => grad.stop_count = 0,
+                5 => {
+                    // A high-contrast gradient takes the vector and scalar paths.
+                    grad.stops[0].at = 0.1;
+                    grad.stops[1] = .{ .at = 0.9, .color = .white };
+                },
+                else => {},
+            }
+            l.reset();
+            try l.gradient(grad);
+            try testing.expectEqual(i == 0 or i == 5, covers(&l.commands.items[0], fast.whole(), fast.scale));
+            @memset(&a, 0xee997733);
+            const bg = Color.hexAlpha(0x214379, 0.5);
+            plain.clear(plain.whole(), bg);
+            plain.gradient(grad);
+            replayAll(&fast, &l, .{ .background = bg });
+            try testing.expectEqualSlices(u32, &b, &a);
+        }
+    }
 }

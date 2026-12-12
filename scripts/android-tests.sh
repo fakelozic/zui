@@ -35,7 +35,7 @@ darwin_sdk_dir=
 EOF
 
 layers=("$@")
-[ ${#layers[@]} -gt 0 ] || layers=(os wl draw text surface input dbus zui)
+[ ${#layers[@]} -gt 0 ] || layers=(os wl draw text surface input dbus ui run zui)
 
 optimize=${OPTIMIZE:-Debug}
 echo "== building for aarch64-linux-android.$api (NDK $ndk), $optimize"

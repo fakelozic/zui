@@ -9,11 +9,20 @@
 //! `xdg_surface` configure, clamping to the minimum size, window geometry around a shadow margin,
 //! the KWin blur offset) and ryos Settings (a configured size of 0 keeps the current one).
 //!
+//! **Window and surface.** xdg-shell's sizes (the configure's, `set_min_size`, `set_max_size`)
+//! are the *window's*: its window geometry, without any shadow around it (`xdg-shell.xml` 957,
+//! 997, 1150). A window with a shadow margin draws a surface bigger by that margin and sends the
+//! window's place in it as its geometry. So the configured size is the window's, and the surface
+//! is that plus `margin` while the window floats; maximized, full screen or tiled, the window
+//! fills the surface. This is what GTK4 does (`gdktoplevel-wayland.c`: the configured size plus
+//! the shadow widths). v0.0.1 took the configured size for the surface's, so a window with a
+//! margin came out smaller by the margin (zui review 2026-12-11, ZUI-01).
+//!
 //! **Client-side frame (Mutter).** Without `zxdg_decoration_manager_v1`, or when the compositor
 //! picks client-side, `decorations` is `.client` and the app must draw its own title bar and
 //! edges. TODO(phase 3a): tape's frame (shadow margin, squircle corners, resize grips, a title
-//! bar) belongs to `zui.ui`; this layer gives the pieces it needs: `setGeometry` for the shadow
-//! margin, `move`, `resize` and `showMenu`.
+//! bar) belongs to `zui.ui`; this layer gives the pieces it needs: `margin` for the shadow,
+//! `move`, `resize` and `showMenu`.
 
 const std = @import("std");
 const wl = @import("wl");
@@ -82,18 +91,46 @@ pub const States = struct {
     }
 };
 
+/// Room around the window for its shadow, in logical pixels per edge. Used while the window
+/// floats; maximized, full screen or tiled it is 0 on every edge.
+pub const Margin = struct {
+    /// Left of the window.
+    left: u32 = 0,
+    /// Above the window.
+    top: u32 = 0,
+    /// Right of the window.
+    right: u32 = 0,
+    /// Below the window.
+    bottom: u32 = 0,
+
+    /// The same on every edge.
+    pub fn all(v: u32) Margin {
+        return .{ .left = v, .top = v, .right = v, .bottom = v };
+    }
+
+    /// Whether every edge is 0.
+    pub fn isZero(m: Margin) bool {
+        return m.left == 0 and m.top == 0 and m.right == 0 and m.bottom == 0;
+    }
+};
+
 /// How a toplevel starts.
 pub const Options = struct {
     /// The title the task bar shows.
     title: []const u8 = "",
     /// The app id (the `.desktop` file's name without `.desktop`).
     app_id: []const u8 = "",
-    /// The logical size until the compositor proposes one (and whenever it leaves it to us).
+    /// The window's logical size (without `margin`) until the compositor proposes one, and
+    /// whenever it leaves it to us.
     size: [2]u32 = .{ 640, 480 },
-    /// The smallest logical size, or null.
+    /// The window's smallest logical size (without `margin`), or null.
     min_size: ?[2]u32 = null,
-    /// The largest logical size, or null. Equal to `min_size`, the window can't be resized.
+    /// The window's largest logical size (without `margin`), or null. Equal to `min_size`, the
+    /// window can't be resized.
     max_size: ?[2]u32 = null,
+    /// Room around the window for a shadow, drawn by the app, while the window floats. The
+    /// surface is the window plus this. Change it later with `setMargin`.
+    margin: Margin = .{},
     /// Who should draw the title bar and edges. The compositor has the last word: read
     /// `decorations` after the first configure.
     decorations: Decorations = .server,
@@ -125,9 +162,14 @@ pub const Toplevel = struct {
     /// The window manager's capabilities (`wm_capabilities`): bit `v` is set for each
     /// `xdg_toplevel.WmCapabilities` value `v` it offers; 0 when it didn't say.
     wm_capabilities: u32 = 0,
-    /// The window geometry inside the surface (x, y, w, h, logical), when a shadow margin
-    /// surrounds the window; null: the whole surface is the window.
-    geometry: ?[4]i32 = null,
+    /// Room for a shadow around the window while it floats (see `marginNow`).
+    margin: Margin = .{},
+    /// The window's logical size: the configured one, within the minimum and maximum. The
+    /// surface is this plus `marginNow()`.
+    window: [2]u32 = .{ 0, 0 },
+    /// The window's size when it last floated, for a configure that leaves the size to us
+    /// after a maximize or full screen (GTK4 keeps the same).
+    floating_size: ?[2]u32 = null,
     /// The window geometry last sent, or null while none ever was (the compositor then uses the
     /// surface's bounds).
     geometry_last: ?[4]i32 = null,
@@ -148,6 +190,7 @@ pub const Toplevel = struct {
             .min_size = options.min_size,
             .max_size = options.max_size,
             .default_size = options.size,
+            .margin = options.margin,
         };
         try t.surface.init(d, options.surface);
         // The role's objects go before the wl_surface (destroying it first is a protocol error).
@@ -226,9 +269,16 @@ pub const Toplevel = struct {
             switch (try m.decode(p.xdg_surface)) {
                 .configure => |e| {
                     try p.xdg_surface.ack_configure(c, t.xdg_surface, e.serial);
+                    const before = t.windowRect();
+                    t.window = t.pick(t.pending_size, t.pending_states);
                     t.states = t.pending_states;
-                    const picked = t.pick(t.pending_size);
-                    t.surface.configure(picked[0], picked[1]);
+                    if (t.states.floating()) t.floating_size = t.window;
+                    const outer = t.surfaceSize();
+                    t.surface.configure(outer[0], outer[1]);
+                    // The window moved within the same surface (maximized at exactly the floating
+                    // size with its margin): the shadow goes, so the frame is drawn again and the
+                    // new geometry sent with it, never a bare commit.
+                    if (!std.meta.eql(before, t.windowRect())) t.surface.damage_all = true;
                     // Nothing visible changed (KWin's configure when the window gains focus): a
                     // bare commit answers it, and no frame is drawn into a second buffer.
                     try t.surface.answer();
@@ -261,12 +311,16 @@ pub const Toplevel = struct {
         return @intCast(v);
     }
 
-    /// The size to use for a proposal: 0 on an axis leaves it to us (the current size, or the
-    /// starting one), and the result stays within the minimum and maximum.
-    fn pick(t: *const Toplevel, asked: [2]u32) [2]u32 {
+    /// The window size to use for a proposal: 0 on an axis leaves it to us (the size it had when
+    /// it last floated if it floats again, else the current size, or the starting one), and the
+    /// result stays within the minimum and maximum.
+    fn pick(t: *const Toplevel, asked: [2]u32, states: States) [2]u32 {
+        // A window that has never floated (it started maximized) floats at its starting size,
+        // as GTK4 does, not at the maximized one.
+        const ours = if (states.floating()) t.floating_size orelse t.default_size else t.window;
         var out: [2]u32 = undefined;
         for (0..2) |i| {
-            var v = if (asked[i] > 0) asked[i] else if (t.surface.size[i] > 0) t.surface.size[i] else t.default_size[i];
+            var v = if (asked[i] > 0) asked[i] else if (ours[i] > 0) ours[i] else t.default_size[i];
             if (t.max_size) |most| if (most[i] > 0) {
                 v = @min(v, most[i]);
             };
@@ -276,9 +330,43 @@ pub const Toplevel = struct {
         return out;
     }
 
-    /// The logical size of the surface.
+    /// The logical size of the surface: what is drawn, the window and its margin.
     pub fn size(t: *const Toplevel) [2]u32 {
         return t.surface.size;
+    }
+
+    /// The window's logical size, without the margin: what the compositor configured.
+    pub fn windowSize(t: *const Toplevel) [2]u32 {
+        return t.window;
+    }
+
+    /// The margin in use now: `margin` while the window floats, else none.
+    pub fn marginNow(t: *const Toplevel) Margin {
+        return if (t.states.floating()) t.margin else .{};
+    }
+
+    /// Where the window is in the surface (x, y, w, h, logical): draw the window there and its
+    /// shadow around it. This is the window geometry zui sends.
+    pub fn windowRect(t: *const Toplevel) [4]i32 {
+        const m = t.marginNow();
+        return .{ @intCast(m.left), @intCast(m.top), @intCast(t.window[0]), @intCast(t.window[1]) };
+    }
+
+    /// Changes the margin (see `Options.margin`). The surface grows or shrinks around the window
+    /// from the next frame, which is drawn whole; the window keeps its size and place.
+    pub fn setMargin(t: *Toplevel, m: Margin) void {
+        const before = t.windowRect();
+        t.margin = m;
+        if (t.window[0] == 0) return; // not configured yet: the first configure applies it
+        const outer = t.surfaceSize();
+        t.surface.resize(outer[0], outer[1]);
+        // Same size, other edges (20 left and 0 right for 10 and 10): the window still moved.
+        if (!std.meta.eql(before, t.windowRect())) t.surface.damage_all = true;
+    }
+
+    fn surfaceSize(t: *const Toplevel) [2]u32 {
+        const m = t.marginNow();
+        return .{ t.window[0] + m.left + m.right, t.window[1] + m.top + m.bottom };
     }
 
     /// Whether the window can be seen: not suspended, and frame callbacks arrive.
@@ -305,22 +393,15 @@ pub const Toplevel = struct {
     }
 
     fn sendGeometry(t: *Toplevel) Error!void {
-        // Never set: nothing to send, and the compositor follows the surface.
-        if (t.geometry == null and t.geometry_last == null) return;
+        // No margin ever: nothing to send, and the compositor follows the surface.
+        if (t.marginNow().isZero() and t.geometry_last == null) return;
         // Once sent, a geometry stays until it is sent again (xdg-shell `set_window_geometry`), so
-        // the whole surface is sent again whenever its size changes (zui review 2026-12-09).
-        const g = t.geometry orelse [4]i32{ 0, 0, @intCast(t.surface.size[0]), @intCast(t.surface.size[1]) };
+        // it is sent again whenever it changes, the whole surface when there is no margin now
+        // (zui review 2026-12-09).
+        const g = t.windowRect();
         if (t.geometry_last) |last| if (std.meta.eql(last, g)) return;
         try p.xdg_surface.set_window_geometry(&t.surface.display.conn, t.xdg_surface, g[0], g[1], g[2], g[3]);
         t.geometry_last = g;
-    }
-
-    /// Sets the window geometry: the part of the surface that is the window (x, y, w, h,
-    /// logical), when a shadow margin surrounds it; null for the whole surface. Sent with the
-    /// next frame, and again with a frame of a new size while it is null after being set. The
-    /// compositor's sizes then mean the window's, not the surface's.
-    pub fn setGeometry(t: *Toplevel, geometry: ?[4]i32) void {
-        t.geometry = geometry;
     }
 
     /// Asks the compositor to blur behind `rects` (logical surface pixels, null to stop). KWin
@@ -329,7 +410,7 @@ pub const Toplevel = struct {
     /// (tape's `sendRegions`; lesson 2026-12-06). Applies at the next commit.
     pub fn setBlur(t: *Toplevel, rects: ?[]const [4]i32) Error!void {
         const list = rects orelse return t.surface.setBlur(null);
-        const g = t.geometry orelse return t.surface.setBlur(list);
+        const g = t.windowRect();
         if (!t.surface.display.kwin or (g[0] == 0 and g[1] == 0)) return t.surface.setBlur(list);
         var moved: [256][4]i32 = undefined;
         const n = @min(list.len, moved.len);
@@ -342,14 +423,16 @@ pub const Toplevel = struct {
         try p.xdg_toplevel.set_title(&t.surface.display.conn, t.toplevel, title);
     }
 
-    /// Sets the smallest logical size (null: none). Applies at the next commit.
+    /// Sets the window's smallest logical size, without the margin (null: none). Applies at the
+    /// next commit.
     pub fn setMinSize(t: *Toplevel, min: ?[2]u32) Error!void {
         t.min_size = min;
         const m = min orelse [2]u32{ 0, 0 };
         try p.xdg_toplevel.set_min_size(&t.surface.display.conn, t.toplevel, @intCast(m[0]), @intCast(m[1]));
     }
 
-    /// Sets the largest logical size (null: none). Applies at the next commit.
+    /// Sets the window's largest logical size, without the margin (null: none). Applies at the
+    /// next commit.
     pub fn setMaxSize(t: *Toplevel, max: ?[2]u32) Error!void {
         t.max_size = max;
         const m = max orelse [2]u32{ 0, 0 };

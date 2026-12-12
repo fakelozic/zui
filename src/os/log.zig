@@ -65,7 +65,7 @@ const Log = struct {
 };
 
 var log: ?Log = null;
-/// The app's name, for file names and stderr; empty before `start`.
+/// The app's name, for file names and stderr; empty before `setApp` or `start`.
 var app_buf: [record.prefix_limit]u8 = undefined;
 var app_len: usize = 0;
 /// Lines come from more than one thread.
@@ -77,12 +77,18 @@ var said_broken = false;
 /// A panic while writing a line would log, and must not wait for itself.
 threadlocal var writing = false;
 
+/// Names the app on stderr (`name: ...`) before `start` can run: an app that must first find its
+/// folders, or a command that keeps no log. Call it first thing in `main`. `start` sets its own.
+pub fn setApp(name: []const u8) void {
+    app_len = @min(name.len, app_buf.len);
+    @memcpy(app_buf[0..app_len], name[0..app_len]);
+}
+
 /// Starts logging. Call once, first thing, before other threads log. If the folder can't be
 /// used, logging carries on to stderr alone. Nothing is allocated; the options are copied.
 pub fn start(options: Options) void {
     if (log != null) return;
-    app_len = @min(options.app.len, app_buf.len);
-    @memcpy(app_buf[0..app_len], options.app[0..app_len]);
+    setApp(options.app);
     const files = Files.open(options.folder, app_buf[0..app_len]);
     log = .{
         .writer = .{ .process = "", .run = "", .pid = std.os.linux.getpid(), .home = "" },
@@ -251,13 +257,36 @@ const echo = struct {
     /// Lines taken off the queue and not yet written.
     var busy = std.atomic.Value(u32).init(0);
 
+    /// Starts that failed. After `most_tries` it stops trying, and stderr is written directly.
+    var failed: u8 = 0;
+    const most_tries = 3;
+    /// Tests set it to make the thread fail to start.
+    var refuse: bool = false;
+
+    /// Starts the thread, once. A start that fails leaves nothing open, and only `most_tries`
+    /// are made (zui review 2026-12-11, ZUI-17: each failure left an eventfd behind, and there
+    /// was no end to the tries).
     fn start() void {
-        if (running.load(.acquire)) return;
-        wake_fd = sys.eventFd() catch return;
-        lines.wake_fd = wake_fd;
+        if (running.load(.acquire) or failed >= most_tries) return;
+        const fd = sys.eventFd() catch {
+            failed += 1;
+            return;
+        };
+        wake_fd = fd;
+        lines.wake_fd = fd;
         // Zig 0.17 keeps each thread's 256 KB crash-handler stack in its thread-local storage, which
         // glibc carves out of the thread's stack: anything smaller fails to start.
-        const thread = std.Thread.spawn(.{ .stack_size = 512 * 1024 }, loop, .{}) catch return;
+        const spawned = if (builtin.is_test and refuse)
+            error.SystemResources
+        else
+            std.Thread.spawn(.{ .stack_size = 512 * 1024 }, loop, .{});
+        const thread = spawned catch {
+            lines.wake_fd = -1;
+            wake_fd = -1;
+            sys.close(fd);
+            failed += 1;
+            return;
+        };
         thread.detach();
         running.store(true, .release);
     }
@@ -294,14 +323,20 @@ const echo = struct {
         }
     }
 
+    const printed = width + record.prefix_limit + 16;
+
     fn print(line: *const Line) void {
-        var out: [width + record.prefix_limit + 16]u8 = undefined;
-        const clear = if (sys.isTerminal(2)) "\r\x1b[K" else "";
-        const app = app_buf[0..app_len];
-        const sep = if (app_len > 0) ": " else "";
-        const text = std.fmt.bufPrint(&out, "{s}{s}{s}{s}\n", .{ clear, app, sep, line.text[0..line.len] }) catch return;
+        var out: [printed]u8 = undefined;
+        const text = shown(&out, sys.isTerminal(2), line.text[0..line.len]) catch return;
         // Nowhere left to report a failure to write the log itself.
         sys.writeAll(2, text) catch {};
+    }
+
+    /// What stderr gets for `text`: after the app's name, over a progress line on a terminal.
+    fn shown(out: *[printed]u8, terminal: bool, text: []const u8) ![]const u8 {
+        const clear = if (terminal) "\r\x1b[K" else "";
+        const sep = if (app_len > 0) ": " else "";
+        return std.fmt.bufPrint(out, "{s}{s}{s}{s}\n", .{ clear, app_buf[0..app_len], sep, text });
     }
 
     fn flush() void {
@@ -314,6 +349,47 @@ const echo = struct {
         }
     }
 };
+
+test "an echo thread that can't start leaves no fd open, and is tried only a few times" {
+    if (echo.running.load(.acquire)) return error.SkipZigTest;
+    const before = try openFds();
+    echo.refuse = true;
+    defer {
+        echo.refuse = false;
+        echo.failed = 0;
+    }
+    for (0..10) |_| echo.start();
+    try std.testing.expectEqual(@as(u8, echo.most_tries), echo.failed);
+    try std.testing.expect(!echo.running.load(.acquire));
+    try std.testing.expectEqual(@as(sys.fd_t, -1), echo.lines.wake_fd);
+    try std.testing.expectEqual(before, try openFds());
+}
+
+fn openFds() !usize {
+    var dir = try std.Io.Dir.openDirAbsolute(std.testing.io, "/proc/self/fd", .{ .iterate = true });
+    defer dir.close(std.testing.io);
+    var it = dir.iterate();
+    var n: usize = 0;
+    while (try it.next(std.testing.io)) |_| n += 1;
+    return n;
+}
+
+test "lines before start carry the app's name once it is set" {
+    const old = app_buf;
+    const old_len = app_len;
+    defer {
+        app_buf = old;
+        app_len = old_len;
+    }
+    var out: [echo.printed]u8 = undefined;
+    app_len = 0;
+    try std.testing.expectEqualStrings("odd\n", try echo.shown(&out, false, "odd"));
+    setApp("tape");
+    try std.testing.expectEqualStrings("tape: odd\n", try echo.shown(&out, false, "odd"));
+    setApp(&@as([record.prefix_limit + 5]u8, @splat('x')));
+    try std.testing.expectEqual(record.prefix_limit, app_len);
+    _ = try echo.shown(&out, true, &@as([echo.width]u8, @splat('y')));
+}
 
 test "a line too long for the buffer is cut short, not replaced by its format" {
     var buf: [8]u8 = undefined;

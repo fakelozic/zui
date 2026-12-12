@@ -1,0 +1,71 @@
+//! zui.ui: the immediate-mode widget layer. Ids and state, a one-pass layout, the theme,
+//! focus and keyboard, fades, automatic damage, and the first widgets.
+//!
+//! - `Ui`: one window's UI. `beginFrame`, the app's view, `endFrame` (ui.zig).
+//! - `Event`: what a platform tells it: pointer, keys, window focus (event.zig).
+//! - `Theme`: colours, sizes, text styles and motion, dark and light (theme.zig).
+//! - Widgets: `heading`, `label`, `button` (button.zig); containers `column`, `row`, and
+//!   `scope` for ids in loops.
+//! - `fonts.inter()`: the faces zui ships, Inter Medium and Bold.
+//! - `testing.Harness`: the app's real view with scripted input, a fake clock and the CPU
+//!   canvas, without a window.
+//!
+//! **Portable.** This layer imports only `draw` and `text`: no Wayland, no system calls. A
+//! platform adapter feeds it events and shows its draw list: `zui.run` does that on Wayland,
+//! the harness in tests (docs/working-at-scale.md §1).
+//!
+//! See docs/concepts/ui.md.
+
+const std = @import("std");
+
+/// The `Ui` core: frames, input, focus, layout, text widgets, queries.
+pub const ui = @import("ui.zig");
+/// Widget ids.
+pub const id = @import("id.zig");
+/// The theme.
+pub const theme = @import("theme.zig");
+/// Input events.
+pub const event = @import("event.zig");
+/// Fades on the frame clock.
+pub const anim = @import("anim.zig");
+/// The button.
+pub const button = @import("button.zig");
+/// The faces zui ships (Inter).
+pub const fonts = @import("fonts.zig");
+/// The headless harness.
+pub const testing = @import("testing.zig");
+
+/// One window's immediate-mode UI.
+pub const Ui = ui.Ui;
+/// How a `Ui` starts.
+pub const Options = ui.Options;
+/// The frame being built: size, scale, time.
+pub const FrameInfo = ui.FrameInfo;
+/// What a finished frame gives the platform.
+pub const Output = ui.Output;
+/// What a frame can fail with.
+pub const Error = ui.Error;
+/// How a column or row places its children.
+pub const Container = ui.Container;
+/// A stateful widget found by a query.
+pub const Node = ui.Node;
+/// What a stateful widget is.
+pub const Role = ui.Role;
+/// A widget id.
+pub const Id = id.Id;
+/// The look.
+pub const Theme = theme.Theme;
+/// An input event.
+pub const Event = event.Event;
+/// How a button is made.
+pub const ButtonOptions = button.Options;
+/// A button's look: primary, normal, plain.
+pub const ButtonKind = button.Kind;
+
+test {
+    std.testing.refAllDecls(@This());
+    std.testing.refAllDecls(Ui);
+    std.testing.refAllDecls(testing.Harness);
+    _ = @import("tests.zig");
+    _ = @import("docs_test.zig");
+}

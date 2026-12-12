@@ -16,7 +16,11 @@
 //! is about the entered surface, and a release goes to the surface that had its press.
 //!
 //! **Positions** are surface-local, in logical pixels, as the surface sees them (`wl_fixed` to
-//! `f32`).
+//! `f32`). A frame's `x`, `y` are where the pointer is after it; each `Button` has where it was
+//! pressed or released: "the location of the click is given by the last motion, warp or enter
+//! event" (`wayland.xml`, `wl_pointer.button`), so a press then a move in one frame still
+//! happened before the move. Hit-test a press at its own position (zui review 2026-12-11,
+//! ZUI-09).
 //!
 //! **Drags.** While a button is held the compositor keeps sending pointer events to the surface
 //! the press began on (its implicit grab), with positions that can lie outside it. `capture` is
@@ -76,6 +80,11 @@ pub const Button = struct {
     /// The event's serial: a press's serial is what `xdg_toplevel.move`, popup grabs and
     /// clipboard requests want.
     serial: u32,
+    /// Where it happened on the frame's surface (logical pixels): the position after the last
+    /// motion, warp or enter before it, which can differ from the frame's `x`, `y`.
+    x: f32 = 0,
+    /// See `x`.
+    y: f32 = 0,
 };
 
 /// How a scroll was made (`wl_pointer.axis_source`).
@@ -317,7 +326,7 @@ pub const Pointer = struct {
                 if (ptr.pending.button_count == max_frame_buttons) out.frame = ptr.flush();
                 const f = &ptr.pending;
                 const down = e.state == p.wl_pointer.ButtonState.pressed;
-                f.buttons_buf[f.button_count] = .{ .code = e.button, .pressed = down, .serial = e.serial };
+                f.buttons_buf[f.button_count] = .{ .code = e.button, .pressed = down, .serial = e.serial, .x = ptr.x, .y = ptr.y };
                 f.button_count += 1;
                 f.time = e.time;
                 if (down) {
@@ -429,6 +438,23 @@ test "events gather until frame, then come out as one" {
     try testing.expectEqual(@as(u32, 10), f.target());
     // An empty frame gives nothing.
     try testing.expect(ptr.take(.{ .frame = .{} }).frame == null);
+}
+
+test "a press then a move in one frame keeps where the press was" {
+    var ptr: Pointer = .{ .id = 3, .version = 9 };
+    _ = ptr.take(.{ .enter = .{ .serial = 1, .surface = 10, .surface_x = at(10), .surface_y = at(4) } });
+    _ = ptr.take(.{ .frame = .{} });
+    // wl_pointer.button: "The location of the click is given by the last motion, warp or enter
+    // event" (zui review 2026-12-11, ZUI-09).
+    _ = ptr.take(.{ .button = .{ .serial = 2, .time = 3, .button = button.left, .state = 1 } });
+    _ = ptr.take(.{ .motion = .{ .time = 4, .surface_x = at(80), .surface_y = at(6) } });
+    _ = ptr.take(.{ .button = .{ .serial = 3, .time = 5, .button = button.left, .state = 0 } });
+    const f = ptr.take(.{ .frame = .{} }).frame.?;
+    try testing.expectEqual(@as(f32, 80), f.x);
+    try testing.expectEqual(@as(usize, 2), f.buttons().len);
+    try testing.expectEqual(@as(f32, 10), f.buttons()[0].x);
+    try testing.expectEqual(@as(f32, 4), f.buttons()[0].y);
+    try testing.expectEqual(@as(f32, 80), f.buttons()[1].x);
 }
 
 test "a pointer older than v5 hands out each event alone" {

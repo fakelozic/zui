@@ -7,10 +7,17 @@
 //! the block, and every page of it becomes resident (2.2 MB at the default sizes, measured). Once
 //! a window has drawn its text, later frames find their glyphs and allocate nothing.
 //!
-//! When the slots fill up (three quarters used) or the arena is full at its most, the cache empties
-//! and starts again: text drawn every frame then costs one raster each, then copies. A glyph that
-//! emptying can't help (bigger than the whole arena, or an arena that can't grow for lack of
-//! memory) is skipped instead, and the cache keeps what it has.
+//! The slot table grows too: it doubles each time three quarters of it are used, up to
+//! `Options.max_slots`, as a hash map does. Only when it is at its most, or the arena is full at
+//! its most, does the cache empty and start again. A working set bigger than that misses on every
+//! frame, so size the options for the text a window shows. v0.0.1 had a fixed 1024-slot table:
+//! 960 glyphs (240 characters at four offsets) took 4.2 ms a pass, every one a miss; growing
+//! from the same start, 3 µs, all found (ReleaseSafe; zui review 2026-12-11, ZUI-14). A glyph that emptying can't help (bigger than
+//! the whole arena, or an arena that can't grow for lack of memory) is skipped instead, and the
+//! cache keeps what it has.
+//!
+//! A glyph is rasterised at its key's size, the size rounded to 1/16 px, so it looks the same
+//! whichever size in that step drew it first (zui review 2026-12-11, ZUI-19).
 
 const std = @import("std");
 const draw = @import("draw");
@@ -31,8 +38,12 @@ pub const Glyph = struct {
 pub const GlyphCache = struct {
     /// How big a cache may get.
     pub const Options = struct {
-        /// Slots in the table; rounded up to a power of two. Made by `init` (16 bytes each).
+        /// Slots the table starts with; rounded up to a power of two. Made by `init` (16 bytes
+        /// each).
         slots: u32 = 1024,
+        /// The most slots the table grows to; rounded up to a power of two, and never below
+        /// `slots`. Three quarters of them hold glyphs. The default, 16,384, is 256 KB.
+        max_slots: u32 = 16384,
         /// The most bytes of coverage kept. The arena grows to it as glyphs are drawn.
         bytes: usize = 1 << 20,
         /// The biggest glyph box rasterised, in device pixels a side. Bigger glyphs aren't drawn.
@@ -58,6 +69,8 @@ pub const GlyphCache = struct {
     /// Where the arena and scratch come from, as they grow.
     gpa: std.mem.Allocator,
     entries: []Entry,
+    /// The most slots the table grows to (`Options.max_slots`).
+    max_slots: usize,
     arena: []u8 = &.{},
     arena_len: usize = 0,
     /// The most the arena grows to (`Options.bytes`).
@@ -77,9 +90,27 @@ pub const GlyphCache = struct {
     /// (see the module doc). `gpa` must outlive the cache.
     pub fn init(gpa: std.mem.Allocator, opts: Options) error{OutOfMemory}!GlyphCache {
         const slots = std.math.ceilPowerOfTwo(u32, @max(opts.slots, 16)) catch return error.OutOfMemory;
+        const most = std.math.ceilPowerOfTwo(u32, @max(opts.max_slots, slots)) catch return error.OutOfMemory;
         const entries = try gpa.alloc(Entry, slots);
         @memset(entries, .{});
-        return .{ .gpa = gpa, .entries = entries, .max_bytes = opts.bytes, .max_side = opts.max_side };
+        return .{ .gpa = gpa, .entries = entries, .max_slots = most, .max_bytes = opts.bytes, .max_side = opts.max_side };
+    }
+
+    /// Doubles the slot table, keeping every glyph (their coverage stays where it is). False at
+    /// `max_slots`, or when memory ran out.
+    fn grow(c: *GlyphCache) bool {
+        if (c.entries.len >= c.max_slots) return false;
+        const bigger = c.gpa.alloc(Entry, c.entries.len * 2) catch return false;
+        @memset(bigger, .{});
+        const old = c.entries;
+        c.entries = bigger;
+        for (old) |e| if (e.key != 0) {
+            var slot = c.slotOf(e.key);
+            while (c.entries[slot].key != 0) slot = (slot + 1) & (c.entries.len - 1);
+            c.entries[slot] = e;
+        };
+        c.gpa.free(old);
+        return true;
     }
 
     /// Frees the memory.
@@ -148,13 +179,18 @@ pub const GlyphCache = struct {
             if (e.key == key) return c.glyphOf(e.*);
             slot = (slot + 1) & (c.entries.len - 1);
         }
-        const e = c.raster(face, px_size, id, quarter) orelse return null;
+        // Drawn at the key's size, so every size in the step looks the same (ZUI-19).
+        const e = c.raster(face, @as(f32, @floatFromInt(size_key)) / 16, id, quarter) orelse return null;
         const need = @as(usize, e.w) * e.h;
         // Emptied only when that makes room: the slots are full, or the arena is at its most.
         // A glyph bigger than the whole arena, or an arena that can't grow for lack of memory,
         // skips this glyph and keeps the warm ones (zui review 2026-12-09).
         if (need > c.max_bytes) return null;
-        const slots_full = c.count >= c.entries.len * 3 / 4;
+        var slots_full = c.count >= c.entries.len * 3 / 4;
+        if (slots_full and c.grow()) {
+            slots_full = false;
+            slot = c.slotOf(key);
+        }
         if (slots_full or !c.room(need)) {
             if (!slots_full and c.arena_len + need <= c.max_bytes) return null;
             c.clear();
@@ -259,7 +295,7 @@ test "a full cache empties and keeps working" {
     const gpa = std.testing.allocator;
     var fonts: layout.Fonts = .{};
     _ = try fonts.add(@embedFile("inter_medium"));
-    var cache: GlyphCache = try .init(gpa, .{ .slots = 16, .bytes = 4096, .max_side = 96 });
+    var cache: GlyphCache = try .init(gpa, .{ .slots = 16, .max_slots = 16, .bytes = 4096, .max_side = 96 });
     defer cache.deinit();
     const face = fonts.get(0);
     for ("abcdefghijklmnopqrstuvwxyzABCDEFGHIJ") |ch| {
@@ -267,6 +303,53 @@ test "a full cache empties and keeps working" {
         try std.testing.expect(g.coverage.len == @as(usize, g.w) * g.h);
     }
     try std.testing.expect(cache.count <= 12);
+}
+
+test "the slot table grows past its start, so a big working set stays warm" {
+    // zui review 2026-12-11, ZUI-14: 960 keys in a fixed 1024-slot table missed on every pass.
+    const gpa = std.testing.allocator;
+    var fonts: layout.Fonts = .{};
+    _ = try fonts.add(@embedFile("inter_medium"));
+    const face = fonts.get(0);
+    var cache: GlyphCache = try .init(gpa, .{ .slots = 64, .max_slots = 1024 });
+    defer cache.deinit();
+    const chars = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
+    const sizes = [_]f32{ 12, 14, 16 };
+    for (0..2) |pass| {
+        const before = cache.rasterised;
+        for (sizes) |size| for (chars) |ch| for (0..4) |q| {
+            _ = cache.get(0, face, size, face.font.glyphIndex(ch), @intCast(q)) orelse return error.Missing;
+        };
+        // 744 keys: the first pass draws each once, the second finds them all.
+        const drawn = cache.rasterised - before;
+        try std.testing.expectEqual(@as(u64, if (pass == 0) sizes.len * chars.len * 4 else 0), drawn);
+    }
+    try std.testing.expectEqual(@as(usize, 1024), cache.entries.len);
+    try std.testing.expectEqual(@as(usize, sizes.len * chars.len * 4), cache.count);
+}
+
+test "sizes in one step of the key look the same, whichever came first" {
+    // zui review 2026-12-11, ZUI-19: a miss drew the exact size, so the first size to come set
+    // what the whole step looked like.
+    const gpa = std.testing.allocator;
+    var fonts: layout.Fonts = .{};
+    _ = try fonts.add(@embedFile("inter_medium"));
+    const face = fonts.get(0);
+    var kept: [4096]u8 = undefined;
+    const sizes = [_][2]f32{ .{ 15.99, 16.02 }, .{ 23.44, 23.41 }, .{ 9.7, 9.68 } };
+    for (sizes) |pair| for ("aWg@") |ch| {
+        const id = face.font.glyphIndex(ch);
+        var one: GlyphCache = try .init(gpa, .{});
+        defer one.deinit();
+        const a = one.get(0, face, pair[0], id, 1) orelse return error.Missing;
+        @memcpy(kept[0..a.coverage.len], a.coverage);
+        const a_box = [4]i64{ a.left, a.top, a.w, a.h };
+        var two: GlyphCache = try .init(gpa, .{});
+        defer two.deinit();
+        const b = two.get(0, face, pair[1], id, 1) orelse return error.Missing;
+        try std.testing.expectEqual(a_box, [4]i64{ b.left, b.top, b.w, b.h });
+        try std.testing.expectEqualSlices(u8, kept[0..a.coverage.len], b.coverage);
+    };
 }
 
 test "the cache starts with only its slots, and grows to what it draws" {

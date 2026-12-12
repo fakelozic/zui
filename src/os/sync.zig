@@ -139,30 +139,49 @@ pub const Bell = struct {
         return linux.errno(linux.read(b.fd, std.mem.asBytes(&n), 8)) == .SUCCESS;
     }
 
-    /// Blocks until it rings, then clears it. For a thread with nothing else to watch.
-    pub fn wait(b: Bell) void {
-        var fds = [1]linux.pollfd{.{ .fd = b.fd, .events = linux.POLL.IN, .revents = 0 }};
-        sys.poll(&fds, null) catch {};
-        _ = b.take();
+    /// Blocks until it rings, then clears it. For a thread with nothing else to watch. A
+    /// caught signal ends `poll` early whatever `SA_RESTART` says (signal(7)), so it waits
+    /// again until the ring is really taken (zui review 2026-12-11, ZUI-13). `error.Failed`
+    /// for a bell that was closed.
+    pub fn wait(b: Bell) sys.Error!void {
+        while (true) {
+            var fds = [1]linux.pollfd{.{ .fd = b.fd, .events = linux.POLL.IN, .revents = 0 }};
+            try sys.poll(&fds, null);
+            if (fds[0].revents & (linux.POLL.NVAL | linux.POLL.ERR) != 0) {
+                sys.last = .BADF;
+                return error.Failed;
+            }
+            if (b.take()) return;
+        }
     }
 };
 
 /// A number that only goes up, which threads can wait on until it reaches a value. One thread
 /// counts what it has handled; another posts work and waits until its item is counted.
+///
+/// It is 32 bits (a futex) and wraps after 2^32 adds, so it is compared as tickets are: a target
+/// counts as reached once the count is at it or less than 2^31 past it. Wait only for targets
+/// less than 2^31 ahead (zui review 2026-12-11, ZUI-20: v0.0.1 compared with `>=`, so a waiter
+/// for a target near the top never woke once the count wrapped).
 pub const Counter = struct {
     value: u32 = 0,
 
-    /// Adds one and wakes every waiter.
+    /// Adds one (wrapping) and wakes every waiter.
     pub fn add(c: *Counter) void {
         _ = @atomicRmw(u32, &c.value, .Add, 1, .release);
         _ = linux.futex_3arg(&c.value, .{ .cmd = .WAKE, .private = true }, std.math.maxInt(i32));
     }
 
-    /// Blocks until the count is at least `target`.
+    /// Whether `now` has reached `target`, as tickets compare: at it, or less than 2^31 past.
+    pub fn reached(now: u32, target: u32) bool {
+        return now -% target < 1 << 31;
+    }
+
+    /// Blocks until the count reaches `target` (see `reached`).
     pub fn waitFor(c: *Counter, target: u32) void {
         while (true) {
             const now = @atomicLoad(u32, &c.value, .acquire);
-            if (now >= target) return;
+            if (reached(now, target)) return;
             _ = linux.futex_4arg(&c.value, .{ .cmd = .WAIT, .private = true }, now, null);
         }
     }
@@ -196,11 +215,50 @@ test "a bell rung before the wait isn't lost, and rings since the last take coun
     try std.testing.expect(bell.take());
     try std.testing.expect(!bell.take());
     bell.ring();
-    bell.wait(); // rang already: returns at once
+    try bell.wait(); // rang already: returns at once
     try std.testing.expect(!bell.take());
     const thread = try std.Thread.spawn(.{ .stack_size = 512 * 1024 }, Bell.ring, .{bell});
-    bell.wait();
+    try bell.wait();
     thread.join();
+}
+
+fn ignoreSignal(_: linux.SIG) callconv(.c) void {}
+
+fn interruptThenRing(tid: linux.pid_t, bell: Bell, rung: *std.atomic.Value(bool)) void {
+    sys.sleepNs(30 * std.time.ns_per_ms);
+    _ = linux.tgkill(linux.getpid(), tid, .USR2);
+    sys.sleepNs(100 * std.time.ns_per_ms);
+    rung.store(true, .release);
+    bell.ring();
+}
+
+test "a caught signal doesn't end a bell's wait before it rings" {
+    // A handler without SA_RESTART: poll comes back with EINTR (zui review 2026-12-11, ZUI-13).
+    const action: linux.Sigaction = .{ .handler = .{ .handler = ignoreSignal }, .mask = linux.sigemptyset(), .flags = 0 };
+    var old: linux.Sigaction = undefined;
+    _ = try sys.check(linux.sigaction(.USR2, &action, &old));
+    defer _ = linux.sigaction(.USR2, &old, null);
+    const bell = try Bell.open();
+    defer bell.close();
+    var rung = std.atomic.Value(bool).init(false);
+    const thread = try std.Thread.spawn(.{ .stack_size = 512 * 1024 }, interruptThenRing, .{ linux.gettid(), bell, &rung });
+    defer thread.join();
+    try bell.wait();
+    try std.testing.expect(rung.load(.acquire));
+}
+
+test "a counter compares as tickets do, across the wrap" {
+    try std.testing.expect(Counter.reached(5, 5));
+    try std.testing.expect(Counter.reached(6, 5));
+    try std.testing.expect(!Counter.reached(4, 5));
+    // zui review 2026-12-11, ZUI-20: the count wrapped past the top to 0; the target was the top.
+    try std.testing.expect(Counter.reached(0, std.math.maxInt(u32)));
+    try std.testing.expect(Counter.reached(3, std.math.maxInt(u32) - 1));
+    try std.testing.expect(!Counter.reached(std.math.maxInt(u32), 0));
+    var c: Counter = .{ .value = std.math.maxInt(u32) };
+    c.add();
+    try std.testing.expectEqual(@as(u32, 0), c.get());
+    c.waitFor(std.math.maxInt(u32)); // reached already: returns at once
 }
 
 test "a counter wakes a waiter once it reaches the target, and not before" {

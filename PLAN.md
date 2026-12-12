@@ -3,6 +3,8 @@
 Written 2026-12-09, revised the same day after a review (each point was checked against the code; see §12).
 Zig 0.17.1. **Status: approved 2026-12-09, with the §11 recommendations.** Wave 1 is in progress: phase 0, phase 1
 and the `draw` and `text` half of phase 2, built by three agents in parallel.
+**Update 2026-12-12:** phases 0 to 2 are done, and phase 3a has begun: the `Ui` core, the button, `zui.run` and the
+headless harness, compiled and tested as `examples/counter` (§4.2; [Widgets](docs/concepts/ui.md)).
 
 This plan builds on the [research](docs/research-2026-12-08.md). The research is still right about *what* to build
 from (our own code, not someone else's toolkit). This plan changes *how far* to go: the goal is now that **every
@@ -121,7 +123,8 @@ own loop; a command-line tool can use only `os`.
 
 ### 4.2 What a new app looks like
 
-Illustrative, not compiled yet. Settled in phase 3a.
+Settled in phase 3a. `main` and the first three lines of `view` are compiled now, as `examples/counter`
+(2026-12-12; its label reads `"Count: {d}"`); `toggle` and `slider` are still illustrative.
 
 ```zig
 const std = @import("std");
@@ -213,6 +216,7 @@ if (win.wantsFrame()) {
   are sent with `damage_buffer`. With two shm buffers, a buffer's damage is everything that changed since it was last
   shown (buffer age). This generalises ryos's clock trick and lull's damage rects. Three rules, tested from day one:
   - A changed, moved or removed element damages its **old and new** rects, or its old pixels stay on screen.
+    Two unchanged elements that swap paint order damage their overlap (added after the v0.0.1 review, ZUI-02).
   - Damage uses the **paint bounds**, not the layout rect: shadows and borders spill outside it.
   - Each dirty rect is **cleared before replay**: to the window background on opaque XRGB, and to transparent (a
     "source" write, not a blend) on premultiplied ARGB glass. Otherwise anti-aliased edges and alpha build up.

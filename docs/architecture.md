@@ -13,8 +13,10 @@ and `ui` while keeping its own loop.
 ```text
  app code
  ─────────────────────────────────────────────────────────────────────
- zui.run        one call opens windows, runs the loop, calls your view   (phase 3a)
- zui.ui         ids and state, layout, widgets, focus, theme, animation  (phase 3a)
+ zui.run        one call opens windows, runs the loop, calls your view   (phase 3a: one
+                window on Wayland)
+ zui.ui         ids and state, layout, widgets, focus, theme, animation  (phase 3a: the
+                core, one-pass layout, button, heading, label)
  zui.draw       Color, Rect, the draw list, the CPU canvas               (phase 2: done)
  zui.text       TrueType, rasteriser, glyph cache, measure, wrap         (phase 2: done)
  zui.surface    toplevel, layer, lock, blur, shm buffers, scale, Loop    (phase 2: done;
@@ -39,7 +41,9 @@ and `ui` while keeping its own loop.
 | `text` | `src/text/root.zig` | `draw` | fonts, the glyph cache, measure, wrap, the "…" cut |
 | `surface` | `src/surface/root.zig` | `os`, `wl`, `draw` | `Display` and outputs, `Surface`, `Toplevel`, layer surfaces and the catcher, `Lock`, shm buffers, `Loop`, a scripted compositor for tests |
 | `input` | `src/input/root.zig` | `os`, `wl` | `Seat`, pointer frames, keyboard (positional and xkb), key repeat, cursor shapes, a scripted seat for tests |
-| `zui` | `src/zui.zig` | all of the above | re-exports each layer: `zui.os`, `zui.wl`, ... |
+| `ui` | `src/ui/root.zig` | `draw`, `text` | `Ui` (frames, input, focus, ids and scopes, layout, damage), the button, the theme, fades, the embedded Inter fonts, the headless test harness. No window or platform code, so it ports as it is |
+| `run` | `src/run/root.zig` | `os`, `wl`, `draw`, `text`, `surface`, `input`, `ui` | `zui.run`: the Wayland adapter that feeds a `Ui` from the seat and presents its frames |
+| `zui` | `src/zui.zig` | all of the above | re-exports each layer: `zui.os`, `zui.wl`, ..., `zui.ui`, `zui.Ui`, `zui.run` |
 
 Tools that run at build time live in `tools/`: `doccheck.zig` and `docsnip.zig` (see
 [CONTRIBUTING.md](../CONTRIBUTING.md)).
@@ -71,11 +75,13 @@ These come from PLAN.md §3 and the knowledge bank. Every change follows them.
   descriptors and deadlines and never blocks, so an app can keep its own loop.
 - **Always dispatch buffered events before an update.**
 - **Logical pixels in, device pixels out.** Edges and baselines snap to whole device pixels.
-- **No global state an app can't see.** No global environment. The logger is the one process-wide
-  object the app talks to, and the app starts it; its stderr thread starts with it, or the first
-  time it has to say something (so a stuck stderr never blocks a thread that logs). Small private
+- **No global state an app can't see.** No global environment. The app starts the process-wide
+  logger. Its stderr thread starts with it or on the first message, so a stuck stderr never blocks
+  a thread that logs. The canvas defaults to shared path scratch and a shared paint cache.
+  Apps can supply their own storage for either and can disable the cache. Small private
   state also exists, and is documented where it lives: each `Library(...)` remembers its handle,
-  `private_file` counts temporary names, and `sys.last` and `Why(K).last` are per thread.
+  `private_file` counts temporary names, `wl.Conn.open` remembers (atomically) that the inherited
+  `WAYLAND_SOCKET` was claimed, and `sys.last` and `Why(K).last` are per thread.
 - **Documented.** Every `pub` declaration has a `///` comment and every file a `//!` header
   (`zig build doccheck`). Docs code blocks are copied from compiled examples
   (`zig build docsnip-check`).

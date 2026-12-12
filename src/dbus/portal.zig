@@ -7,6 +7,9 @@
 //! `Read`, whose answer some portals wrap in one more variant. `SettingChanged` is believed
 //! only from the portal's current owner (anyone can send a signal to us), which comes from
 //! `GetNameOwner` and `NameOwnerChanged`; when the portal restarts, everything is read again.
+//! Answers count only from the current owner, and a restart forgets the calls still out, so an
+//! old portal's late answer can't undo the new one's. A key the portal answers with an error
+//! (`NotFound`) goes back to its default (zui review 2026-12-11, ZUI-10).
 //!
 //! New in zui: ryos's Settings app was to have read the portal (its PLAN.md), but no app has
 //! this code yet. Written from the portal's documentation (`org.freedesktop.portal.Settings`,
@@ -152,11 +155,17 @@ pub const Appearance = struct {
     /// Looks at `m`: an answer to one of its calls, `SettingChanged`, or the portal coming or
     /// going. Returns what changed (nothing for messages that aren't its own).
     pub fn handle(a: *Appearance, c: *Conn, m: *const wire.Message) Changed {
-        if (a.pending.take(m)) |what| return a.answered(c, m, what);
+        if (a.pending.take(m)) |what| {
+            // A read's answer counts only from the portal's current owner, once known.
+            if (what != .owner) if (a.owner()) |from| if (!std.mem.eql(u8, m.sender, from)) return .{};
+            return a.answered(c, m, what);
+        }
         if (bus.nameOwnerChanged(m)) |change| {
             if (!std.mem.eql(u8, change.name, portal_name)) return .{};
             a.setOwner(change.new);
-            // A new portal: what the old one said may not hold.
+            // A new portal: what the old one said may not hold, and its calls still out (the
+            // owner asked for at start too) are answered by the old one, or never.
+            a.pending.clear();
             if (change.new.len > 0) _ = a.readAll(c);
             return .{};
         }
@@ -184,8 +193,13 @@ pub const Appearance = struct {
             .read_one, .read => |k| {
                 if (m.kind == .failure) {
                     // An older portal (version 1) has only Read.
-                    if (what == .read_one and std.mem.eql(u8, m.error_name, bus.errors.unknown_method)) _ = a.ask(c, k, false);
-                    return .{};
+                    if (what == .read_one and std.mem.eql(u8, m.error_name, bus.errors.unknown_method)) {
+                        _ = a.ask(c, k, false);
+                        return .{};
+                    }
+                    // It doesn't have the key (`NotFound`, or anything else): the default, even
+                    // if an earlier portal said otherwise.
+                    return a.reset(k);
                 }
                 if (!std.mem.eql(u8, m.signature, "v")) return .{};
                 var r = m.body();
@@ -198,6 +212,26 @@ pub const Appearance = struct {
         const n = @min(name.len, a.owner_buf.len);
         @memcpy(a.owner_buf[0..n], name[0..n]);
         a.owner_len = n;
+    }
+
+    /// Puts the key back to its default.
+    fn reset(a: *Appearance, k: Key) Changed {
+        var changed: Changed = .{};
+        switch (k) {
+            .color_scheme => {
+                changed.color_scheme = a.color_scheme != .no_preference;
+                a.color_scheme = .no_preference;
+            },
+            .contrast => {
+                changed.contrast = a.contrast != .normal;
+                a.contrast = .normal;
+            },
+            .accent => {
+                changed.accent = a.accent != null;
+                a.accent = null;
+            },
+        }
+        return changed;
     }
 
     /// Reads one value from `r` (at a variant) into the key's field.

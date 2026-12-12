@@ -1,0 +1,295 @@
+//! zui.run: the easy path. One call opens a window, runs the loop, and calls the app's view
+//! whenever the screen must change (PLAN.md §4.2):
+//!
+//! ```zig
+//! try zui.run(init, State, &state, .{ .title = "Counter", .view = view });
+//! ```
+//!
+//! It is a small adapter around the same frame the test harness builds: the Wayland window
+//! (`surface.Toplevel`), the seat (`input.Seat`, keys by position: no libxkbcommon is loaded),
+//! `surface.Loop`, and a `ui.Ui`. Each pass of the loop:
+//!
+//! 1. Every Wayland message is handled first (buffered ones too). Pointer frames, keys and
+//!    keyboard focus for the window become `ui.Event`s, taken at once (`translate`).
+//! 2. A frame is built only when something needs one: input that changed what is shown, a new
+//!    size or scale, or a fade, and only when the compositor is ready for a frame (no frame
+//!    callback out). A click usually changes the app's state, and anything built before the
+//!    button shows it only in the next build, so up to three builds run back to back before
+//!    one is shown. Each build's damage goes to the surface.
+//! 3. If the surface wants a frame, the draw list is replayed into just the rectangles the
+//!    buffer must redraw, and presented.
+//! 4. The loop sleeps. With no input, no fade and no held key, it sleeps in `poll` with no
+//!    timeout: an idle window costs nothing.
+//!
+//! An app with its own loop does the same with the pieces: `ui.Ui.input`, `beginFrame`,
+//! `endFrame`, `Surface.damageRegion`, `draw.replay`.
+
+const std = @import("std");
+const os = @import("os");
+const wl = @import("wl");
+const draw = @import("draw");
+const text = @import("text");
+const surface = @import("surface");
+const input = @import("input");
+const ui = @import("ui");
+
+/// How `run` opens its window.
+pub fn Options(comptime State: type) type {
+    return struct {
+        /// The app id (the `.desktop` file's name without `.desktop`).
+        app_id: []const u8 = "",
+        /// The window title.
+        title: []const u8 = "",
+        /// The window's logical size until the compositor picks one.
+        size: [2]u32 = .{ 360, 240 },
+        /// The smallest logical size, or null.
+        min_size: ?[2]u32 = null,
+        /// Draws the screen from the app's state. Called once per build; it must not block.
+        view: *const fn (*ui.Ui, *State) void,
+        /// The look; null takes `ZUI_THEME` from the environment (`light` or `dark`), else dark.
+        theme: ?*const ui.Theme = null,
+        /// The fonts; null uses the faces zui ships (Inter Medium and Bold).
+        fonts: ?*const text.Fonts = null,
+        /// Hover and press fades (false: reduced motion).
+        motion: bool = true,
+    };
+}
+
+/// What `run` can fail with: the window, the loop, or a frame (a duplicate id is reported in
+/// safe builds; `Ui.duplicate` names it in the log).
+pub const Error = surface.loop.Error || surface.toplevel.Error || input.seat.Error || ui.Error;
+
+/// Opens a window on the Wayland display from the environment, and runs until it is closed.
+/// `state` is the app's own; `options.view` draws it.
+pub fn run(init: std.process.Init, comptime State: type, state: *State, options: Options(State)) !void {
+    const environ: os.Environ = .of(init.minimal.environ);
+    var display: surface.Display = undefined;
+    try display.init(environ);
+    defer display.deinit();
+    const theme = options.theme orelse themeFrom(environ);
+    try runOn(init.gpa, &display, State, state, options, theme);
+}
+
+/// The theme `ZUI_THEME` names: `light`, or dark for anything else.
+pub fn themeFrom(environ: os.Environ) *const ui.Theme {
+    const name = environ.get("ZUI_THEME") orelse return &ui.Theme.dark;
+    return if (std.mem.eql(u8, name, "light")) &ui.Theme.light else &ui.Theme.dark;
+}
+
+/// `run` on a display you already have (the scripted compositor's, in tests), with `theme`
+/// unless `options.theme` is set.
+pub fn runOn(gpa: std.mem.Allocator, display: *surface.Display, comptime State: type, state: *State, options: Options(State), theme: *const ui.Theme) !void {
+    var r: Runner(State) = undefined;
+    try r.init(gpa, display, state, options, theme);
+    defer r.deinit();
+    var loop = surface.Loop.init(&display.conn);
+    try loop.run(&r);
+}
+
+/// One window, its seat and its UI, as `run` drives them. Exposed for tests and for an app that
+/// wants `run`'s behaviour inside its own loop: call `handle` for every message and `update`
+/// after them.
+pub fn Runner(comptime State: type) type {
+    return struct {
+        const Self = @This();
+
+        gpa: std.mem.Allocator,
+        display: *surface.Display,
+        /// The window.
+        window: surface.Toplevel,
+        /// The seat.
+        seat: input.Seat,
+        /// The UI.
+        ui: ui.Ui,
+        fonts: text.Fonts,
+        cache: text.GlyphCache,
+        renderer: text.Renderer,
+        theme: *const ui.Theme,
+        state: *State,
+        view: *const fn (*ui.Ui, *State) void,
+        /// The window was asked to close.
+        closing: bool = false,
+        /// The size and scale the last build was for.
+        built: [3]u32 = .{ 0, 0, 0 },
+        /// Builds and presented frames so far (for tests and measurement).
+        builds: u64 = 0,
+        /// See `builds`.
+        presents: u64 = 0,
+
+        /// Sets up in place (the UI points into it): don't move it afterwards.
+        pub fn init(r: *Self, gpa: std.mem.Allocator, display: *surface.Display, state: *State, options: Options(State), theme: *const ui.Theme) !void {
+            r.* = .{
+                .gpa = gpa,
+                .display = display,
+                .window = undefined,
+                .seat = undefined,
+                .ui = undefined,
+                .fonts = if (options.fonts) |f| f.* else ui.fonts.inter(),
+                .cache = try .init(gpa, .{}),
+                .renderer = undefined,
+                .theme = options.theme orelse theme,
+                .state = state,
+                .view = options.view,
+            };
+            errdefer r.cache.deinit();
+            r.renderer = .{ .fonts = &r.fonts, .cache = &r.cache };
+            r.ui = .init(gpa, .{ .fonts = &r.fonts, .theme = r.theme, .motion = options.motion });
+            errdefer r.ui.deinit();
+            // Keys by position are all buttons and focus need (Tab, Enter, Space, Escape), so
+            // libxkbcommon isn't loaded. Text fields (phase 4) will turn it on.
+            try r.seat.init(&display.conn, &display.globals, .{ .xkb = false });
+            errdefer r.seat.deinit();
+            try r.window.init(display, .{
+                .title = options.title,
+                .app_id = options.app_id,
+                .size = options.size,
+                .min_size = options.min_size,
+            });
+        }
+
+        /// Closes the window and frees everything.
+        pub fn deinit(r: *Self) void {
+            r.window.deinit();
+            r.seat.deinit();
+            r.ui.deinit();
+            r.cache.deinit();
+            r.* = undefined;
+        }
+
+        /// Takes every Wayland message: the display's, the window's, the seat's.
+        pub fn handle(r: *Self, m: wl.Message) !void {
+            _ = try r.display.handle(m);
+            if (try r.window.handle(m)) |ev| switch (ev) {
+                .close => r.closing = true,
+                else => {},
+            };
+            if (try r.seat.handle(m)) |ev| r.feed(ev);
+        }
+
+        fn feed(r: *Self, ev: input.Event) void {
+            var buf: [max_events]ui.Event = undefined;
+            for (translate(ev, r.window.surface.id, &buf)) |e| _ = r.ui.input(e);
+        }
+
+        /// After the messages: key repeats, then a build if one is needed and the compositor is
+        /// ready, then a frame if the surface wants one, then the next wake.
+        pub fn update(r: *Self, loop: *surface.Loop) !void {
+            if (r.closing) return loop.stop();
+            const now = os.sys.monoNs();
+            while (r.seat.repeat(now)) |ev| r.feed(ev);
+            _ = r.window.surface.check(now);
+            const s = &r.window.surface;
+            const size = r.window.size();
+            const scale = s.wanted();
+            const fresh = size[0] != r.built[0] or size[1] != r.built[1] or scale.per120 != r.built[2];
+            const ready = s.configured and size[0] > 0 and size[1] > 0 and !r.window.states.suspended and
+                (s.frame_callback == 0 or s.must_commit);
+            if (ready and (fresh or r.ui.needsFrame())) try r.build(size, scale, now);
+            s.animate(r.ui.animating);
+            if (r.window.wantsFrame()) if (try r.window.begin()) |frame| {
+                var canvas = frame.canvas();
+                draw.replay(&canvas, &r.ui.list, frame.redraw.items(), .{
+                    .background = r.theme.background,
+                    .text = r.renderer.textRenderer(),
+                });
+                try r.window.present(&frame);
+                r.presents += 1;
+            };
+            loop.wakeAt(s.deadline());
+            loop.wakeAt(r.seat.deadline());
+        }
+
+        fn build(r: *Self, size: [2]u32, scale: draw.Scale, now: u64) !void {
+            var n: usize = 0;
+            while (true) : (n += 1) {
+                r.ui.beginFrame(.{ .size = size, .scale = scale, .now = now });
+                r.view(&r.ui, r.state);
+                const out = r.ui.endFrame() catch |err| {
+                    if (err == error.DuplicateId) std.log.err("zui: two widgets have the id of \"{s}\"; give one a .key, or put each in a ui.scope", .{r.ui.duplicate()});
+                    return err;
+                };
+                r.window.surface.damageRegion(&out.damage);
+                r.builds += 1;
+                // A click changed the app's state: show a frame that agrees with it.
+                if (!r.ui.needs or n == 2) break;
+            }
+            r.built = .{ size[0], size[1], scale.per120 };
+        }
+    };
+}
+
+/// The most `ui.Event`s one input event becomes.
+pub const max_events = 2 * input.pointer.max_frame_buttons + 4;
+
+/// What one seat event means for the window `window` (a `wl_surface` id), as `ui.Event`s in
+/// order, written into `out`. A pointer frame's buttons come at their own positions, before
+/// the frame's last position; events for other surfaces give nothing.
+pub fn translate(ev: input.Event, window: u32, out: *[max_events]ui.Event) []ui.Event {
+    var n: usize = 0;
+    switch (ev) {
+        .pointer => |f| {
+            if (f.target() != window) return out[0..0];
+            if (f.left == window) {
+                // A leave frame holds only the leave.
+                if (f.cancelled) push(out, &n, .pointer_cancel);
+                push(out, &n, .pointer_leave);
+                return out[0..n];
+            }
+            for (f.buttons()) |b| {
+                push(out, &n, .{ .pointer_move = .{ .x = b.x, .y = b.y } });
+                const press: ui.event.Press = .{ .x = b.x, .y = b.y, .button = buttonOf(b.code) };
+                push(out, &n, if (b.pressed) .{ .pointer_press = press } else .{ .pointer_release = press });
+            }
+            if (f.cancelled) push(out, &n, .pointer_cancel);
+            if (f.entered or f.moved) push(out, &n, .{ .pointer_move = .{ .x = f.x, .y = f.y } });
+        },
+        .key => |k| {
+            if (k.surface != window) return out[0..0];
+            const key: ui.event.Key = switch (k.key) {
+                .tab => .tab,
+                .enter, .kp_enter => .enter,
+                .space => .space,
+                .escape => .escape,
+                else => return out[0..0],
+            };
+            push(out, &n, .{ .key = .{
+                .key = key,
+                .down = k.state != .released,
+                .repeat = k.state == .repeated,
+                .mods = .{ .shift = k.mods.shift, .ctrl = k.mods.ctrl, .alt = k.mods.alt, .super = k.mods.super },
+            } });
+        },
+        .focus => |f| if (f.surface == window) push(out, &n, .{ .window_focus = f.in }),
+        .devices => |d| {
+            if (d.pointer_left == window) {
+                if (d.cancelled) push(out, &n, .pointer_cancel);
+                push(out, &n, .pointer_leave);
+            }
+            if (d.keyboard_left == window) push(out, &n, .{ .window_focus = false });
+        },
+        .modifiers, .keymap => {},
+    }
+    return out[0..n];
+}
+
+fn push(out: *[max_events]ui.Event, n: *usize, e: ui.Event) void {
+    if (n.* == out.len) return;
+    out[n.*] = e;
+    n.* += 1;
+}
+
+fn buttonOf(code: u32) ui.event.Button {
+    const b = input.pointer.button;
+    return switch (code) {
+        b.left => .left,
+        b.right => .right,
+        b.middle => .middle,
+        else => .other,
+    };
+}
+
+test {
+    std.testing.refAllDecls(@This());
+    std.testing.refAllDecls(Runner(struct {}));
+    _ = @import("tests.zig");
+}

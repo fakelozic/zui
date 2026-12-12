@@ -246,6 +246,128 @@ test "a late failure from the watcher that went away leaves the new one's tray o
     try testing.expectEqual(false, app.tray.nextEvent().?.watcher);
 }
 
+test "a full send queue holds back a registration and changes; resend sends them" {
+    var c: Conn = undefined;
+    try start(&c);
+    defer fake.stop(&c);
+    try testing.expect(app.tray.start(&c));
+    const first = try fake.receiveOther();
+    var answer = fake.replyFrom(":1.30", &first, "");
+    fake.send(&answer);
+    for (0..3) |_| {
+        const m = try fake_bus.nextOf(&c);
+        try testing.expect(app.tray.handle(&c, &m));
+    }
+    try testing.expect(app.tray.online() and !app.tray.behind());
+
+    // The queue is full when the watcher restarts and when the title changes (zui review
+    // 2026-12-11, ZUI-12).
+    const room = c.out;
+    c.out = c.out[0..c.out_len];
+    var w = fake.signal(bus.bus_name, bus.bus_path, bus.bus_name, "NameOwnerChanged", "sss");
+    w.string(tray.watcher_name);
+    w.string(":1.30");
+    w.string(":1.31");
+    fake.send(&w);
+    const restarted = try fake_bus.nextOf(&c);
+    try testing.expect(app.tray.handle(&c, &restarted));
+    try testing.expect(!app.tray.online());
+    var l = look;
+    l.title = "Renamed";
+    app.tray.update(&c, l);
+    try testing.expect(app.tray.behind());
+    // The same look again changes nothing, and sends nothing while the queue is full.
+    app.tray.update(&c, l);
+    try testing.expect(!try fake.pending());
+
+    // Room again: both go.
+    c.out = room;
+    try testing.expect(app.tray.resend(&c));
+    try testing.expect(!app.tray.behind() and app.tray.online());
+    const again = try fake.receiveOther();
+    try testing.expect(again.is(tray.watcher_name, "RegisterStatusNotifierItem"));
+    const title = try fake.receive();
+    try testing.expectEqualStrings("NewTitle", title.member);
+    try testing.expect(!try fake.pending());
+}
+
+test "a registration held back during a handover goes out though the last one failed" {
+    // From the review of the ZUI-12 fix: `resend` registered only while online, so after a
+    // refused registration a held-back one waited for ever.
+    var c: Conn = undefined;
+    try start(&c);
+    defer fake.stop(&c);
+    try testing.expect(app.tray.start(&c));
+    const first = try fake.receiveOther();
+    fake.failFrom(":1.30", &first, "org.example.Refused", "no");
+    for (0..3) |_| {
+        const m = try fake_bus.nextOf(&c);
+        try testing.expect(app.tray.handle(&c, &m));
+    }
+    try testing.expect(!app.tray.online());
+
+    const room = c.out;
+    c.out = c.out[0..c.out_len];
+    var w = fake.signal(bus.bus_name, bus.bus_path, bus.bus_name, "NameOwnerChanged", "sss");
+    w.string(tray.watcher_name);
+    w.string(":1.30");
+    w.string(":1.31");
+    fake.send(&w);
+    const handover = try fake_bus.nextOf(&c);
+    try testing.expect(app.tray.handle(&c, &handover));
+    try testing.expect(app.tray.behind());
+
+    c.out = room;
+    try testing.expect(app.tray.resend(&c));
+    try testing.expect(!app.tray.behind());
+    const again = try fake.receiveOther();
+    try testing.expect(again.is(tray.watcher_name, "RegisterStatusNotifierItem"));
+}
+
+test "pixmaps too big for the reply are left out, and GetAll still answers" {
+    var c: Conn = undefined;
+    try start(&c);
+    defer fake.stop(&c);
+    // 16 to 128 px fit the default 192 KiB scratch; 256 px (256 KiB) can't (zui review
+    // 2026-12-11, ZUI-22).
+    const sizes = [_]u32{ 16, 32, 64, 128, 256 };
+    var pixmaps: [sizes.len]tray.Pixmap = undefined;
+    const pixels = try testing.allocator.alloc(u8, 256 * 256 * 4);
+    defer testing.allocator.free(pixels);
+    @memset(pixels, 0xff);
+    for (&pixmaps, sizes) |*p, n| p.* = .{ .width = n, .height = n, .argb = pixels[0 .. n * n * 4] };
+    var l = look;
+    l.icon = &pixmaps;
+    app.init(l);
+    const all = (try ask(&c, tray.item_path, bus.properties_interface, "GetAll", "s", .{tray.item_interface_name})).?;
+    try testing.expectEqual(wire.Kind.reply, all.kind);
+    var r = all.body();
+    const end = try r.arrayEnd(8);
+    var title: ?[]const u8 = null;
+    var widths: [8]i32 = undefined;
+    var count: usize = 0;
+    while (r.pos < end) {
+        try r.alignTo(8);
+        const name = try r.string();
+        const sig = try r.variant();
+        if (std.mem.eql(u8, name, "Title")) {
+            title = try r.string();
+        } else if (std.mem.eql(u8, name, "IconPixmap")) {
+            const pend = try r.arrayEnd(8);
+            while (r.pos < pend) {
+                try r.alignTo(8);
+                widths[count] = try r.int32();
+                count += 1;
+                _ = try r.int32();
+                const bytes_end = try r.arrayEnd(1);
+                r.pos = bytes_end;
+            }
+        } else try r.skip(sig);
+    }
+    try testing.expectEqualStrings("Example", title.?);
+    try testing.expectEqualSlices(i32, &.{ 16, 32, 64, 128 }, widths[0..count]);
+}
+
 test "clicks and scrolls become events, with the newest activation token" {
     var c: Conn = undefined;
     try start(&c);
@@ -525,6 +647,34 @@ fn event(c: *Conn, id: i32, name: []const u8) !wire.Message {
     const m = try fake_bus.nextOfKind(c, .call);
     try testing.expect(app.server.handle(c, &m));
     return fake.receive();
+}
+
+test "GetGroupProperties answers every id asked for, past 64" {
+    var c: Conn = undefined;
+    try start(&c);
+    defer fake.stop(&c);
+    var many: [80]tray.MenuItem = undefined;
+    var ids: [80]i32 = undefined;
+    for (&many, &ids, 0..) |*m, *id, i| {
+        id.* = @intCast(i + 1);
+        m.* = .{ .id = id.*, .label = "item" };
+    }
+    var l = look;
+    l.menu = &many;
+    app.init(l);
+    // zui review 2026-12-11, ZUI-24: v0.0.1 answered the first 64.
+    const got = try menuCall(&c, "GetGroupProperties", "aias", .{ @as([]const i32, &ids), @as([]const []const u8, &.{"label"}) });
+    try testing.expectEqual(wire.Kind.reply, got.kind);
+    var r = got.body();
+    const end = try r.arrayEnd(8);
+    var n: i32 = 0;
+    while (r.pos < end) {
+        try r.alignTo(8);
+        n += 1;
+        try testing.expectEqual(n, try r.int32());
+        try r.skip("a{sv}");
+    }
+    try testing.expectEqual(@as(i32, 80), n);
 }
 
 test "menu clicks become events; disabled, hidden and separators don't" {

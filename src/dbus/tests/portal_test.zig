@@ -213,6 +213,46 @@ test "a restarted portal is believed under its new name, and read again" {
     try testing.expectEqualStrings(":1.21", a.owner().?);
 }
 
+test "an old portal's late answer can't undo the new one's, and keys it lacks go back to their defaults" {
+    var c: Conn = undefined;
+    try start(&c);
+    defer fake.stop(&c);
+    var a: portal.Appearance = .{};
+    try testing.expect(a.start(&c));
+    const scheme = try expectRead("ReadOne", "color-scheme");
+    const accent = try expectRead("ReadOne", "accent-color");
+    replyAccent(&accent, .{ 0.2, 0.4, 0.8 }, false);
+    const contrast = try expectRead("ReadOne", "contrast");
+    replyCount(&contrast, 1, false);
+    _ = try pump(&c, &a);
+    try testing.expect(a.accent != null and a.contrast == .high);
+    // The portal restarts while its answer about the scheme is still on its way (zui review
+    // 2026-12-11, ZUI-10).
+    var gone = fake.signal(bus.bus_name, bus.bus_path, bus.bus_name, "NameOwnerChanged", "sss");
+    gone.string(portal.portal_name);
+    gone.string(portal_owner);
+    gone.string(":1.21");
+    fake.send(&gone);
+    _ = try pump(&c, &a);
+    const new_scheme = try expectRead("ReadOne", "color-scheme");
+    var w = fake.replyFrom(":1.21", &new_scheme, "v");
+    w.variant("u");
+    w.uint32(2);
+    fake.send(&w);
+    // The new portal has no accent and no contrast.
+    fake.failFrom(":1.21", &(try expectRead("ReadOne", "accent-color")), portal.not_found, "no such key");
+    fake.failFrom(":1.21", &(try expectRead("ReadOne", "contrast")), portal.not_found, "no such key");
+    const changed = try pump(&c, &a);
+    try testing.expect(changed.color_scheme and changed.accent and changed.contrast);
+    try testing.expectEqual(portal.ColorScheme.prefer_light, a.color_scheme);
+    try testing.expect(a.accent == null);
+    try testing.expectEqual(portal.Contrast.normal, a.contrast);
+    // The old portal's answer arrives late: it changes nothing.
+    replyCount(&scheme, 1, false);
+    try testing.expect(!(try pump(&c, &a)).any());
+    try testing.expect(!a.prefersDark());
+}
+
 test "keys have their portal names" {
     try testing.expectEqualStrings("color-scheme", portal.Key.color_scheme.name());
     try testing.expectEqualStrings("accent-color", portal.Key.accent.name());

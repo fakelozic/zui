@@ -3,26 +3,32 @@
 A small Zig UI library for Wayland desktop apps, built from code that already ships in
 [lull](https://github.com/fakelozic/lull) and [tape](https://github.com/fakelozic/tape).
 
-**Status: phases 0–2 built** (`os`, `wl`, `draw`, `text`, `surface`, `input`, `dbus`), with docs and 391 tests.
-Widgets (`ui`, `zui.run`) come next. See [Getting started](docs/getting-started.md) and the [plan](PLAN.md).
+**Status: phases 0–2 built** (`os`, `wl`, `draw`, `text`, `surface`, `input`, `dbus`), with docs and 486 tests.
+Phase 3a, the widgets, has begun: `zui.run` and a polished button run `examples/counter`. See [Getting started](docs/getting-started.md) and the [plan](PLAN.md).
 
-**Platforms:** Linux 6.x or newer on Wayland today. Android is next. Every layer already builds for 64-bit ARM
-Android and passes its tests on a phone (`scripts/android-tests.sh`), and still, a camera app, uses zui's text and
-threads there. The Android window and GPU layer is being designed before the widgets. Windows comes once everything
+**Platforms:** Linux 6.x or newer on Wayland today. Android is next. The phase 0–2 layers have passed
+tests on a 64-bit ARM phone (`scripts/android-tests.sh`). The new `ui` and `run` tests cross-compile
+for Android and await a device run. Still, a camera app, uses zui's text and threads there.
+The Android window and GPU layer is in design. Windows comes once everything
 works and is stable ([research](docs/research-2026-12-09-android.md)). Tempo and the other apps in
 [zroid-tools](https://github.com/fakelozic/zroid-tools) try out what that layer will need on real phones.
 
 ## Try it
 
-zui is an early preview: no widgets yet, and the API will change before 1.0 (the
+zui is an early preview: one widget so far (the button), and the API will change before 1.0 (the
 [changelog](CHANGELOG.md) lists every break and how to migrate). You need Linux on Wayland and exactly
 [Zig 0.17.1](https://ziglang.org/download/).
 
 ```sh
 git clone https://github.com/fakelozic/zui && cd zui
-zig build test               # 391 tests, no screen needed
+zig build test               # 486 tests, no screen needed
 zig build && ./zig-out/bin/hello   # a themed window with text
+./zig-out/bin/counter        # PLAN.md's first app: a count and a button
 ```
+
+To measure [frame pacing](docs/concepts/ui.md#measuring-frame-pacing), run
+`zig build bench-counter -Doptimize=ReleaseSafe`. It uses a private 144 Hz virtual display.
+See [CPU frame times](docs/concepts/drawing.md#frame-times) for full-window redraws.
 
 Then read [Getting started](docs/getting-started.md): what works today, and how to add zui to your own app
 (`zig fetch --save "git+https://github.com/fakelozic/zui#v0.0.1"`).
@@ -32,6 +38,9 @@ Then read [Getting started](docs/getting-started.md): what works today, and how 
 - [lull](https://github.com/fakelozic/lull): a small, calm player for focus sounds. Its window, the focus timer's
   floating glass, the tray and media keys all run on zui. Moving it over took about 5,000 lines out of lull, and
   sped zui up on the way: a full frame went from 66 to 17.5 ms. [Porting an app](docs/porting.md) has the steps.
+- [tape](https://github.com/fakelozic/tape): YouTube videos to watch, downloaded and played in one window. Its OS
+  layer, keyboard and PNG code are zui's. Its window draws with OpenGL, because libmpv plays into it, so that part
+  stays its own until zui has a GPU layer.
 - [still](https://github.com/fakelozic/zroid-tools/tree/main/apps/still): a fast, no-processing camera for Android.
   Its text comes from zui's font reader and rasteriser, baked per size so it stays sharp, and its threads hand work
   over with `zui.os.sync`. Its camera, GPU drawing and Android glue are its own until zui has an Android layer.
@@ -42,9 +51,9 @@ Linux comes first. Apple has SwiftUI and Android has Compose, but a Linux app to
 libadwaita, Qt or a web view, each large and each tied to one desktop's look. zui aims to be a small, native
 toolkit for Linux apps, and then for Android and the rest.
 
-lull and tape were written separately, and each has its own copy of the same pieces: the OS layer, a Wayland protocol
-scanner, logging and process handling. The copies have already drifted, so a fix made in one app doesn't reach the
-other. Future apps would add more copies.
+lull and tape were written separately, and each had its own copy of the same pieces: the OS layer, a Wayland protocol
+scanner, logging and process handling. The copies had already drifted, so a fix made in one app didn't reach the
+other. Future apps would have added more copies.
 
 We looked at the Zig UI toolkits that exist today (dvui, gooey, capy, mach and about 25 more). None of them fits:
 

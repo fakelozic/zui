@@ -1,13 +1,12 @@
 # Getting started
 
 zui is young. This page says what works today and what is coming, so you know what you can
-build on. It grows into a full guide (the first window, running it, testing it without a screen)
-in phase 3a, when `zui.run` exists.
+build on. It grows into a full guide as phase 3a's widgets land.
 
 ## What it runs on
 
-- **Linux 6.x or newer** (the kernel Android phones run today), on a Wayland compositor. Tested against KWin 6.8, Mutter 51 and Hyprland
-  (see [Compositors](compositors.md)). Older kernels aren't supported, and the code doesn't keep
+- **Linux 6.x or newer** (the kernel Android phones run today), on a Wayland compositor. Tested on headless KWin 6.8 and Mutter 51; not yet
+  on Hyprland or in a real desktop session (see [Compositors](compositors.md)). Older kernels aren't supported, and the code doesn't keep
   fallbacks for them.
 - **Zig 0.17.1.** At run time, glibc (for `dlopen`) and libxkbcommon if the app uses xkb keys.
 - **Android** is next. The layers below the window (`os`, `draw`, `text`, and the rest) build for 64-bit ARM
@@ -16,8 +15,27 @@ in phase 3a, when `zui.run` exists.
 
 ## What works today
 
-Phases 0 to 2 are built and tested, with D-Bus pulled forward from phase 5. There are no widgets
-yet: today an app opens windows and draws into them itself, as `examples/hello` does.
+Phases 0 to 2 are built and tested, with D-Bus pulled forward from phase 5. Phase 3a has begun:
+`zui.run` opens a window for an immediate-mode view, and the first widgets (a button, a heading
+and a label) work with the mouse and the keyboard. An app can also open windows and draw into
+them itself, as `examples/hello` does.
+
+The first app is `examples/counter`, a count and a button that adds one:
+
+```sh
+zig build examples
+zig-out/bin/counter                  # inside a Wayland session
+ZUI_THEME=light zig-out/bin/counter  # the light theme
+zig build test-ui test-run test-examples
+```
+
+See [Widgets](concepts/ui.md) for the app's code, how ids, focus and the button behave, the
+theme, and testing a view without a window.
+
+- **`zui.ui`** and **`zui.run`**: the immediate-mode core (frames, input, focus, ids and scopes,
+  one-pass `column` and `row`, automatic damage), the button in three kinds, headings and labels,
+  dark and light themes, a headless test harness with goldens, and the Wayland runner. See
+  [Widgets](concepts/ui.md).
 
 - **`zui.os`**, the operating-system layer: Linux system calls, stop signals as a descriptor for
   `poll`, starting programs (pipes, process groups, an exit descriptor; other descriptors are
@@ -41,13 +59,14 @@ yet: today an app opens windows and draws into them itself, as `examples/hello` 
 
 What isn't verified yet: real compositors were tried only headless and sandboxed (see
 [Compositors](compositors.md)), and `examples/hello` is still over its 3 MB memory budget (3.2 MB; libc and the loader take
-1.5 MB of it).
+1.5 MB of it); `examples/counter` uses 3.6 MB. On Mutter, which draws no title bars, zui's
+windows have none yet.
 
 ## Coming next
 
 | Phase | What you get |
 |---|---|
-| 3a | Widgets, layout, themes and `zui.run`: a window with working controls in about 40 lines |
+| 3a | The rest of the widgets, the two-pass layout, the portal's theme: a window with working controls in about 40 lines (`zui.run` and the button are here) |
 | 3b | The settings kit: rows, sidebars, card grids, lists |
 | 4 | Text fields, popups, menus, dialogs, the clipboard |
 

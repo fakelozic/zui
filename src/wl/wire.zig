@@ -218,8 +218,9 @@ const Slot = struct {
     gone: bool = false,
 };
 
-/// `WAYLAND_SOCKET` is good for one connection per process.
-var socket_taken = false;
+/// `WAYLAND_SOCKET` is good for one connection per process: the first `Conn.open` claims it.
+/// Atomic, so two threads opening at once can't both take it (zui review 2026-12-11, ZUI-05).
+var socket_taken: std.atomic.Value(bool) = .init(false);
 
 /// One Wayland connection: object ids, the send and receive buffers, and the fds in flight.
 /// About 33 KB, all inline: no allocations. Don't move it while a `Message` from it is alive.
@@ -245,6 +246,8 @@ pub const Conn = struct {
     /// The protocol error the server sent last, for the log.
     problem: [256]u8 = undefined,
     problem_len: usize = 0,
+    /// How long `roundtrip` waits for its answer before `error.Timeout`.
+    roundtrip_limit_ns: u64 = 5 * std.time.ns_per_s,
 
     /// Connects to the compositor named by the environment, as libwayland does:
     /// `WAYLAND_SOCKET` (an inherited fd, once per process), else `WAYLAND_DISPLAY` (a name in
@@ -253,8 +256,8 @@ pub const Conn = struct {
     pub fn open(environ: os.Environ) Error!Conn {
         // An inherited socket is good for one connection: a reconnect must not adopt whatever
         // descriptor has that number by then. Don't pass the variable on to children.
-        const inherited = if (socket_taken) null else environ.get("WAYLAND_SOCKET");
-        socket_taken = true;
+        const first = !socket_taken.swap(true, .acq_rel);
+        const inherited = if (first) environ.get("WAYLAND_SOCKET") else null;
         if (inherited) |text| {
             const fd = std.fmt.parseInt(i32, text, 10) catch return error.NoDisplay;
             _ = sys.check(linux.fcntl(fd, linux.F.SETFD, linux.FD_CLOEXEC)) catch return error.NoDisplay;
@@ -691,24 +694,36 @@ pub const Conn = struct {
     }
 
     /// Sends everything and handles events until the server has answered all of it (a
-    /// `wl_display.sync`), for up to five seconds. `handler.handle(m)` sees each event on the
-    /// way. Events after the answer stay buffered: `dispatch` or `next` them before the update.
+    /// `wl_display.sync`), for up to `roundtrip_limit_ns` (five seconds). `handler.handle(m)`
+    /// sees each event on the way. Events after the answer stay buffered: `dispatch` or `next`
+    /// them before the update. On `error.Timeout` the sync is forgotten, so a late answer is
+    /// dropped.
     pub fn roundtrip(self: *Conn, handler: anytype) (Error || HandleError(@TypeOf(handler)))!void {
         const callback = try protocol.wl_display.sync(self, 1);
         try self.flushBlocking();
-        const deadline = sys.monoNs() + 5 * std.time.ns_per_s;
+        const deadline = sys.monoNs() + self.roundtrip_limit_ns;
+        var handled: u32 = 0;
         while (true) {
             while (try self.next()) |message| {
                 // wl_callback has one event, done (0).
                 if (message.id == callback and message.opcode == 0) return;
                 try handler.handle(message);
+                // A server that never stops sending still runs out of time; v0.0.1 only looked
+                // once the socket was empty (zui review 2026-12-11, ZUI-16). The clock is read
+                // every 64 events, so a flood isn't slowed by it.
+                handled +%= 1;
+                if (handled % 64 == 0 and sys.monoNs() >= deadline) return self.gaveUp(callback);
             }
-            // Checked on every turn: a server that never stops sending still runs out of time.
             const now = sys.monoNs();
-            if (now >= deadline) return error.Timeout;
+            if (now >= deadline) return self.gaveUp(callback);
             var fds = [_]linux.pollfd{.{ .fd = self.fd, .events = linux.POLL.IN, .revents = 0 }};
             try sys.poll(&fds, deadline - now);
         }
+    }
+
+    fn gaveUp(self: *Conn, callback: u32) Error {
+        self.forget(callback);
+        return error.Timeout;
     }
 };
 

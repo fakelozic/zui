@@ -1,4 +1,4 @@
-//! Tests across the draw layer: the three damage rules (PLAN.md §4.5), replay against full
+//! Tests across the draw layer: the damage rules (PLAN.md §4.5, plus paint order), replay against full
 //! redraws in both pixel formats, buffer age, steady frames allocating nothing, and the canvas
 //! goldens in tests/golden/.
 
@@ -201,6 +201,119 @@ test "replay: two buffers drawn from their buffer age match a full redraw" {
         replay_mod.replayAll(&f, &l, .{});
         try testing.expectEqualSlices(u32, &full, &bufs[i]);
     }
+}
+
+test "damage: two unchanged elements that swap paint order damage where they overlap" {
+    const w = 64;
+    const h = 48;
+    var part: [w * h]u32 = undefined;
+    var full: [w * h]u32 = undefined;
+    var l: List = .init(testing.allocator);
+    defer l.deinit();
+    var d: damage_mod.Damage = .init(testing.allocator);
+    defer d.deinit();
+    const red: Rect = .{ .x = 4, .y = 4, .w = 30, .h = 20 };
+    const blue: Rect = .{ .x = 20, .y = 12, .w = 30, .h = 20 };
+    for ([_]bool{ false, true, true, false }, 0..) |swap, n| {
+        l.reset();
+        try l.element(if (swap) 2 else 1);
+        try l.box(if (swap) blue else red, .{ .fill = if (swap) Color.hex(0x3050ff) else Color.hex(0xff3030) }, null);
+        try l.element(if (swap) 1 else 2);
+        try l.box(if (swap) red else blue, .{ .fill = if (swap) Color.hex(0xff3030) else Color.hex(0x3050ff) }, null);
+        const dirty = try d.compute(&l, .one, w, h);
+        if (n == 2) try testing.expect(dirty.isEmpty()); // the same order twice: nothing
+        if (n == 1 or n == 3) {
+            // Only the overlap: x 20..34, y 12..24.
+            try testing.expectEqual(@as(u64, 14 * 12), dirty.area());
+        }
+        var c: Canvas = .init(&part, w, h, .xrgb8888, .one);
+        replay_mod.replay(&c, &l, dirty.items(), .{ .background = Color.hex(0x101010) });
+        var f: Canvas = .init(&full, w, h, .xrgb8888, .one);
+        replay_mod.replayAll(&f, &l, .{ .background = Color.hex(0x101010) });
+        try testing.expectEqualSlices(u32, &full, &part);
+    }
+}
+
+test "damage: random reorders, changes and removals give a full redraw's pixels" {
+    const w = 80;
+    const h = 60;
+    const count = 12;
+    var bufs: [2][w * h]u32 = undefined;
+    var full: [w * h]u32 = undefined;
+    var l: List = .init(testing.allocator);
+    defer l.deinit();
+    var d: damage_mod.Damage = .init(testing.allocator);
+    defer d.deinit();
+    var age: damage_mod.BufferAge = .{};
+    var prng: std.Random.DefaultPrng = .init(2026_12_12);
+    const r = prng.random();
+    const Box = struct { rect: Rect, fill: Color, shown: bool };
+    var boxes: [count]Box = undefined;
+    for (&boxes) |*b| b.* = .{
+        .rect = .{ .x = r.float(f32) * 60, .y = r.float(f32) * 44, .w = 8 + r.float(f32) * 24, .h = 6 + r.float(f32) * 18 },
+        .fill = Color.hex(r.int(u24)).withAlpha(0.4 + r.float(f32) * 0.6),
+        .shown = true,
+    };
+    var order: [count]u8 = undefined;
+    for (&order, 0..) |*o, k| o.* = @intCast(k);
+    for (0..300) |n| {
+        switch (r.uintLessThan(u8, 10)) {
+            0...4 => r.shuffle(u8, order[0..r.intRangeAtMost(usize, 2, count)]), // a few swap places
+            5 => { // one moves to the top
+                const k = r.uintLessThan(usize, count);
+                const top = order[k];
+                std.mem.copyForwards(u8, order[k .. count - 1], order[k + 1 ..]);
+                order[count - 1] = top;
+            },
+            6 => boxes[r.uintLessThan(usize, count)].fill = Color.hex(r.int(u24)),
+            7 => boxes[r.uintLessThan(usize, count)].rect.x = r.float(f32) * 60,
+            8 => boxes[r.uintLessThan(usize, count)].shown = r.boolean(),
+            else => {}, // nothing changes
+        }
+        l.reset();
+        for (order) |k| if (boxes[k].shown) {
+            try l.element(k + 1);
+            try l.box(boxes[k].rect, .{ .radius = 3, .fill = boxes[k].fill }, null);
+        };
+        const changed = try d.compute(&l, .one, w, h);
+        age.frame(&changed);
+        const i = n % 2;
+        const todo = age.take(i, w, h);
+        var c: Canvas = .init(&bufs[i], w, h, .argb8888, .one);
+        replay_mod.replay(&c, &l, todo.items(), .{});
+        var f: Canvas = .init(&full, w, h, .argb8888, .one);
+        replay_mod.replayAll(&f, &l, .{});
+        try testing.expectEqualSlices(u32, &full, &bufs[i]);
+    }
+}
+
+/// Four boxes whose keys start at `first`.
+fn manyBoxes(l: *List, first: u64) !void {
+    l.reset();
+    for (0..4) |i| {
+        try l.element(first + i);
+        try l.box(.{ .x = @floatFromInt(i * 20), .y = 4, .w = 12, .h = 12 }, .{ .fill = Color.white }, null);
+    }
+}
+
+test "damage: after a frame that ran out of memory, the next one is whole" {
+    var failing: std.testing.FailingAllocator = .init(testing.allocator, .{});
+    var l: List = .init(testing.allocator);
+    defer l.deinit();
+    var d: damage_mod.Damage = .init(failing.allocator());
+    defer d.deinit();
+    // Two frames with nothing in common but their number of elements: both fingerprint lists
+    // have their memory, the paint-order check has needed none.
+    for ([_]u64{ 1, 100 }) |first| {
+        try manyBoxes(&l, first);
+        _ = try d.compute(&l, .one, 96, 64);
+    }
+    failing.fail_index = failing.alloc_index;
+    try manyBoxes(&l, 100);
+    try testing.expectError(error.OutOfMemory, d.compute(&l, .one, 96, 64));
+    failing.fail_index = std.math.maxInt(usize);
+    try testing.expectEqual(@as(u64, 96 * 64), (try d.compute(&l, .one, 96, 64)).area());
+    try testing.expect((try d.compute(&l, .one, 96, 64)).isEmpty());
 }
 
 test "steady frames allocate nothing" {

@@ -32,11 +32,11 @@ pub const KeyEvent = struct {
     state: KeyState,
     /// What it means in the current layout (xkb mode); 0 in positional mode.
     sym: keys.Keysym = keys.keysym.none,
-    /// The Latin keysym shortcuts know the key by (xkb mode): `sym` in lower case when it is
-    /// Latin-1 (`'z'` for the key marked Z on a German keyboard, whatever its position), else the
-    /// key's Latin keysym in another of the person's layouts (Russian with US: the key that
-    /// types "я" is `'z'`). 0 when there is none (Russian alone, or positional mode): shortcuts
-    /// then go by position. See `xkb.Xkb.label`.
+    /// The Latin keysym shortcuts know the key by (xkb mode): `sym` in lower case in a layout
+    /// that writes Latin letters (`'z'` for the key marked Z on a German keyboard, whatever its
+    /// position), else the key's Latin letter in another of the person's layouts (Russian with
+    /// US: the key that types "я" is `'z'`). 0 when there is none (Russian alone, or positional
+    /// mode): shortcuts then go by position. See `xkb.Xkb.label`.
     label: keys.Keysym = keys.keysym.none,
     text_buf: [xkb.max_text]u8 = undefined,
     text_len: u8 = 0,

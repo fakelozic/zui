@@ -5,7 +5,100 @@ Every change an app might notice, newest first. Breaking changes say how to migr
 
 ## Unreleased
 
-Nothing yet.
+Fixes from the review of v0.0.1 (2026-12-11, 25 findings, all checked twice and all real).
+
+### Breaking
+
+- `Toplevel.setGeometry` is gone. A window drawn with room for its shadow gives it as a margin
+  instead: `Options.margin` or `Toplevel.setMargin(.all(20))` (a `surface.Margin`). The
+  compositor's sizes are the window's, as xdg-shell says, and the surface grows by the margin
+  while the window floats; maximized, tiled or fullscreen, it has none. `windowSize`,
+  `marginNow` and `windowRect` say which is which. Before, a margin made the window smaller by
+  its width, and min/max sizes held the shadow too. A window that started maximized floats at
+  its starting size when restored, as in GTK4.
+- `surface.Options.buffers` must be 2 or more (`error.BadSize`): KWin holds a committed buffer
+  until the next commit, so one buffer froze a window on every other frame.
+- `os.sync.Bell.wait` returns `sys.Error!void`: `try bell.wait()`. It waits again after a caught
+  signal, and fails on a closed bell.
+- `text.Fit` has `dots` (a "…" follows) and `total` (the width with it). When even "…" doesn't
+  fit, nothing is drawn: `cut` is true, `dots` false and `text` empty. Code that builds a `Fit`
+  itself must give both.
+
+### Added
+
+- **The first widgets, and `zui.run`** (phase 3a begins). `zui.ui` is the immediate-mode core:
+  `Ui` with frames, input, focus (Tab, Shift+Tab, a focus-visible ring), ids with `.key` and
+  `scope`, one-pass `column` and `row`, automatic damage, and fades. `ui.button` comes in
+  `.primary`, `.normal` and `.plain`, with hover, press, disabled, mouse and keyboard activation
+  (Enter, Space) and cancelling (drag off, Escape). Also `heading` and `label`, `Theme.dark` and
+  `Theme.light` (contrast tested), and the embedded Inter fonts. `zui.ui.testing.Harness` runs a
+  view headless with goldens. `zui.run(init, State, &state, .{ .view = view, ... })` opens a
+  Wayland window for it. `examples/counter` is PLAN.md §4.2's app; see
+  [docs/concepts/ui.md](docs/concepts/ui.md).
+- `zig build bench-counter -Doptimize=ReleaseSafe` measures callback intervals and update
+  times on a private 144 Hz Mutter display.
+- The CPU canvas reuses soft shadow masks and rounded corner distances. Gentle gradients fill
+  runs of identical pixels together. An opaque rectangular gradient at the start of a frame
+  can replace the background clear. Set `Canvas.cache` to `null` to disable the shared cache
+  or point it at a private `draw.canvas.PaintCache`.
+- `surface.Margin`, `Toplevel.setMargin`, `windowSize`, `marginNow`, `windowRect`;
+  `Surface.resize`, `Surface.sendScale`, `Surface.saysScale`.
+- `input.Button.x` and `y`: where the press was. A press and a move in one frame no longer
+  report the press at the moved-to place.
+- `dbus.Tray.resend` and `Tray.behind`: a full send queue no longer loses a registration or a
+  change; `handle` resends them, or call `resend` once the queue drains. `Tray.online` is false
+  until the registration has gone out.
+- `dbus.tray.pixmap_reserve`: icons too big for the reply are left out, and GetAll still answers.
+- `dbus.conn.Address.List`; `connectSession` tries each address in a `;` list in turn, as the
+  D-Bus spec says.
+- `dbus.bus.Pending(...).clear`: forget every call in flight.
+- `wl.Conn.roundtrip_limit_ns` (5 s).
+- `os.log.setApp`: the app's name on stderr for lines before `log.start`.
+- `os.sync.Counter.reached`; `text.Pen.kern`; `text.GlyphCache.Options.max_slots`.
+
+### Fixed
+
+- Damage: two unchanged elements that swap paint order now damage where they overlap. Raising
+  a panel without moving it left the old order on screen.
+- Damage: a `Region` keeps 64 rectangles, and past that merges the closest pair. 64 small
+  changes over a 2880×1800 frame redrew 87% of it (20.9 ms); now 40,724 px (0.82 ms).
+- Buffer age: a frame given up on before `present` no longer counts as shown, so its buffer
+  catches up next time.
+- `shm.Pool.resize` leaves no pool on the connection when it fails.
+- Without `wl_compositor` v6, the whole scale follows the outputs the surface is on (their
+  largest scale), as the protocol intends. Layer surfaces track their outputs too, and the
+  catcher draws at its scale.
+- An output past the most tracked is taken on once a tracked one goes.
+- `WAYLAND_SOCKET` is taken once per process even when threads connect at once (it was a race).
+- Portal: a late reply from a portal that has restarted can't undo the new one's values, and a
+  key the new portal lacks goes back to its default.
+- Tray: `GetGroupProperties` answers every id asked for (it stopped at 64).
+- `wl.Conn.roundtrip` runs out of time even while the compositor never stops sending, and
+  forgets its sync then, so a late answer is dropped.
+- `log`: an echo thread that can't start leaves no eventfd open, and is tried 3 times at most.
+- `Counter` compares as tickets do, so a waiter whose target is near the top of the 32-bit
+  count wakes once it wraps.
+- `text.fit` measures the "…" kerned against the character before it, as it is drawn.
+- The glyph cache's slot table grows (to 16,384 by default) instead of emptying at 768 glyphs:
+  960 glyphs took 4.2 ms a pass, every one a miss; now 3 µs. Glyphs are drawn at their key's
+  size, so close sizes look the same whichever came first.
+
+- Shortcuts: where Greek, Hebrew or Bulgarian have punctuation on a letter key, it is that letter
+  (Ctrl+Q did nothing on Greek). With a US layout as well, AltGr+L typing "ł" was taken for L, the
+  arrows Neo has on letter keys for those letters, and Turkish "ı" for I. `KeyEvent.label` and
+  `Xkb.label` now give Enter, Esc, arrows and the keypad their own keysym, not 0.
+- `log` hides the home folder wherever its name ends (`'/home/someone'`, `/home/someone: ...`),
+  not only before a "/" or at the end of the line.
+
+### Docs
+
+- One tray per D-Bus connection; serve the tray and the app's own objects with one `Server`
+  (docs/porting.md).
+- porting.md: moving an app that draws on the GPU, from moving tape: `zui.os`, the keyboard parts
+  with libwayland, and zui's protocol files in your own generator.
+- getting-started no longer claims Hyprland was tested; protocols.md no longer claims
+  `zui.input` destroys clipboard offers (it binds no data device yet); drawing.md says what
+  `BufferAge` keeps (per buffer, however many frames ago).
 
 ## v0.0.1 (2026-12-11)
 

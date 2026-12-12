@@ -45,8 +45,12 @@ The tests use Inter Medium and Inter Bold (SIL Open Font License, see `THIRD_PAR
 that paints straight into a frame without a draw list, as lull's window does. Both return the
 width drawn.
 
-`fit` returns the width of the part it keeps (without the "…"), exactly what `measure` gives for
-it, so a caller needn't measure again. `drawText` walks a line once when it has no width limit
+`fit` returns the part it keeps and whether a "…" follows (`dots`). `width` is the kept part
+alone and `total` the whole with its "…", exactly what `measure` gives for each, so a caller
+needn't measure again. The "…" is measured kerned against the character before it, as it is
+drawn: with Inter that is up to 2 px tighter, often room for one more character. Where even "…"
+doesn't fit, nothing is drawn (`cut` but not `dots`, and an empty `text`), so a line never spills
+past its width. `drawText` walks a line once when it has no width limit
 (the pen that draws it measures it) and twice when it has one. A 42-character line of Inter at
 15 px takes about 14 µs (78 µs before; ReleaseSafe). Most of that time used to be kerning: the
 class and coverage tables are now searched by halves, as HarfBuzz does, since the OpenType spec
@@ -73,10 +77,14 @@ font's `tnum` feature, so it works with any font.
 - **The rasteriser** is a port of font-rs: it finds each pixel's exact coverage from the
   outline's signed area. It also draws icon paths.
 - **The glyph cache** (`text.GlyphCache`) grows to what is drawn, up to the sizes you choose
-  (1 MB of glyphs by default), so its defaults cost a few kB for a few lines of text. Each glyph
-  is drawn at four positions within a pixel, a quarter apart, so text placed at fractional
-  positions keeps even spacing. When it is full at its most it starts again; once a window has
-  drawn its text, later frames allocate nothing.
+  (1 MB of glyphs and 16,384 slots by default), so its defaults cost a few kB for a few lines of
+  text. Each glyph is drawn at four positions within a pixel, a quarter apart, so text placed at
+  fractional positions keeps even spacing, and at its size rounded to 1/16 px, so close sizes
+  share it. Its slot table doubles when three quarters full: 960 glyphs (240 characters at four
+  offsets) stay found, 3 µs a pass, where a fixed 1024-slot table missed every one (4.2 ms). Only
+  when it is full at its most does it start again, and text bigger than that then misses every
+  frame: raise `max_slots` and `bytes` for it. Once a window has drawn its text, later frames
+  allocate nothing.
 - **Baselines** snap to whole device pixels, so text stays sharp at 1.5×.
 
 Draw lists store text as plain bytes. `text.Renderer` is the bridge: pass

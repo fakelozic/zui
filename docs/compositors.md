@@ -47,8 +47,9 @@ the window. A window with a shadow margin around it would get its blur shifted b
 ### Mutter wants a client-side frame
 
 Without `xdg-decoration` a window has no title bar unless it draws one. `Toplevel` reports
-`decorations == .client` and offers the pieces a frame needs: `setGeometry` for a shadow margin,
-`move`, `resize` and `showMenu` after a press. tape's frame (shadow, squircle corners, resize
+`decorations == .client` and offers the pieces a frame needs: a `margin` for a shadow (the
+surface grows around the window, see [Surfaces](concepts/surfaces.md)), `move`, `resize` and
+`showMenu` after a press. tape's frame (shadow, squircle corners, resize
 grips, a title bar) moves into `zui.ui` in phase 3a. Seen in lull and tape.
 
 ### Frame callbacks stop for hidden windows
@@ -57,12 +58,14 @@ A compositor may stop sending frame callbacks to a window nobody can see. zui's 
 (see [Surfaces](concepts/surfaces.md)) says so after one second, and xdg-shell version 6's
 `suspended` state says it earlier. Read in the code (lull's window).
 
-### Buffers come back on the next commit
+### Buffers come back on the next commit (KWin)
 
-KWin and Mutter keep the buffer on screen until a later commit replaces it, then release it. So
-a window needs two buffers to draw while one is shown. zui uses two by default and tracks what
-each missed (buffer age). The scripted compositor can also release at once, or never. Read in
-the code (lull's window, ryos's `shm.zig`).
+KWin keeps a committed `wl_shm` buffer until a later commit replaces it, then releases it. Mutter
+copies shared-memory buffers at commit and releases each one at once. So a window needs two
+buffers to draw while one is shown, and zui won't make a surface with fewer. It uses two by
+default and tracks what each missed (buffer age). The scripted compositor can release on
+replace, at once, or never. Measured: a window with one buffer and no frame callbacks drew 1 of
+20 frames on headless KWin 6.8.4 and 20 of 20 on headless Mutter 51 (zui review 2026-12-12).
 
 ### The first configure can wait in the buffer
 

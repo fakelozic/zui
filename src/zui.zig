@@ -22,6 +22,16 @@ pub const surface = @import("surface");
 /// Input: the seat, pointer frames, keys by position or through libxkbcommon (`dlopen`), key
 /// repeat and cursor shapes.
 pub const input = @import("input");
+/// The immediate-mode widget layer: `Ui`, the theme, focus, fades, damage, the first widgets
+/// and a headless test harness. Portable: it imports only `draw` and `text`.
+pub const ui = @import("ui");
+/// One window's immediate-mode UI (`ui.Ui`): what an app's view draws into.
+pub const Ui = ui.Ui;
+/// The easy path's pieces: `Options`, `Runner`, and `translate` (seat events to UI events).
+pub const runner = @import("run");
+/// Opens a window, runs the loop, and calls the app's view whenever the screen must change:
+/// `try zui.run(init, State, &state, .{ .title = "Counter", .view = view });`.
+pub const run = runner.run;
 
 test {
     @import("std").testing.refAllDecls(@This());

@@ -127,7 +127,8 @@ that the socket is quiet but `dispatch` still finds it.
 - **Destroy every server-created object you don't keep.** A clipboard offer (`wl_data_offer`)
   arrives with every copy in any app. Each one you leave alive holds one of the 512 server slots,
   and the 513th ends the connection with `error.TooManyObjects` (libwayland would only leak
-  memory). `zui.input` destroys the offers it doesn't use.
+  memory). `zui.input` doesn't bind `wl_data_device` yet (the clipboard is planned), so an app
+  that binds its own must destroy the offers itself.
 - Up to 510 client objects and 512 server objects at once; `error.TooManyObjects` after that.
 - A message that breaks the protocol ends the connection with `error.BadMessage`, as libwayland's
   does: a message larger than 4,096 bytes, an opcode its interface doesn't have, a message whose
@@ -206,12 +207,12 @@ uses the LLVM backend, because the default Debug backend emits no coverage for t
 | Client objects | 510 | `error.TooManyObjects` |
 | Server objects | 512 | `error.TooManyObjects` |
 | Waiting for room to send | 2 s | `error.Timeout` |
-| A roundtrip | 5 s | `error.Timeout` |
+| A roundtrip (`roundtrip_limit_ns`) | 5 s, even while events keep coming | `error.Timeout`; the sync is forgotten, so a late answer is dropped |
 
 ## Where the code came from
 
 - `wire.zig`: lull's `wayland/wire.zig`, with its roundtrip fixes (wait for opcode 0 of the
-  callback; check the deadline on every turn), plus ryos's server-created ids and `adopt`.
+  callback; check the deadline while events keep coming, too), plus ryos's server-created ids and `adopt`.
 - `tools/scanner.zig`: lull's scanner (identical in ryos), changed to emit descriptors, doc
   comments and formatted code.
 - `sys.zig`: the few calls the wire needs, from lull's `sys.zig`. They move to `zui.os` once it

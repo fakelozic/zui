@@ -949,17 +949,84 @@ test "xkb shortcuts: a letter is the key marked with it (de, fr, pl), a Latin ke
     }
 }
 
+test "xkb shortcuts: what a key means in layouts that mix, lack or repeat Latin letters" {
+    const gpa = testing.allocator;
+    const api = try root.testing.xkbOrSkip();
+    const m = root.keys.mask;
+    const alt_gr: u32 = 1 << 7; // Mod5
+    const Case = struct {
+        layout: [:0]const u8,
+        group: u32,
+        held: u32 = m.control,
+        /// The key pressed, by position.
+        key: Key,
+        sym: u32,
+        /// The only letter it is for shortcuts.
+        is: ?Key,
+    };
+    for ([_]Case{
+        // Greek and Hebrew have punctuation on letter keys: still the letter, from US or by position.
+        .{ .layout = "us,gr", .group = 1, .key = .q, .sym = ';', .is = .q },
+        .{ .layout = "gr", .group = 0, .key = .q, .sym = ';', .is = .q },
+        .{ .layout = "us,il", .group = 1, .key = .q, .sym = '/', .is = .q },
+        .{ .layout = "us,il", .group = 1, .key = .w, .sym = '\'', .is = .w },
+        .{ .layout = "il", .group = 0, .key = .w, .sym = '\'', .is = .w },
+        // A digit and Space stay what they are.
+        .{ .layout = "us,gr", .group = 1, .key = .digit_1, .sym = '1', .is = null },
+        .{ .layout = "us,ru", .group = 1, .key = .space, .sym = ' ', .is = null },
+        // AltGr+L types "ł" with a US layout too, not L.
+        .{ .layout = "us,pl", .group = 1, .held = alt_gr, .key = .l, .sym = 0x1b3, .is = null },
+        .{ .layout = "pl", .group = 0, .held = alt_gr, .key = .l, .sym = 0x1b3, .is = null },
+        // Turkish "ı" is where US has I; I is another key.
+        .{ .layout = "tr", .group = 0, .key = .i, .sym = 0x2b9, .is = null },
+        .{ .layout = "us,tr", .group = 1, .key = .i, .sym = 0x2b9, .is = null },
+        .{ .layout = "us,tr", .group = 1, .key = .apostrophe, .sym = 'i', .is = .i },
+        // Esperanto has no Q: the key where US has it.
+        .{ .layout = "epo", .group = 0, .key = .q, .sym = 0x2fe, .is = .q },
+        .{ .layout = "us,epo", .group = 1, .key = .q, .sym = 0x2fe, .is = .q },
+    }) |c| {
+        const text = try root.testing.keymapNamesOrSkip(gpa, .{ .layout = c.layout });
+        defer gpa.free(text);
+        inline for (.{ false, true }) |old_library| {
+            var k = try xkbKeyboard(api, text, old_library);
+            defer k.deinit();
+            setMods(&k, c.held, 0, 0, c.group);
+            const e = tap(&k, c.key);
+            errdefer std.debug.print("{s} group {d}, the {t} key: sym 0x{x}, label 0x{x}\n", .{ c.layout, c.group, c.key, e.sym, e.label });
+            try testing.expectEqual(c.sym, e.sym);
+            for ('a'..'z' + 1) |l| {
+                const letter = std.meta.stringToEnum(Key, &.{@as(u8, @intCast(l))}).?;
+                try testing.expectEqual(c.is == letter, e.isKey(letter));
+            }
+        }
+    }
+    // Neo's arrow layer is on letter keys: arrows and Esc, with US before it too.
+    const neo = try root.testing.keymapNamesOrSkip(gpa, .{ .layout = "us,de", .variant = ",neo" });
+    defer gpa.free(neo);
+    var k = try xkbKeyboard(api, neo, false);
+    defer k.deinit();
+    const layer_4 = for (0..8) |bit| {
+        setMods(&k, @as(u32, 1) << @intCast(bit), 0, 0, 1);
+        if (tap(&k, .f).sym == root.keys.keysym.right) break true;
+    } else false;
+    try testing.expect(layer_4);
+    const right = tap(&k, .f);
+    try testing.expectEqual(root.keys.keysym.right, right.label);
+    try testing.expect(!right.isKey(.f));
+}
+
 /// A self-contained keymap: three layouts on two keys (evdev 30 and 31, US A and S), and a key
-/// (evdev 32, US D) that types U+0085, a C1 control.
+/// (evdev 32, US D) that types U+0085, a C1 control. Evdev 33 (US F) is an arrow in the second.
 const handmade_keymap =
     \\xkb_keymap {
-    \\  xkb_keycodes { minimum = 8; maximum = 255; <K1> = 38; <K2> = 39; <K3> = 40; };
+    \\  xkb_keycodes { minimum = 8; maximum = 255; <K1> = 38; <K2> = 39; <K3> = 40; <K4> = 41; };
     \\  xkb_types { };
     \\  xkb_compat { };
     \\  xkb_symbols {
     \\    key <K1> { symbols[Group1] = [ x ], symbols[Group2] = [ Cyrillic_ef ], symbols[Group3] = [ q ] };
     \\    key <K2> { symbols[Group1] = [ Greek_alpha ], symbols[Group2] = [ Cyrillic_a ], symbols[Group3] = [ x ] };
     \\    key <K3> { [ U0085 ] };
+    \\    key <K4> { symbols[Group1] = [ f ], symbols[Group2] = [ Right ] };
     \\  };
     \\};
 ;
@@ -977,6 +1044,10 @@ test "xkb: a Latin label from a later layout is refused when an earlier layout h
     const k2 = tap(&k, .s);
     try testing.expectEqual(@as(u32, 0), k2.label);
     try testing.expect(!k2.is(.x, .{ .ctrl = true }) and k2.is(.s, .{ .ctrl = true }));
+    // K4 is an arrow in this layout, F in the first: an arrow.
+    const k4 = tap(&k, .f);
+    try testing.expectEqual(root.keys.keysym.right, k4.label);
+    try testing.expect(!k4.is(.f, .{ .ctrl = true }));
 }
 
 test "xkb: a key that types a C1 control types no text (review G)" {

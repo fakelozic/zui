@@ -61,7 +61,8 @@ pub const Pool = struct {
     age: draw.BufferAge = .{},
 
     /// Makes `count` buffers of `width` × `height` pixels in `format` (destroying any it had).
-    /// Every buffer starts "fresh": the first frame drawn into each is drawn whole.
+    /// Every buffer starts "fresh": the first frame drawn into each is drawn whole. On failure the
+    /// pool holds none, and nothing it made is left on the connection.
     pub fn resize(pool: *Pool, c: *wl.Conn, shm: u32, width: u32, height: u32, format: draw.Format, count: u8) Error!void {
         if (width == 0 or height == 0 or count == 0 or count > max_buffers) return error.BadSize;
         const stride = std.math.mul(u32, width, 4) catch return error.BadSize;
@@ -78,6 +79,9 @@ pub const Pool = struct {
         errdefer os.sys.unmap(memory);
         // The connection closes the descriptor once it is sent; the mapping stays.
         const id = try p.wl_shm.create_pool(c, shm, @fromBackingInt(fd), @intCast(total));
+        // The pool request may be queued already, so the compositor would keep the pool and its
+        // memory until disconnect if a buffer below fails (zui review 2026-12-11, ZUI-04).
+        errdefer p.wl_shm_pool.destroy(c, id) catch {};
         var made: [max_buffers]Buffer = @splat(.{});
         errdefer for (made[0..count]) |b| if (b.id != 0) p.wl_buffer.destroy(c, b.id) catch {};
         for (made[0..count], 0..) |*b, i| {
@@ -117,12 +121,28 @@ pub const Pool = struct {
         return best;
     }
 
-    /// Records `changed` (device pixels) against every buffer, then returns what buffer `index`
-    /// must redraw before it is shown: everything that changed since it was last drawn, or the
-    /// whole buffer the first time. Marks it caught up.
-    pub fn take(pool: *Pool, index: u8, changed: *const draw.Region) draw.Region {
+    /// What buffer `index` must redraw before it is shown, if `changed` (device pixels) is this
+    /// frame's damage: everything that changed since it was last shown, or the whole buffer the
+    /// first time. Changes nothing, so a frame given up on can ask again; `shown` records it.
+    pub fn needs(pool: *const Pool, index: u8, changed: *const draw.Region) draw.Region {
+        if (pool.age.fresh[index]) return .of(.whole(pool.width, pool.height));
+        var out = pool.age.pending[index];
+        out.addRegion(changed);
+        return out;
+    }
+
+    /// Records that buffer `index` was shown with `changed` redrawn: every other buffer missed
+    /// `changed`, and this one is caught up.
+    pub fn shown(pool: *Pool, index: u8, changed: *const draw.Region) void {
         pool.age.frame(changed);
-        return pool.age.take(index, pool.width, pool.height);
+        _ = pool.age.take(index, pool.width, pool.height);
+    }
+
+    /// `needs` and `shown` at once, for a frame that is sure to be shown.
+    pub fn take(pool: *Pool, index: u8, changed: *const draw.Region) draw.Region {
+        const out = pool.needs(index, changed);
+        pool.shown(index, changed);
+        return out;
     }
 
     /// Buffer `index`'s pixels, `width * height` of them, row after row.
@@ -187,6 +207,24 @@ test "a pool's buffers are made, released by id, and caught up by age" {
     // The first buffer missed the small change while the second was drawn: it catches up on it.
     const catch_up = pool.take(first, &.{});
     try std.testing.expectEqual(@as(u64, 4), catch_up.area());
+}
+
+test "a resize that runs out of ids leaves no pool behind on the connection" {
+    var c: wl.Conn = .{ .fd = -1 };
+    defer c.deinit();
+    c.objects[1] = .{ .interface = &p.wl_display.interface, .version = 1 };
+    const shm = try c.create(&p.wl_shm.interface, 1);
+    // Room for the pool and one buffer, not two (zui review 2026-12-11, ZUI-04).
+    const last = c.objects.len - 1;
+    for (c.objects[shm + 1 .. last - 1]) |*slot| slot.* = .{ .interface = &p.wl_callback.interface, .version = 1 };
+    var pool: Pool = .{};
+    try std.testing.expectError(error.TooManyObjects, pool.resize(&c, shm, 4, 4, .xrgb8888, 2));
+    try std.testing.expectEqual(@as(u8, 0), pool.count);
+    // Both the pool and the one buffer made were destroyed: their ids wait for delete_id.
+    for ([_]usize{ last - 1, last }) |id| {
+        try std.testing.expect(c.objects[id].interface != null);
+        try std.testing.expect(c.objects[id].gone);
+    }
 }
 
 test "a pool refuses sizes the protocol can't carry" {

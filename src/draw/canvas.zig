@@ -113,8 +113,19 @@ pub const Scratch = struct {
     acc: [(side + 2) * side]f32 = undefined,
 };
 
+/// Optional storage for repeated corners and shadows. Initialise with `.{}`.
+/// Masks depend only on geometry. They can be reused across frames and colours.
+pub const PaintCache = struct {
+    busy: std.atomic.Mutex = .unlocked,
+    shadows: ShadowTiles = .{},
+    corners: [Corner.max_radius]Corner = @splat(.{}),
+};
+
 /// The default scratch, for the UI thread.
 pub var shared_scratch: Scratch = .{};
+
+/// Shared by default. As with scratch, unused pages cost no resident memory.
+pub var shared_cache: PaintCache = .{};
 
 /// A buffer to draw into.
 pub const Canvas = struct {
@@ -128,6 +139,14 @@ pub const Canvas = struct {
     /// Drawing never touches pixels outside this. In device pixels.
     clip: DeviceRect,
     scratch: *Scratch = &shared_scratch,
+    /// Set to null to draw without caching or supply a private cache.
+    /// A busy cache never stalls a frame. Path scratch remains per thread.
+    cache: ?*PaintCache = &shared_cache,
+
+    fn tryCache(c: *const Canvas) ?*PaintCache {
+        const cache = c.cache orelse return null;
+        return if (cache.busy.tryLock()) cache else null;
+    }
 
     /// A canvas over `pixels` (`width * height`, tightly packed), clipped to the whole buffer.
     pub fn init(pixels: []u32, width: usize, height: usize, format: Format, scale: Scale) Canvas {
@@ -171,7 +190,7 @@ pub const Canvas = struct {
     /// Blends one premultiplied colour over pixel (`x`, `y`). No clip check.
     pub fn blendAt(c: *Canvas, x: usize, y: usize, src: Premul) void {
         const at = y * c.stride + x;
-        c.pixels[at] = over(c.format, c.pixels[at], src);
+        c.pixels[at] = if (src.a == 255) src.pixel() else over(c.format, c.pixels[at], src);
     }
 
     fn blendSpan(c: *Canvas, y: usize, x0: usize, x1: usize, src: Premul) void {
@@ -210,8 +229,14 @@ pub const Canvas = struct {
         if (fill.a == 0 and edge.a == 0) return;
         // Pixels at least this far inside are solid fill: no edge, no border.
         const solid = 0.5 + bw;
+        const cache = if (shape.r > 0) c.tryCache() else null;
+        defer if (cache) |owned| owned.busy.unlock();
+        const corner = if (cache) |owned| Corner.get(owned, shape, outer) else null;
+        const radius: i32 = if (corner != null) @intFromFloat(shape.r) else 0;
         for (@intCast(area.y0)..@intCast(area.y1)) |y| {
             const py = @as(f32, @floatFromInt(y)) + 0.5;
+            const iy: i32 = @intCast(y);
+            const cy = @min(iy - outer.y0, outer.y1 - 1 - iy);
             var x0: usize = @intCast(area.x0);
             const x_end: usize = @intCast(area.x1);
             const span0, const span1 = shape.solidSpan(py, solid, x0, x_end);
@@ -226,7 +251,9 @@ pub const Canvas = struct {
                     continue;
                 }
                 const px = @as(f32, @floatFromInt(x0)) + 0.5;
-                const d = shape.distance(px, py);
+                const ix: i32 = @intCast(x0);
+                const cx = @min(ix - outer.x0, outer.x1 - 1 - ix);
+                const d = if (cy < radius and cx < radius) corner.?.distances[@intCast(cy)][@intCast(cx)] else shape.distance(px, py);
                 const cover = coverage(d);
                 if (x0 == flat0 and flat1 > flat0) {
                     if (cover > 0) overSpan(c.format, c.row(y)[flat0..flat1], boxColor(fill, edge, bw, d, cover));
@@ -261,7 +288,8 @@ pub const Canvas = struct {
     pub fn shadow(c: *Canvas, rect: Rect, radius: f32, exponent: f32, sh: Shadow) void {
         const p = sh.color.premultiplied();
         if (p.a == 0 or rect.isEmpty()) return;
-        const area = c.bounds(c.shadowBounds(rect, sh));
+        const bounds_rect = c.shadowBounds(rect, sh);
+        const area = c.bounds(bounds_rect);
         if (area.isEmpty()) return;
         const s = c.scale.factor();
         const owner = Shape.init(rect.snap(c.scale), c.scale.px(radius), exponent);
@@ -278,6 +306,10 @@ pub const Canvas = struct {
             .sigma = @max(sh.blur, 0) * s / 2,
         };
         if (blurred.hw <= 0 or blurred.hh <= 0) return;
+        if (c.tryCache()) |cache| {
+            defer cache.busy.unlock();
+            if (cache.shadows.paint(c, bounds_rect, area, owner, blurred, p)) return;
+        }
         // What depends only on the column (the full-width share across) is worked out once here,
         // and what depends only on the row once per row (`Blurred.row`): per pixel that leaves a
         // multiply on straight rows. Same arithmetic in the same order, so the same pixels; about
@@ -351,17 +383,27 @@ pub const Canvas = struct {
         const len = @max(@abs(w * dx) + @abs(h * dy), 1e-3);
         const stops = g.stops[0..@min(g.stop_count, max_stops)];
         const line: Line = .{ .cx = shape.cx, .cy = shape.cy, .dx = dx, .dy = dy, .len = len };
+        var bands: Bands = .{};
+        const runs = bands.prepare(line, stops, area);
         for (@intCast(area.y0)..@intCast(area.y1)) |y| {
             const py = @as(f32, @floatFromInt(y)) + 0.5;
-            // In the solid middle every pixel is covered: no distance to work out, and `lanes`
-            // pixels at a time.
-            const span0, const span1 = shape.solidSpan(py, 0.5, @intCast(area.x0), @intCast(area.x1));
+            // The straight part between two rounded corners may be solid
+            // even when the row reaches the top or bottom of the shape.
+            var solid = shape.solidSpan(py, 0.5, @intCast(area.x0), @intCast(area.x1));
+            if (solid[0] == solid[1]) {
+                const flat = shape.flatSpan(py, @intCast(area.x0), @intCast(area.x1));
+                if (flat[0] < flat[1] and coverage(shape.distance(@as(f32, @floatFromInt(flat[0])) + 0.5, py)) >= 1) solid = flat;
+            }
+            const span0, const span1 = solid;
             var x: usize = @intCast(area.x0);
             // Where the vector steps go on: after a step that crosses a stop is drawn alone.
             var next_step = span0;
             while (x < area.x1) {
                 if (x == next_step and x < span1) {
-                    x = c.gradientSpan(y, py, x, span1, line, stops);
+                    if (runs) {
+                        if (line.dx < 0) bands.fill(c, line, y, py, x, span1, true) else bands.fill(c, line, y, py, x, span1, false);
+                        x = span1;
+                    } else x = c.gradientSpan(y, py, x, span1, line, stops);
                     next_step = @min(x + lanes, span1);
                     if (x == span1) continue;
                 }
@@ -388,12 +430,12 @@ pub const Canvas = struct {
             const px = @as(Floats, @splat(@floatFromInt(x))) + centres;
             const k = line.atLanes(px, py);
             const first = segmentOfLanes(stops, k) orelse return x;
-            const d = load(pixels, x);
             switch (first) {
                 0, Segment.after => {
                     const p = stops[if (first == 0) 0 else stops.len - 1].color.premultiplied();
                     if (p.a == 0) continue;
-                    pixels[x..][0..lanes].* = overWords(c.format, d, @bitCast(@as(Words, @splat(p.pixel()))));
+                    const words: Words = @splat(p.pixel());
+                    pixels[x..][0..lanes].* = if (p.a == 255) words else overWords(c.format, load(pixels, x), @bitCast(words));
                 },
                 else => {
                     // As `colorAt`, the same operations in the same order on each lane.
@@ -406,6 +448,12 @@ pub const Canvas = struct {
                     var ch: [4]PerPixel = undefined;
                     inline for (&ch, pa, pb) |*out, from, to| out.* = bytesOf(@as(Floats, @splat(from)) + @as(Floats, @splat(to - from)) * t);
                     const w = @as(Words, ch[3]) << @splat(24) | @as(Words, ch[0]) << @splat(16) | @as(Words, ch[1]) << @splat(8) | @as(Words, ch[2]);
+                    // An opaque first gradient may be writing a fresh buffer.
+                    if (pa[3] == 1 and pb[3] == 1) {
+                        pixels[x..][0..lanes].* = w;
+                        continue;
+                    }
+                    const d = load(pixels, x);
                     // A pixel whose colour came out clear is skipped, as `gradient` skips it.
                     pixels[x..][0..lanes].* = @select(u32, ch[3] != @as(PerPixel, @splat(0)), overWords(c.format, d, @bitCast(w)), d);
                 },
@@ -922,6 +970,135 @@ const Blurred = struct {
     }
 };
 
+/// Every snapped G2 corner of the same whole-pixel radius has the same
+/// distances. Store one quadrant and mirror the indices at the other edges.
+const Corner = struct {
+    const max_radius = 24;
+    ready: bool = false,
+    distances: [max_radius][max_radius]f32 = undefined,
+
+    fn get(cache: *PaintCache, s: Shape, outer: DeviceRect) ?*const Corner {
+        if (s.e != g2_exponent or s.r < 1 or s.r > max_radius or @trunc(s.r) != s.r or
+            outer.x0 < -1048576 or outer.y0 < -1048576 or outer.x1 > 1048576 or outer.y1 > 1048576) return null;
+        const r: usize = @intFromFloat(s.r);
+        const corner = &cache.corners[r - 1];
+        if (!corner.ready) {
+            const shape: Shape = .{ .hw = s.r, .hh = s.r, .cx = s.r, .cy = s.r, .r = s.r, .e = s.e };
+            for (0..r) |y| for (0..r) |x| {
+                corner.distances[y][x] = shape.distance(@as(f32, @floatFromInt(x)) + 0.5, @as(f32, @floatFromInt(y)) + 0.5);
+            };
+            corner.ready = true;
+        }
+        return corner;
+    }
+};
+
+/// The coverage of a blurred box, independent of its colour and background.
+/// In the straight middle the same column (or row) repeats, so a large panel
+/// needs only the four corners and one sample along each straight edge.
+const ShadowTiles = struct {
+    const Key = struct { owner: Shape, blur: Blurred, w: u32, h: u32 };
+    const Tile = struct {
+        key: ?Key = null,
+        x: Axis = undefined,
+        y: Axis = undefined,
+        mask: [128 * 1024]u8 = undefined,
+    };
+    tiles: [4]Tile = @splat(.{}),
+    next: usize = 0,
+
+    const Axis = struct {
+        first: usize,
+        last: usize,
+        stride: usize,
+
+        fn init(n: usize, a: f32, inner_a: f32, b: f32, inner_b: f32) Axis {
+            // Stay two pixels clear of the limits so rounding of the
+            // distance and Gaussian calculations cannot change a sample.
+            const start = @max(a - inner_a, b - inner_b) + 2;
+            const end = @min(a + inner_a, b + inner_b) - 2;
+            const limit: f32 = @floatFromInt(n);
+            const left: usize = @intFromFloat(std.math.clamp(@ceil(start), 0, limit));
+            const right: usize = @intFromFloat(std.math.clamp(@floor(end), 0, limit));
+            if (left >= right) return .{ .first = n, .last = n, .stride = n };
+            return .{ .first = left, .last = right, .stride = n - (right - left) + 1 };
+        }
+
+        fn source(axis: Axis, i: usize) usize {
+            if (i < axis.first) return i;
+            if (i < axis.last) return axis.first;
+            return axis.first + 1 + (i - axis.last);
+        }
+
+        fn centre(axis: Axis, i: usize) f32 {
+            const pos = if (i <= axis.first) i else axis.last + (i - axis.first - 1);
+            return @as(f32, @floatFromInt(pos)) + 0.5;
+        }
+    };
+
+    fn paint(cache: *ShadowTiles, c: *Canvas, bounds: DeviceRect, area: DeviceRect, owner: Shape, blur: Blurred, p: Premul) bool {
+        // A small clip is cheaper to draw directly than to build a whole mask for.
+        if (blur.sigma < 0.25 or bounds.width() > 16384 or bounds.height() > 16384 or
+            bounds.x1 > 1 << 22 or bounds.y1 > 1 << 22 or
+            area.area() * 2 < bounds.area()) return false;
+        var key: Key = .{ .owner = owner, .blur = blur, .w = bounds.width(), .h = bounds.height() };
+        // Only normalise a centre if translating it by whole pixels loses
+        // no precision. A fractional shift changes the coverage.
+        if (!relative(&key.owner.cx, bounds.x0) or !relative(&key.owner.cy, bounds.y0) or
+            !relative(&key.blur.cx, bounds.x0) or !relative(&key.blur.cy, bounds.y0)) return false;
+        const tile = cache.get(key) orelse return false;
+        const left: usize = @intCast(area.x0 - bounds.x0);
+        const right: usize = @intCast(area.x1 - bounds.x0);
+        const mid0 = std.math.clamp(tile.x.first, left, right);
+        const mid1 = std.math.clamp(tile.x.last, mid0, right);
+        for (@intCast(area.y0)..@intCast(area.y1)) |y| {
+            const row = tile.y.source(@intCast(@as(i32, @intCast(y)) - bounds.y0));
+            const cov = tile.mask[row * tile.x.stride ..][0..tile.x.stride];
+            const dst = c.row(y)[@intCast(area.x0)..@intCast(area.x1)];
+            if (left < mid0) maskRow(c.format, dst[0 .. mid0 - left], cov[left..mid0], p);
+            if (mid0 < mid1 and cov[tile.x.first] > 0) overSpan(c.format, dst[mid0 - left .. mid1 - left], p.scale(cov[tile.x.first]));
+            if (mid1 < right) maskRow(c.format, dst[mid1 - left ..], cov[tile.x.source(mid1)..][0 .. right - mid1], p);
+        }
+        return true;
+    }
+
+    fn relative(v: *f32, origin: i32) bool {
+        const exact = @as(f64, v.*) - @as(f64, @floatFromInt(origin));
+        v.* = @floatCast(exact);
+        return @abs(v.*) <= 32768 and @as(f64, v.*) == exact;
+    }
+
+    fn get(cache: *ShadowTiles, key: Key) ?*const Tile {
+        for (&cache.tiles) |*tile| if (tile.key) |k| {
+            if (std.meta.eql(k, key)) return tile;
+        };
+        const o = key.owner;
+        const b = key.blur;
+        const r = @max(o.r, 1);
+        // Across, erfFast has saturated at both edges for every step.
+        // Down, the whole six-sigma interval lies on the straight sides.
+        const xs = Axis.init(key.w, o.cx, o.hw - r, b.cx, b.hw - b.r - 4.01 * b.sigma / std.math.sqrt1_2);
+        const ys = Axis.init(key.h, o.cy, o.hh - r, b.cy, b.hh - b.r - 3 * b.sigma);
+        const tile = &cache.tiles[cache.next];
+        if (xs.stride * ys.stride > tile.mask.len) return null;
+        cache.next = (cache.next + 1) % cache.tiles.len;
+        tile.x = xs;
+        tile.y = ys;
+        tile.key = key;
+        for (0..ys.stride) |row| {
+            const py = ys.centre(row);
+            const shade = b.row(py);
+            for (0..xs.stride) |col| {
+                const px = xs.centre(col);
+                const off = @abs(px - o.cx) >= o.hw + 1 or @abs(py - o.cy) >= o.hh + 1;
+                const under = if (off) 0 else coverage(o.distance(px, py));
+                tile.mask[row * xs.stride + col] = if (under >= 1) 0 else color_mod.byte(b.valueIn(&shade, px, py, null) * (1 - under));
+            }
+        }
+        return tile;
+    }
+};
+
 const erf_samples = 4096;
 const erf_step: f32 = 4.0 / @as(f32, erf_samples);
 /// `erf` at `erf_samples` + 1 even steps over 0 to 4, worked out when compiling.
@@ -953,7 +1130,89 @@ pub fn erf(x: f32) f32 {
     return sign * y;
 }
 
-/// The premultiplied colour at `k` (0 to 1) along a gradient's stops, interpolated premultiplied.
+/// Gentle gradients have very few distinct colours after rounding to bytes.
+/// Each channel is monotone between two stops. Once a pixel value changes it
+/// cannot recur in that segment, so we can find each change by binary search.
+const Bands = struct {
+    const Band = struct { at: f32, colour: Premul };
+    items: [96]Band = undefined,
+    len: usize = 0,
+
+    fn prepare(b: *Bands, line: Line, stops: []const Stop, area: DeviceRect) bool {
+        if (area.width() < 128 or area.height() < 32 or area.x1 > 1 << 22 or
+            !(stops[0].at >= 0) or !(stops[stops.len - 1].at <= 1) or
+            !std.math.isFinite(line.dx) or !std.math.isFinite(line.dy)) return false;
+        // Avoid the search if the runs would be short.
+        var changes: usize = 0;
+        for (stops[0 .. stops.len - 1], stops[1..]) |a, z| {
+            if (!(z.at > a.at)) return false;
+            const from = a.color.premultiplied();
+            const to = z.color.premultiplied();
+            changes += @max(@abs(@as(i32, to.r) - from.r), @abs(@as(i32, to.g) - from.g), @abs(@as(i32, to.b) - from.b), @abs(@as(i32, to.a) - from.a));
+        }
+        if (changes >= b.items.len or changes * 16 > area.width()) return false;
+
+        b.items[0] = .{ .at = 0, .colour = stops[0].color.premultiplied() };
+        b.len = 1;
+        // Positive floats have the same order as their bit patterns. Find
+        // the first f32 giving the next colour, with colorAt's exact rounding.
+        var lo: u32 = @bitCast(@abs(stops[0].at));
+        for (stops[1..]) |stop| {
+            const limit: u32 = @bitCast(stop.at);
+            const end = colorAt(stops, stop.at);
+            // At the start of a new segment interpolation starts afresh.
+            // Its first sample can differ from the previous rounded endpoint.
+            lo += 1;
+            if (!b.append(stops, lo)) return false;
+            while (b.items[b.len - 1].colour.pixel() != end.pixel()) {
+                var hi = limit;
+                while (hi - lo > 1) {
+                    const mid = lo + (hi - lo) / 2;
+                    if (colorAt(stops, @bitCast(mid)).pixel() == b.items[b.len - 1].colour.pixel()) lo = mid else hi = mid;
+                }
+                lo = hi;
+                if (!b.append(stops, lo)) return false;
+            }
+            lo = limit;
+        }
+        return b.append(stops, lo + 1);
+    }
+
+    fn append(b: *Bands, stops: []const Stop, bits: u32) bool {
+        const k: f32 = @bitCast(bits);
+        const colour = colorAt(stops, k);
+        if (colour.pixel() == b.items[b.len - 1].colour.pixel()) return true;
+        if (b.len == b.items.len) return false;
+        b.items[b.len] = .{ .at = k, .colour = colour };
+        b.len += 1;
+        return true;
+    }
+
+    fn fill(b: *const Bands, c: *Canvas, line: Line, y: usize, py: f32, left: usize, right: usize, comptime reverse: bool) void {
+        var x = left;
+        var colour = if (reverse) b.items[b.len - 1].colour else b.items[0].colour;
+        const start = line.at(@as(f32, @floatFromInt(left)) + 0.5, py);
+        const last = line.at(@as(f32, @floatFromInt(right - 1)) + 0.5, py);
+        for (1..b.len) |i| {
+            const j = if (reverse) b.len - i else i;
+            const k = b.items[j].at;
+            if ((last >= k) == reverse) break;
+            if ((start >= k) == reverse) {
+                // Project the threshold back to the row. Correct the estimate
+                // with the original formula at the actual pixel centres.
+                const cross = ((k - 0.5) * line.len - (py - line.cy) * line.dy) / line.dx + line.cx;
+                var end: usize = @intFromFloat(std.math.clamp(cross, @as(f32, @floatFromInt(x)), @as(f32, @floatFromInt(right))));
+                while (end > x and (line.at(@as(f32, @floatFromInt(end - 1)) + 0.5, py) >= k) != reverse) end -= 1;
+                while (end < right and (line.at(@as(f32, @floatFromInt(end)) + 0.5, py) >= k) == reverse) end += 1;
+                c.blendSpan(y, x, end, colour);
+                x = end;
+            }
+            colour = if (reverse) b.items[j - 1].colour else b.items[j].colour;
+        }
+        c.blendSpan(y, x, right, colour);
+    }
+};
+
 /// A gradient's direction across its box: `at` is where a pixel centre falls along it, 0 to 1.
 const Line = struct {
     cx: f32,
@@ -1007,6 +1266,7 @@ const centres: Floats = blk: {
     break :blk v;
 };
 
+/// The premultiplied colour at `k` along the gradient, interpolated premultiplied.
 fn colorAt(stops: []const Stop, k: f32) Premul {
     if (stops.len == 0) return .zero;
     if (!(k > stops[0].at)) return stops[0].color.premultiplied();
@@ -1789,5 +2049,113 @@ test "a pixel a whole pixel clear of a box's rectangle has none of the box, what
             if (@abs(px - shape.cx) < shape.hw + 1 and @abs(py - shape.cy) < shape.hh + 1) continue;
             try testing.expectEqual(@as(f32, 0), coverage(shape.distance(px, py)));
         };
+    }
+}
+
+test "gradient runs match the scalar painter in both directions and through clips" {
+    const w = 320;
+    const h = 68;
+    var a: [w * h]u32 = undefined;
+    var b: [w * h]u32 = undefined;
+    const angles = [_]f32{ 0, 90, -90, 180, 134, -134, 160, 270, 0.00001, 359.99997 };
+    for (angles) |angle| {
+        for ([_]Format{ .argb8888, .xrgb8888 }) |format| {
+            var c = Canvas.init(&a, w, h, format, .one);
+            c.clip = .{ .x0 = 11, .y0 = 1, .x1 = 305, .y1 = 65 };
+            var fast = c;
+            fast.pixels = &b;
+            var g: Gradient = .{ .rect = .{ .x = 4, .y = 0, .w = 305, .h = 68 }, .angle = angle, .radius = 11, .stop_count = 3 };
+            g.stops[0] = .{ .at = 0, .color = Color.white.withAlpha(0.06) };
+            g.stops[1] = .{ .at = 0.4, .color = Color.white.withAlpha(0.015) };
+            g.stops[2] = .{ .at = 0.65, .color = .transparent };
+            for (0..3) |variant| {
+                if (variant == 1) {
+                    g.radius = 0;
+                    g.stop_count = 2;
+                    g.stops[0] = .{ .at = 0, .color = .hex(0x19243b) };
+                    g.stops[1] = .{ .at = 1, .color = .hex(0x161831) };
+                }
+                if (variant == 2) {
+                    g.stop_count = 4;
+                    g.stops[0].at = 0.05;
+                    g.stops[1].at = 0.5;
+                    g.stops[2] = .{ .at = 0.50000006, .color = .hex(0x172336) };
+                    g.stops[3] = .{ .at = 0.76, .color = .hex(0x1b2336) };
+                }
+                @memset(&a, 0xaf4a4943);
+                b = a;
+                gradientPlain(&c, g);
+                fast.gradient(g);
+                try testing.expectEqualSlices(u32, &a, &b);
+            }
+        }
+    }
+}
+
+test "shadow tiles repeat flat rows and columns and keep the fractional offset" {
+    const w = 288;
+    const h = 148;
+    const cache = try testing.allocator.create(PaintCache);
+    defer testing.allocator.destroy(cache);
+    cache.* = .{};
+    var a: [w * h]u32 = undefined;
+    var b: [w * h]u32 = undefined;
+    for ([_]Format{ .argb8888, .xrgb8888 }) |format| {
+        var plain = Canvas.init(&a, w, h, format, .{ .per120 = 180 });
+        var fast = plain;
+        fast.pixels = &b;
+        fast.cache = cache;
+        for ([_]f32{ 0, 2, 2.5, -8, 2.5, 0 }, 0..) |x, i| {
+            const rect: Rect = .{ .x = x, .y = 11, .w = 160, .h = 69 };
+            const sh: Shadow = .{ .blur = 8, .dx = -0.5, .dy = 1.5, .spread = 0.5, .color = if (i % 2 == 0) .hexAlpha(0x79514b, 0.65) else .black };
+            @memset(&a, 0xff7d5286);
+            b = a;
+            fast.clip = if (i == 4) .{ .x0 = 30, .y0 = 0, .x1 = 277, .y1 = 123 } else fast.whole();
+            plain.clip = fast.clip;
+            shadowPlain(&plain, rect, 8, 5, sh);
+            fast.shadow(rect, 8, 5, sh);
+            try testing.expectEqualSlices(u32, &a, &b);
+            if (i == 0 and format == .argb8888) {
+                try testing.expect(cache.shadows.tiles[0].key != null);
+                try testing.expect(cache.shadows.tiles[0].x.stride < cache.shadows.tiles[0].key.?.w);
+                try testing.expect(cache.shadows.tiles[0].y.stride < cache.shadows.tiles[0].key.?.h);
+            }
+            if (i == 1 and format == .argb8888) try testing.expectEqual(@as(usize, 1), cache.shadows.next);
+        }
+    }
+}
+
+test "G2 corner distances match all four corners at every cached radius" {
+    var a: [73 * 60]u32 = undefined;
+    var b: [73 * 60]u32 = undefined;
+    var plain = Canvas.init(&a, 73, 60, .argb8888, .one);
+    var fast = Canvas.init(&b, 73, 60, .argb8888, .one);
+    for (1..Corner.max_radius + 1) |r| {
+        const rect: Rect = .{ .x = 1, .y = 2, .w = 69, .h = 56 };
+        const style: BoxStyle = .{ .radius = @floatFromInt(r), .fill = .hexAlpha(0xff8844, 0.75), .border = .{ .width = 2, .color = .white } };
+        @memset(&a, 0x40102030);
+        b = a;
+        boxPlain(&plain, rect, style);
+        fast.box(rect, style);
+        try testing.expectEqualSlices(u32, &a, &b);
+    }
+}
+
+test "a busy or disabled paint cache falls back without changing pixels" {
+    const cache = try testing.allocator.create(PaintCache);
+    defer testing.allocator.destroy(cache);
+    cache.* = .{};
+    var want: [96 * 64]u32 = undefined;
+    var pixels: [96 * 64]u32 = undefined;
+    const rect: Rect = .{ .x = 10, .y = 12, .w = 76, .h = 40 };
+    var c = Canvas.init(&pixels, 96, 64, .argb8888, .one);
+    for (0..3) |i| {
+        c.cache = if (i == 1) null else cache;
+        if (i == 2) try testing.expect(cache.busy.tryLock());
+        defer if (i == 2) cache.busy.unlock();
+        c.clear(c.whole(), .transparent);
+        c.shadow(rect, 8, 5, .{ .blur = 6, .dy = 2, .color = .hexAlpha(0x546708, 0.4) });
+        c.box(rect, .{ .radius = 8, .fill = .hexAlpha(0x9988ff, 0.87) });
+        if (i == 0) want = pixels else try testing.expectEqualSlices(u32, &want, &pixels);
     }
 }

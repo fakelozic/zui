@@ -58,7 +58,7 @@ pub const Writer = struct {
         while (i < detail.len) {
             // The whole folder only: /home/someone2 is another user's, not `~2`.
             const is_home = self.home.len > 1 and std.mem.startsWith(u8, detail[i..], self.home) and
-                (i + self.home.len == detail.len or detail[i + self.home.len] == '/');
+                endsName(detail[i + self.home.len ..]);
             const piece = if (is_home) "~" else detail[i .. i + 1];
             if (len + piece.len > message_limit + 4) {
                 more = true;
@@ -77,6 +77,19 @@ pub const Writer = struct {
         try quote(out, replaced[0..len]);
     }
 };
+
+/// Whether a folder's name ends where `rest` starts: at the end, or at anything that doesn't go on
+/// with a name. Programs write paths in quotes, before a colon or at the end of a sentence
+/// (`Permission denied: '/home/someone'`), and those must be hidden too.
+fn endsName(rest: []const u8) bool {
+    const dots = for (rest, 0..) |c, i| {
+        if (c != '.') break i;
+    } else return true;
+    return switch (rest[dots]) {
+        'a'...'z', 'A'...'Z', '0'...'9', '_', '-', 0x80...0xff => false,
+        else => true,
+    };
+}
 
 /// The longest a line can get: every byte of a message escaped as `\u00XX`, plus the fields.
 pub const line_limit = (message_limit + 8) * 6 + 1024;
@@ -262,6 +275,25 @@ test "a quote in the process name, and a folder that only starts like home" {
     defer parsed.deinit();
     try testing.expectEqualStrings("win\"dow", parsed.value.object.get("process").?.string);
     try testing.expectEqualStrings("/home/x2/a and ~/b and ~", parsed.value.object.get("detail").?.string);
+}
+
+test "home is hidden wherever its name ends, and no other folder is" {
+    const writer: Writer = .{ .process = "p", .run = "r", .pid = 1, .home = "/home/x" };
+    for ([_][2][]const u8{
+        .{ "denied: '/home/x'", "denied: '~'" },
+        .{ "/home/x: full", "~: full" },
+        .{ "in /home/x, (/home/x) \"/home/x\"\n/home/x\n", "in ~, (~) \"~\"\n~\n" },
+        .{ "can't read /home/x. Or /home/x...", "can't read ~. Or ~..." },
+        .{ "/home/x:/home/x/bin", "~:~/bin" },
+        .{ "/home/x-old /home/x_1 /home/x.old /home/xé /home/x2", "/home/x-old /home/x_1 /home/x.old /home/xé /home/x2" },
+    }) |case| {
+        var buf: [512]u8 = undefined;
+        var out: std.Io.Writer = .fixed(&buf);
+        try writer.line(&out, 0, .info, "e", case[0]);
+        const parsed = try std.json.parseFromSlice(std.json.Value, testing.allocator, out.buffered(), .{});
+        defer parsed.deinit();
+        try testing.expectEqualStrings(case[1], parsed.value.object.get("detail").?.string);
+    }
 }
 
 /// Several words joined, half the time filled to near the cut, so the home folder, escaping and

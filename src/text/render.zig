@@ -13,10 +13,11 @@ const cache_mod = @import("cache.zig");
 /// Adds one line of text whose line box's top-left is (`x`, `top`), in logical pixels. With
 /// `max_width`, text that doesn't fit is cut and ends in "…". Returns the width drawn.
 pub fn addText(l: *draw.List, fonts: *const layout.Fonts, style: layout.Style, x: f32, top: f32, color: draw.Color, words: []const u8, max_width: ?f32) error{OutOfMemory}!f32 {
-    const shown: layout.Fit = if (max_width) |most| layout.fit(fonts, style, words, most) else .{ .text = words, .cut = false, .width = layout.measure(fonts, style, words) };
+    const shown: layout.Fit = if (max_width) |most| layout.fit(fonts, style, words, most) else uncut(fonts, style, words);
     const face = fonts.get(style.face);
-    var width = shown.width;
-    if (shown.cut) width += layout.measure(fonts, style, layout.ellipsis);
+    const width = shown.total;
+    // Too narrow for even "…": nothing to draw.
+    if (shown.cut and !shown.dots) return 0;
     const run: draw.list.Text = .{
         .bounds = inkBounds(face, style, x, top, width),
         .x = x,
@@ -27,10 +28,15 @@ pub fn addText(l: *draw.List, fonts: *const layout.Fonts, style: layout.Style, x
         .tabular = style.tabular,
         .color = color,
     };
-    if (shown.cut) {
+    if (shown.dots) {
         try l.textParts(run, &.{ shown.text, layout.ellipsis });
     } else try l.text(run, shown.text);
     return width;
+}
+
+fn uncut(fonts: *const layout.Fonts, style: layout.Style, words: []const u8) layout.Fit {
+    const width = layout.measure(fonts, style, words);
+    return .{ .text = words, .cut = false, .dots = false, .width = width, .total = width };
 }
 
 /// Where a line's ink can reach: its line box, with room for overhangs (italic tails, accents above
@@ -78,7 +84,9 @@ pub const Renderer = struct {
             _ = r.runWidth(canvas, &run, shown.text);
             return shown.width;
         }
-        const width = shown.width + layout.measure(r.fonts, style, layout.ellipsis);
+        // Too narrow for even "…": nothing to draw.
+        if (!shown.dots) return 0;
+        const width = shown.total;
         // `addText` keeps text and "…" as one run, kerned across the join; so does this, for any
         // line that fits the buffer (every line that fits a window does).
         var joined: [1024]u8 = undefined;

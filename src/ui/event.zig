@@ -1,0 +1,93 @@
+//! What the widget layer is told: pointer, keys and window focus, in logical pixels, with no
+//! platform types. A platform adapter (`zui.run` on Wayland, the test harness, Android later)
+//! turns its own events into these and gives them to `Ui.input` as they come.
+
+/// A pointer button.
+pub const Button = enum {
+    /// The main button: what clicks a control.
+    left,
+    /// The context-menu button.
+    right,
+    /// The wheel button.
+    middle,
+    /// Any other button.
+    other,
+};
+
+/// The keys widgets react to. Others are `other`: widgets ignore them, so a platform need not
+/// send them at all.
+pub const Key = enum {
+    /// Tab: the next control (with Shift: the one before).
+    tab,
+    /// Enter (and the keypad's): activates the focused control.
+    enter,
+    /// Space: presses the focused control; it activates on release.
+    space,
+    /// Escape: cancels a press.
+    escape,
+    /// Any other key.
+    other,
+};
+
+/// The modifiers held with a key.
+pub const Mods = struct {
+    /// Shift.
+    shift: bool = false,
+    /// Ctrl.
+    ctrl: bool = false,
+    /// Alt.
+    alt: bool = false,
+    /// Super (the logo key).
+    super: bool = false,
+};
+
+/// A key going down or up.
+pub const KeyEvent = struct {
+    /// Which key.
+    key: Key,
+    /// Pressed (true) or released.
+    down: bool,
+    /// A repeat of a held key (only with `down`).
+    repeat: bool = false,
+    /// The modifiers held.
+    mods: Mods = .{},
+};
+
+/// A pointer position, in logical pixels from the window's top-left corner.
+pub const Point = struct {
+    /// Across.
+    x: f32,
+    /// Down.
+    y: f32,
+};
+
+/// A button pressed or released at a position.
+pub const Press = struct {
+    /// Where, in logical pixels.
+    x: f32,
+    /// See `x`.
+    y: f32,
+    /// Which button.
+    button: Button = .left,
+};
+
+/// One thing that happened to the window.
+pub const Event = union(enum) {
+    /// The pointer is over the window at this position (it moved there, or entered there).
+    pointer_move: Point,
+    /// A pointer button went down at this position.
+    pointer_press: Press,
+    /// A pointer button came up at this position. A release outside the window still comes
+    /// while the press is held (the compositor keeps sending to the window that had the press).
+    pointer_release: Press,
+    /// The pointer left the window.
+    pointer_leave,
+    /// A held press will never be released (the compositor took it for a window move, a grab,
+    /// or the mouse went away): the press is cancelled, nothing activates.
+    pointer_cancel,
+    /// A key went down or up while the window had keyboard focus.
+    key: KeyEvent,
+    /// The window gained (true) or lost keyboard focus. Losing it cancels a held Space and hides
+    /// the focus ring until the window has focus again.
+    window_focus: bool,
+};

@@ -250,6 +250,39 @@ test "the docs' example: see-through glass with blur behind it" {
     try finish(&comp, &display);
 }
 
+test "the docs' example: a floating window with room for its shadow" {
+    var comp: surface.testing.Compositor = .{ .close_after_frames = 1 };
+    var display: surface.Display = undefined;
+    try startDisplay(&comp, &display);
+    var app: App = .{ .display = &display, .background = .transparent };
+    {
+        errdefer {
+            display.deinit();
+            comp.join() catch {};
+        }
+        // snippet: margin
+        // The window is 320×200; while it floats, the surface has room around it for a shadow
+        // (more below, where the shadow falls). Sizes from the compositor are the window's.
+        try app.window.init(&display, .{
+            .size = .{ 320, 200 },
+            .margin = .{ .left = 24, .top = 20, .right = 24, .bottom = 28 },
+            .surface = .{ .format = .argb8888 },
+        });
+        defer app.window.deinit();
+        // end-snippet
+        var loop = surface.Loop.init(&display.conn);
+        try loop.run(&app);
+        try comp.sync(&display.conn);
+        // snippet: margin-draw
+        const window = app.window.windowRect(); // x, y, w, h in the surface: draw the window here
+        // end-snippet
+        try testing.expectEqual([4]i32{ 24, 20, 320, 200 }, window);
+        try testing.expectEqual([2]u32{ 368, 248 }, app.window.size());
+        try testing.expectEqual([4]i32{ 24, 20, 320, 200 }, comp.surface(app.window.surface.id).?.geometry);
+    }
+    try finish(&comp, &display);
+}
+
 test "the docs' example: a worker's queue wakes the loop" {
     var comp: surface.testing.Compositor = .{};
     var display: surface.Display = undefined;

@@ -149,15 +149,22 @@ pub const Pen = struct {
         return .{ .face = face, .style = style, .per_unit = face.perUnit(style.size), .chars = .{ .bytes = words } };
     }
 
+    /// How far glyph `id` would move by kerning against the glyph before it, in logical pixels.
+    /// Tabular digits aren't kerned, on either side of the pair.
+    pub fn kern(p: *const Pen, id: u16, tabular: bool) f32 {
+        const before = p.prev orelse return 0;
+        if (tabular or p.prev_tabular) return 0;
+        const k = p.face.kerning orelse return 0;
+        return @as(f32, @floatFromInt(k.pair(before, id))) * p.per_unit;
+    }
+
     /// The next glyph, moving the pen past it.
     pub fn next(p: *Pen) ?Placed {
         const c = p.chars.next() orelse return null;
         const f = &p.face.font;
         const id = f.glyphIndex(c.code);
         const tab = p.style.tabular and c.code >= '0' and c.code <= '9';
-        if (p.prev) |before| if (!tab and !p.prev_tabular) if (p.face.kerning) |k| {
-            p.x += @as(f32, @floatFromInt(k.pair(before, id))) * p.per_unit;
-        };
+        p.x += p.kern(id, tab);
         const own = f.advance(id);
         const advance = if (tab) p.face.digit_advance else own;
         const placed: Placed = .{ .glyph = id, .x = p.x + (advance - own) / 2 * p.per_unit, .char = c };
@@ -175,28 +182,41 @@ pub fn measure(fonts: *const Fonts, style: Style, words: []const u8) f32 {
     return pen.x;
 }
 
-/// Text cut to fit: `text` is the part to draw, followed by "…" when `cut`. `width` is how wide
-/// `text` is (without the "…"), exactly what `measure` gives for it, so drawing needn't measure again.
-pub const Fit = struct { text: []const u8, cut: bool, width: f32 };
+/// Text cut to fit. Draw `text`, then "…" when `dots`, as one run so the join is kerned.
+/// `width` is how wide `text` alone is, exactly what `measure` gives for it; `total` is how wide
+/// the whole is with the "…" (what `measure` gives for `text` ++ "…"), so drawing needn't
+/// measure again. When even "…" doesn't fit, nothing is drawn: `text` is empty, `cut` is true
+/// and `dots` false.
+pub const Fit = struct { text: []const u8, cut: bool, dots: bool, width: f32, total: f32 };
 
 /// `words` cut on a character boundary so that it and a following "…" fit in `max` logical pixels
-/// (ryos's `ui.fit`), or whole if it fits.
+/// (ryos's `ui.fit`), or whole if it fits. The "…" is measured kerned against the character before
+/// it, as it is drawn; if not even "…" fits, nothing does (zui review 2026-12-11, ZUI-18: v0.0.1
+/// measured the "…" on its own and still drew it in a width too small for it).
 pub fn fit(fonts: *const Fonts, style: Style, words: []const u8, max: f32) Fit {
     const dots = measure(fonts, style, ellipsis);
+    var dots_pen: Pen = .init(fonts, style, ellipsis);
+    const dots_glyph = dots_pen.next().?.glyph;
     var pen: Pen = .init(fonts, style, words);
     var end: usize = 0;
     // Kerning looks back one glyph only, so the pen at a character's end has measured exactly
-    // the text up to it.
+    // the text up to it, and the "…" after it moves by one pair more.
     var end_x: f32 = 0;
-    var fits_with_dots = true;
+    var total = dots;
+    var fits_with_dots = dots <= max;
+    const dots_fit = fits_with_dots;
     while (pen.next()) |p| {
-        if (fits_with_dots and pen.x + dots <= max) {
+        if (!fits_with_dots) continue;
+        const with = pen.x + pen.kern(dots_glyph, false) + dots;
+        if (with <= max) {
             end = p.char.end;
             end_x = pen.x;
+            total = with;
         } else fits_with_dots = false;
     }
-    if (pen.x <= max) return .{ .text = words, .cut = false, .width = pen.x };
-    return .{ .text = words[0..end], .cut = true, .width = end_x };
+    if (pen.x <= max) return .{ .text = words, .cut = false, .dots = false, .width = pen.x, .total = pen.x };
+    if (!dots_fit) return .{ .text = words[0..0], .cut = true, .dots = false, .width = 0, .total = 0 };
+    return .{ .text = words[0..end], .cut = true, .dots = true, .width = end_x, .total = total };
 }
 
 /// Breaks `words` into at most `lines.len` lines of at most `max` logical pixels, at spaces; a word
@@ -349,6 +369,58 @@ test "fit's width is exactly what measure gives for the part it keeps" {
             try testing.expectEqual(measure(&f, style, got.text), got.width);
         }
     }
+}
+
+test "fit measures the dots kerned against what comes before, and keeps the whole within max" {
+    // zui review 2026-12-11, ZUI-18: the "…" was measured alone, and drawn even where it didn't fit.
+    const f = try testFonts();
+    const styles = [_]Style{ .{ .size = 14 }, .{ .size = 16, .spacing = 0.3 }, .{ .size = 16, .tabular = true } };
+    const words = "AVATAR To 12:07 Wävy ÿ\u{fffd} end";
+    var joined: [64]u8 = undefined;
+    for (styles) |style| {
+        var max: f32 = 0;
+        while (max < measure(&f, style, words) + 20) : (max += 0.25) {
+            const got = fit(&f, style, words, max);
+            if (!got.cut) {
+                try testing.expectEqual(got.width, got.total);
+                try testing.expect(!got.dots);
+            } else if (got.dots) {
+                @memcpy(joined[0..got.text.len], got.text);
+                @memcpy(joined[got.text.len..][0..ellipsis.len], ellipsis);
+                const drawn = measure(&f, style, joined[0 .. got.text.len + ellipsis.len]);
+                try testing.expectApproxEqAbs(drawn, got.total, 1e-4);
+            } else {
+                try testing.expectEqualStrings("", got.text);
+                try testing.expectEqual(@as(f32, 0), got.total);
+            }
+            try testing.expect(got.total <= max);
+        }
+    }
+    // Narrower than "…" itself: nothing, not a "…" that spills out.
+    const tiny = fit(&f, .{ .size = 16 }, "Hello", measure(&f, .{ .size = 16 }, ellipsis) - 0.5);
+    try testing.expect(tiny.cut and !tiny.dots);
+    try testing.expectEqualStrings("", tiny.text);
+}
+
+test "a character the dots kern against can stay where measuring the dots alone dropped it" {
+    const f = try testFonts();
+    const style: Style = .{ .size = 16 };
+    // Find a pair that kerns tighter in front of "…" and a width that holds it only kerned.
+    const cands = "ATVWYrvwy.,";
+    for (cands) |c| {
+        const one = [1]u8{c};
+        var both: [1 + ellipsis.len]u8 = undefined;
+        both[0] = c;
+        @memcpy(both[1..], ellipsis);
+        const kerned = measure(&f, style, &both);
+        const apart = measure(&f, style, &one) + measure(&f, style, ellipsis);
+        if (kerned >= apart) continue;
+        const got = fit(&f, style, &(one ++ "AAAA".*), kerned);
+        try testing.expectEqualStrings(&one, got.text);
+        try testing.expect(got.dots);
+        return;
+    }
+    return error.SkipZigTest; // the test font kerns nothing against "…"
 }
 
 test "wrap breaks at spaces, cuts long words, and leaves the rest on the last line" {

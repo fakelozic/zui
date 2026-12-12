@@ -233,3 +233,55 @@ test "the docs' tray example: registers, then a scroll and a menu click come bac
     try testing.expectEqual(@as(i32, 60), app.volume);
     try testing.expect(app.tray.online());
 }
+
+/// The app of the example with the tray and an object of its own on one connection.
+const BothApp = struct {
+    tray: dbus.tray.Tray = undefined,
+    counter: Counter = .{},
+    object: dbus.Object = undefined,
+    all: [3]*const dbus.Object = undefined,
+    server: dbus.Server = undefined,
+
+    fn setUp(app: *BothApp) void {
+        app.tray.init(tray_look, 1);
+        app.object = .{ .path = "/org/example/Counter", .interfaces = &.{&Counter.interface}, .ctx = &app.counter };
+        // snippet: tray-and-own
+        // One server for everything the connection serves. `handle` answers every call (with
+        // UnknownObject for a path it doesn't have), so a second dispatcher after it never runs.
+        const tray_objects = app.tray.objects();
+        app.all = .{ tray_objects[0], tray_objects[1], &app.object };
+        app.server = .{ .objects = &app.all };
+        // end-snippet
+    }
+};
+
+var both_app: BothApp = .{};
+
+test "the docs' example: the tray and the app's own object served by one server" {
+    fake = .{};
+    var c: dbus.Conn = undefined;
+    try fake.start(&c, mem.buffers());
+    defer fake.stop(&c);
+    _ = try dbus.testing.nextOf(&c); // NameAcquired
+    const app = &both_app;
+    app.* = .{};
+    app.setUp();
+    // A call to the app's own object, then one to the tray's item: both answered.
+    var serial: u32 = 0;
+    var w = fake.callFrom(":1.30", "/org/example/Counter", "org.example.Counter", "Add", "i", &serial);
+    w.int32(3);
+    fake.send(&w);
+    var m = try dbus.testing.nextOfKind(&c, .call);
+    try testing.expect(app.server.handle(&c, &m));
+    var got = try fake.receive();
+    try testing.expectEqual(dbus.wire.Kind.reply, got.kind);
+    w = fake.callFrom(":1.30", dbus.tray.item_path, dbus.bus.properties_interface, "Get", "ss", &serial);
+    w.string(dbus.tray.item_interface_name);
+    w.string("Title");
+    fake.send(&w);
+    m = try dbus.testing.nextOfKind(&c, .call);
+    try testing.expect(app.server.handle(&c, &m));
+    got = try fake.receive();
+    try testing.expectEqual(dbus.wire.Kind.reply, got.kind);
+    try testing.expectEqual(@as(i32, 3), app.counter.count);
+}

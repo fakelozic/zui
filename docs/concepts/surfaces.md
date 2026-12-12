@@ -156,17 +156,51 @@ first frame. The compositor answers with a **configure**, in two parts:
 2. `xdg_surface.configure` says "apply it". zui applies the proposal, acks it, and the next
    commit answers it.
 
-A proposed size of 0 leaves the size to the app: zui keeps the current size, or the starting
-one. The result stays within `min_size` and `max_size`.
+A proposed size of 0 leaves the size to the app: zui keeps the current size, the size the
+window last floated at when it comes back from maximized or full screen, or the starting one.
+The result stays within `min_size` and `max_size`.
+
+### The window and its shadow
+
+Every size xdg-shell gives or takes is the **window's**: the configure's, `min_size` and
+`max_size`. A window that draws its own shadow needs a surface bigger than the window, with the
+window inside it. Say how much room the shadow needs with `margin`, per edge:
+
+<!-- snippet: src/surface/docs_test.zig#margin -->
+```zig
+// The window is 320×200; while it floats, the surface has room around it for a shadow
+// (more below, where the shadow falls). Sizes from the compositor are the window's.
+try app.window.init(&display, .{
+    .size = .{ 320, 200 },
+    .margin = .{ .left = 24, .top = 20, .right = 24, .bottom = 28 },
+    .surface = .{ .format = .argb8888 },
+});
+defer app.window.deinit();
+```
+
+While the window floats, its surface is the window plus the margin, and zui tells the compositor
+where the window is in it (the window geometry), so the compositor places, snaps and sizes the
+window by its visible edge. Maximized, full screen or tiled, the window fills the surface and
+the margin is 0. `size()` is the surface (what you draw), `windowSize()` the window, and
+`windowRect()` where the window sits in the surface:
+
+<!-- snippet: src/surface/docs_test.zig#margin-draw -->
+```zig
+const window = app.window.windowRect(); // x, y, w, h in the surface: draw the window here
+```
+
+`setMargin` changes the margin later. This is what GTK4 does. zui v0.0.1 took the configured size
+for the surface, so a window with a margin came out smaller by the margin; the scripted compositor
+now reports a window geometry that sticks out of its surface.
 
 Other things the window does:
 
 - **Decorations.** zui asks for a server-side title bar (`xdg-decoration`). The compositor has
   the last word: read `window.decorations` after the first configure. Without the protocol
-  (Mutter) it is `.client`, and the app draws its own frame with `setGeometry`, `move`,
-  `resize` and `showMenu`. See [Compositors](../compositors.md). A geometry set once stays with
-  the compositor until it is sent again, so after `setGeometry(null)` zui sends the whole
-  surface's size again with every frame of a new size.
+  (Mutter) it is `.client`, and the app draws its own frame: a `margin` for its shadow, then
+  `move`, `resize` and `showMenu`. See [Compositors](../compositors.md). A geometry sent once
+  stays with the compositor until it is sent again, so once a window has had a margin, zui
+  sends the whole surface as its geometry while it has none.
 - **States.** `window.states` has maximized, full screen, resizing, activated, tiled and
   suspended. A suspended window (minimised, on another workspace) wants no frames.
 - **Close.** `.close` means the person asked; the window stays open until the app destroys it.
@@ -194,6 +228,10 @@ a configure to answer. Then:
 `begin` returns null when a frame callback is still out or every buffer is busy. Nothing is
 lost: the callback or the buffer's release arrives as a message and wakes the loop.
 
+Nothing is recorded until `present`. If drawing fails halfway (an allocation in the draw list),
+drop the frame and try again later: the next `begin` asks for the same redraw, so no pixel is
+left stale. A frame's pixels are the app's until `present`, the next `begin` or `deinit`.
+
 ## A whole program
 
 `examples/hello` is a complete app: a themed window with a heading and a rounded card, drawn
@@ -220,7 +258,8 @@ compositor, away from the desktop you are using.
 ## Buffers and buffer age
 
 A surface draws into a `shm.Pool`: two buffers by default, up to four, one after another in a
-single shared-memory file. Its pages cost nothing until drawn on, so a buffer that is never
+single shared-memory file. Two is the least: KWin keeps the buffer on screen until a later
+commit replaces it, so a window with one buffer would have nothing to draw the next frame into. Its pages cost nothing until drawn on, so a buffer that is never
 needed costs nothing either. A resize or a new scale makes new buffers.
 
 The compositor reads a buffer until it releases it, so the app draws into another one. That
@@ -251,6 +290,11 @@ buffer scale stays 1. Without them, the whole-number scale (`wl_surface.preferre
   grows. A change that moves the scale drawn at redraws the next frame whole.
 - The whole scale is kept even when fractional scaling is offered: the fractional one may
   never be sent (lull).
+- A compositor older than `wl_compositor` version 6 (GNOME 43's Mutter, for one) never says a
+  preferred scale. Then the whole scale is the largest scale of the outputs the surface is on,
+  from `wl_surface.enter` and `leave` and each output's `scale`, as GTK and Qt do. It is 1 until
+  the first `enter`. This needs every message passed to `display.handle` as well as to the
+  surface, as the examples do.
 - A changed scale comes as `.scale` and damages the whole surface.
 
 ## Frame pacing and the unseen rule

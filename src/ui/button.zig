@@ -1,0 +1,182 @@
+//! The button: a label in a rounded box that does something when clicked.
+//!
+//! Three kinds, from the theme's tokens: **primary** (the one main action of a screen: the
+//! accent fill, a soft shadow), **normal** (a raised fill with an edge) and **plain** (text
+//! only until the pointer is over it). Every kind has the same states:
+//!
+//! - **hover**: the pointer is over it (and no other press is held). Fades in and out.
+//! - **pressed**: held by the pointer while over it, or by Space. Shows on the next frame and
+//!   fades only on release, so the press never feels late.
+//! - **focus**: a ring around it, outside a small gap, when the keyboard is on it.
+//! - **disabled** (`.enabled = false`): faded, no hover or press, skipped by Tab, and a click on
+//!   it does nothing (it still takes the click, so nothing behind it gets one).
+//!
+//! It activates on release over it after a press on it, on Enter, or on Space released while it
+//! still has focus; `Ui.button` returns true in the frame after.
+//!
+//! Its id is its label in the current scope; `.key` replaces the label in the id, for a label
+//! that changes ("Play" and "Pause") or repeats.
+
+const std = @import("std");
+const draw = @import("draw");
+const text = @import("text");
+const ui_mod = @import("ui.zig");
+const id_mod = @import("id.zig");
+const theme_mod = @import("theme.zig");
+
+const Ui = ui_mod.Ui;
+
+/// What a button looks like.
+pub const Kind = enum {
+    /// The one main action: the accent colour.
+    primary,
+    /// An ordinary action.
+    normal,
+    /// A quiet action: only its text until the pointer is over it.
+    plain,
+};
+
+/// How a button is made.
+pub const Options = struct {
+    /// Its look.
+    kind: Kind = .normal,
+    /// Its id instead of the label, in the current scope: for a label that changes but should
+    /// keep its state, or two buttons with one label.
+    key: ?[]const u8 = null,
+    /// False: drawn faded, and it never activates.
+    enabled: bool = true,
+};
+
+/// Ids of button elements in the draw list are the widget's id mixed with this, so they don't
+/// meet the place-based keys of text.
+const paint_domain: u64 = 0x6275_7474_6f6e_0001;
+
+/// What `Ui.button` does.
+pub fn button(ui: *Ui, label: []const u8, options: Options) bool {
+    const t = ui.theme;
+    const id = id_mod.of(ui.scopeId(), options.key orelse label);
+    const style: text.Style = .{ .face = ui.faces.button, .size = t.button.size };
+    const label_w = text.measure(ui.fonts, style, label);
+    const most = ui.available();
+    const w = @min(@max(label_w + 2 * t.control_pad, t.control_min_width), most);
+    // Drawn without state (a duplicate id), it is known by its place, as text is.
+    const place_key = ui.placeKey();
+    const rect = ui.place(w, t.control_height);
+    const now = ui.info.now;
+
+    var hover: f32 = 0;
+    var press: f32 = 0;
+    var clicked = false;
+    var ring = false;
+    var key = place_key;
+    if (ui.claim(id, .button, label)) |st| {
+        key = id ^ paint_domain;
+        st.rect = rect;
+        st.enabled = options.enabled;
+        st.focusable = options.enabled;
+        const took = ui.clicked(id);
+        if (options.enabled) {
+            clicked = took;
+            const hovered = ui.hot == id and (ui.active == null or ui.active == id);
+            const held = (ui.active == id and ui.hot == id) or ui.armed == id;
+            const motion = ui.motion;
+            st.hover.set(if (hovered) 1 else 0, now, if (!motion) 0 else if (hovered) t.hover_in_ns else t.hover_out_ns);
+            if (held) st.press.jump(1) else st.press.set(0, now, if (motion) t.release_ns else 0);
+            ring = ui.focus == id and ui.focus_visible and ui.window_focused;
+        } else {
+            if (ui.active == id) ui.active = null;
+            if (ui.armed == id) ui.armed = null;
+            st.hover.jump(0);
+            st.press.jump(0);
+        }
+        hover = st.hover.value(now);
+        press = st.press.value(now);
+    }
+
+    ui.list.element(key) catch {
+        ui.fail(error.OutOfMemory);
+        return clicked;
+    };
+    paint(ui, rect, label, label_w, options, hover, press, ring) catch ui.fail(error.OutOfMemory);
+    return clicked;
+}
+
+/// The colours a button shows: its kind's tokens mixed by hover and press, faded when disabled.
+pub const Look = struct {
+    fill: draw.Color,
+    text: draw.Color,
+    border: draw.Color,
+    shadow: draw.Color,
+};
+
+/// The look of a button of `kind` at `hover` and `press` (each 0 to 1).
+pub fn look(t: *const theme_mod.Theme, kind: Kind, enabled: bool, hover: f32, press: f32) Look {
+    const c = switch (kind) {
+        .primary => t.primary,
+        .normal => t.normal,
+        .plain => t.plain,
+    };
+    if (!enabled) return .{
+        .fill = c.fill.fade(t.disabled_fill),
+        .text = t.disabled_text,
+        .border = c.border.fade(t.disabled_fill),
+        .shadow = .transparent,
+    };
+    const fill = mix(mix(c.fill, c.hover, hover), c.pressed, press);
+    // A pressed button sits lower: its shadow tightens.
+    return .{ .fill = fill, .text = c.text, .border = c.border, .shadow = c.shadow.fade(1 - 0.5 * press) };
+}
+
+/// `t` of the way from `a` to `b`. A transparent end takes the other's colour, so a fade from
+/// nothing doesn't pass through grey.
+fn mix(a: draw.Color, b: draw.Color, t: f32) draw.Color {
+    if (t <= 0) return a;
+    if (t >= 1) return b;
+    const from = if (a.isClear()) b.withAlpha(0) else a;
+    const to = if (b.isClear()) a.withAlpha(0) else b;
+    return from.mix(to, t);
+}
+
+fn paint(ui: *Ui, rect: draw.Rect, label: []const u8, label_w: f32, options: Options, hover: f32, press: f32, ring: bool) error{OutOfMemory}!void {
+    const t = ui.theme;
+    const l = look(t, options.kind, options.enabled, hover, press);
+    const shadow: ?draw.Shadow = if (l.shadow.isClear()) null else .{ .dy = 1, .blur = 3, .color = l.shadow };
+    try ui.list.box(rect, .{
+        .radius = t.radius,
+        .exponent = t.exponent,
+        .fill = l.fill,
+        .border = .{ .width = if (l.border.isClear()) 0 else 1, .color = l.border },
+    }, shadow);
+
+    // The label, centred; cut with "…" when the button is narrower than it.
+    const room = @max(rect.w - 2 * t.control_pad, 0);
+    const style: text.Style = .{ .face = ui.faces.button, .size = t.button.size };
+    const face = ui.fonts.get(style.face);
+    const x = if (label_w <= room) rect.x + (rect.w - label_w) / 2 else rect.x + t.control_pad;
+    const top = rect.y + (rect.h - face.lineHeight(style.size)) / 2;
+    _ = try text.addText(&ui.list, ui.fonts, style, x, top, l.text, label, room);
+
+    if (ring) {
+        const out = t.focus_gap + t.focus_width;
+        try ui.list.box(.{ .x = rect.x - out, .y = rect.y - out, .w = rect.w + 2 * out, .h = rect.h + 2 * out }, .{
+            .radius = t.radius + out,
+            .exponent = t.exponent,
+            .border = .{ .width = t.focus_width, .color = t.focus },
+        }, null);
+    }
+}
+
+test "a disabled button's look is faded, with no shadow" {
+    const l = look(&theme_mod.Theme.dark, .primary, false, 1, 1);
+    try std.testing.expect(l.fill.a < 1);
+    try std.testing.expect(l.shadow.isClear());
+    try std.testing.expect(l.text.eql(theme_mod.Theme.dark.disabled_text));
+}
+
+test "a plain button's hover fades in from nothing without darkening" {
+    const t = &theme_mod.Theme.dark;
+    const half = look(t, .plain, true, 0.5, 0).fill;
+    try std.testing.expectEqual(t.plain.hover.r, half.r);
+    try std.testing.expect(half.a > 0 and half.a < t.plain.hover.a);
+    try std.testing.expect(look(t, .plain, true, 0, 0).fill.isClear());
+}

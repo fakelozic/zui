@@ -126,7 +126,9 @@ A frame says:
   changed, `entered` on entry, `left` with the surface it left);
 - **whose**: `target()`, the one surface the frame belongs to (below);
 - **buttons**: `pressed(code)` and `released(code)` for this frame; `buttons()` lists them in
-  order, with the serial of each;
+  order, with the serial of each and where it happened (`x`, `y`). A press followed by a move
+  in one group happened before the move, so hit-test a press at its own position, not the
+  frame's;
 - **scrolling**: `scroll`, below;
 - **a cancelled drag**: `cancelled`, when the pointer left or vanished with a button still held.
 
@@ -204,12 +206,17 @@ Which key is `.z`? In xkb mode a letter is the key labelled with it, as in GTK, 
 Chromium: on a German keyboard Ctrl+Z is the key marked Z (where a US keyboard has Y). With a
 non-Latin layout such as Russian next to a Latin one, the letter comes from the Latin layout on
 the same key, the way Qt finds it; with a Russian layout alone there is no Latin label, and the
-letter goes by position. Other keys (digits, punctuation, F-keys, arrows) go by position, except
+letter goes by position. That holds for the keys where Greek and Hebrew have punctuation too:
+Greek's ";" is on the Q key, so Ctrl with it is Ctrl+Q. A key that types something else in a Latin
+layout is no letter: not AltGr+L typing "ł", not the arrows Neo has on letter keys, and not
+Turkish "ı", which sits where US has I while "i" has its own key. Other keys (digits, punctuation, F-keys, arrows) go by position, except
 that a key labelled with a letter belongs to that letter: on French AZERTY the key where US has
 ";" is `.m`. In positional mode everything goes by position.
 
-Text never holds control characters: Ctrl+A types nothing, and Enter, Tab, Backspace and Delete
-are keys, not text. Compose sequences and dead keys (é from ´ then e) are not read yet.
+Text never holds control characters: Ctrl+A types nothing. Ctrl with a letter outside ASCII still
+gives that letter (Ctrl and the Russian "а"), so a text field checks `mods.ctrl` first. Enter,
+Tab, Backspace and Delete are keys, not text. Compose sequences and dead keys (é from ´ then e)
+are not read yet.
 
 The keymap arrives as a file. zui maps it read-only, checks its size against the file first (a
 short file would crash the app when read), refuses keymaps larger than 4 MiB, and always closes

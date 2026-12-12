@@ -30,8 +30,10 @@ How zui thinks. One page per idea.
 | [The loop](concepts/loop.md) | `Loop` or your own `poll`, buffered messages first, bounded reads, deadlines, workers |
 | [Input](concepts/input.md) | The seat, pointer frames and drags, scrolling, keys by position or by layout (xkb), key repeat on the loop, cursor shapes |
 | [D-Bus](concepts/dbus.md) | The session bus without libdbus, serving an object, the portal's theme, a tray icon with a menu |
+| [Widgets](concepts/ui.md) | `Ui` and `zui.run`: the counter app, a frame, ids, keys and scopes, the button, the theme, testing a view without a window |
 
-Planned (PLAN.md §5.1): ids and state, layout, focus, theming, testing.
+Planned (PLAN.md §5.1): their own pages for layout, focus and theming, as the phase 3a widgets
+grow.
 
 ## Decisions
 

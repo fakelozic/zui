@@ -1,9 +1,10 @@
 # Porting an app onto zui
 
 How to move an app that talks to Wayland, D-Bus and fonts by itself onto zui. It is written from
-moving lull (a sound player with a window, a floating timer and a tray icon) in December 2026;
-tape and ryos come next. The [changelog](../CHANGELOG.md) lists, layer by layer, where zui
-behaves differently from the apps' own copies. Read it alongside this page.
+moving lull (a sound player with a window, a floating timer and a tray icon) and tape (a video
+player that draws with OpenGL) in December 2026; ryos comes next. The
+[changelog](../CHANGELOG.md) lists, layer by layer, where zui behaves differently from the apps'
+own copies. Read it alongside this page.
 
 ## What lull gave up, and what it kept
 
@@ -20,6 +21,76 @@ It kept what is lull: the sound process, the window's layout (`ui.zig`), the rin
 timer's rules, MPRIS. Its source went from about 18,700 lines to 13,500. All of its tests and
 end-to-end checks pass unchanged.
 
+## An app that draws on the GPU: what tape moved
+
+zui draws on the CPU and has its own Wayland client. EGL on Wayland needs libwayland's
+`wl_display`, so an app that draws with OpenGL, or lets libmpv draw into its context, can't use
+`zui.surface` yet: that is the GPU tier, phase 7 of the [plan](../PLAN.md). The rest of zui
+doesn't depend on `zui.surface`, so such an app moves in two parts. tape did the first:
+
+| tape had | It uses now |
+|---|---|
+| `sys`, `signals`, `spawn`, `private_file`, `sync`, the loader, the log, `why` | `zui.os` |
+| its own libxkbcommon bindings and key repeat | `zui.input.xkb`, `keymap.Mapped`, `repeat.Repeat` |
+| a PNG writer | `zui.draw.png` |
+| the Wayland protocol XML files | zui's, through `dep.path` |
+
+It kept its libwayland window, EGL, its painter and its HarfBuzz text. About 1,800 lines of Zig
+and 5,800 of protocol XML left tape, and its CPU and memory stayed the same (measured in turn: 15%
+of a core and 442 MB playing).
+
+**The protocol files.** A generator of your own can read zui's copies, so there is one set:
+
+```zig
+const zui = b.dependency("zui", .{ .target = target, .optimize = optimize });
+gen.addFileArg(zui.path("protocols/xdg-shell.xml"));
+```
+
+**The keyboard with libwayland.** `zui.input.Seat` takes `zui.wl` messages, but the parts under it
+take plain values, so they work with any Wayland client. In the `wl_keyboard` listener:
+
+```zig
+.keymap => |e| {
+    defer sys.close(e.fd);
+    self.repeat.stop(); // a held key's code may mean another key in the new map
+    var mapped = zui.input.keymap.Mapped.map(e.format, e.fd, e.size) catch return;
+    defer mapped.unmap();
+    self.xkb.setKeymap(mapped.text) catch return;
+    self.mods = .{}; // the new state has none until the compositor sends them
+},
+.modifiers => |e| {
+    self.xkb.updateMask(e.mods_depressed, e.mods_latched, e.mods_locked, e.group);
+    self.mods = self.xkb.mods(e.mods_depressed, e.mods_latched, e.mods_locked, e.group);
+},
+.repeat_info => |e| self.repeat.setInfo(e.rate, e.delay),
+```
+
+On a press, call `repeat.start(code, serial, now)` if `xkb.repeats(code)`; on a release,
+`repeat.released(code)`. `repeat.deadline()` says when to wake, and `repeat.due(now)` gives the
+code to repeat. Read the key again then (`sym`, `text`): Shift may have been pressed meanwhile.
+
+**Shortcuts by letter.** Don't compare shortcuts with the keysym: on a Russian layout the Q key
+gives "й", so tape's Ctrl+Q did nothing there. `KeyEvent.is` does this for apps on `Seat`. Without
+it, take the key's Latin label, then its position, then its keysym:
+
+```zig
+const label = xkb.label(code, sym);
+const shortcut = if (label != 0) label else zui.input.keys.Key.from(code).letter() orelse sym;
+```
+
+When typing into a field, check Ctrl before `text`: xkbcommon turns Ctrl with an ASCII letter into a
+control character, which `text` leaves out, but Ctrl and the Russian "а" still give "а".
+
+**Failures with the app's own words.** `zui.os.Why(Kind)` takes the app's enum of failures, with
+its `Error` set, `err` and `write`. `zui.os.Library` fails with `error.LibraryUnavailable` and
+keeps its words in `failure`; a few lines around `get` turn that into the app's own error.
+
+**Children get no descriptors above 2.** `zui.os.spawn` closes the rest unless they are in `keep`.
+Look at every place the app starts a program before moving it.
+
+**The app's name on stderr.** `os.log.start` sets it. Lines before that (the folders aren't known
+yet, or a command keeps no log) have none unless `main` calls `os.log.setApp("tape")` first.
+
 ## Steps, in the order that worked
 
 1. **Add the dependency.** In `build.zig.zon`, `.zui = .{ .path = "../zui" }` while both move,
@@ -30,8 +101,11 @@ end-to-end checks pass unchanged.
    global environment, so `Display.init`, `Conn.connectSession` and `spawn` all take it. Most of
    the app compiles again after this step, which keeps the next ones small.
 3. **Then D-Bus.** `Conn` doesn't block and doesn't allocate: the app owns its `Buffers`. zui sends
-   `Hello` itself; `waitReady` waits for its answer. A tray icon is a `Server` with a `Tray`
-   object. Route method calls to `server.handle` first, then to the app's own objects.
+   `Hello` itself; `waitReady` waits for its answer. A tray icon is two objects (`Tray.objects`)
+   in a `Server`. Put the app's own objects in the same `Server`: `server.handle` answers every
+   method call, with `UnknownObject` for a path it doesn't serve, so a dispatcher of the app's
+   own after it never sees a call. See [D-Bus](concepts/dbus.md#a-tray-icon). (v0.0.1 said to
+   route calls to `server.handle` first, then to the app's objects; that never reached them.)
 4. **Then text.** `text.system` finds the system's fonts (fontconfig's names, without
    fontconfig). Make a `Fonts`, a `GlyphCache` and a `Renderer`. `drawText` paints one line
    straight into a canvas, with the same fit and "…" as a draw list.

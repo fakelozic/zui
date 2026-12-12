@@ -259,6 +259,21 @@ const most_events = 16;
 
 const Ask = struct { what: enum { name, match, register }, watcher: u32 };
 
+/// What a full send queue kept from going out.
+const Unsent = struct {
+    register: bool = false,
+    title: bool = false,
+    icon: bool = false,
+    attention_icon: bool = false,
+    tooltip: bool = false,
+    status: bool = false,
+    layout: bool = false,
+
+    fn any(u: Unsent) bool {
+        return u.register or u.title or u.icon or u.attention_icon or u.tooltip or u.status or u.layout;
+    }
+};
+
 /// A tray icon. It holds pointers to itself (its objects' context), so it must not move after
 /// `init`.
 pub const Tray = struct {
@@ -273,6 +288,9 @@ pub const Tray = struct {
     event_start: usize = 0,
     event_count: usize = 0,
     pending: bus.Pending(Ask, 8) = .{},
+    /// What couldn't be sent for a full queue, sent again by `resend` (and so by `update` and
+    /// `handle`).
+    unsent: Unsent = .{},
     /// Goes up each time the watcher comes or goes. An answer from an earlier one says nothing
     /// about the watcher there is now.
     watcher: u32 = 0,
@@ -283,7 +301,10 @@ pub const Tray = struct {
     menu: bus.Object = undefined,
 
     /// Sets the tray up with what it shows. `instance` tells apart several trays of one
-    /// process (1 for the first). Nothing is sent until `start`.
+    /// process (1 for the first) in their bus names. Each tray needs a connection of its own:
+    /// the item and menu live at fixed paths (`item_path`, `menu_path`), which is where hosts
+    /// look for them, so two trays on one connection would answer for each other (zui review
+    /// 2026-12-11, ZUI-11). Nothing is sent until `start`.
     pub fn init(t: *Tray, look: Look, instance: u32) void {
         t.* = .{ .look = look };
         t.name_len = (std.fmt.bufPrint(&t.name_buf, "org.kde.StatusNotifierItem-{d}-{d}", .{ std.os.linux.getpid(), instance }) catch unreachable).len;
@@ -301,9 +322,16 @@ pub const Tray = struct {
         return t.name_buf[0..t.name_len];
     }
 
-    /// True while a watcher shows the icon, as far as the tray knows.
+    /// True while a watcher shows the icon, as far as the tray knows. False while a
+    /// registration waits for room in a full send queue.
     pub fn online(t: *const Tray) bool {
-        return t.is_online;
+        return t.is_online and !t.unsent.register;
+    }
+
+    /// Whether something waits for room in a full send queue: call `resend` once the
+    /// connection has flushed.
+    pub fn behind(t: *const Tray) bool {
+        return t.unsent.any();
     }
 
     /// Takes the item's name, follows the watcher, and registers. False if a message didn't fit.
@@ -317,6 +345,8 @@ pub const Tray = struct {
 
     fn register(t: *Tray, c: *Conn) bool {
         const serial = c.call(watcher_name, watcher_path, watcher_name, "RegisterStatusNotifierItem", "s", .{t.busName()});
+        // Not sent (a full queue): kept for `resend` (zui review 2026-12-11, ZUI-12).
+        t.unsent.register = serial == null;
         return t.pending.expect(serial, .{ .what = .register, .watcher = t.watcher });
     }
 
@@ -324,6 +354,7 @@ pub const Tray = struct {
     /// tray's own calls (its name, its match rule, its registrations), and the watcher coming or
     /// going. True if it was the tray's.
     pub fn handle(t: *Tray, c: *Conn, m: *const wire.Message) bool {
+        if (t.unsent.any()) _ = t.resend(c);
         if (t.pending.take(m)) |ask| {
             switch (ask.what) {
                 .name, .match => {},
@@ -339,6 +370,7 @@ pub const Tray = struct {
         t.watcher +%= 1;
         if (change.new.len == 0) {
             t.is_online = false;
+            t.unsent.register = false; // no watcher to register with: the next one asks again
             t.push(.{ .watcher = false });
             return true;
         }
@@ -375,33 +407,53 @@ pub const Tray = struct {
     }
 
     /// Shows a new look and tells the tray what changed, so it fetches only that. The old
-    /// look's slices may be freed after this returns.
+    /// look's slices may be freed after this returns. A change whose signal finds the send
+    /// queue full is kept and sent by the next `resend`, `update` or `handle`.
     pub fn update(t: *Tray, c: *Conn, look: Look) void {
         const old = t.look;
         t.look = look;
         const eq = std.mem.eql;
-        if (!eq(u8, old.title, look.title)) t.signal(c, "NewTitle");
-        if (!eq(u8, old.icon_name, look.icon_name) or !samePixmaps(old.icon, look.icon) or !eq(u8, old.icon_theme_path, look.icon_theme_path)) t.signal(c, "NewIcon");
-        if (!eq(u8, old.attention_icon_name, look.attention_icon_name) or !samePixmaps(old.attention_icon, look.attention_icon)) t.signal(c, "NewAttentionIcon");
-        if (!eq(u8, old.tooltip_title, look.tooltip_title) or !eq(u8, old.tooltip_text, look.tooltip_text) or old.tooltip_markup != look.tooltip_markup) t.signal(c, "NewToolTip");
-        if (old.status != look.status) {
-            var w = c.signal(item_path, item_interface_name, "NewStatus", "s");
-            w.string(look.status.text());
-            _ = c.send(&w);
-        }
+        const u = &t.unsent;
+        if (!eq(u8, old.title, look.title)) u.title = true;
+        if (!eq(u8, old.icon_name, look.icon_name) or !samePixmaps(old.icon, look.icon) or !eq(u8, old.icon_theme_path, look.icon_theme_path)) u.icon = true;
+        if (!eq(u8, old.attention_icon_name, look.attention_icon_name) or !samePixmaps(old.attention_icon, look.attention_icon)) u.attention_icon = true;
+        if (!eq(u8, old.tooltip_title, look.tooltip_title) or !eq(u8, old.tooltip_text, look.tooltip_text) or old.tooltip_markup != look.tooltip_markup) u.tooltip = true;
+        if (old.status != look.status) u.status = true;
         if (!sameMenu(old.menu, look.menu)) {
             t.menu_revision +%= 1;
+            u.layout = true;
+        }
+        _ = t.resend(c);
+    }
+
+    /// Sends what a full send queue held back before: a registration with the watcher, and the
+    /// signals of changes `update` couldn't send. True when nothing is left.
+    pub fn resend(t: *Tray, c: *Conn) bool {
+        const u = &t.unsent;
+        // A watcher is there whenever this is set (its leaving clears it), online or not: a
+        // handover while offline must still register, or this would wait for ever.
+        if (u.register) _ = t.register(c);
+        if (u.title) u.title = !signal(c, "NewTitle");
+        if (u.icon) u.icon = !signal(c, "NewIcon");
+        if (u.attention_icon) u.attention_icon = !signal(c, "NewAttentionIcon");
+        if (u.tooltip) u.tooltip = !signal(c, "NewToolTip");
+        if (u.status) {
+            var w = c.signal(item_path, item_interface_name, "NewStatus", "s");
+            w.string(t.look.status.text());
+            u.status = !c.send(&w);
+        }
+        if (u.layout) {
             var w = c.signal(menu_path, menu_interface_name, "LayoutUpdated", "ui");
             w.uint32(t.menu_revision);
             w.int32(0);
-            _ = c.send(&w);
+            u.layout = !c.send(&w);
         }
+        return !u.any();
     }
 
-    fn signal(t: *Tray, c: *Conn, member: []const u8) void {
-        _ = t;
+    fn signal(c: *Conn, member: []const u8) bool {
         var w = c.signal(item_path, item_interface_name, member, "");
-        _ = c.send(&w);
+        return c.send(&w);
     }
 
     fn find(t: *const Tray, id: i32) ?*const MenuItem {
@@ -542,10 +594,19 @@ fn itemGet(ctx: *anyopaque, index: usize, w: *wire.Writer) void {
     }
 }
 
+/// Room a pixmap must leave in the message for what follows it (the rest of `GetAll`: the other
+/// properties, the tooltip's text).
+pub const pixmap_reserve = 16 * 1024;
+
+/// Writes the pixmaps that fit, leaving `pixmap_reserve` bytes of the message free: one that
+/// doesn't fit is left out, so the rest of the reply (the title, the menu) still goes. v0.0.1
+/// failed the whole `GetAll` for one 256 px icon (zui review 2026-12-11, ZUI-22).
 fn writePixmaps(w: *wire.Writer, pixmaps: []const Pixmap) void {
     const a = w.beginArray(8);
     for (pixmaps) |p| {
         if (!p.valid()) continue;
+        // The struct's padding, two ints and the length, then the pixels.
+        if (w.len + 16 + p.argb.len + pixmap_reserve > w.buf.len) continue;
         w.beginStruct();
         w.int32(@intCast(p.width));
         w.int32(@intCast(p.height));
@@ -717,17 +778,12 @@ fn getLayout(ctx: *anyopaque, call: *bus.Call) bus.HandlerError!void {
 
 fn getGroupProperties(ctx: *anyopaque, call: *bus.Call) bus.HandlerError!void {
     const t = trayOf(ctx);
-    var ids: [64]i32 = undefined;
-    var count: usize = 0;
+    // The ids are read twice: past them first for the names, then one by one into the reply,
+    // so any number of them is answered (v0.0.1 kept 64; zui review 2026-12-11, ZUI-24).
+    var ids = call.args;
     const end = try call.args.arrayEnd(4);
     const asked_for_all = call.args.pos == end;
-    while (call.args.pos < end) {
-        const id = try call.args.int32();
-        if (count < ids.len and t.known(id)) {
-            ids[count] = id;
-            count += 1;
-        }
-    }
+    while (call.args.pos < end) _ = try call.args.int32();
     var names_buf: [16][]const u8 = undefined;
     const names = try readNames(&call.args, &names_buf);
     var w = call.reply("a(ia{sv})");
@@ -741,10 +797,15 @@ fn getGroupProperties(ctx: *anyopaque, call: *bus.Call) bus.HandlerError!void {
             w.int32(item.id);
             itemProperties(&w, t, item.id, names);
         }
-    } else for (ids[0..count]) |id| {
-        w.beginStruct();
-        w.int32(id);
-        itemProperties(&w, t, id, names);
+    } else {
+        const ids_end = try ids.arrayEnd(4);
+        while (ids.pos < ids_end) {
+            const id = try ids.int32();
+            if (!t.known(id)) continue;
+            w.beginStruct();
+            w.int32(id);
+            itemProperties(&w, t, id, names);
+        }
     }
     w.endArray(a);
     if (!call.send(&w)) call.fail(bus.errors.failed, "the properties didn't fit");

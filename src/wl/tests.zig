@@ -422,6 +422,60 @@ test "against the fake compositor: roundtrip, registry, binding, ping and pong" 
     try expectEqual(@as(u32, 3), server.syncs);
 }
 
+/// The server end of a socketpair that sends `wl_registry.global` without end and never
+/// answers a sync, until told to stop.
+const Flood = struct {
+    server: *Conn,
+    registry: u32,
+    stop: std.atomic.Value(bool) = .init(false),
+    sent: u64 = 0,
+
+    fn run(f: *Flood) void {
+        while (!f.stop.load(.acquire)) {
+            f.server.send(f.registry, 0, .{ .name = @as(u32, 7), .interface = @as([]const u8, "wl_output"), .version = @as(u32, 4) }) catch {}; // global
+            f.server.flush() catch |err| switch (err) {
+                error.WouldBlock => {
+                    var fds = [_]linux.pollfd{.{ .fd = f.server.fd, .events = linux.POLL.OUT, .revents = 0 }};
+                    sys.poll(&fds, 10 * std.time.ns_per_ms) catch {};
+                },
+                else => return,
+            };
+            f.sent += 1;
+        }
+    }
+};
+
+const Counting = struct {
+    pub const HandleError = error{};
+    seen: u64 = 0,
+    pub fn handle(h: *Counting, _: wire.Message) HandleError!void {
+        h.seen += 1;
+    }
+};
+
+test "a roundtrip runs out of time even while the server never stops sending" {
+    var pair: Pair = undefined;
+    try pair.init();
+    defer pair.deinit();
+    const registry = try p.wl_display.get_registry(&pair.client, 1);
+    try pair.server.adopt(registry, &p.wl_registry.interface, 1);
+    var flood: Flood = .{ .server = &pair.server, .registry = registry };
+    const thread = try std.Thread.spawn(.{ .stack_size = 512 * 1024 }, Flood.run, .{&flood});
+    defer thread.join();
+    defer flood.stop.store(true, .release);
+    // zui review 2026-12-11, ZUI-16: the deadline was only read once the socket ran dry.
+    pair.client.roundtrip_limit_ns = 100 * std.time.ns_per_ms;
+    var h: Counting = .{};
+    const began = sys.monoNs();
+    try std.testing.expectError(error.Timeout, pair.client.roundtrip(&h));
+    const took = sys.monoNs() - began;
+    try expect(h.seen > 1000);
+    try expect(took < 2 * std.time.ns_per_s);
+    // The sync's id is forgotten: a late answer would be dropped, and delete_id frees it.
+    const sync_id = registry + 1;
+    try expect(pair.client.objects[sync_id].gone);
+}
+
 test "events left in the buffer after a roundtrip come out before the next update" {
     const Trail = struct {
         fn afterSync(f: *fake.Fake) anyerror!void {

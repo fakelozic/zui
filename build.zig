@@ -103,6 +103,29 @@ pub fn build(b: *std.Build) void {
         .{ .name = "wl", .module = wl },
     });
 
+    // ── ui ──────────────────────────────────────────────────────── owner: ui (phase 3a)
+    // Portable: only `draw` and `text`, no platform (docs/working-at-scale.md §1). Its headless
+    // harness draws with Inter; the faces are embedded only where the harness is used.
+    const ui = ctx.layer("ui", &.{
+        .{ .name = "draw", .module = draw },
+        .{ .name = "text", .module = text },
+    });
+    ui.addAnonymousImport("inter_medium", .{ .root_source_file = b.path("assets/fonts/Inter-Medium.ttf") });
+    ui.addAnonymousImport("inter_bold", .{ .root_source_file = b.path("assets/fonts/Inter-Bold.ttf") });
+
+    // ── run: zui.run, the Wayland adapter ──────────────────────── owner: ui (phase 3a)
+    // The easy path: a window, the seat and `Loop`, driving a `ui.Ui`. Linux-only, like the
+    // layers it joins; `ui` stays portable.
+    const run_layer = ctx.layer("run", &.{
+        .{ .name = "os", .module = os },
+        .{ .name = "wl", .module = wl },
+        .{ .name = "draw", .module = draw },
+        .{ .name = "text", .module = text },
+        .{ .name = "surface", .module = surface },
+        .{ .name = "input", .module = input },
+        .{ .name = "ui", .module = ui },
+    });
+
     // ── zui: the one module apps import ─────────────────────────── shared: add your layer's line only
     const zui = b.addModule("zui", .{
         .root_source_file = b.path("src/zui.zig"),
@@ -118,6 +141,8 @@ pub fn build(b: *std.Build) void {
             .{ .name = "text", .module = text },
             .{ .name = "surface", .module = surface },
             .{ .name = "input", .module = input },
+            .{ .name = "ui", .module = ui },
+            .{ .name = "run", .module = run_layer },
         },
     });
     ctx.addTests("zui", zui);
@@ -129,7 +154,7 @@ pub fn build(b: *std.Build) void {
     const examples = b.step("examples", "Build the examples into zig-out/bin");
     b.getInstallStep().dependOn(examples);
     const test_examples = b.step("test-examples", "Run the examples' tests");
-    inline for (.{ "hello", "probe" }) |name| {
+    inline for (.{ "hello", "probe", "counter" }) |name| {
         const module = b.createModule(.{
             .root_source_file = b.path("examples/" ++ name ++ "/main.zig"),
             .target = ctx.target,
@@ -142,6 +167,21 @@ pub fn build(b: *std.Build) void {
         test_examples.dependOn(&run.step);
         ctx.test_all.dependOn(&run.step);
     }
+
+    // Opt in to real frame callbacks. The ordinary tests need no compositor.
+    const pace = b.addExecutable(.{
+        .name = "counter-pace",
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("examples/counter/pace.zig"),
+            .target = ctx.target,
+            .optimize = ctx.optimize,
+            .imports = &.{.{ .name = "zui", .module = zui }},
+        }),
+    });
+    const bench = b.addSystemCommand(&.{ "sh", "examples/counter/bench.sh" });
+    bench.addArtifactArg(pace);
+    bench.has_side_effects = true;
+    b.step("bench-counter", "Measure the counter on a private 144 Hz Mutter display").dependOn(&bench.step);
 
     // ── tools: docs, doccheck, docsnip ─────────────────────────── owner: os agent (phase 0)
     // `zig build docs`: the API reference from the doc comments, into zig-out/docs.

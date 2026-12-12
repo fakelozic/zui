@@ -90,20 +90,40 @@ pub const Address = struct {
 
     /// A D-Bus address string: the first `unix:` entry with a `path=` or `abstract=` key.
     /// Other transports (tcp, launchd) and listen-only keys (dir, tmpdir, runtime) are skipped.
+    /// `connectSession` tries every entry in turn (`List`).
     pub fn parse(text: []const u8) Error!Address {
-        var buf: [108]u8 = undefined;
-        var entries = std.mem.splitScalar(u8, text, ';');
-        while (entries.next()) |entry| {
-            if (!std.mem.startsWith(u8, entry, "unix:")) continue;
-            var keys = std.mem.splitScalar(u8, entry["unix:".len..], ',');
-            while (keys.next()) |pair| {
-                const key, const value = std.mem.cutScalar(u8, pair, '=') orelse continue;
-                const abstract = std.mem.eql(u8, key, "abstract");
-                if (abstract or std.mem.eql(u8, key, "path")) return make(try unescape(value, &buf), abstract);
-            }
-        }
-        return error.NoBus;
+        var list: List = .of(text);
+        return try list.next() orelse error.NoBus;
     }
+
+    /// The usable entries of a D-Bus address string, in order: "multiple server addresses can be
+    /// separated by a semi-colon. The library will then try to connect to the first address and
+    /// if that fails, it'll try to connect to the next one" (D-Bus specification, "Server
+    /// Addresses"; zui review 2026-12-11, ZUI-23).
+    pub const List = struct {
+        entries: std.mem.SplitIterator(u8, .scalar),
+
+        /// The entries of `text`.
+        pub fn of(text: []const u8) List {
+            return .{ .entries = std.mem.splitScalar(u8, text, ';') };
+        }
+
+        /// The next `unix:` entry with a `path=` or `abstract=` key, or null after the last. An
+        /// entry whose path is too long or badly escaped is an error; the next call goes on.
+        pub fn next(l: *List) Error!?Address {
+            var buf: [108]u8 = undefined;
+            while (l.entries.next()) |entry| {
+                if (!std.mem.startsWith(u8, entry, "unix:")) continue;
+                var keys = std.mem.splitScalar(u8, entry["unix:".len..], ',');
+                while (keys.next()) |pair| {
+                    const key, const value = std.mem.cutScalar(u8, pair, '=') orelse continue;
+                    const abstract = std.mem.eql(u8, key, "abstract");
+                    if (abstract or std.mem.eql(u8, key, "path")) return try make(try unescape(value, &buf), abstract);
+                }
+            }
+            return null;
+        }
+    };
 
     fn make(p: []const u8, abstract: bool) Error!Address {
         var a: Address = .{ .sockaddr = .{ .family = linux.AF.UNIX, .path = @splat(0) }, .len = 0 };
@@ -174,9 +194,25 @@ pub const Conn = struct {
         return .{ .in = buffers.in, .out = buffers.out, .scratch = buffers.scratch };
     }
 
-    /// Connects to the session bus named by `env` (see `Address.session`). Never blocks.
+    /// Connects to the session bus named by `env` (see `Address.session`), trying each address
+    /// of a list in turn. Never blocks. When none works, the first entry's error (`NoBus` if
+    /// there was none).
     pub fn connectSession(c: *Conn, env: os.Environ) Error!void {
-        return c.connect(try Address.session(env));
+        const text = env.get("DBUS_SESSION_BUS_ADDRESS") orelse return c.connect(try Address.session(env));
+        var list: Address.List = .of(text);
+        var first: ?Error = null;
+        while (true) {
+            const address = list.next() catch |err| {
+                first = first orelse err;
+                continue;
+            } orelse break;
+            c.connect(address) catch |err| {
+                first = first orelse err;
+                continue;
+            };
+            return;
+        }
+        return first orelse error.NoBus;
     }
 
     /// Connects to `address` and starts signing in. Never blocks: the sign-in and `Hello`

@@ -398,9 +398,12 @@ test "connect finds a bus listening at a path, and fails where nothing listens" 
     if (@import("builtin").abi.isAndroid() and linux.errno(bound) == .ACCES) return error.SkipZigTest;
     _ = try sys.check(bound);
     _ = try sys.check(linux.listen(listener, 4));
-    // Through the environment, as an app does it: the address variable wins.
-    var value: [160]u8 = undefined;
-    const entry = try std.fmt.bufPrintSentinel(&value, "DBUS_SESSION_BUS_ADDRESS=unix:path={s}", .{socket_path.slice()}, 0);
+    // Through the environment, as an app does it: the address variable wins, and each of its
+    // entries is tried in turn: nothing listens at the first (zui review 2026-12-11, ZUI-23).
+    var value: [320]u8 = undefined;
+    const dead = try std.fmt.bufPrintSentinel(&value, "DBUS_SESSION_BUS_ADDRESS=tcp:host=x;unix:path={s}/gone", .{dir.slice()}, 0);
+    try testing.expectError(error.NoBus, c.connectSession(.{ .block = &[_:null]?[*:0]const u8{dead.ptr} }));
+    const entry = try std.fmt.bufPrintSentinel(&value, "DBUS_SESSION_BUS_ADDRESS=unix:path={s}/gone;unix:path={s}", .{ dir.slice(), socket_path.slice() }, 0);
     const block = [_:null]?[*:0]const u8{ entry.ptr, "XDG_RUNTIME_DIR=/nonexistent" };
     try c.connectSession(.{ .block = &block });
     defer c.close();

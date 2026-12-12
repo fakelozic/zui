@@ -1,0 +1,221 @@
+# Widgets: `Ui` and `zui.run`
+
+zui's widget layer is immediate mode ([decision 0001](../decisions/0001-immediate-mode.md)): the
+app describes its screen from its own state every frame, and a widget call that was activated
+returns `true`. This page covers what exists today: the `Ui` core, the button, the window runner
+and the headless test harness. The code is in `src/ui/` (portable: it imports only `draw` and
+`text`) and `src/run/` (the Wayland side).
+
+## The first app
+
+The counter in `examples/counter/main.zig` is the whole app:
+
+<!-- snippet: examples/counter/main.zig#counter -->
+```zig
+/// The counter's only application state.
+pub const State = struct { count: u32 = 0 };
+
+/// Opens the counter's window; returns when it is closed.
+pub fn main(init: std.process.Init) !void {
+    var state: State = .{};
+    try zui.run(init, State, &state, .{
+        .app_id = "io.github.fakelozic.counter",
+        .title = "Counter",
+        .size = .{ 320, 220 },
+        .view = view,
+    });
+}
+
+/// Draws the current count and handles the button.
+pub fn view(ui: *zui.Ui, s: *State) void {
+    ui.column(.{ .pad = 16, .gap = 10 });
+    defer ui.end();
+
+    ui.heading("Counter");
+    ui.label("Count: {d}", .{s.count});
+    if (ui.button("Add one", .{ .kind = .primary })) s.count += 1;
+}
+```
+
+`zig build examples` builds it into `zig-out/bin/counter`; run it inside a Wayland session.
+`ZUI_THEME=light zig-out/bin/counter` picks the light theme.
+
+`zui.run` opens the window, runs the loop, and calls `view` whenever a frame is due. It returns
+when the window is closed. The app owns its state; `Ui` keeps only what widgets need between
+frames.
+
+## A frame
+
+`Ui.beginFrame`, then the view, then `Ui.endFrame`. `endFrame` gives a `draw.List` (the frame's
+drawing commands) and the device rectangles that changed since the last frame. `Ui` never touches
+pixels or a window. The runner (or the test harness) replays the list into the changed rectangles
+only.
+
+A widget call can't fail. The first error of a frame (out of memory, a duplicate id, a container
+left open) is kept and returned by `endFrame`. The frame after an error is drawn whole.
+
+**Frames only when needed.** `Ui.input` takes each event as it comes and says whether a frame is
+needed. A pointer moving over nothing needs none. A hover fade or a release fade asks for frames
+until it ends, then stops. A window with nothing changing sleeps in `poll` with no timeout: no
+CPU and no wake-ups (measured on Mutter, below).
+
+**A click shows at once.** A click is counted in the next frame that builds its button, and that
+frame asks for one more, so anything the click changed above the button (the count here) is
+drawn in the same presented frame. The runner builds up to three times before it presents.
+
+## Ids and state
+
+A widget's id is a 64-bit hash of its label in its parent's scope
+([decision 0005](../decisions/0005-widget-ids.md)). Hover, press, focus and fades are kept per id
+and dropped a few frames after the widget stops being built.
+
+**A label that changes needs a `.key`**, or its id changes with it and the button loses focus:
+
+<!-- snippet: src/ui/docs_test.zig#key -->
+```zig
+fn playerView(ui: *Ui, s: *Player) void {
+    ui.column(.{ .pad = 16 });
+    defer ui.end();
+    // One button, two labels: the key keeps its id (and its focus) when the label changes.
+    const words = if (s.playing) "Pause" else "Play";
+    if (ui.button(words, .{ .key = "play" })) s.playing = !s.playing;
+}
+```
+
+**Rows that share a label need a scope.** Two widgets with one id in one scope is a bug: in Debug
+and ReleaseSafe builds `endFrame` returns `error.DuplicateId` and `Ui.duplicate()` names the label
+(`zui.run` logs it and returns the error). In ReleaseFast and ReleaseSmall the second one is drawn
+but never activates. `scope` takes a string or a plain value; use the item's own id, not its
+index, so state follows the item when the list changes:
+
+<!-- snippet: src/ui/docs_test.zig#scope -->
+```zig
+fn inboxView(ui: *Ui, s: *Inbox) void {
+    ui.column(.{ .pad = 8, .gap = 4 });
+    defer ui.end();
+    for (s.ids) |message| {
+        // Every row says "Remove": a scope per row, keyed by the message's own id, tells them apart.
+        ui.scope(message);
+        defer ui.end();
+        ui.label("Message {d}", .{message});
+        if (ui.button("Remove", .{ .kind = .plain })) s.removed = message;
+    }
+}
+```
+
+## The button
+
+`ui.button(words, options)` draws a button and returns `true` once per activation.
+
+<!-- snippet: src/ui/docs_test.zig#kinds -->
+```zig
+fn kindsView(ui: *Ui, _: *Player) void {
+    ui.row(.{ .pad = 12, .gap = 8 });
+    defer ui.end();
+    _ = ui.button("Save", .{ .kind = .primary }); // the one main action
+    _ = ui.button("Cancel", .{}); // .normal
+    _ = ui.button("Help", .{ .kind = .plain }); // text only, until hovered
+    _ = ui.button("Delete", .{ .enabled = false }); // shown, never activates or takes focus
+}
+```
+
+How it behaves:
+
+- **Pointer.** A left press captures the pointer and shows the pressed colour at once. The click
+  counts on release over the same button. Dragging off shows it at rest; dragging back on shows
+  it pressed again; a release off it, a cancel from the compositor, or Escape drops the click. A
+  press that began somewhere else never activates it.
+- **Keyboard.** Tab and Shift+Tab move focus in build order, wrapping, and skip disabled buttons.
+  Enter activates on key down; Space shows the press and activates on release; key repeats never
+  activate. Escape, Tab away or the window losing focus cancels a held Space.
+- **Focus ring.** A click focuses the button without a ring; the ring shows once the keyboard is
+  used, and hides while the window doesn't have keyboard focus.
+- **One activation per click.** Two clicks that arrive before a frame are counted one per frame.
+- **Motion.** Hover fades in over 90 ms and out over 160 ms; the press shows at once and the
+  release fades over 140 ms. `Options.motion = false` (reduced motion) jumps to each state.
+- **Size.** The label's width plus padding, at least 64 px wide and 36 px tall. A label too long
+  for its column is cut with an ellipsis.
+
+## Theme
+
+`Theme.dark` (the default) and `Theme.light` give every colour, per kind and per state, plus
+sizes, radii and timings. Tests check the label against every fill it can sit on for 4.5:1
+contrast (WCAG AA) and the focus ring for 3:1. `zui.run` takes `.theme`; without one it uses
+`ZUI_THEME=light` or the dark theme. Following the desktop's own light or dark setting (the
+portal, see [D-Bus](dbus.md)) is not wired in yet.
+
+## Layout
+
+One pass for now. A `column` or `row` places each child after the last, with padding and a gap,
+and a column can centre or end-align its children (`.@"align"`). The two-pass layout of PLAN.md
+§4.4 (fit, grow, min and max sizes) comes with the next widgets; the calls stay the same.
+
+## Testing a view without a window
+
+`zui.ui.testing.Harness` runs a view headless on a CPU canvas: it builds frames, replays only the
+damage, and by default checks every frame against a full redraw byte for byte. It sends pointer
+and key events, finds a button by its label, and compares pictures with the goldens in
+`tests/golden/`:
+
+<!-- snippet: examples/counter/main.zig#counter-test -->
+```zig
+var h: zui.ui.testing.Harness = undefined;
+try h.init(std.testing.allocator, .{ .size = .{ 320, 220 } });
+defer h.deinit();
+var state: State = .{};
+_ = try h.settle(view, &state);
+
+try h.click("Add one");
+_ = try h.settle(view, &state);
+try std.testing.expectEqual(@as(u32, 1), state.count);
+
+h.tap(.tab, .{});
+h.tap(.enter, .{});
+_ = try h.settle(view, &state);
+try std.testing.expectEqual(@as(u32, 2), state.count);
+```
+
+`settle` builds frames until nothing more is needed, stepping the clock 16 ms at a time while
+something fades. `zig build test-ui -Dupdate-goldens=true` rewrites the pictures; look at every
+one before committing it.
+
+## Measuring frame pacing
+
+Run `zig build bench-counter -Doptimize=ReleaseSafe` on Linux with Mutter, Bubblewrap and
+D-Bus installed. It starts a private headless Mutter with a 1280×800 virtual monitor at 144 Hz.
+The benchmark runs the counter's view and Wayland runner. It sends a synthetic click to the UI
+every ten frame callbacks, so the button animates between clicks without forcing a redraw.
+
+After 100 warm-up intervals it measures 1,000 intervals and checks the final count. It reports
+the callback rate, gaps over 1.5 refresh periods and time in the runner's update, which includes
+building the view, painting damaged pixels and submitting the frame. Callbacks measure how
+quickly Mutter lets the client draw again. Measuring physical presentation needs a real display.
+
+On an i5-12400F with Mutter 51.2, the same counter ran at 144 callbacks/s with both versions
+of the CPU canvas. In two runs per version on the same core, median runner time fell from
+0.406–0.413 ms to 0.152–0.161 ms. No interval exceeded 1.5 refresh periods in those runs.
+The [full-window measurements](drawing.md#frame-times) cover larger redraws.
+
+## The runner
+
+`zui.run` (in `src/run/`) is the Wayland adapter. It turns the seat's events into `ui.Event`s
+(keys by position, so Tab, Enter, Space and Escape work without xkb). It builds only when the
+window is ready for a frame and something changed (the UI asked for a frame, the size or the
+scale). It sends only the damaged rectangles. Its tests run the counter on the scripted
+compositor: the first frame's pixels, no frame while idle, and a resize.
+
+Checked on a private headless Mutter (tape's window sandbox: `prlimit --core=1:1`, its own
+runtime directory and bus) with real pointer and keyboard input: hover, press and hold, click,
+drag off, Tab, Enter, Space, Escape, and 10 s idle with no CPU ticks and no wake-ups. It used
+3.6 MB resident (ReleaseSafe).
+
+## Not yet
+
+- Widgets other than the button, heading and label: toggles, sliders, text fields, scrolling,
+  menus. Icon and round buttons.
+- The two-pass layout (above).
+- Window decorations where the compositor draws none (Mutter): the counter's window has no title
+  bar there yet.
+- The desktop's light or dark setting and accent colour from the portal; key layouts (xkb) and
+  typed text; pointer cursor shapes over buttons.
+- Accessibility (AT-SPI). The ids and roles it will need are already there.

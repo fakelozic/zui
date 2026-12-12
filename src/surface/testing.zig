@@ -28,6 +28,7 @@
 const std = @import("std");
 const os = @import("os");
 const wl = @import("wl");
+const display_mod = @import("display.zig");
 
 const p = wl.protocol;
 const Fake = wl.testing.Fake;
@@ -242,7 +243,7 @@ pub const Compositor = struct {
     layer_shell_version: u32 = 4,
 
     /// The outputs; the first `output_count` are offered at start.
-    outputs: [8]OutputSpec = @splat(.{}),
+    outputs: [display_mod.max_outputs + 4]OutputSpec = @splat(.{}),
     /// See `outputs`.
     output_count: usize = 1,
 
@@ -268,7 +269,7 @@ pub const Compositor = struct {
     /// How many problems were seen (only the first 8 are kept).
     problem_count: usize = 0,
 
-    offers: [24]wl.testing.Offer = undefined,
+    offers: [24 + display_mod.max_outputs]wl.testing.Offer = undefined,
     offer_count: usize = 0,
     pools: [max]Pool = @splat(.{}),
     buffers: [max]Buffer = @splat(.{}),
@@ -477,6 +478,24 @@ pub const Compositor = struct {
         const object = bound_names.keyOf(comp.outputs[index].global);
         if (object == 0) return error.NotBound;
         try comp.fake.post(p.wl_surface, s.id, .{ .enter = .{ .output = object } });
+    }
+
+    /// Sends surface `id` a `wl_surface.leave` for output `index`.
+    pub fn sendLeave(comp: *Compositor, id: u32, index: usize) anyerror!void {
+        const s = comp.surface(id) orelse return error.NoSurface;
+        const object = bound_names.keyOf(comp.outputs[index].global);
+        if (object == 0) return error.NotBound;
+        try comp.fake.post(p.wl_surface, s.id, .{ .leave = .{ .output = object } });
+    }
+
+    /// Gives output `index` a new whole scale and describes it again (`scale`, then `done`).
+    pub fn rescaleOutput(comp: *Compositor, index: usize, scale: i32) anyerror!void {
+        const o = &comp.outputs[index];
+        o.scale = scale;
+        const object = bound_names.keyOf(o.global);
+        if (object == 0) return error.NotBound;
+        try comp.fake.post(p.wl_output, object, .{ .scale = .{ .factor = scale } });
+        try comp.fake.post(p.wl_output, object, .{ .done = .{} });
     }
 
     /// Answers a held `lock` (see `lock_held`) with `locked`, or `finished` without
@@ -908,6 +927,15 @@ pub const Compositor = struct {
         } else if (s.role == .lock and s.buffer == 0) {
             comp.note("lock surface {d}: committed without a buffer", .{s.id});
         }
+        // xdg-shell clamps the window geometry to the surface (`xdg-shell.xml` 541-543): a
+        // geometry past the surface's edge makes a smaller window than the client meant (zui
+        // review 2026-12-11, ZUI-01).
+        if (s.role == .toplevel and s.geometry[2] > 0) if (comp.bufferOf(s.buffer)) |b| {
+            const logical = if (s.destination[0] > 0) s.destination else [2]i32{ @divTrunc(b.width, s.buffer_scale), @divTrunc(b.height, s.buffer_scale) };
+            const g = s.geometry;
+            if (g[0] < 0 or g[1] < 0 or g[0] + g[2] > logical[0] or g[1] + g[3] > logical[1])
+                comp.note("surface {d}: window geometry {d},{d} {d}x{d} past the {d}x{d} surface", .{ s.id, g[0], g[1], g[2], g[3], logical[0], logical[1] });
+        };
         // The callbacks of this commit now wait for a frame.
         for (&s.requested) |*cb| if (cb.* != 0) {
             for (&s.waiting) |*w| if (w.* == 0) {

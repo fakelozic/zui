@@ -274,13 +274,10 @@ pub const LayerSurface = struct {
         }
         if (l.surface.id != 0 and m.id == l.surface.id and m.is(p.wl_surface)) {
             switch (try m.decode(p.wl_surface)) {
-                .enter => |e| {
-                    l.entered = e.output;
-                    return null;
-                },
-                .leave => |e| {
-                    if (l.entered == e.output) l.entered = 0;
-                    return null;
+                // Taken note of, then passed on: the surface's scale may follow its outputs.
+                .enter => |e| l.entered = e.output,
+                .leave => |e| if (l.entered == e.output) {
+                    l.entered = 0;
                 },
                 else => {},
             }
@@ -650,7 +647,8 @@ pub const Catcher = struct {
     layer: LayerSurface,
     /// Its own `wp_viewport` when its surface has none (no fractional scaling), else 0.
     viewport: u32 = 0,
-    /// The one-pixel buffer.
+    /// Its one buffer: one pixel stretched by a viewport, or without a viewporter a full-size
+    /// buffer never written. The surface's own pool stays empty.
     pool: shm.Pool = .{},
     /// The pixel is attached (later commits keep it).
     attached: bool = false,
@@ -670,7 +668,7 @@ pub const Catcher = struct {
             .exclusive_zone = -1,
             .keyboard = options.keyboard,
             .input = options.region,
-            .surface = .{ .format = .argb8888, .buffers = 1 },
+            .surface = .{ .format = .argb8888 },
         });
         errdefer k.layer.deinit();
         if (k.layer.surface.viewport == 0 and d.viewporter != 0) {
@@ -693,6 +691,8 @@ pub const Catcher = struct {
         const event = try k.layer.handle(m) orelse return null;
         // A configure the surface answered itself (nothing changed) needs no commit from here.
         if (event == .configure and k.layer.surface.must_commit) k.dirty = true;
+        // Without a viewporter the buffer is sized at the whole scale: a new one is needed.
+        if (event == .scale) k.dirty = true;
         return event;
     }
 
@@ -719,18 +719,30 @@ pub const Catcher = struct {
         const c = &d.conn;
         const viewport = if (s.viewport != 0) s.viewport else k.viewport;
         if (viewport == 0) {
-            // No viewporter: a full-size buffer, never written, so its pages stay zero (clear)
-            // and are never allocated. It has one buffer, busy while shown, so `begin` would
-            // find none free: once it is up, a bare commit carries the region and the answer
-            // to a configure that kept the size (review 2026-12-09: the catcher went silent).
+            // No viewporter: a full-size buffer of its own, never written, so its pages stay zero
+            // (clear) and are never allocated. It is attached only when the size or scale
+            // changes, and then it is a new one, so one buffer is enough: everything else goes
+            // with a bare commit (review 2026-12-09: the catcher went silent).
+            s.scale = s.wanted();
             const size = try s.bufferSize();
-            if (s.shown and s.pool.fits(size[0], size[1], s.options.format)) {
-                try s.commit(false);
-                s.must_commit = false;
-            } else {
-                const frame = try s.begin() orelse return;
-                try s.present(&frame);
+            // A new scale with the same pixels (640×480 at 1, then 320×240 at 2) needs a new
+            // buffer too: the scale goes out with an attach, and the shown buffer can't be
+            // attached again.
+            const rescaled = s.sent_buffer_scale != s.scale.per120 / 120;
+            if (rescaled or !k.pool.fits(size[0], size[1], .argb8888)) {
+                try k.pool.resize(c, d.shm, size[0], size[1], .argb8888, 1);
+                k.attached = false;
             }
+            if (!k.attached) {
+                try s.sendScale();
+                try p.wl_surface.attach(c, s.id, k.pool.buffers[0].id, 0, 0);
+                try p.wl_surface.damage_buffer(c, s.id, 0, 0, @intCast(size[0]), @intCast(size[1]));
+                k.pool.markBusy(0);
+                k.attached = true;
+            }
+            try p.wl_surface.commit(c, s.id);
+            s.must_commit = false;
+            s.damage_all = false;
             k.dirty = false;
             return;
         }

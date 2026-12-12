@@ -218,6 +218,45 @@ test "outputs plugged in and pulled out are reported once each" {
     try h.finish();
 }
 
+test "an output past the most kept is taken on once a tracked one goes" {
+    var h: Harness = .{};
+    const n = root.display.max_outputs + 1;
+    for (h.comp.outputs[0..n], 0..) |*o, i| o.* = .{ .name = if (i == n - 1) "LAST" else "OUT", .scale = 1 };
+    h.comp.output_count = n;
+    try h.start();
+    defer h.finish() catch {};
+    try testing.expectEqual(@as(usize, root.display.max_outputs), h.display.outputs().len);
+    try testing.expect(h.display.outputNamed("LAST") == null);
+    // One goes: the one left out is bound in its place and described (zui review 2026-12-11,
+    // ZUI-08).
+    try h.send(Compositor.removeOutput, .{@as(usize, 0)});
+    var ev = try h.pump({});
+    try testing.expectEqual(@as(usize, 1), ev.display_len);
+    _ = ev.display[0].output_removed;
+    ev = try h.pump({});
+    try testing.expectEqual(@as(usize, 1), ev.display_len);
+    const added = ev.display[0].output_added;
+    try testing.expectEqualStrings("LAST", (h.display.output(added) orelse return error.NoOutput).name());
+    try testing.expectEqual(@as(usize, root.display.max_outputs), h.display.outputs().len);
+    try h.finish();
+}
+
+test "an output going is reported even when the waiting one can't be bound" {
+    var h: Harness = .{};
+    const n = root.display.max_outputs + 1;
+    for (h.comp.outputs[0..n], 0..) |*o, i| o.* = .{ .name = if (i == n - 1) "LAST" else "OUT", .scale = 1 };
+    h.comp.output_count = n;
+    try h.start();
+    defer h.finish() catch {};
+    // Every object id taken: binding the waiting output fails.
+    while (h.display.conn.create(&wl.protocol.wl_callback.interface, 1)) |_| {} else |_| {}
+    try h.send(Compositor.removeOutput, .{@as(usize, 0)});
+    const ev = try h.pump({});
+    try testing.expectEqual(@as(usize, 1), ev.display_len);
+    _ = ev.display[0].output_removed;
+    try testing.expectEqual(@as(usize, root.display.max_outputs - 1), h.display.outputs().len);
+}
+
 test "a region skips empty rectangles" {
     var h: Harness = .{};
     try h.start();
@@ -433,15 +472,15 @@ test "without the decoration manager the window draws its own frame" {
     try t.move(0, 1);
     try t.resize(0, 1, p.xdg_toplevel.ResizeEdge.bottom_right);
     try t.showMenu(0, 1, 5, 5);
-    t.setGeometry(.{ 10, 10, 300, 200 });
-    t.setGeometry(.{ 10, 10, 300, 200 });
+    t.setMargin(.all(10));
+    t.setMargin(.all(10));
     _ = try drawFrame(&t, 0xff000000);
     try h.sync();
-    try testing.expectEqual([4]i32{ 10, 10, 300, 200 }, h.comp.surface(t.surface.id).?.geometry);
+    try testing.expectEqual([4]i32{ 10, 10, 640, 480 }, h.comp.surface(t.surface.id).?.geometry);
     try h.finish();
 }
 
-test "window geometry, once set, follows the surface's size after it is unset" {
+test "the configured size is the window's; a margin makes the surface bigger while it floats" {
     var h: Harness = .{};
     try h.start();
     defer h.finish() catch {};
@@ -450,25 +489,130 @@ test "window geometry, once set, follows the surface's size after it is unset" {
     defer t.deinit();
     _ = try h.pump(&t);
     const id = t.surface.id;
-    // Never set: nothing is sent, and the compositor uses the surface's bounds.
+    // No margin: nothing is sent, and the compositor uses the surface's bounds.
     _ = try drawFrame(&t, 0xff000000);
     _ = try h.pump(&t);
     try testing.expectEqual([4]i32{ 0, 0, 0, 0 }, h.comp.surface(id).?.geometry);
-    t.setGeometry(.{ 10, 10, 300, 180 });
+
+    // A 10 px shadow (more below): the window keeps its size, the surface grows around it.
+    t.setMargin(.{ .left = 10, .top = 10, .right = 10, .bottom = 14 });
+    try testing.expectEqual([2]u32{ 340, 224 }, t.size());
     _ = try drawFrame(&t, 0xff000000);
     _ = try h.pump(&t);
-    try testing.expectEqual([4]i32{ 10, 10, 300, 180 }, h.comp.surface(id).?.geometry);
-    t.setGeometry(null);
+    try testing.expectEqual([4]i32{ 10, 10, 320, 200 }, h.comp.surface(id).?.geometry);
+    try testing.expectEqual([2]i32{ 340, 224 }, h.comp.bufferSize(id).?);
+
+    // A floating resize: the configured size is the window's (zui review 2026-12-11, ZUI-01). A
+    // configure that leaves the size to us keeps it, however often it comes.
+    for ([_][2]i32{ .{ 500, 400 }, .{ 0, 0 }, .{ 0, 0 } }) |asked| {
+        try h.send(Compositor.configureToplevel, .{ id, asked[0], asked[1] });
+        _ = try h.pump(&t);
+        _ = try drawFrame(&t, 0xff000000);
+        _ = try h.pump(&t);
+        try testing.expectEqual([2]u32{ 500, 400 }, t.windowSize());
+        try testing.expectEqual([4]i32{ 10, 10, 500, 400 }, h.comp.surface(id).?.geometry);
+        try testing.expectEqual([2]i32{ 520, 424 }, h.comp.bufferSize(id).?);
+    }
+
+    // Maximized: the window fills the surface, no margin.
+    h.comp.states = .{ p.xdg_toplevel.State.maximized, 0, 0, 0 };
+    h.comp.state_count = 1;
+    try h.send(Compositor.configureToplevel, .{ id, 1000, 700 });
+    _ = try h.pump(&t);
     _ = try drawFrame(&t, 0xff000000);
     _ = try h.pump(&t);
-    try testing.expectEqual([4]i32{ 0, 0, 320, 200 }, h.comp.surface(id).?.geometry);
-    // xdg-shell keeps the last geometry until it is set again, so a resize sends the new size
+    try testing.expectEqual([4]i32{ 0, 0, 1000, 700 }, t.windowRect());
+    try testing.expectEqual([4]i32{ 0, 0, 1000, 700 }, h.comp.surface(id).?.geometry);
+    try testing.expectEqual([2]i32{ 1000, 700 }, h.comp.bufferSize(id).?);
+
+    // Restored with the size left to us: the size it floated at before, and the margin again.
+    h.comp.state_count = 0;
+    try h.send(Compositor.configureToplevel, .{ id, 0, 0 });
+    _ = try h.pump(&t);
+    _ = try drawFrame(&t, 0xff000000);
+    _ = try h.pump(&t);
+    try testing.expectEqual([4]i32{ 10, 10, 500, 400 }, h.comp.surface(id).?.geometry);
+    try testing.expectEqual([2]i32{ 520, 424 }, h.comp.bufferSize(id).?);
+
+    // The limits are the window's too.
+    try t.setMinSize(.{ 400, 300 });
+    try h.send(Compositor.configureToplevel, .{ id, 100, 100 });
+    _ = try h.pump(&t);
+    try testing.expectEqual([2]u32{ 400, 300 }, t.windowSize());
+    try testing.expectEqual([2]u32{ 420, 324 }, t.size());
+
+    // No margin again: the whole surface is sent, since a geometry stays until it is sent again
     // (zui review 2026-12-09).
-    try h.send(Compositor.configureToplevel, .{ id, 500, 400 });
-    _ = try h.pump(&t);
+    t.setMargin(.{});
     _ = try drawFrame(&t, 0xff000000);
     _ = try h.pump(&t);
-    try testing.expectEqual([4]i32{ 0, 0, 500, 400 }, h.comp.surface(id).?.geometry);
+    try testing.expectEqual([4]i32{ 0, 0, 400, 300 }, h.comp.surface(id).?.geometry);
+    try testing.expectEqual([2]i32{ 400, 300 }, h.comp.bufferSize(id).?);
+    try h.finish();
+}
+
+test "a window that moves within the same surface is drawn again, with its new geometry" {
+    // From the review of the ZUI-01 fix: maximized at exactly the floating size with its margin,
+    // or a margin with the same totals on other edges, left the surface size alone, so the
+    // configure got a bare commit and the old geometry stayed.
+    var h: Harness = .{};
+    try h.start();
+    defer h.finish() catch {};
+    var t: Toplevel = undefined;
+    try t.init(&h.display, .{ .size = .{ 300, 200 }, .margin = .all(10) });
+    defer t.deinit();
+    _ = try h.pump(&t);
+    const id = t.surface.id;
+    _ = try drawFrame(&t, 0xff000000);
+    _ = try h.pump(&t);
+    try testing.expectEqual([4]i32{ 10, 10, 300, 200 }, h.comp.surface(id).?.geometry);
+
+    h.comp.states = .{ p.xdg_toplevel.State.maximized, 0, 0, 0 };
+    h.comp.state_count = 1;
+    try h.send(Compositor.configureToplevel, .{ id, 320, 220 });
+    _ = try h.pump(&t);
+    try testing.expectEqual([2]u32{ 320, 220 }, t.size());
+    try testing.expect(t.wantsFrame());
+    _ = try drawFrame(&t, 0xff000000);
+    _ = try h.pump(&t);
+    try testing.expectEqual([4]i32{ 0, 0, 320, 220 }, h.comp.surface(id).?.geometry);
+
+    h.comp.state_count = 0;
+    try h.send(Compositor.configureToplevel, .{ id, 0, 0 });
+    _ = try h.pump(&t);
+    try testing.expect(t.wantsFrame());
+    _ = try drawFrame(&t, 0xff000000);
+    _ = try h.pump(&t);
+    try testing.expectEqual([4]i32{ 10, 10, 300, 200 }, h.comp.surface(id).?.geometry);
+
+    t.setMargin(.{ .left = 20, .top = 10, .right = 0, .bottom = 10 });
+    try testing.expectEqual([2]u32{ 320, 220 }, t.size());
+    try testing.expect(t.wantsFrame());
+    _ = try drawFrame(&t, 0xff000000);
+    _ = try h.pump(&t);
+    try testing.expectEqual([4]i32{ 20, 10, 300, 200 }, h.comp.surface(id).?.geometry);
+    try h.finish();
+}
+
+test "a window that starts maximized floats at its starting size when restored" {
+    var h: Harness = .{};
+    h.comp.states = .{ p.xdg_toplevel.State.maximized, 0, 0, 0 };
+    h.comp.state_count = 1;
+    try h.start();
+    defer h.finish() catch {};
+    var t: Toplevel = undefined;
+    try t.init(&h.display, .{ .size = .{ 300, 200 }, .margin = .all(10) });
+    defer t.deinit();
+    _ = try h.pump(&t);
+    const id = t.surface.id;
+    try h.send(Compositor.configureToplevel, .{ id, 1000, 700 });
+    _ = try h.pump(&t);
+    try testing.expectEqual([2]u32{ 1000, 700 }, t.size());
+    h.comp.state_count = 0;
+    try h.send(Compositor.configureToplevel, .{ id, 0, 0 });
+    _ = try h.pump(&t);
+    try testing.expectEqual([2]u32{ 300, 200 }, t.windowSize());
+    try testing.expectEqual([2]u32{ 320, 220 }, t.size());
     try h.finish();
 }
 
@@ -482,6 +626,8 @@ test "a window with no shell is refused" {
     try testing.expectError(error.NoShell, t.init(&h.display, .{}));
     h.display.wm_base = wm_base;
     try testing.expectError(error.BadSize, t.init(&h.display, .{ .surface = .{ .buffers = 0 } }));
+    // One buffer would freeze after the first frame on a compositor that holds it (KWin).
+    try testing.expectError(error.BadSize, t.init(&h.display, .{ .surface = .{ .buffers = 1 } }));
     try h.finish();
 }
 
@@ -617,6 +763,78 @@ test "without fractional scaling the whole preferred scale sets the buffer scale
     try h.send(Compositor.sendScale, .{ t.surface.id, 120 * 9 });
     ev = try h.pump(&t);
     try testing.expectEqual(@as(u32, 360), (ev.find(.scale) orelse return error.NoScale).scale.per120);
+    try h.finish();
+}
+
+test "without wl_compositor v6 the whole scale follows the outputs the surface is on" {
+    var h: Harness = .{};
+    h.comp.offer_fractional = false;
+    h.comp.outputs[0] = .{ .scale = 2 };
+    h.comp.outputs[1] = .{ .name = "OUT-2", .scale = 1 };
+    h.comp.output_count = 2;
+    const conn = try h.comp.start();
+    // The fake offers its globals once get_registry arrives: wl_compositor v5 has no
+    // preferred_buffer_scale (zui review 2026-12-11, ZUI-07).
+    h.comp.offers[0].version = 5;
+    h.display.initConn(conn) catch |err| {
+        h.comp.join() catch {};
+        return err;
+    };
+    h.started = true;
+    defer h.finish() catch {};
+    try testing.expectEqual(@as(u32, 5), h.display.conn.version(h.display.compositor));
+    var t: Toplevel = undefined;
+    try t.init(&h.display, .{ .size = .{ 100, 80 } });
+    defer t.deinit();
+    _ = try h.pump(&t);
+    try testing.expect(!t.surface.saysScale());
+    var f = try drawFrame(&t, 0xff000000);
+    try testing.expectEqual(@as(u32, 100), f.width); // no output yet: 1×
+    _ = try h.pump(&t);
+
+    // On the 2× output: drawn at 2×, whole.
+    try h.send(Compositor.sendEnter, .{ t.surface.id, 0 });
+    var ev = try h.pump(&t);
+    try testing.expectEqual(@as(u32, 240), (ev.find(.scale) orelse return error.NoScale).scale.per120);
+    f = try drawFrame(&t, 0xff000000);
+    try testing.expectEqual(@as(u32, 200), f.width);
+    try testing.expectEqual(@as(u64, 200 * 160), f.redraw.area());
+    try h.sync();
+    try testing.expectEqual(@as(i32, 2), h.comp.surface(t.surface.id).?.buffer_scale);
+    _ = try h.pump(&t);
+
+    // Across the edge onto the 1× one too: the larger scale stays; off the 2× one: 1×.
+    try h.send(Compositor.sendEnter, .{ t.surface.id, 1 });
+    ev = try h.pump(&t);
+    try testing.expect(ev.find(.scale) == null);
+    try h.send(Compositor.sendLeave, .{ t.surface.id, 0 });
+    ev = try h.pump(&t);
+    try testing.expectEqual(@as(u32, 120), (ev.find(.scale) orelse return error.NoScale).scale.per120);
+
+    // The output it is on changes its scale.
+    try h.send(Compositor.rescaleOutput, .{ 1, 3 });
+    ev = try h.pump(&t);
+    try testing.expectEqual(@as(u32, 360), (ev.find(.scale) orelse return error.NoScale).scale.per120);
+    f = try drawFrame(&t, 0xff000000);
+    try testing.expectEqual(@as(u32, 300), f.width);
+    try h.finish();
+}
+
+test "with wl_compositor v6 the outputs don't decide the scale" {
+    var h: Harness = .{};
+    h.comp.offer_fractional = false;
+    h.comp.outputs[0] = .{ .scale = 2 };
+    try h.start();
+    defer h.finish() catch {};
+    var t: Toplevel = undefined;
+    try t.init(&h.display, .{ .size = .{ 100, 80 } });
+    defer t.deinit();
+    _ = try h.pump(&t);
+    try testing.expect(t.surface.saysScale());
+    try h.send(Compositor.sendEnter, .{ t.surface.id, 0 });
+    const ev = try h.pump(&t);
+    // "Before receiving this event the preferred buffer scale for this surface is 1."
+    try testing.expect(ev.find(.scale) == null);
     try h.finish();
 }
 
@@ -894,6 +1112,37 @@ test "buffers come back in any order, and each catches up on what it missed" {
     try h.finish();
 }
 
+test "a frame given up on before present loses nothing: the next begin asks for the same" {
+    var h: Harness = .{};
+    h.comp.releases = .held;
+    try h.start();
+    defer h.finish() catch {};
+    var t: Toplevel = undefined;
+    try t.init(&h.display, .{ .size = .{ 40, 40 } });
+    defer t.deinit();
+    _ = try h.pump(&t);
+    const a = try drawFrame(&t, 0xff000001);
+    _ = try h.pump(&t);
+    t.surface.damageRect(.{ .x0 = 0, .y0 = 0, .x1 = 1, .y1 = 1 });
+    const b = try drawFrame(&t, 0xff000002); // fresh: whole
+    try h.send(Compositor.release, .{t.surface.pool.buffers[a.index].id});
+    _ = try h.pump(&t);
+    try h.send(Compositor.sendFrames, .{@as(u32, 0)});
+    _ = try h.pump(&t);
+    // Buffer a missed b's pixel; this frame changes another.
+    t.surface.damageRect(.{ .x0 = 5, .y0 = 5, .x1 = 6, .y1 = 6 });
+    const given_up = (try t.begin()) orelse return error.NoFrame;
+    try testing.expectEqual(a.index, given_up.index);
+    try testing.expectEqual(@as(u64, 2), given_up.redraw.area());
+    // Drawing failed halfway (zui review 2026-12-11, ZUI-06): begin again.
+    const again = (try t.begin()) orelse return error.NoFrame;
+    try testing.expectEqual(a.index, again.index);
+    try testing.expectEqual(@as(u64, 2), again.redraw.area());
+    try t.present(&again);
+    _ = b;
+    try h.finish();
+}
+
 test "with releases on replace two buffers take turns" {
     var h: Harness = .{};
     try h.start();
@@ -930,7 +1179,7 @@ test "blur regions, with KWin's offset taken off a toplevel's shadow margin" {
         try t.surface.commit(false);
         try h.sync();
         try testing.expectEqual([4]i32{ 30, 30, 100, 50 }, h.comp.surface(t.surface.id).?.blur_first);
-        t.setGeometry(.{ 20, 20, 600, 440 });
+        t.setMargin(.all(20));
         try t.setBlur(&.{ .{ 30, 30, 100, 50 }, .{ 40, 100, 10, 10 } });
         try t.surface.commit(false);
         try h.sync();
@@ -1647,6 +1896,31 @@ test "a catcher without a viewporter shows a full-size buffer it never writes" {
     try testing.expectEqual([2]i32{ 640, 480 }, h.comp.bufferSize(id).?);
     try testing.expectEqual(@as(?u32, 0), h.comp.pixel(id, 320, 240));
     try testing.expectEqual(@as(i32, -1), h.comp.surface(id).?.input_rects);
+    try h.finish();
+}
+
+test "a catcher without a viewporter sends a new scale even when its pixels stay the same" {
+    // From the review of the ZUI-07 fix: 640×480 at 1×, then 320×240 at 2×, is the same buffer.
+    var h: Harness = .{};
+    h.comp.offer_fractional = false;
+    h.comp.outputs[0] = .{ .size = .{ 640, 480 } };
+    try h.start();
+    defer h.finish() catch {};
+    var k: Catcher = undefined;
+    try k.init(&h.display, .{ .region = null });
+    defer k.deinit();
+    _ = try h.pump(&k);
+    try k.present();
+    try h.sync();
+    const id = k.layer.surface.id;
+    try testing.expectEqual(@as(i32, 1), h.comp.surface(id).?.buffer_scale);
+    try h.send(Compositor.sendScale, .{ id, @as(u32, 240) });
+    try h.send(Compositor.configureSized, .{ id, @as(u32, 320), @as(u32, 240) });
+    _ = try h.pump(&k);
+    try k.present();
+    try h.sync();
+    try testing.expectEqual([2]i32{ 640, 480 }, h.comp.bufferSize(id).?);
+    try testing.expectEqual(@as(i32, 2), h.comp.surface(id).?.buffer_scale);
     try h.finish();
 }
 

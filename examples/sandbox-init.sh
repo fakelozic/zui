@@ -19,7 +19,7 @@ CONF
 dbus-daemon --config-file=/tmp/bus.conf --fork > /out/dbus.log 2>&1
 export DBUS_SESSION_BUS_ADDRESS=unix:path=/sandbox/run/bus
 case $ZUI_COMPOSITOR in
-  mutter) mutter --headless --wayland --no-x11 --wayland-display zui-wl --virtual-monitor 1280x800 > /out/mutter.log 2>&1 & ;;
+  mutter) mutter --headless --wayland --no-x11 --wayland-display zui-wl --virtual-monitor "$ZUI_MUTTER_MONITOR" > /out/mutter.log 2>&1 & ;;
   # No lock screen (unless ZUI_KWIN_LOCKSCREEN=1) and no global shortcuts, as lull's glass
   # sandbox runs it.
   kwin)

@@ -1,0 +1,230 @@
+//! A headless harness: an app's real view, the real `Ui`, layout, input routing, damage and CPU
+//! canvas, with a fake clock and scripted input, and no window (research 2026-12-09 §8).
+//!
+//! It keeps one buffer that each frame redraws only where the frame's damage says, as a window
+//! does, so `expectFullRedraw` can check byte for byte that partial redraws give the pixels a
+//! whole redraw gives. Queries find widgets by role and label (`click("Save")`), as a person
+//! sees them; `expectGolden` compares the buffer with a PNG in tests/golden/.
+//!
+//! ```zig
+//! var h: zui.ui.testing.Harness = undefined;
+//! try h.init(gpa, .{ .size = .{ 320, 200 } });
+//! defer h.deinit();
+//! _ = try h.frame(view, &state);
+//! try h.click("Add one");
+//! _ = try h.settle(view, &state);
+//! ```
+
+const std = @import("std");
+const draw = @import("draw");
+const text = @import("text");
+const ui_mod = @import("ui.zig");
+const theme_mod = @import("theme.zig");
+const event = @import("event.zig");
+const fonts_mod = @import("fonts.zig");
+
+const Ui = ui_mod.Ui;
+
+/// How a harness starts.
+pub const Options = struct {
+    /// The window's logical size.
+    size: [2]u32 = .{ 320, 200 },
+    /// Its scale.
+    scale: draw.Scale = .one,
+    /// The look.
+    theme: theme_mod.Theme = .dark,
+    /// Fades (false: reduced motion).
+    motion: bool = true,
+    /// The buffer's format.
+    format: draw.Format = .xrgb8888,
+    /// Check every frame against a whole redraw (`expectFullRedraw`).
+    check_every_frame: bool = true,
+};
+
+/// What went wrong in a harness call.
+pub const Error = ui_mod.Error || error{
+    /// No widget, or more than one, has that role and label.
+    NotFound,
+    /// `settle` ran out of frames before the UI went idle.
+    NotSettled,
+    /// A partial redraw gave other pixels than a whole one.
+    DamageMissed,
+};
+
+/// One headless window.
+pub const Harness = struct {
+    gpa: std.mem.Allocator,
+    theme: theme_mod.Theme,
+    fonts: text.Fonts,
+    cache: text.GlyphCache,
+    renderer: text.Renderer,
+    /// The UI under test.
+    ui: Ui,
+    /// Logical size.
+    size: [2]u32,
+    scale: draw.Scale,
+    format: draw.Format,
+    /// The buffer frames are drawn into, `width * height`.
+    pixels: []u32,
+    width: usize,
+    height: usize,
+    /// The fake clock, monotonic ns. Only `advance` and `settle` move it.
+    now: u64 = std.time.ns_per_s,
+    check_every_frame: bool,
+    /// Frames built so far.
+    frames: u64 = 0,
+    /// The last frame's damage.
+    damage: draw.Region = .{},
+    /// Every frame's damage since `forget` (as a window collects it between two shown frames).
+    damage_total: draw.Region = .{},
+
+    /// Sets up in place (the renderer points into it): don't move it afterwards.
+    pub fn init(h: *Harness, gpa: std.mem.Allocator, options: Options) !void {
+        const buffer = options.scale.bufferSize(options.size[0], options.size[1]);
+        const pixels = try gpa.alloc(u32, @as(usize, buffer[0]) * buffer[1]);
+        errdefer gpa.free(pixels);
+        @memset(pixels, 0);
+        h.* = .{
+            .gpa = gpa,
+            .theme = options.theme,
+            .fonts = fonts_mod.inter(),
+            .cache = try .init(gpa, .{}),
+            .renderer = undefined,
+            .ui = undefined,
+            .size = options.size,
+            .scale = options.scale,
+            .format = options.format,
+            .pixels = pixels,
+            .width = buffer[0],
+            .height = buffer[1],
+            .check_every_frame = options.check_every_frame,
+        };
+        h.renderer = .{ .fonts = &h.fonts, .cache = &h.cache };
+        h.ui = .init(gpa, .{ .fonts = &h.fonts, .theme = &h.theme, .motion = options.motion });
+    }
+
+    /// Frees everything.
+    pub fn deinit(h: *Harness) void {
+        h.ui.deinit();
+        h.cache.deinit();
+        h.gpa.free(h.pixels);
+        h.* = undefined;
+    }
+
+    /// The buffer as a canvas.
+    pub fn canvas(h: *Harness) draw.Canvas {
+        return .init(h.pixels, h.width, h.height, h.format, h.scale);
+    }
+
+    fn replayOptions(h: *Harness) draw.ReplayOptions {
+        return .{
+            .background = if (h.format == .xrgb8888) h.theme.background else .transparent,
+            .text = h.renderer.textRenderer(),
+        };
+    }
+
+    /// Builds one frame of `view(&ui, state)` at the fake clock's time and redraws the damage.
+    pub fn frame(h: *Harness, view: anytype, state: anytype) !ui_mod.Output {
+        h.ui.beginFrame(.{ .size = h.size, .scale = h.scale, .now = h.now });
+        view(&h.ui, state);
+        const out = try h.ui.endFrame();
+        h.frames += 1;
+        h.damage = out.damage;
+        h.damage_total.addRegion(&out.damage);
+        var c = h.canvas();
+        draw.replay(&c, out.list, out.damage.items(), h.replayOptions());
+        if (h.check_every_frame) try h.expectFullRedraw();
+        return out;
+    }
+
+    /// Builds frames until nothing more is needed: no input waits and no fade runs. A frame
+    /// that only animates comes 16 ms after the last. Returns how many were built.
+    pub fn settle(h: *Harness, view: anytype, state: anytype) !usize {
+        var n: usize = 0;
+        while (h.ui.needsFrame()) : (n += 1) {
+            if (n == 100) return error.NotSettled;
+            if (!h.ui.needs) h.advance(16 * std.time.ns_per_ms);
+            _ = try h.frame(view, state);
+        }
+        return n;
+    }
+
+    /// Empties `damage_total`.
+    pub fn forget(h: *Harness) void {
+        h.damage_total.clear();
+    }
+
+    /// Moves the fake clock on.
+    pub fn advance(h: *Harness, ns: u64) void {
+        h.now += ns;
+    }
+
+    /// Sends one input event; true if a frame is needed.
+    pub fn send(h: *Harness, ev: event.Event) bool {
+        return h.ui.input(ev);
+    }
+
+    /// The pointer moves to (x, y).
+    pub fn move(h: *Harness, x: f32, y: f32) void {
+        _ = h.send(.{ .pointer_move = .{ .x = x, .y = y } });
+    }
+
+    /// The left button goes down at (x, y).
+    pub fn press(h: *Harness, x: f32, y: f32) void {
+        _ = h.send(.{ .pointer_press = .{ .x = x, .y = y } });
+    }
+
+    /// The left button comes up at (x, y).
+    pub fn release(h: *Harness, x: f32, y: f32) void {
+        _ = h.send(.{ .pointer_release = .{ .x = x, .y = y } });
+    }
+
+    /// A key goes down (or up).
+    pub fn key(h: *Harness, k: event.Key, down: bool, mods: event.Mods) void {
+        _ = h.send(.{ .key = .{ .key = k, .down = down, .mods = mods } });
+    }
+
+    /// A key goes down and up.
+    pub fn tap(h: *Harness, k: event.Key, mods: event.Mods) void {
+        h.key(k, true, mods);
+        h.key(k, false, mods);
+    }
+
+    /// The button labelled `label` in the frame on screen.
+    pub fn button(h: *Harness, label: []const u8) Error!ui_mod.Node {
+        return h.ui.find(.button, label) orelse error.NotFound;
+    }
+
+    /// Moves to the button labelled `label`, presses and releases at its centre.
+    pub fn click(h: *Harness, label: []const u8) Error!void {
+        const c = (try h.button(label)).center();
+        h.move(c[0], c[1]);
+        h.press(c[0], c[1]);
+        h.release(c[0], c[1]);
+    }
+
+    /// The pixel at device (x, y).
+    pub fn pixel(h: *const Harness, x: usize, y: usize) u32 {
+        return h.pixels[y * h.width + x];
+    }
+
+    /// Checks that the buffer, built up from partial redraws, is byte for byte what one whole
+    /// redraw of the last frame gives.
+    pub fn expectFullRedraw(h: *Harness) !void {
+        const whole = try h.gpa.alloc(u32, h.pixels.len);
+        defer h.gpa.free(whole);
+        @memset(whole, 0);
+        var c: draw.Canvas = .init(whole, h.width, h.height, h.format, h.scale);
+        draw.replayAll(&c, &h.ui.list, h.replayOptions());
+        for (whole, h.pixels, 0..) |want, got, i| if (want != got) {
+            std.debug.print("harness: frame {d}: pixel ({d}, {d}) is {x:0>8} after partial redraws, {x:0>8} in a whole one\n", .{ h.frames, i % h.width, i / h.width, got, want });
+            return error.DamageMissed;
+        };
+    }
+
+    /// Compares the buffer with tests/golden/`name`.png (`-Dupdate-goldens=true` writes it).
+    pub fn expectGolden(h: *Harness, name: []const u8) !void {
+        const c = h.canvas();
+        try draw.golden.expect(h.gpa, name, &c);
+    }
+};

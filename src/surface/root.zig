@@ -50,6 +50,8 @@ pub const Event = surface.Event;
 pub const Options = surface.Options;
 /// A toplevel window.
 pub const Toplevel = toplevel.Toplevel;
+/// Room around a toplevel window for its shadow.
+pub const Margin = toplevel.Margin;
 /// A layer surface (`wlr-layer-shell`).
 pub const LayerSurface = layer.LayerSurface;
 /// An invisible layer surface over a whole output that takes input only where told.

@@ -60,17 +60,29 @@ Redrawing a whole window every frame wastes power. zui redraws only what changed
 
 You start each element with `list.element(key)`, where the key is the element's id. At the end
 of the frame, `Damage.compute` compares each element with last frame's element of the same
-key. It follows three rules:
+key. It follows four rules:
 
 1. **A changed element** damages its old and new paint rectangles.
 2. **A removed element** damages its old rectangle, shadow included.
 3. **A new element** damages its new rectangle.
+4. **Two unchanged elements that swap paint order** damage the part where they overlap, because
+   that is where the one on top changed. Raising a panel without moving it redraws only where
+   it covers something new.
 
 A change of scale or size, or a call to `invalidate`, damages everything.
 
-The compositor may give back an older buffer. `BufferAge` remembers the last four frames'
-damage, so each buffer is told what it is missing. Then `replay` clears each dirty rectangle
-and draws only the commands that touch it.
+The compositor may give back an older buffer. `BufferAge` keeps, for each of up to four buffers,
+the damage that buffer has missed since it was last drawn, however many frames ago that was. So
+each buffer is told what it is missing. Then `replay` clears each dirty rectangle and draws only
+the commands that touch it. When the first command is an opaque rectangular gradient covering
+that rectangle, its pixels replace the clear.
+
+The damage is a `Region` of up to 64 rectangles that never overlap. Past 64, the two whose
+join adds least area merge. So 64 small changes spread over a 2880×1800 frame redraw 40,724
+pixels in 0.82 ms, against about 25 ms for the whole frame. v0.0.1 kept 16 and folded each newcomer
+into its nearest rectangle; the joins snowballed to 87% of the frame and 20.9 ms (ReleaseSafe,
+zui-stress `draw.frame.partial.64`). `replay` walks the list once per rectangle, so a list of
+thousands of commands costs a little more for each one.
 
 <!-- snippet: src/draw/tests.zig#frame -->
 ```zig
@@ -98,7 +110,7 @@ keep it. A failed comparison saves the new picture in `.zig-cache/golden-actual/
 
 - No gamma-correct blending and no dithering: gradients may show bands on 8-bit screens.
 - It is single-threaded. Paths and glyphs share one scratch buffer.
-- It doesn't skip work you ask for: damage is what keeps frames fast, so keep it accurate.
+- A full redraw still paints the whole buffer. Accurate damage keeps small updates cheap.
 
 ## Speed
 
@@ -118,9 +130,30 @@ shadow skips what the box covers. A shadow pixel a whole pixel clear of its box 
 corner maths too. On a box's top and bottom edges, every pixel between the corners is the same
 distance from the edge, so it gets one colour, worked out once and blended as a span.
 
-Measured in ReleaseSafe on the development machine (an i5-12400F), a full 1920×1200 frame at 1.5×
-with a big see-through window, a gradient and twenty shadowed cards takes about 17.5 ms (66 ms
-before the vector paths). Most of what is left is the shadows' blurred corners and the gradient's
-colour per pixel; both do their float maths in the order the plain per-pixel code does, so the
-pixels stay exactly the same. Redrawing a 100×40 clock takes 0.02 ms. lull's 300 px ring image, half
-see-through, takes 26 µs a frame, down from 206 µs.
+Gentle gradients often have long runs of identical 8-bit colours. The canvas finds where each
+channel changes using the same rounding as the per-pixel version. It fills each run in one go.
+Short runs and more colourful gradients still use the vector path.
+
+By default canvases share a `draw.canvas.PaintCache`. It stores distances for whole-pixel G2
+radii up to 24 and up to four shadow masks. Only one copy of a repeated middle row or column
+is stored. The masks hold coverage, so a button can change colour without rebuilding the mask.
+The cache reserves about 570 KiB in static storage and allocates nothing per frame. A canvas
+draws directly if the cache is busy. Set `canvas.cache = null` to turn it off or point the
+field at a private cache initialised with `.{}`.
+
+### Frame times
+
+At 144 Hz a frame lasts 6.94 ms. These are CPU times for replaying a whole draw list on one
+i5-12400F core in ReleaseSafe, in device pixels. Each run warmed up for 10 frames and timed
+120 more. The before and after builds produced identical final pixel buffers for these scenes.
+
+| Scene | Previous median | New median | New 95th percentile | Frames over 6.94 ms |
+|---|---:|---:|---:|---:|
+| Glass, gradient and 20 shadowed cards, 1920×1200 at 1.5× | 16.74 ms | 2.44 ms | 2.60 ms | 0/120 |
+| Settings, 1920×1200 at 1× | 10.72 ms | 2.66 ms | 2.84 ms | 0/120 |
+| Settings, 2880×1800 at 1.5× | 24.38 ms | 5.54 ms | 6.18 ms | 1/120 |
+| Settings, 3840×2160 at 2× | 40.33 ms | 9.13 ms | 10.43 ms | 120/120 |
+
+These timings exclude layout and the compositor. The first frame can also cost more while
+the caches fill. At 4K in particular, use damage to redraw just what changed. See the
+[counter benchmark](ui.md#measuring-frame-pacing) for a window paced by a real compositor.

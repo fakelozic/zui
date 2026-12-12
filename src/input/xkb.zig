@@ -96,8 +96,9 @@ pub const max_layouts = 4;
 /// The longest text one key press gives that is kept (a key can type several characters).
 pub const max_text = 16;
 
-/// Loads libxkbcommon. Null when it can't, with the reason copied into `why` (empty otherwise):
-/// the default `Options.load_xkb`.
+/// Loads libxkbcommon. Null when it can't, with the reason copied into `why` (empty otherwise),
+/// ended by a 0 unless it fills `why`: read it with `std.mem.sliceTo(why, 0)`. The default
+/// `Options.load_xkb`.
 pub fn load(why: []u8) ?*const Api {
     const api = Library.get() catch {
         const said = Library.failure(why);
@@ -297,24 +298,34 @@ pub const Xkb = struct {
     }
 
     /// The Latin keysym shortcuts know key `code` by now, given its keysym `keysym` (see
-    /// `KeyEvent.label`): `keysym` in lower case when it is Latin-1; else, as Qt's
-    /// `lookupLatinKeysym`, the key's Latin-1 keysym in the first other layout (in the person's
-    /// order, at the level the key has there now), unless an earlier layout has that keysym on
-    /// some key (with "us(dvorak),ru,us" and Russian on, the third layout's Q key isn't Q:
-    /// Dvorak's Q is). With nothing found: 0 for a key with no Latin keysym in its own layout
-    /// either (Russian alone), so shortcuts fall back to its position; else `keysym` itself (a
-    /// Latin key typing something else, like AltGr+A typing "ą"), which no letter matches, as
-    /// in GTK and Qt.
+    /// `KeyEvent.label`), in lower case. 0: go by the key's position.
+    ///
+    /// A layout that writes Latin letters is taken at its word: `.q` is its Q key, and a key that
+    /// types something else there (AltGr+L typing "ł", Neo's arrows on letter keys) is no letter,
+    /// whatever other layouts have on it. In a layout without them (Russian, Greek, Hebrew) a key
+    /// is the Latin letter it has in the person's first other layout, also when it types
+    /// punctuation (Greek has ";" on the Q key). So is a key typing a letter outside Latin-1 in a
+    /// Latin layout (Esperanto's "ŝ", where Q is elsewhere).
+    ///
+    /// A letter that the current layout or one before has on another key isn't taken: with
+    /// "us(dvorak),ru,us" and Russian on, the third layout's Q key isn't Q, Dvorak's is; and
+    /// Turkish "ı" is never I, which has its own key. (The check on the layouts before is from
+    /// Qt's `lookupLatinKeysym`.)
     pub fn label(x: *const Xkb, code: u32, keysym: keys.Keysym) keys.Keysym {
         const s = x.state orelse return keys.keysym.none;
+        const own = x.lower(keysym);
+        if (isLetter(own)) return own;
         const k = x.keymap.?;
         const a = x.api;
-        const own = x.lower(keysym);
-        if (keys.isLatin1(own)) return own;
         const key = code +% 8;
         const current = a.xkb_state_key_get_layout(s, key);
+        if (current == invalid or current >= max_layouts) return if (keys.isLatin1(own)) own else keys.keysym.none;
+        // Enter, Esc, arrows, the keypad: themselves, on whatever key they are.
+        if (own >= 0xff00 and own <= 0xffff) return own;
+        if (x.writesLatin(current) and (keys.isLatin1(own) or keys.isLatin1(x.baseOf(key, current)))) return own;
+
         const layouts = @min(a.xkb_keymap_num_layouts_for_key(k, key), max_layouts);
-        for (0..layouts) |layout_index| {
+        search: for (0..layouts) |layout_index| {
             const layout: u32 = @intCast(layout_index);
             if (layout == current) continue;
             const level = a.xkb_state_key_get_level(s, key, layout);
@@ -322,19 +333,34 @@ pub const Xkb = struct {
             if (a.xkb_keymap_key_get_syms_by_level(k, key, layout, level, &syms) != 1) continue;
             const latin = x.lower(syms.?[0]);
             if (!keys.isLatin1(latin)) continue;
-            for (x.latin[0..layout_index]) |earlier| {
-                if (earlier.isSet(latin)) return x.ownOrNone(key, current, own);
-            }
+            // Punctuation gives way to a letter only.
+            if (keys.isLatin1(own) and !isLetter(latin)) continue;
+            if (isLetter(latin) and x.latin[current].isSet(latin)) break;
+            for (x.latin[0..layout_index]) |earlier| if (earlier.isSet(latin)) break :search;
             return latin;
         }
-        return x.ownOrNone(key, current, own);
+        const position = keys.Key.from(code).letter() orelse
+            return if (keys.isLatin1(own)) own else keys.keysym.none;
+        return if (x.latin[current].isSet(position)) own else keys.keysym.none;
     }
 
-    fn ownOrNone(x: *const Xkb, key: u32, current: u32, own: keys.Keysym) keys.Keysym {
-        if (current == invalid) return keys.keysym.none;
+    fn isLetter(keysym: keys.Keysym) bool {
+        return keysym >= 'a' and keysym <= 'z';
+    }
+
+    /// Whether `layout` has Latin letters on its keys. Every layout in xkeyboard-config 2.48 has
+    /// 18 or more of them, or at most one (three Indian ones).
+    fn writesLatin(x: *const Xkb, layout: u32) bool {
+        var letters: usize = 0;
+        for ('a'..'z' + 1) |letter| letters += @intFromBool(x.latin[layout].isSet(letter));
+        return letters >= 10;
+    }
+
+    /// What keycode `key` gives in `layout` with nothing held, in lower case.
+    fn baseOf(x: *const Xkb, key: u32, layout: u32) keys.Keysym {
         var base: ?[*]const u32 = null;
-        if (x.api.xkb_keymap_key_get_syms_by_level(x.keymap.?, key, current, 0, &base) < 1) return keys.keysym.none;
-        return if (keys.isLatin1(x.lower(base.?[0]))) own else keys.keysym.none;
+        if (x.api.xkb_keymap_key_get_syms_by_level(x.keymap.?, key, layout, 0, &base) < 1) return keys.keysym.none;
+        return x.lower(base.?[0]);
     }
 
     /// Whether holding key `code` repeats, as the keymap says.

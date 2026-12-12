@@ -262,6 +262,11 @@ pub fn Pending(comptime Tag: type, comptime capacity: usize) type {
             }
         }
 
+        /// Forgets every call (their answers will be ignored).
+        pub fn clear(p: *Self) void {
+            p.count = 0;
+        }
+
         /// How many calls wait.
         pub fn len(p: *const Self) usize {
             return p.count;

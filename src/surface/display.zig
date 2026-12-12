@@ -14,7 +14,7 @@ const wl = @import("wl");
 
 const p = wl.protocol;
 
-/// The most outputs (monitors) kept track of.
+/// The most outputs (monitors) kept track of. One past it is bound once a tracked one goes.
 pub const max_outputs = 16;
 
 /// What setting up the display can fail with.
@@ -84,7 +84,9 @@ pub const Event = union(enum) {
     /// An output's description changed (mode, scale, name, position). Its `wl_output` id.
     output_changed: u32,
     /// An output went. Its last description; its objects are already released. Surfaces on it
-    /// should go too (a layer surface gets `closed`; a lock surface must be destroyed). It also
+    /// should go too (a layer surface gets `closed`; a lock surface must be destroyed). A
+    /// `wl_output` older than version 3 has no `release`, so its id stays taken for the rest of
+    /// the connection: one id per unplug of such an output (of 512). It also
     /// comes for an output that went before it was described (only `output_bound` came): its
     /// `ready` is false and its name may be empty. An app that waits for `output_added` checks
     /// `announced` and ignores the removal of an output it was never told about.
@@ -262,6 +264,11 @@ pub const Display = struct {
                     if (c.version(o.id) >= 3) p.wl_output.release(c, o.id) catch {};
                     d.outputs_buf[i] = d.outputs_buf[d.output_count - 1];
                     d.output_count -= 1;
+                    // An output left out while every slot was taken gets the one just freed. It
+                    // comes as `output_added` once described (zui review 2026-12-11, ZUI-08).
+                    // A bind that fails (out of ids) must not lose this removal: the waiting
+                    // output is tried again at the next one.
+                    d.bindWaiting() catch {};
                     // Every output in the list was bound, so it was reported (`output_bound` or
                     // `output_added`), and a lock may already cover it: its removal is reported
                     // too, described or not (zui review 2026-12-09).
@@ -332,6 +339,15 @@ pub const Display = struct {
         if (o.announced) return .{ .output_changed = o.id };
         o.announced = true;
         return .{ .output_added = o.id };
+    }
+
+    /// Binds the first `wl_output` global not tracked, if any (a slot was freed). Version 1
+    /// outputs are skipped: they never say `done`, so they could never be reported.
+    fn bindWaiting(d: *Display) Error!void {
+        for (d.globals.list[0..d.globals.count]) |g| {
+            if (!std.mem.eql(u8, g.interface(), p.wl_output.name) or g.version < 2) continue;
+            if (try d.addOutput(g.name, g.version) != null) return;
+        }
     }
 
     /// Binds a `wl_output` global and starts keeping its description. Null when it is known
