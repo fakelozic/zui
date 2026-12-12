@@ -33,6 +33,8 @@ pub const Options = struct {
     scale: draw.Scale = .one,
     /// The look.
     theme: theme_mod.Theme = .dark,
+    /// The fonts; null uses the faces zui ships. Borrowed, as `zui.run` borrows them.
+    fonts: ?*const text.Fonts = null,
     /// Fades (false: reduced motion).
     motion: bool = true,
     /// The buffer's format.
@@ -99,8 +101,9 @@ pub const Harness = struct {
             .height = buffer[1],
             .check_every_frame = options.check_every_frame,
         };
-        h.renderer = .{ .fonts = &h.fonts, .cache = &h.cache };
-        h.ui = .init(gpa, .{ .fonts = &h.fonts, .theme = &h.theme, .motion = options.motion });
+        const fonts = options.fonts orelse &h.fonts;
+        h.renderer = .{ .fonts = fonts, .cache = &h.cache };
+        h.ui = .init(gpa, .{ .fonts = fonts, .theme = &h.theme, .motion = options.motion });
     }
 
     /// Frees everything.

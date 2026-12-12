@@ -14,6 +14,9 @@
 //! It activates on release over it after a press on it, on Enter, or on Space released while it
 //! still has focus; `Ui.button` returns true in the frame after.
 //!
+//! The states and their timing are `feel.zig`'s and the colours `shade`'s, both usable without a
+//! `Ui` by an app with its own renderer.
+//!
 //! Its id is its label in the current scope; `.key` replaces the label in the id, for a label
 //! that changes ("Play" and "Pause") or repeats.
 
@@ -23,6 +26,7 @@ const text = @import("text");
 const ui_mod = @import("ui.zig");
 const id_mod = @import("id.zig");
 const theme_mod = @import("theme.zig");
+const feel_mod = @import("feel.zig");
 
 const Ui = ui_mod.Ui;
 
@@ -64,8 +68,7 @@ pub fn button(ui: *Ui, label: []const u8, options: Options) bool {
     const rect = ui.place(w, t.control_height);
     const now = ui.info.now;
 
-    var hover: f32 = 0;
-    var press: f32 = 0;
+    var shown: feel_mod.Shown = .{};
     var clicked = false;
     var ring = false;
     var key = place_key;
@@ -77,27 +80,21 @@ pub fn button(ui: *Ui, label: []const u8, options: Options) bool {
         const took = ui.clicked(id);
         if (options.enabled) {
             clicked = took;
-            const hovered = ui.hot == id and (ui.active == null or ui.active == id);
-            const held = (ui.active == id and ui.hot == id) or ui.armed == id;
-            const motion = ui.motion;
-            st.hover.set(if (hovered) 1 else 0, now, if (!motion) 0 else if (hovered) t.hover_in_ns else t.hover_out_ns);
-            if (held) st.press.jump(1) else st.press.set(0, now, if (motion) t.release_ns else 0);
+            st.feel.update(ui.holds().on(id, true), .of(t, ui.motion), now);
             ring = ui.focus == id and ui.focus_visible and ui.window_focused;
         } else {
             if (ui.active == id) ui.active = null;
             if (ui.armed == id) ui.armed = null;
-            st.hover.jump(0);
-            st.press.jump(0);
+            st.feel = .{};
         }
-        hover = st.hover.value(now);
-        press = st.press.value(now);
+        shown = st.feel.shown(now);
     }
 
     ui.list.element(key) catch {
         ui.fail(error.OutOfMemory);
         return clicked;
     };
-    paint(ui, rect, label, label_w, options, hover, press, ring) catch ui.fail(error.OutOfMemory);
+    paint(ui, rect, label, label_w, options, shown, ring) catch ui.fail(error.OutOfMemory);
     return clicked;
 }
 
@@ -122,9 +119,15 @@ pub fn look(t: *const theme_mod.Theme, kind: Kind, enabled: bool, hover: f32, pr
         .border = c.border.fade(t.disabled_fill),
         .shadow = .transparent,
     };
-    const fill = mix(mix(c.fill, c.hover, hover), c.pressed, press);
+    return shade(c, .{ .hover = hover, .press = press });
+}
+
+/// The look of an enabled button with the colours `c`, as far hovered and pressed as `shown`
+/// says. For colours that aren't one of the theme's kinds, and for apps that draw their own.
+pub fn shade(c: theme_mod.ButtonColors, shown: feel_mod.Shown) Look {
+    const fill = mix(mix(c.fill, c.hover, shown.hover), c.pressed, shown.press);
     // A pressed button sits lower: its shadow tightens.
-    return .{ .fill = fill, .text = c.text, .border = c.border, .shadow = c.shadow.fade(1 - 0.5 * press) };
+    return .{ .fill = fill, .text = c.text, .border = c.border, .shadow = c.shadow.fade(1 - 0.5 * shown.press) };
 }
 
 /// `t` of the way from `a` to `b`. A transparent end takes the other's colour, so a fade from
@@ -137,9 +140,9 @@ fn mix(a: draw.Color, b: draw.Color, t: f32) draw.Color {
     return from.mix(to, t);
 }
 
-fn paint(ui: *Ui, rect: draw.Rect, label: []const u8, label_w: f32, options: Options, hover: f32, press: f32, ring: bool) error{OutOfMemory}!void {
+fn paint(ui: *Ui, rect: draw.Rect, label: []const u8, label_w: f32, options: Options, shown: feel_mod.Shown, ring: bool) error{OutOfMemory}!void {
     const t = ui.theme;
-    const l = look(t, options.kind, options.enabled, hover, press);
+    const l = look(t, options.kind, options.enabled, shown.hover, shown.press);
     const shadow: ?draw.Shadow = if (l.shadow.isClear()) null else .{ .dy = 1, .blur = 3, .color = l.shadow };
     try ui.list.box(rect, .{
         .radius = t.radius,
@@ -152,9 +155,12 @@ fn paint(ui: *Ui, rect: draw.Rect, label: []const u8, label_w: f32, options: Opt
     const room = @max(rect.w - 2 * t.control_pad, 0);
     const style: text.Style = .{ .face = ui.faces.button, .size = t.button.size };
     const face = ui.fonts.get(style.face);
-    const x = if (label_w <= room) rect.x + (rect.w - label_w) / 2 else rect.x + t.control_pad;
+    // Asked the way the width was made: `label_w <= room` can be false by a rounding step in a
+    // button made exactly wide enough, and cut "Reset" to "Res…" (variable fonts, 2026-12-12).
+    const whole = label_w + 2 * t.control_pad <= rect.w;
+    const x = if (whole) rect.x + (rect.w - label_w) / 2 else rect.x + t.control_pad;
     const top = rect.y + (rect.h - face.lineHeight(style.size)) / 2;
-    _ = try text.addText(&ui.list, ui.fonts, style, x, top, l.text, label, room);
+    _ = try text.addText(&ui.list, ui.fonts, style, x, top, l.text, label, if (whole) null else room);
 
     if (ring) {
         const out = t.focus_gap + t.focus_width;
@@ -171,6 +177,17 @@ test "a disabled button's look is faded, with no shadow" {
     try std.testing.expect(l.fill.a < 1);
     try std.testing.expect(l.shadow.isClear());
     try std.testing.expect(l.text.eql(theme_mod.Theme.dark.disabled_text));
+}
+
+test "shade gives a theme's colours exactly at rest, hovered and pressed" {
+    const t = &theme_mod.Theme.dark;
+    for ([_]Kind{ .primary, .normal, .plain }, [_]theme_mod.ButtonColors{ t.primary, t.normal, t.plain }) |kind, c| {
+        try std.testing.expect(shade(c, .{}).fill.eql(c.fill));
+        try std.testing.expect(shade(c, .{ .hover = 1 }).fill.eql(c.hover));
+        // Held, the pressed colour shows whether or not the hover tint has come in.
+        try std.testing.expect(shade(c, .{ .hover = 0.3, .press = 1 }).fill.eql(c.pressed));
+        try std.testing.expectEqual(look(t, kind, true, 0.4, 0.6), shade(c, .{ .hover = 0.4, .press = 0.6 }));
+    }
 }
 
 test "a plain button's hover fades in from nothing without darkening" {

@@ -41,13 +41,12 @@ const text = @import("text");
 const id_mod = @import("id.zig");
 const theme_mod = @import("theme.zig");
 const event_mod = @import("event.zig");
-const anim_mod = @import("anim.zig");
+const feel_mod = @import("feel.zig");
 const button_mod = @import("button.zig");
 
 const Id = id_mod.Id;
 const Theme = theme_mod.Theme;
 const Event = event_mod.Event;
-const Anim = anim_mod.Anim;
 
 /// What a frame can fail with.
 pub const Error = error{
@@ -159,8 +158,8 @@ pub const WidgetState = struct {
     seen: u64 = 0,
     focusable: bool = false,
     enabled: bool = true,
-    hover: Anim = .{},
-    press: Anim = .{},
+    /// How far its hover and press show.
+    feel: feel_mod.Feel = .{},
 };
 
 const Click = struct { id: Id, count: u8 };
@@ -526,7 +525,7 @@ pub const Ui = struct {
                     _ = ui.states.swapRemove(i);
                     continue;
                 }
-            } else if (st.hover.moving(now) or st.press.moving(now)) animating = true;
+            } else if (st.feel.moving(now)) animating = true;
             i += 1;
         }
         ui.shown_frame = frame;
@@ -760,10 +759,7 @@ pub const Ui = struct {
             return null;
         }
         // A widget not built last frame starts afresh: no fade from an old life.
-        if (st.seen + 1 != ui.frame_no) {
-            st.hover = .{};
-            st.press = .{};
-        }
+        if (st.seen + 1 != ui.frame_no) st.feel = .{};
         st.role = role;
         st.label_hash = std.hash.Wyhash.hash(0, visible_label);
         st.seen = ui.frame_no;
@@ -771,6 +767,12 @@ pub const Ui = struct {
         ui.next_order += 1;
         ui.hint = index + 1;
         return st;
+    }
+
+    /// What the pointer and Space hold now: `ui.holds().on(id, enabled)` is what they do to the
+    /// widget `id`.
+    pub fn holds(ui: *const Ui) feel_mod.Holds {
+        return .{ .hot = ui.hot, .active = ui.active, .armed = ui.armed };
     }
 
     /// Takes a waiting click of `id` (for widgets built outside zui).
@@ -801,14 +803,15 @@ pub const Ui = struct {
     }
 
     fn node(ui: *const Ui, st: *const WidgetState) Node {
+        const r = ui.holds().on(st.id, st.enabled);
         return .{
             .id = st.id,
             .role = st.role,
             .rect = st.rect,
             .enabled = st.enabled,
             .focused = ui.focus == st.id,
-            .hovered = st.enabled and ui.hot == st.id and (ui.active == null or ui.active == st.id),
-            .pressed = st.enabled and ((ui.active == st.id and ui.hot == st.id) or ui.armed == st.id),
+            .hovered = r.hovered,
+            .pressed = r.held,
         };
     }
 };

@@ -19,8 +19,8 @@ for Latin, Greek and Cyrillic UI text.
 
 ## Fonts and faces
 
-`zui.text.Fonts` holds up to 16 faces. Each weight is its own face, loaded from its own file:
-there is no synthetic bold. `fonts.byWeight(700)` picks the nearest face by the weight the font
+`zui.text.Fonts` holds up to 16 faces. Each weight is its own face, from its own file or from a
+[variable font](#variable-fonts): there is no synthetic bold. `fonts.byWeight(700)` picks the nearest face by the weight the font
 file states.
 
 The fonts are borrowed bytes; zui never copies them. A font can be embedded with `@embedFile`
@@ -29,7 +29,130 @@ fonts (Inter, Noto Sans, DejaVu Sans) that parses, read-only and private, and gi
 the log. A font file must be a plain file of at most 16 MB. Keep the mapping as long as the
 fonts use it; an app that falls back to an embedded face when none is found never fails here.
 
-The tests use Inter Medium and Inter Bold (SIL Open Font License, see `THIRD_PARTY.md`).
+zui ships Inter Medium, Inter Bold and Inter Variable (SIL Open Font License, see
+`THIRD_PARTY.md`) as `zui.ui.fonts.inter_medium`, `inter_bold` and `inter_variable`. A program
+holds only the ones it names.
+
+## Variable fonts
+
+A variable font is one file with a whole range of designs in it. Inter Variable has every weight
+from 100 to 900 (`wght`) and every optical size from 14 to 32 (`opsz`), where letters for big text
+are finer and closer than letters for small text. zui draws the font's real outlines, advances and
+kerning at any point in that range, not only at the named weights.
+
+`addVariable` makes an **instance**, which is a face like any other:
+
+<!-- snippet: examples/typography/main.zig#instances -->
+```zig
+var fonts: text.Fonts = .{};
+// What the theme's text styles find by weight: see `themed`.
+const body = try fonts.addVariable(inter, &.{ .wght(450), .opsz(14) });
+const strong = try fonts.addVariable(inter, &.{ .wght(560), .opsz(14) });
+_ = try fonts.addVariable(inter, &.{ .wght(640), .opsz(20) });
+// What the buttons move.
+const sample = try fonts.addVariable(inter, &.{ .wght(start_weight), .opsz(start_optical) });
+```
+
+Use its id in a `Style`, or let a theme's `TextStyle` find it by weight. For `zui.run`, pass the
+fonts as `.fonts = &state.fonts`; they are borrowed, so keep them as long as the window. The
+bytes are shared: an instance is 552 bytes inside `Fonts`, copies nothing and allocates nothing.
+
+To move a face, for a weight that follows a control, call `vary` before the frame's first text:
+
+<!-- snippet: examples/typography/main.zig#vary -->
+```zig
+/// Draws the specimen for where the axes stand now.
+pub fn view(ui: *zui.Ui, s: *State) void {
+    // Before any text: this frame is laid out and drawn with the face as it is from here on.
+    s.fonts.vary(s.sample, &.{ .wght(s.weight), .opsz(s.optical) }) catch |err| switch (err) {
+        error.BadFont, error.NotVariable, error.UnsupportedFont, error.UnknownAxis => unreachable, // `State.init` made it
+        error.BadCoordinate => {}, // not a number: the face stays as it was
+    };
+```
+
+A draw list names its face by id, so a `vary` halfway through a view would draw the text already
+in the list with new letters in old places. Nothing else needs doing: the glyph cache and the
+damage tracker know instances apart.
+
+`text.axes(bytes)` says what a font offers: each axis's tag, least, default and most.
+
+<!-- snippet: src/text/docs_test.zig#axes -->
+```zig
+/// Adds a font at its heaviest: a variable one at the end of its weight axis, a static one as is.
+fn addHeaviest(fonts: *text.Fonts, bytes: []const u8) !text.FaceId {
+    const axes = text.axes(bytes) catch |err| switch (err) {
+        error.NotVariable => return fonts.add(bytes),
+        else => |e| return e,
+    };
+    const weight = axes.find("wght") orelse return fonts.addVariable(bytes, &.{});
+    return fonts.addVariable(bytes, &.{.wght(weight.max)});
+}
+```
+
+What happens with other numbers and other fonts:
+
+| You give | You get |
+|---|---|
+| an axis you don't name | the font's default for it, in `vary` too |
+| a value past an axis's end | the end, as in CSS |
+| an axis the font doesn't have | `error.UnknownAxis` |
+| NaN, an infinity, or one axis twice | `error.BadCoordinate` |
+| a static font | `error.NotVariable`: use `add` |
+| `avar` version 2, or more than 16 axes | `error.UnsupportedFont` |
+| broken variation tables | `error.BadFont`; a broken glyph inside a good font loses only itself |
+
+After an error, `addVariable` has added nothing and `vary` has changed nothing.
+
+Good to know:
+
+- **Optical size is yours to set.** `.opsz` doesn't follow `Style.size` by itself: one face at
+  several sizes is one instance. Set it near the size in logical pixels, or make a face for text
+  and a face for headings, as the example does.
+- **`byWeight` sees instances.** It picks the nearest of *all* faces, the first added on a tie.
+  Give the window's text styles the exact weights you added, as `themed` does in the example.
+- **Digits** line up with `tabular`, as with any font.
+- **Not supported:** CFF2 outlines, alternate glyphs that swap in along an axis (the dollar sign
+  with a shorter stroke in heavy weights of some fonts), and composite glyphs placed by matching
+  points. Underline and strikeout metrics aren't read.
+- **Overlapping strokes.** Variable fonts keep strokes as separate, overlapping shapes. The
+  rasteriser adds their coverage, so a pixel on an edge where two strokes cross can be a little
+  too dark. At UI sizes we could only find such pixels by comparing with a 16× bigger drawing.
+- **Kerning** adds up every kerning rule the font has, as HarfBuzz does. Static faces keep zui's
+  older reading, which stops at the first rule that names the pair. Inter Medium therefore misses
+  some kerning beside quotes, brackets and dashes that Inter Variable has.
+
+[`examples/typography`](../../examples/typography/main.zig) is a small specimen with buttons for
+both axes (`./zig-out/bin/typography`):
+
+![The specimen: a big word, a paragraph and a list of departures, all in Inter Variable](../../tests/golden/typography-dark-1x.png)
+
+### What it costs
+
+`zig build bench-typography -Doptimize=ReleaseSafe` measures it with no window. On a Core
+i5-12400F, one thread, 2026-12-12 (medians):
+
+| | Static Inter Medium | Inter Variable, between weights |
+|---|---|---|
+| measure a 63-character line at 15 px | 8.3 µs | 15.3 µs |
+| draw a new glyph at 15 px | 3.0 µs | 5.1 µs |
+| draw a new glyph at 108 px | 69.7 µs | 72.8 µs |
+
+A glyph is drawn once per instance and size, then comes from the cache at the same price as any
+other. Frames of the whole specimen, from building the view to the last pixel in memory:
+
+| | 1000×548 | 1500×822 (1.5×) |
+|---|---|---|
+| nothing changed | 0.38 ms | 0.38 ms |
+| everything again, glyphs known | 0.84 ms | 1.15 ms |
+| both axes moving, every glyph of the word and paragraph new | 1.7 ms (p99 2.2) | 2.6 ms (p99 3.5) |
+
+None of these frames allocated anything after a short warm-up. The window used 6.0 MB of
+resident memory in a private headless KWin, 2.1 MB of it the pixel buffer. These times leave out
+the compositor and the display, so they are not a frame rate. A font without an `HVAR` table
+lays out slower, because each advance is then worked out from the glyph's outline.
+
+Each instance a moving axis passes through leaves its glyphs in the cache until it is full and
+starts again; that is inside the cache's fixed limit (1 MB by default).
 
 ## Measuring and fitting
 
@@ -95,6 +218,6 @@ Draw lists store text as plain bytes. `text.Renderer` is the bridge: pass
 The font reader treats every font as hostile. Every offset is checked, composite glyphs have a
 depth and part limit, and kerning lookups have a work budget. A fuzz test feeds it broken fonts
 on every test run (`-Dfuzz-rounds` sets how many), and `zig build fuzz-text --fuzz=1M` runs the
-coverage-guided fuzzer. A range table out of order, cut short or with a count past the end of the
+coverage-guided fuzzer. Both also damage the tables of a variable font. A range table out of order, cut short or with a count past the end of the
 font loses kerning and nothing else: the binary search reads through the same checked reads, and a
 test damages every range table of Inter to prove it.

@@ -38,10 +38,10 @@ and `ui` while keeping its own loop.
 | `dbus` | `src/dbus/root.zig` | `os` | the D-Bus wire format and connection, the bus helpers, the portal's theme, the tray item with its menu, a fake bus for tests |
 | `wl` | `src/wl/root.zig` | `os` | the Wayland wire client, interface descriptors, zui's generated protocols, `Globals`, a fake compositor for tests |
 | `draw` | `src/draw/root.zig` | (none) | colours, geometry, the draw list, damage, the CPU canvas, PNG and goldens |
-| `text` | `src/text/root.zig` | `draw` | fonts, the glyph cache, measure, wrap, the "…" cut |
+| `text` | `src/text/root.zig` | `draw` | fonts (static and variable), the glyph cache, measure, wrap, the "…" cut |
 | `surface` | `src/surface/root.zig` | `os`, `wl`, `draw` | `Display` and outputs, `Surface`, `Toplevel`, layer surfaces and the catcher, `Lock`, shm buffers, `Loop`, a scripted compositor for tests |
 | `input` | `src/input/root.zig` | `os`, `wl` | `Seat`, pointer frames, keyboard (positional and xkb), key repeat, cursor shapes, a scripted seat for tests |
-| `ui` | `src/ui/root.zig` | `draw`, `text` | `Ui` (frames, input, focus, ids and scopes, layout, damage), the button, the theme, fades, the embedded Inter fonts, the headless test harness. No window or platform code, so it ports as it is |
+| `ui` | `src/ui/root.zig` | `draw`, `text` | `Ui` (frames, input, focus, ids and scopes, layout, damage), the button (and its behaviour alone, `feel.zig`, for apps with their own renderer), the theme, fades, the embedded Inter fonts, the headless test harness. No window or platform code, so it ports as it is |
 | `run` | `src/run/root.zig` | `os`, `wl`, `draw`, `text`, `surface`, `input`, `ui` | `zui.run`: the Wayland adapter that feeds a `Ui` from the seat and presents its frames |
 | `zui` | `src/zui.zig` | all of the above | re-exports each layer: `zui.os`, `zui.wl`, ..., `zui.ui`, `zui.Ui`, `zui.run` |
 

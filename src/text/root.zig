@@ -10,6 +10,8 @@ const std = @import("std");
 
 /// TrueType parsing: `Font`, `Kerning`.
 pub const font = @import("font.zig");
+/// Variable fonts: axes, coordinates and instances.
+pub const variable = @import("variable.zig");
 /// Faces, styles, measuring, the "…" cut and wrapping.
 pub const layout = @import("layout.zig");
 /// The glyph cache.
@@ -23,6 +25,12 @@ pub const system = @import("system.zig");
 pub const Font = font.Font;
 /// GPOS pair kerning.
 pub const Kerning = font.Kerning;
+/// What a variable font can vary: its axes' tags, ranges and defaults.
+pub const axes = variable.axes;
+/// One axis of a variable font.
+pub const Axis = variable.Axis;
+/// Where to put an axis: `.wght(430)`, `.opsz(15)`, `.of("GRAD", 60)`.
+pub const Coordinate = variable.Coordinate;
 /// One font at one weight.
 pub const Face = layout.Face;
 /// Which face in `Fonts`.
@@ -54,4 +62,6 @@ test {
     std.testing.refAllDecls(@This());
     std.testing.refAllDecls(system);
     _ = @import("tests.zig");
+    _ = @import("variable_tests.zig");
+    _ = @import("docs_test.zig");
 }

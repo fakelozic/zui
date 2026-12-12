@@ -47,6 +47,9 @@ pub const Text = struct {
     x: f32,
     baseline: f32,
     face: u8,
+    /// Which instance of a variable font the face was when the run was laid out (`zui.text` sets
+    /// it), so the damage tracker sees a face that has moved to another. 0 for a static font.
+    variation: u32 = 0,
     /// The em size in logical pixels.
     size: f32,
     /// Extra space after each character, in logical pixels.

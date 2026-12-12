@@ -81,9 +81,11 @@ pub fn build(b: *std.Build) void {
     });
     text.addAnonymousImport("inter_medium", .{ .root_source_file = b.path("assets/fonts/Inter-Medium.ttf") });
     text.addAnonymousImport("inter_bold", .{ .root_source_file = b.path("assets/fonts/Inter-Bold.ttf") });
+    // For the variable-font tests only: an app embeds it by naming `ui.fonts.inter_variable`.
+    text.addAnonymousImport("inter_variable", .{ .root_source_file = b.path("assets/fonts/InterVariable.ttf") });
     // `zig build fuzz-text --fuzz=1M`: the TrueType parser's coverage-guided fuzz test, on the
     // LLVM backend for the same reason as `fuzz-wl`.
-    const fuzz_text = b.addTest(.{ .name = "fuzz-text", .root_module = text, .filters = &.{"fuzz: TrueType parser"}, .use_llvm = true });
+    const fuzz_text = b.addTest(.{ .name = "fuzz-text", .root_module = text, .filters = &.{ "fuzz: TrueType parser", "fuzz: variable font tables" }, .use_llvm = true });
     b.step("fuzz-text", "Fuzz the TrueType parser (add --fuzz=1M)").dependOn(&b.addRunArtifact(fuzz_text).step);
 
     // ── surface (and Loop) ──────────────────────────────────────── owner: surface agent
@@ -112,6 +114,7 @@ pub fn build(b: *std.Build) void {
     });
     ui.addAnonymousImport("inter_medium", .{ .root_source_file = b.path("assets/fonts/Inter-Medium.ttf") });
     ui.addAnonymousImport("inter_bold", .{ .root_source_file = b.path("assets/fonts/Inter-Bold.ttf") });
+    ui.addAnonymousImport("inter_variable", .{ .root_source_file = b.path("assets/fonts/InterVariable.ttf") });
 
     // ── run: zui.run, the Wayland adapter ──────────────────────── owner: ui (phase 3a)
     // The easy path: a window, the seat and `Loop`, driving a `ui.Ui`. Linux-only, like the
@@ -154,7 +157,7 @@ pub fn build(b: *std.Build) void {
     const examples = b.step("examples", "Build the examples into zig-out/bin");
     b.getInstallStep().dependOn(examples);
     const test_examples = b.step("test-examples", "Run the examples' tests");
-    inline for (.{ "hello", "probe", "counter" }) |name| {
+    inline for (.{ "hello", "probe", "counter", "typography" }) |name| {
         const module = b.createModule(.{
             .root_source_file = b.path("examples/" ++ name ++ "/main.zig"),
             .target = ctx.target,
@@ -182,6 +185,19 @@ pub fn build(b: *std.Build) void {
     bench.addArtifactArg(pace);
     bench.has_side_effects = true;
     b.step("bench-counter", "Measure the counter on a private 144 Hz Mutter display").dependOn(&bench.step);
+
+    // Headless: no compositor, no window.
+    const bench_typography = b.addRunArtifact(b.addExecutable(.{
+        .name = "typography-bench",
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("examples/typography/bench.zig"),
+            .target = ctx.target,
+            .optimize = ctx.optimize,
+            .imports = &.{.{ .name = "zui", .module = zui }},
+        }),
+    }));
+    bench_typography.has_side_effects = true;
+    b.step("bench-typography", "Measure what variable fonts cost, headless").dependOn(&bench_typography.step);
 
     // ── tools: docs, doccheck, docsnip ─────────────────────────── owner: os agent (phase 0)
     // `zig build docs`: the API reference from the doc comments, into zig-out/docs.

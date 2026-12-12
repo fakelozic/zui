@@ -444,17 +444,17 @@ test "hover fades in and out, then stops asking for frames" {
     var out = try h.frame(counterView, &s);
     try testing.expect(out.animating);
     const st = h.ui.states.items[0];
-    const mid = st.hover.value(h.now + 30 * ms);
+    const mid = st.feel.hover.value(h.now + 30 * ms);
     try testing.expect(mid > 0 and mid < 1);
     const frames = try h.settle(counterView, &s);
     try testing.expect(frames >= 3 and frames <= 10);
-    try testing.expectEqual(@as(f32, 1), h.ui.states.items[0].hover.value(h.now));
+    try testing.expectEqual(@as(f32, 1), h.ui.states.items[0].feel.hover.value(h.now));
     h.move(300, 190);
     out = try h.frame(counterView, &s);
     try testing.expect(out.animating);
     _ = try h.settle(counterView, &s);
     try testing.expect(!h.ui.needsFrame());
-    try testing.expectEqual(@as(f32, 0), h.ui.states.items[0].hover.value(h.now));
+    try testing.expectEqual(@as(f32, 0), h.ui.states.items[0].feel.hover.value(h.now));
 }
 
 test "a press shows at once; reduced motion shows every state at once" {
@@ -467,7 +467,7 @@ test "a press shows at once; reduced motion shows every state at once" {
     h.move(c[0], c[1]);
     h.press(c[0], c[1]);
     _ = try h.frame(counterView, &s);
-    try testing.expectEqual(@as(f32, 1), h.ui.states.items[0].press.value(h.now));
+    try testing.expectEqual(@as(f32, 1), h.ui.states.items[0].feel.press.value(h.now));
 
     var r: Harness = undefined;
     try start(&r, .{ .motion = false });
@@ -477,7 +477,7 @@ test "a press shows at once; reduced motion shows every state at once" {
     r.move(c[0], c[1]);
     const out = try r.frame(counterView, &t);
     try testing.expect(!out.animating);
-    try testing.expectEqual(@as(f32, 1), r.ui.states.items[0].hover.value(r.now));
+    try testing.expectEqual(@as(f32, 1), r.ui.states.items[0].feel.hover.value(r.now));
 }
 
 /// A view whose button moves down when `shifted`.
@@ -716,6 +716,30 @@ test "a long label is cut with an ellipsis inside a narrow window" {
         found = std.mem.endsWith(u8, h.ui.list.textOf(&cmd.text), "\u{2026}");
     };
     try testing.expect(found);
+}
+
+test "a button with room shows its whole label, whatever its face's advances" {
+    const text = @import("text");
+    const Labels = struct {
+        fn view(ui: *Ui, _: *Counter) void {
+            ui.column(.{ .pad = 7 });
+            defer ui.end();
+            for ([_][]const u8{ "Reset", "Save as", "For display", "Tillåt", "07:42", "Quit" }) |label| _ = ui.button(label, .{});
+        }
+    };
+    var weight: f32 = 100;
+    while (weight <= 900) : (weight += 37) {
+        var fonts: text.Fonts = .{};
+        _ = try fonts.addVariable(root.fonts.inter_variable, &.{.wght(weight)});
+        var h: Harness = undefined;
+        try start(&h, .{ .fonts = &fonts, .size = .{ 200, 320 } });
+        defer h.deinit();
+        var s: Counter = .{};
+        _ = try h.settle(Labels.view, &s);
+        for (h.ui.list.commands.items) |*cmd| if (cmd.* == .text) {
+            try testing.expect(!std.mem.endsWith(u8, h.ui.list.textOf(&cmd.text), "\u{2026}"));
+        };
+    }
 }
 
 test "a column centres its children" {

@@ -1,5 +1,8 @@
 //! TrueType fonts: reading glyph outlines, character maps, advances and pair kerning.
 //!
+//! A static font, or one instance of a variable font (`Font.initVariable`): the same reads, with
+//! the instance's deltas from variable.zig added to each outline, advance and kerning pair.
+//!
 //! lull's `font.zig` (first written for tomat): `glyf` outlines (quadratic, simple and composite),
 //! `cmap` formats 4 and 12, advances from `hmtx`, ascender and descender as `ab_glyph` reads them,
 //! and pair kerning from the GPOS `kern` feature (formats 1 and 2). ryos's copy differs only in its
@@ -16,14 +19,26 @@
 //! - `units_per_em` of 0 (or absurd) gave infinite scales: such fonts are refused.
 
 const std = @import("std");
+const read = @import("bytes.zig");
+const variable = @import("variable.zig");
+
+const table = read.table;
+const byteAt = read.byteAt;
+const u16At = read.u16At;
+const i16At = read.i16At;
+const u32At = read.u32At;
+const f2dot14 = read.f2dot14;
 
 /// The one way a font can be wrong.
-pub const Error = error{BadFont};
+pub const Error = read.Error;
 
 /// How many component parts one composite glyph may expand to (each nesting counts).
 const most_parts = 64;
 /// How many points a simple glyph may have; real ones have a few hundred.
 const most_points = 1024;
+
+/// How deep composite glyphs may nest.
+const most_depth = 8;
 
 /// A parsed font: where its tables are, and its global metrics. Holds a slice of the caller's
 /// bytes, which must outlive it.
@@ -36,13 +51,18 @@ pub const Font = struct {
     /// As `ab_glyph` reads them: OS/2 typo metrics when the font asks for them, else `hhea`.
     ascender: f32,
     descender: f32,
-    /// OS/2 `usWeightClass`: 400 regular, 500 medium, 700 bold. 400 when missing.
+    /// OS/2 `usWeightClass`: 400 regular, 500 medium, 700 bold. 400 when missing. For an instance
+    /// of a variable font, its `wght` coordinate.
     weight: u16,
+    head: usize,
     loca: usize,
     glyf: usize,
     hmtx: usize,
     cmap: usize,
     cmap_format: u16,
+    /// Which instance of a variable font this is. Null for a static font, and for a variable one
+    /// read with `init`, which is drawn at its defaults.
+    variation: ?variable.Variation = null,
 
     /// Reads the tables a font needs. Fails on anything that isn't a usable TrueType font.
     pub fn init(data: []const u8) Error!Font {
@@ -60,6 +80,7 @@ pub const Font = struct {
             .ascender = @floatFromInt(try i16At(data, hhea + 4)),
             .descender = @floatFromInt(try i16At(data, hhea + 6)),
             .weight = 400,
+            .head = head,
             .loca = try table(data, "loca"),
             .glyf = try table(data, "glyf"),
             .hmtx = try table(data, "hmtx"),
@@ -75,6 +96,20 @@ pub const Font = struct {
             }
         } else |_| {}
         try font.findCmap(try table(data, "cmap"));
+        return font;
+    }
+
+    /// One instance of a variable font: the outlines, advances and kerning the font has at
+    /// `settings`. An axis they don't name is at its default, and a value past an axis's end is at
+    /// that end. `variable.axes` lists what the font can vary.
+    pub fn initVariable(data: []const u8, settings: []const variable.Coordinate) variable.Error!Font {
+        var font: Font = try .init(data);
+        const v: variable.Variation = try .init(data, settings);
+        font.ascender += v.ascender;
+        font.descender += v.descender;
+        // An axis may reach past a u16, if never in a real font.
+        if (v.weight) |w| font.weight = @intFromFloat(@round(std.math.clamp(w, 0, 65535)));
+        font.variation = v;
         return font;
     }
 
@@ -150,7 +185,50 @@ pub const Font = struct {
     /// How far the pen moves after a glyph, in font units.
     pub fn advance(font: *const Font, glyph: u16) f32 {
         const index = @min(glyph, font.metric_count -| 1);
-        return @floatFromInt(u16At(font.data, font.hmtx + @as(usize, index) * 4) catch 0);
+        const own: f32 = @floatFromInt(u16At(font.data, font.hmtx + @as(usize, index) * 4) catch 0);
+        const v = if (font.variation) |*v| v else return own;
+        const more = v.advance(font.data, glyph) orelse blk: {
+            // No HVAR: the advance is how far apart the glyph's first two phantom points are.
+            const p = font.phantoms(v, glyph) catch break :blk 0;
+            break :blk p[1] - p[0];
+        };
+        return @max(own + more, 0);
+    }
+
+    /// How far the points that stand for a glyph's origin and its advance move along the line in
+    /// this instance. A composite may take both from one of its parts ("use my metrics").
+    fn phantoms(font: *const Font, v: *const variable.Variation, whole: u16) Error![2]f32 {
+        var glyph = whole;
+        for (0..most_depth) |_| {
+            const g = try font.glyphRange(glyph);
+            const contours = if (g.len == 0) 0 else try i16At(g, 0);
+            var points: usize = 0;
+            if (contours > 0) {
+                points = @as(usize, try u16At(g, 10 + (@as(usize, @intCast(contours)) - 1) * 2)) + 1;
+            } else if (contours < 0) {
+                var parts: Parts = .{ .g = g };
+                var from: ?u16 = null;
+                while (try parts.next()) |p| {
+                    points += 1;
+                    if (p.flags & 0x200 != 0) from = p.glyph;
+                }
+                if (from) |part| {
+                    glyph = part;
+                    continue;
+                }
+            }
+            return phantomsOf(v, font.data, glyph, points);
+        }
+        return error.BadFont;
+    }
+
+    noinline fn phantomsOf(v: *const variable.Variation, data: []const u8, glyph: u16, points: usize) Error![2]f32 {
+        if (points > most_points) return error.BadFont;
+        var dx: [variable.most_points]f32 = undefined;
+        var dy: [variable.most_points]f32 = undefined;
+        // Phantom points are always listed or left alone, never interpolated: no outline needed.
+        try v.deltas(data, glyph, null, dx[0 .. points + 4], dy[0 .. points + 4]);
+        return .{ dx[points], dx[points + 1] };
     }
 
     fn glyphRange(font: *const Font, glyph: u16) Error![]const u8 {
@@ -170,56 +248,94 @@ pub const Font = struct {
     /// moved and scaled by `transform`. `draw.Raster` is such a sink.
     pub fn outline(font: *const Font, glyph: u16, sink: anytype, transform: Transform) Error!void {
         var parts: u32 = 0;
-        return font.outlineInner(glyph, sink, transform, 0, &parts);
+        var t = transform;
+        if (font.variation) |*v| {
+            // The origin moves with its phantom point, unless the font says it never does.
+            const flags = u16At(font.data, font.head + 16) catch 0;
+            if (flags & 2 == 0) t = transform.after(.{ .dx = -(try font.phantoms(v, glyph))[0] });
+        }
+        return font.outlineInner(glyph, sink, t, 0, &parts);
     }
 
     fn outlineInner(font: *const Font, glyph: u16, sink: anytype, transform: Transform, depth: u8, parts: *u32) Error!void {
-        if (depth > 8) return error.BadFont;
+        if (depth > most_depth) return error.BadFont;
         parts.* += 1;
         if (parts.* > most_parts) return error.BadFont;
         const g = try font.glyphRange(glyph);
         if (g.len == 0) return; // a space
         const contours = try i16At(g, 0);
-        if (contours >= 0) return simple(g, @intCast(contours), sink, transform);
-        // A composite: other glyphs, each moved (and maybe scaled).
-        var at: usize = 10;
-        while (true) {
-            const flags = try u16At(g, at);
-            const part = try u16At(g, at + 2);
-            at += 4;
-            var dx: f32 = 0;
-            var dy: f32 = 0;
-            if (flags & 1 != 0) {
-                dx = @floatFromInt(try i16At(g, at));
-                dy = @floatFromInt(try i16At(g, at + 2));
-                at += 4;
-            } else {
-                dx = @floatFromInt(@as(i8, @bitCast(try byteAt(g, at))));
-                dy = @floatFromInt(@as(i8, @bitCast(try byteAt(g, at + 1))));
-                at += 2;
-            }
-            // Matched points instead of offsets: rare, and not in the fonts we use.
-            if (flags & 2 == 0) {
-                dx = 0;
-                dy = 0;
-            }
-            var m: [4]f32 = .{ 1, 0, 0, 1 };
-            if (flags & 8 != 0) {
-                m[0] = try f2dot14(g, at);
-                m[3] = m[0];
-                at += 2;
-            } else if (flags & 0x40 != 0) {
-                m[0] = try f2dot14(g, at);
-                m[3] = try f2dot14(g, at + 2);
-                at += 4;
-            } else if (flags & 0x80 != 0) {
-                m = .{ try f2dot14(g, at), try f2dot14(g, at + 2), try f2dot14(g, at + 4), try f2dot14(g, at + 6) };
-                at += 8;
-            }
-            const inner: Transform = .{ .m = m, .dx = dx, .dy = dy };
-            try font.outlineInner(part, sink, transform.after(inner), depth + 1, parts);
-            if (flags & 0x20 == 0) return;
+        const v = if (font.variation) |*v| v else null;
+        if (contours >= 0) {
+            if (v) |instance| return simpleVaried(font.data, instance, glyph, g, @intCast(contours), sink, transform);
+            return simple(g, @intCast(contours), sink, transform);
         }
+        // A composite: other glyphs, each moved (and maybe scaled).
+        var dx: [most_parts + 4]f32 = @splat(0);
+        var dy: [most_parts + 4]f32 = @splat(0);
+        if (v) |instance| {
+            // An instance moves the parts as if each were a point.
+            var count: usize = 0;
+            var it: Parts = .{ .g = g };
+            while (try it.next()) |_| count += 1;
+            if (count > most_parts) return error.BadFont;
+            try instance.deltas(font.data, glyph, null, dx[0 .. count + 4], dy[0 .. count + 4]);
+        }
+        var it: Parts = .{ .g = g };
+        var i: usize = 0;
+        while (try it.next()) |p| : (i += 1) {
+            var inner: Transform = .{ .m = p.m, .dx = p.dx, .dy = p.dy };
+            // Matched points instead of offsets: rare, and not in the fonts we use.
+            if (p.flags & 2 == 0) {
+                inner.dx = 0;
+                inner.dy = 0;
+            } else if (i < dx.len) { // past it, the budget of parts stops the loop anyway
+                inner.dx += dx[i];
+                inner.dy += dy[i];
+            }
+            try font.outlineInner(p.glyph, sink, transform.after(inner), depth + 1, parts);
+        }
+    }
+};
+
+/// Walks a composite glyph's parts.
+const Parts = struct {
+    g: []const u8,
+    at: usize = 10,
+    more: bool = true,
+
+    const Part = struct { flags: u16, glyph: u16, dx: f32, dy: f32, m: [4]f32 };
+
+    fn next(it: *Parts) Error!?Part {
+        if (!it.more) return null;
+        const g = it.g;
+        var at = it.at;
+        const flags = try u16At(g, at);
+        var p: Part = .{ .flags = flags, .glyph = try u16At(g, at + 2), .dx = 0, .dy = 0, .m = .{ 1, 0, 0, 1 } };
+        at += 4;
+        if (flags & 1 != 0) {
+            p.dx = @floatFromInt(try i16At(g, at));
+            p.dy = @floatFromInt(try i16At(g, at + 2));
+            at += 4;
+        } else {
+            p.dx = @floatFromInt(@as(i8, @bitCast(try byteAt(g, at))));
+            p.dy = @floatFromInt(@as(i8, @bitCast(try byteAt(g, at + 1))));
+            at += 2;
+        }
+        if (flags & 8 != 0) {
+            p.m[0] = try f2dot14(g, at);
+            p.m[3] = p.m[0];
+            at += 2;
+        } else if (flags & 0x40 != 0) {
+            p.m[0] = try f2dot14(g, at);
+            p.m[3] = try f2dot14(g, at + 2);
+            at += 4;
+        } else if (flags & 0x80 != 0) {
+            p.m = .{ try f2dot14(g, at), try f2dot14(g, at + 2), try f2dot14(g, at + 4), try f2dot14(g, at + 6) };
+            at += 8;
+        }
+        it.at = at;
+        it.more = flags & 0x20 != 0;
+        return p;
     }
 };
 
@@ -249,52 +365,82 @@ pub const Transform = struct {
     }
 };
 
+/// A simple glyph's points, read into fixed buffers: no real glyph has 1024.
+const Outline = struct {
+    flags: [most_points]u8 = undefined,
+    xs: [most_points]f32 = undefined,
+    ys: [most_points]f32 = undefined,
+
+    /// Reads a glyph of one contour or more; returns how many points it has.
+    fn load(o: *Outline, g: []const u8, contours: usize) Error!usize {
+        const points = (try u16At(g, 10 + (contours - 1) * 2)) + @as(usize, 1);
+        const instructions = try u16At(g, 10 + contours * 2);
+        var at: usize = 10 + contours * 2 + 2 + instructions;
+        // Flags, then x deltas, then y deltas.
+        if (points > most_points) return error.BadFont;
+        var i: usize = 0;
+        while (i < points) {
+            const flag = try byteAt(g, at);
+            at += 1;
+            var repeat: usize = 1;
+            if (flag & 8 != 0) {
+                repeat += try byteAt(g, at);
+                at += 1;
+            }
+            while (repeat > 0 and i < points) : (repeat -= 1) {
+                o.flags[i] = flag;
+                i += 1;
+            }
+        }
+        inline for (.{ .{ &o.xs, 2, 16 }, .{ &o.ys, 4, 32 } }) |axis| {
+            var value: i32 = 0;
+            for (0..points) |p| {
+                const flag = o.flags[p];
+                if (flag & axis[1] != 0) {
+                    const delta: i32 = try byteAt(g, at);
+                    at += 1;
+                    value += if (flag & axis[2] != 0) delta else -delta;
+                } else if (flag & axis[2] == 0) {
+                    value += try i16At(g, at);
+                    at += 2;
+                }
+                axis[0][p] = @floatFromInt(value);
+            }
+        }
+        return points;
+    }
+
+    /// Feeds the contours to `sink`.
+    fn draw(o: *const Outline, g: []const u8, contours: usize, points: usize, sink: anytype, t: Transform) Error!void {
+        var start: usize = 0;
+        for (0..contours) |c| {
+            const end = (try u16At(g, 10 + c * 2)) + @as(usize, 1);
+            if (end <= start or end > points) return error.BadFont;
+            contour(o.flags[start..end], o.xs[start..end], o.ys[start..end], sink, t);
+            start = end;
+        }
+    }
+};
+
 fn simple(g: []const u8, contours: usize, sink: anytype, t: Transform) Error!void {
     if (contours == 0) return;
-    const points = (try u16At(g, 10 + (contours - 1) * 2)) + @as(usize, 1);
-    const instructions = try u16At(g, 10 + contours * 2);
-    var at: usize = 10 + contours * 2 + 2 + instructions;
-    // Flags, then x deltas, then y deltas. Fixed buffers: no real glyph has 1024 points.
-    if (points > most_points) return error.BadFont;
-    var flags: [most_points]u8 = undefined;
-    var i: usize = 0;
-    while (i < points) {
-        const flag = try byteAt(g, at);
-        at += 1;
-        var repeat: usize = 1;
-        if (flag & 8 != 0) {
-            repeat += try byteAt(g, at);
-            at += 1;
-        }
-        while (repeat > 0 and i < points) : (repeat -= 1) {
-            flags[i] = flag;
-            i += 1;
-        }
-    }
-    var xs: [most_points]f32 = undefined;
-    var ys: [most_points]f32 = undefined;
-    inline for (.{ .{ &xs, 2, 16 }, .{ &ys, 4, 32 } }) |axis| {
-        var value: i32 = 0;
-        for (0..points) |p| {
-            const flag = flags[p];
-            if (flag & axis[1] != 0) {
-                const delta: i32 = try byteAt(g, at);
-                at += 1;
-                value += if (flag & axis[2] != 0) delta else -delta;
-            } else if (flag & axis[2] == 0) {
-                value += try i16At(g, at);
-                at += 2;
-            }
-            axis[0][p] = @floatFromInt(value);
-        }
-    }
-    var start: usize = 0;
-    for (0..contours) |c| {
-        const end = (try u16At(g, 10 + c * 2)) + @as(usize, 1);
-        if (end <= start or end > points) return error.BadFont;
-        contour(flags[start..end], xs[start..end], ys[start..end], sink, t);
-        start = end;
-    }
+    var o: Outline = .{};
+    const points = try o.load(g, contours);
+    return o.draw(g, contours, points, sink, t);
+}
+
+/// `simple`, with each point moved to where this instance has it.
+noinline fn simpleVaried(data: []const u8, v: *const variable.Variation, glyph: u16, g: []const u8, contours: usize, sink: anytype, t: Transform) Error!void {
+    if (contours == 0) return;
+    var o: Outline = .{};
+    const points = try o.load(g, contours);
+    var dx: [variable.most_points]f32 = undefined;
+    var dy: [variable.most_points]f32 = undefined;
+    const shape: variable.Shape = .{ .xs = o.xs[0..points], .ys = o.ys[0..points], .glyph = g, .contours = contours };
+    try v.deltas(data, glyph, shape, dx[0 .. points + 4], dy[0 .. points + 4]);
+    for (o.xs[0..points], dx[0..points]) |*x, d| x.* += d;
+    for (o.ys[0..points], dy[0..points]) |*y, d| y.* += d;
+    return o.draw(g, contours, points, sink, t);
 }
 
 /// One closed contour, with TrueType's implied on-curve points between two off-curve ones.
@@ -350,48 +496,13 @@ fn contour(flags: []const u8, xs: []const f32, ys: []const f32, sink: anytype, t
     sink.close();
 }
 
-fn table(data: []const u8, tag: *const [4]u8) Error!usize {
-    const count = try u16At(data, 4);
-    for (0..count) |i| {
-        const record = 12 + i * 16;
-        if (record + 16 > data.len) return error.BadFont;
-        if (std.mem.eql(u8, data[record..][0..4], tag)) {
-            const offset = try u32At(data, record + 8);
-            if (offset >= data.len) return error.BadFont;
-            return offset;
-        }
-    }
-    return error.BadFont;
-}
-
-fn byteAt(d: []const u8, at: usize) Error!u8 {
-    if (at >= d.len) return error.BadFont;
-    return d[at];
-}
-
-fn u16At(d: []const u8, at: usize) Error!u16 {
-    if (at > d.len or d.len - at < 2) return error.BadFont;
-    return std.mem.readInt(u16, d[at..][0..2], .big);
-}
-
-fn i16At(d: []const u8, at: usize) Error!i16 {
-    return @bitCast(try u16At(d, at));
-}
-
-fn u32At(d: []const u8, at: usize) Error!u32 {
-    if (at > d.len or d.len - at < 4) return error.BadFont;
-    return std.mem.readInt(u32, d[at..][0..4], .big);
-}
-
-fn f2dot14(d: []const u8, at: usize) Error!f32 {
-    return @as(f32, @floatFromInt(try i16At(d, at))) / 16384.0;
-}
-
 /// Pair kerning from the GPOS table's `kern` feature (pair adjustment, formats 1 and 2): the x
 /// advance to add between two glyphs, in font units. Fonts without it simply don't kern.
 pub const Kerning = struct {
     data: []const u8,
     subtables: [32]usize = undefined,
+    /// Which lookup each subtable belongs to, as the position it was found in.
+    lookups: [32]u8 = undefined,
     count: usize = 0,
 
     /// The kerning of a font's bytes, or null if it has none (or it can't be read).
@@ -436,6 +547,7 @@ pub const Kerning = struct {
                     }
                     if (sub_kind != 2) continue;
                     k.subtables[k.count] = sub;
+                    k.lookups[k.count] = @intCast(seen_len - 1); // `seen` holds 64
                     k.count += 1;
                 }
             }
@@ -443,15 +555,49 @@ pub const Kerning = struct {
         return if (k.count == 0) null else k;
     }
 
-    /// The adjustment between `left` and `right`, in font units.
+    /// The adjustment between `left` and `right`, in font units: a variable font's at its defaults.
+    ///
+    /// Only the first subtable that covers the pair counts, even when it says 0 and belongs to one
+    /// of several lookups. Static text has always been laid out this way; Inter keeps the kerning
+    /// of quotes, brackets and dashes before some letters in a later lookup, which this misses.
     pub fn pair(k: *const Kerning, left: u16, right: u16) i16 {
         for (k.subtables[0..k.count]) |sub| {
-            if (k.inSubtable(sub, left, right) catch null) |value| return value;
+            if (k.inSubtable(sub, left, right) catch null) |found| return found.value;
         }
         return 0;
     }
 
-    fn inSubtable(k: *const Kerning, sub: usize, left: u16, right: u16) Error!?i16 {
+    /// The adjustment between `left` and `right` in an instance of a variable font, in font units.
+    /// Every lookup adjusts the pair, each with its first subtable that covers it, as the
+    /// specification says and HarfBuzz does.
+    pub fn pairVaried(k: *const Kerning, left: u16, right: u16, v: *const variable.Variation) f32 {
+        var sum: f32 = 0;
+        var done: ?u8 = null;
+        for (k.subtables[0..k.count], k.lookups[0..k.count]) |sub, lookup| {
+            if (done == lookup) continue;
+            const found = k.inSubtable(sub, left, right) catch null orelse continue;
+            done = lookup;
+            sum += @floatFromInt(found.value);
+            if (found.varies != 0) sum += v.kern(k.data, found.varies);
+        }
+        return sum;
+    }
+
+    /// A pair's adjustment at the defaults, and where the table is that says how it varies (0 for
+    /// none).
+    const Pair = struct { value: i16, varies: usize = 0 };
+
+    /// Reads the x advance of the value record at `at`, whose offsets count from `base`.
+    fn valueAt(d: []const u8, at: usize, base: usize, format: u16) Error!Pair {
+        // XAdvance is bit 2 and its VariationIndex offset bit 6: each is after the values of the
+        // lower bits. A font that breaks off before the offset keeps its plain value.
+        const value = try i16At(d, at + @popCount(format & 3) * @as(usize, 2));
+        if (format & 0x40 == 0) return .{ .value = value };
+        const offset = u16At(d, at + @popCount(format & 0x3f) * @as(usize, 2)) catch 0;
+        return .{ .value = value, .varies = if (offset == 0) 0 else base + offset };
+    }
+
+    fn inSubtable(k: *const Kerning, sub: usize, left: u16, right: u16) Error!?Pair {
         const d = k.data;
         const format = try u16At(d, sub);
         const covered = try coverage(d, sub + try u16At(d, sub + 2), left) orelse return null;
@@ -459,12 +605,10 @@ pub const Kerning = struct {
         const second = try u16At(d, sub + 6);
         const first_size = @popCount(first) * @as(usize, 2);
         const record_size = first_size + @popCount(second) * @as(usize, 2);
-        // XAdvance is bit 2: its place in the record is after any placements that come first.
-        // Without it the subtable still owns the pairs it lists (they move nothing sideways), but
-        // a pair it doesn't list goes on to the next subtable: returning 0 for every pair here
-        // hid later subtables (zui review 2026-12-09).
+        // Without an x advance the subtable still owns the pairs it lists (they move nothing
+        // sideways), but a pair it doesn't list goes on to the next subtable: returning 0 for
+        // every pair here hid later subtables (zui review 2026-12-09).
         const has_advance = first & 4 != 0;
-        const advance_at = @popCount(first & 3) * @as(usize, 2);
         if (format == 1) {
             if (covered >= try u16At(d, sub + 8)) return null;
             const set = sub + try u16At(d, sub + 10 + covered * 2);
@@ -476,7 +620,7 @@ pub const Kerning = struct {
                 const mid = lo + (hi - lo) / 2;
                 const record = set + 2 + mid * (2 + record_size);
                 const g = try u16At(d, record);
-                if (g == right) return if (has_advance) try i16At(d, record + 2 + advance_at) else 0;
+                if (g == right) return if (has_advance) try valueAt(d, record + 2, set, first) else .{ .value = 0 };
                 if (g < right) lo = mid + 1 else hi = mid;
             }
             return null;
@@ -487,9 +631,9 @@ pub const Kerning = struct {
             const count1 = try u16At(d, sub + 12);
             const count2 = try u16At(d, sub + 14);
             if (class1 >= count1 or class2 >= count2) return null;
-            if (!has_advance) return 0;
+            if (!has_advance) return .{ .value = 0 };
             const record = sub + 16 + (@as(usize, class1) * count2 + class2) * record_size;
-            return try i16At(d, record + advance_at);
+            return try valueAt(d, record, sub, first);
         }
         return null;
     }

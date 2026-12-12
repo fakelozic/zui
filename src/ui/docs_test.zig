@@ -1,5 +1,5 @@
 //! The code on docs/concepts/ui.md, compiled and run: a keyed button whose label changes, a list
-//! whose rows share a label, and a row of the three kinds.
+//! whose rows share a label, a row of the three kinds, and a round button an app draws itself.
 
 const std = @import("std");
 const testing = std.testing;
@@ -49,6 +49,50 @@ fn kindsView(ui: *Ui, _: *Player) void {
     _ = ui.button("Delete", .{ .enabled = false }); // shown, never activates or takes focus
 }
 // end-snippet
+
+// snippet: own-renderer
+/// A round button in an app that finds its own hits and draws with its own renderer.
+const RoundButton = struct {
+    id: root.Id,
+    feel: root.Feel = .{},
+
+    /// Draws it for a frame at `now`; returns whether it needs another.
+    fn draw(b: *RoundButton, painter: anytype, holds: root.feel.Holds, now: u64) bool {
+        const theme = &root.Theme.dark;
+        b.feel.update(holds.on(b.id, true), .of(theme, true), now);
+        const shown = b.feel.shown(now);
+        const look = root.button.shade(theme.normal, shown);
+        painter.circle(18 * (1 - 0.06 * shown.press), look.fill); // it sinks a little when held
+        return b.feel.moving(now);
+    }
+};
+// end-snippet
+
+test "docs: a button drawn by the app fades, sinks when held, and goes quiet" {
+    const ms = std.time.ns_per_ms;
+    const Painter = struct {
+        radius: f32 = 0,
+        fill: @import("draw").Color = .transparent,
+
+        fn circle(p: *@This(), radius: f32, fill: @import("draw").Color) void {
+            p.* = .{ .radius = radius, .fill = fill };
+        }
+    };
+    const c = root.Theme.dark.normal;
+    var p: Painter = .{};
+    var b: RoundButton = .{ .id = 7 };
+    try testing.expect(!b.draw(&p, .{}, 0));
+    try testing.expect(p.fill.eql(c.fill) and p.radius == 18);
+    // The pointer comes on: it fades in, then asks for nothing more.
+    try testing.expect(b.draw(&p, .{ .hot = 7 }, 10 * ms));
+    try testing.expect(!b.draw(&p, .{ .hot = 7 }, 100 * ms));
+    try testing.expect(p.fill.eql(c.hover));
+    _ = b.draw(&p, .{ .hot = 7, .active = 7 }, 110 * ms);
+    try testing.expect(p.fill.eql(c.pressed) and p.radius < 17);
+    try testing.expect(b.draw(&p, .{ .hot = 7 }, 120 * ms));
+    try testing.expect(!b.draw(&p, .{ .hot = 7 }, 260 * ms));
+    try testing.expect(p.radius == 18);
+}
 
 test "docs: a keyed button keeps its focus when its label changes" {
     var h: Harness = undefined;

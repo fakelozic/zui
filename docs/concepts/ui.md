@@ -136,6 +136,45 @@ How it behaves:
 - **Size.** The label's width plus padding, at least 64 px wide and 36 px tall. A label too long
   for its column is cut with an ellipsis.
 
+## A button in your own renderer
+
+An app that draws with its own renderer and finds its own hits can still have zui's button. The
+behaviour is in `src/ui/feel.zig` and the colours are `button.shade`, and neither needs a `Ui`,
+fonts or a draw list. `Ui.button` is built on the same two.
+
+<!-- snippet: src/ui/docs_test.zig#own-renderer -->
+```zig
+/// A round button in an app that finds its own hits and draws with its own renderer.
+const RoundButton = struct {
+    id: root.Id,
+    feel: root.Feel = .{},
+
+    /// Draws it for a frame at `now`; returns whether it needs another.
+    fn draw(b: *RoundButton, painter: anytype, holds: root.feel.Holds, now: u64) bool {
+        const theme = &root.Theme.dark;
+        b.feel.update(holds.on(b.id, true), .of(theme, true), now);
+        const shown = b.feel.shown(now);
+        const look = root.button.shade(theme.normal, shown);
+        painter.circle(18 * (1 - 0.06 * shown.press), look.fill); // it sinks a little when held
+        return b.feel.moving(now);
+    }
+};
+```
+
+- `Holds` is which id the pointer is over, which it pressed and which Space holds. `on(id,
+  enabled)` gives that control's `Reaction`, with the rules above: one press keeps the pointer,
+  and dragging off shows the control at rest.
+- `Feel` is the control's state between frames. `update` then `shown` with the frame's one clock
+  reading, and draw again while `moving`. `resting` says it can be dropped until it is touched
+  again, so a list of thousands keeps only the few in use.
+- `Timing.of(theme, motion)` takes the theme's times, or none for reduced motion.
+- `shade` takes any `theme.ButtonColors`, so it also suits colours that aren't a `Theme`'s three
+  kinds.
+
+The app still decides what a click is (release over the pressed control), and keyboard focus is
+`Ui`'s. [tape](https://github.com/fakelozic/tape) draws its round buttons this way, with OpenGL
+over a video.
+
 ## Theme
 
 `Theme.dark` (the default) and `Theme.light` give every colour, per kind and per state, plus
@@ -143,6 +182,11 @@ sizes, radii and timings. Tests check the label against every fill it can sit on
 contrast (WCAG AA) and the focus ring for 3:1. `zui.run` takes `.theme`; without one it uses
 `ZUI_THEME=light` or the dark theme. Following the desktop's own light or dark setting (the
 portal, see [D-Bus](dbus.md)) is not wired in yet.
+
+Text comes from `.fonts`, or Inter Medium and Bold without it. The fonts are borrowed: keep them
+as long as the window. A theme's `body`, `button` and `heading` each ask for a size and a weight,
+and take the nearest face. With a [variable font](text.md#variable-fonts) that can be any weight;
+`examples/typography` sets its whole window that way.
 
 ## Layout
 

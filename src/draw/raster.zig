@@ -44,6 +44,9 @@ pub const Raster = struct {
     origin_x: f32 = 0,
     origin_y: f32 = 0,
     y_up: bool = true,
+    /// How finely quadratic curves are split into lines. font-rs's 3 stays within about 0.14 px of
+    /// the curve. The error falls with the square root: 48, twice as many lines, stays within 0.04.
+    fineness: f32 = 3,
     pen: [2]f32 = .{ 0, 0 },
     start: [2]f32 = .{ 0, 0 },
 
@@ -100,8 +103,7 @@ pub const Raster = struct {
         const devy = p0[1] - 2 * p1[1] + p2[1];
         const devsq = devx * devx + devy * devy;
         if (!(devsq >= 0.333)) return r.line(p0, p2); // also NaN
-        const tolerance = 3.0;
-        const n = segments(@sqrt(@sqrt(tolerance * devsq)));
+        const n = segments(@sqrt(@sqrt(r.fineness * devsq)));
         const step = 1 / @as(f32, @floatFromInt(n));
         var p = p0;
         var t: f32 = 0;

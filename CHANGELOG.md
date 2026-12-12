@@ -35,6 +35,20 @@ Fixes from the review of v0.0.1 (2026-12-11, 25 findings, all checked twice and 
   view headless with goldens. `zui.run(init, State, &state, .{ .view = view, ... })` opens a
   Wayland window for it. `examples/counter` is PLAN.md §4.2's app; see
   [docs/concepts/ui.md](docs/concepts/ui.md).
+- **Variable fonts.** `text.Fonts.addVariable(bytes, &.{ .wght(437), .opsz(28) })` makes a face
+  from any point of a TrueType variable font: real outlines, advances and kerning, at weights
+  between the named ones too. `Fonts.vary` moves a face, `text.axes` lists what a font offers, and
+  any number of instances share the same bytes. Opt-in: static fonts work and look as before. See
+  [docs/concepts/text.md](docs/concepts/text.md#variable-fonts).
+- `ui.fonts.inter_variable`: Inter Variable, in the program only when you name it.
+- `examples/typography`: a specimen with buttons for weight and optical size, and
+  `zig build bench-typography -Doptimize=ReleaseSafe`, which measures variable fonts headless.
+- `zui.run` borrows `Options.fonts` (it copied them), so a view can `vary` its own faces. Keep the
+  fonts as long as the window. `ui.testing.Harness` borrows its `fonts` too.
+- `ui.feel` (`Feel`, `Holds`, `Reaction`, `Timing`) and `ui.button.shade`: the button's behaviour,
+  timing and colours without a `Ui`, for an app with its own renderer. `Ui.button` uses them too,
+  and looks and behaves as before. `Ui.holds()` gives a widget built outside zui the same.
+  See [docs/concepts/ui.md](docs/concepts/ui.md#a-button-in-your-own-renderer).
 - `zig build bench-counter -Doptimize=ReleaseSafe` measures callback intervals and update
   times on a private 144 Hz Mutter display.
 - The CPU canvas reuses soft shadow masks and rounded corner distances. Gentle gradients fill
@@ -58,6 +72,8 @@ Fixes from the review of v0.0.1 (2026-12-11, 25 findings, all checked twice and 
 
 ### Fixed
 
+- A button made exactly as wide as its label could cut it ("Res…" for "Reset") when the label's
+  width wasn't a round number. Static Inter at whole sizes never did.
 - Damage: two unchanged elements that swap paint order now damage where they overlap. Raising
   a panel without moving it left the old order on screen.
 - Damage: a `Region` keeps 64 rectangles, and past that merges the closest pair. 64 small

@@ -16,6 +16,10 @@
 //! the whole arena, or an arena that can't grow for lack of memory) is skipped instead, and the
 //! cache keeps what it has.
 //!
+//! Two instances of a variable font are told apart by the face's variation as well as its number, so
+//! a face that moves to another instance (`Fonts.vary`) finds nothing of the old one, and all of it
+//! again when it moves back.
+//!
 //! A glyph is rasterised at its key's size, the size rounded to 1/16 px, so it looks the same
 //! whichever size in that step drew it first (zui review 2026-12-11, ZUI-19).
 
@@ -60,6 +64,8 @@ pub const GlyphCache = struct {
     const Entry = struct {
         key: u64 = 0,
         at: u32 = 0,
+        /// The face's variation (`Face.variationKey`). It fits where padding was.
+        variation: u32 = 0,
         w: u16 = 0,
         h: u16 = 0,
         left: i16 = 0,
@@ -105,7 +111,7 @@ pub const GlyphCache = struct {
         const old = c.entries;
         c.entries = bigger;
         for (old) |e| if (e.key != 0) {
-            var slot = c.slotOf(e.key);
+            var slot = c.slotOf(e.key, e.variation);
             while (c.entries[slot].key != 0) slot = (slot + 1) & (c.entries.len - 1);
             c.entries[slot] = e;
         };
@@ -160,9 +166,10 @@ pub const GlyphCache = struct {
         c.count = 0;
     }
 
-    fn slotOf(c: *const GlyphCache, key: u64) usize {
+    fn slotOf(c: *const GlyphCache, key: u64, variation: u32) usize {
         const bits: u6 = @intCast(std.math.log2_int(usize, c.entries.len));
-        return @intCast((key *% 0x9E3779B97F4A7C15) >> @intCast(@as(u7, 64) - bits));
+        const mixed = key ^ @as(u64, variation) *% 0xD6E8FEB86659FD93;
+        return @intCast((mixed *% 0x9E3779B97F4A7C15) >> @intCast(@as(u7, 64) - bits));
     }
 
     /// The glyph `id` of `face` (numbered `face_id`) at `px_size` device pixels per em, its origin
@@ -172,11 +179,12 @@ pub const GlyphCache = struct {
         if (!(px_size > 0) or px_size > 4096) return null;
         const size_key: u64 = @intFromFloat(@round(px_size * 16));
         const key = (1 << 63) | (@as(u64, face_id) << 42) | (size_key << 18) | (@as(u64, id) << 2) | quarter;
-        var slot = c.slotOf(key);
+        const variation = face.variationKey();
+        var slot = c.slotOf(key, variation);
         for (0..c.entries.len) |_| {
             const e = &c.entries[slot];
             if (e.key == 0) break;
-            if (e.key == key) return c.glyphOf(e.*);
+            if (e.key == key and e.variation == variation) return c.glyphOf(e.*);
             slot = (slot + 1) & (c.entries.len - 1);
         }
         // Drawn at the key's size, so every size in the step looks the same (ZUI-19).
@@ -189,17 +197,18 @@ pub const GlyphCache = struct {
         var slots_full = c.count >= c.entries.len * 3 / 4;
         if (slots_full and c.grow()) {
             slots_full = false;
-            slot = c.slotOf(key);
+            slot = c.slotOf(key, variation);
         }
         if (slots_full or !c.room(need)) {
             if (!slots_full and c.arena_len + need <= c.max_bytes) return null;
             c.clear();
             if (!c.room(need)) return null;
-            slot = c.slotOf(key);
+            slot = c.slotOf(key, variation);
         }
         while (c.entries[slot].key != 0) slot = (slot + 1) & (c.entries.len - 1);
         var entry = e;
         entry.key = key;
+        entry.variation = variation;
         entry.at = @intCast(c.arena_len);
         // Coverage as bytes, from the trimmed part of the mask.
         const box_w = c.raster_w;
@@ -222,6 +231,11 @@ pub const GlyphCache = struct {
         };
     }
 
+    /// How finely a variable font's curves are drawn (`draw.Raster.fineness`): twice the lines of a
+    /// static face, whose look this leaves alone. Against 16x supersampling, at 64 px the edge
+    /// pixels more than 10 levels (of 255) off went from 20% to 1% (2026-12-12).
+    const varied_fineness = 48;
+
     /// Rasterises into a box sized from the font's height (lull), then keeps only the inked part.
     fn raster(c: *GlyphCache, face: *const layout.Face, px_size: f32, id: u16, quarter: u2) ?Entry {
         c.rasterised += 1;
@@ -240,6 +254,7 @@ pub const GlyphCache = struct {
         r.scale = per_unit;
         r.origin_x = @as(f32, @floatFromInt(lead)) + @as(f32, @floatFromInt(quarter)) / 4;
         r.origin_y = @floatFromInt(above);
+        if (f.variation != null) r.fineness = varied_fineness;
         f.outline(id, &r, .identity) catch return null;
         r.finish(m);
         var x0 = box_w;

@@ -1,9 +1,9 @@
 //! Faces, styles and laying out one line: measuring, the "…" cut and word wrap.
 //!
-//! A `Face` is one font file at one weight; `Fonts` holds an app's faces (weights are separate
-//! faces: regular, medium and bold are three). `Pen` walks a string glyph by glyph, with kerning,
-//! letter spacing and tabular digits. Measuring, cutting, wrapping and drawing all use it, so a
-//! measured width is exactly the drawn one.
+//! A `Face` is one font at one weight: a file of its own, or one instance of a variable font.
+//! `Fonts` holds an app's faces (weights are separate faces: regular, medium and bold are three).
+//! `Pen` walks a string glyph by glyph, with kerning, letter spacing and tabular digits. Measuring,
+//! cutting, wrapping and drawing all use it, so a measured width is exactly the drawn one.
 //!
 //! The cut and wrap come from ryos's `ui.fit` and `ui.wrap`, cutting on UTF-8 character boundaries.
 //! Bytes that aren't valid UTF-8 are read as U+FFFD one byte at a time (tape's lesson), so bad
@@ -11,6 +11,7 @@
 
 const std = @import("std");
 const font_mod = @import("font.zig");
+const variable = @import("variable.zig");
 
 const Font = font_mod.Font;
 const Kerning = font_mod.Kerning;
@@ -42,10 +43,36 @@ pub const Face = struct {
 
     /// Reads a font from bytes that must outlive the face (`@embedFile` or a mapped file).
     pub fn init(data: []const u8) font_mod.Error!Face {
-        const font = try Font.init(data);
+        return .of(try .init(data));
+    }
+
+    /// One instance of a variable font (`Font.initVariable`), from bytes that must outlive the
+    /// face. Any number of faces can share the same bytes.
+    pub fn initVariable(data: []const u8, settings: []const variable.Coordinate) variable.Error!Face {
+        return .of(try .initVariable(data, settings));
+    }
+
+    fn of(font: Font) Face {
+        return .{ .font = font, .kerning = Kerning.init(font.data), .digit_advance = widestDigit(&font) };
+    }
+
+    fn widestDigit(font: *const Font) f32 {
         var widest: f32 = 0;
         for ("0123456789") |c| widest = @max(widest, font.advance(font.glyphIndex(c)));
-        return .{ .font = font, .kerning = Kerning.init(data), .digit_advance = widest };
+        return widest;
+    }
+
+    /// The instance's key (`Variation.key`): 0 for a static font and for an instance at its
+    /// defaults.
+    pub fn variationKey(f: *const Face) u32 {
+        return if (f.font.variation) |*v| v.key else 0;
+    }
+
+    /// The kerning between two glyphs, in font units.
+    pub fn kern(f: *const Face, left: u16, right: u16) f32 {
+        const k = if (f.kerning) |*k| k else return 0;
+        if (f.font.variation) |*v| return k.pairVaried(left, right, v);
+        return @floatFromInt(k.pair(left, right));
     }
 
     /// Font units to logical pixels at `size`.
@@ -77,6 +104,39 @@ pub const Fonts = struct {
         f.faces[f.count] = try Face.init(data);
         f.count += 1;
         return f.count - 1;
+    }
+
+    /// Adds one instance of a variable font and returns its id, to use like any other face:
+    ///
+    /// ```zig
+    /// const body = try fonts.addVariable(bytes, &.{ .wght(430), .opsz(15) });
+    /// ```
+    ///
+    /// `bytes` must outlive `Fonts` and can be shared by any number of instances: each costs its
+    /// slot here and nothing else. An axis not named is at its default, and a value past an axis's
+    /// end is at that end. An axis the font doesn't have, a coordinate that isn't a number and a
+    /// font that doesn't vary are errors (`variable.Error`), and add nothing.
+    pub fn addVariable(f: *Fonts, data: []const u8, settings: []const variable.Coordinate) (variable.Error || error{TooManyFaces})!FaceId {
+        if (f.count == max_faces) return error.TooManyFaces;
+        f.faces[f.count] = try Face.initVariable(data, settings);
+        f.count += 1;
+        return f.count - 1;
+    }
+
+    /// Moves a face to another instance of its own font, for a weight that follows a control or
+    /// the pointer. On an error the face stays as it was. `settings` is the whole setting, as in
+    /// `addVariable`: an axis not named goes back to its default.
+    ///
+    /// Do it before laying out a frame's text, not halfway: a draw list names its face by id, so
+    /// text already in it would be drawn with the new outlines in the old places. The glyph cache
+    /// and the damage tracker tell instances apart by themselves: nothing needs clearing.
+    pub fn vary(f: *Fonts, id: FaceId, settings: []const variable.Coordinate) variable.Error!void {
+        const face = &f.faces[if (id < f.count) id else 0];
+        std.debug.assert(f.count > 0);
+        // The kerning tables are where they were: only the instance changes.
+        const font: Font = try .initVariable(face.font.data, settings);
+        face.font = font;
+        face.digit_advance = Face.widestDigit(&font);
     }
 
     /// A face by id. An id that was never added gives face 0.
@@ -154,8 +214,7 @@ pub const Pen = struct {
     pub fn kern(p: *const Pen, id: u16, tabular: bool) f32 {
         const before = p.prev orelse return 0;
         if (tabular or p.prev_tabular) return 0;
-        const k = p.face.kerning orelse return 0;
-        return @as(f32, @floatFromInt(k.pair(before, id))) * p.per_unit;
+        return p.face.kern(before, id) * p.per_unit;
     }
 
     /// The next glyph, moving the pen past it.

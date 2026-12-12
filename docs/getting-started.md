@@ -29,7 +29,10 @@ ZUI_THEME=light zig-out/bin/counter  # the light theme
 zig build test-ui test-run test-examples
 ```
 
-See [Widgets](concepts/ui.md) for the app's code, how ids, focus and the button behave, the
+`zig-out/bin/typography` is a second one: a specimen of [variable fonts](concepts/text.md#variable-fonts),
+with buttons for weight and optical size.
+
+See [Widgets](concepts/ui.md) for the counter's code, how ids, focus and the button behave, the
 theme, and testing a view without a window.
 
 - **`zui.ui`** and **`zui.run`**: the immediate-mode core (frames, input, focus, ids and scopes,

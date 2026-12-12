@@ -3,7 +3,7 @@
 A small Zig UI library for Wayland desktop apps, built from code that already ships in
 [lull](https://github.com/fakelozic/lull) and [tape](https://github.com/fakelozic/tape).
 
-**Status: phases 0–2 built** (`os`, `wl`, `draw`, `text`, `surface`, `input`, `dbus`), with docs and 486 tests.
+**Status: phases 0–2 built** (`os`, `wl`, `draw`, `text`, `surface`, `input`, `dbus`), with docs and 522 tests.
 Phase 3a, the widgets, has begun: `zui.run` and a polished button run `examples/counter`. See [Getting started](docs/getting-started.md) and the [plan](PLAN.md).
 
 **Platforms:** Linux 6.x or newer on Wayland today. Android is next. The phase 0–2 layers have passed
@@ -21,9 +21,10 @@ zui is an early preview: one widget so far (the button), and the API will change
 
 ```sh
 git clone https://github.com/fakelozic/zui && cd zui
-zig build test               # 486 tests, no screen needed
+zig build test               # 522 tests, no screen needed
 zig build && ./zig-out/bin/hello   # a themed window with text
 ./zig-out/bin/counter        # PLAN.md's first app: a count and a button
+./zig-out/bin/typography     # one variable font, any weight and optical size
 ```
 
 To measure [frame pacing](docs/concepts/ui.md#measuring-frame-pacing), run

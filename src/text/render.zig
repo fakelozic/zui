@@ -23,6 +23,7 @@ pub fn addText(l: *draw.List, fonts: *const layout.Fonts, style: layout.Style, x
         .x = x,
         .baseline = top + face.ascent(style.size),
         .face = style.face,
+        .variation = face.variationKey(),
         .size = style.size,
         .spacing = style.spacing,
         .tabular = style.tabular,

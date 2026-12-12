@@ -6,6 +6,8 @@
 //! - `Theme`: colours, sizes, text styles and motion, dark and light (theme.zig).
 //! - Widgets: `heading`, `label`, `button` (button.zig); containers `column`, `row`, and
 //!   `scope` for ids in loops.
+//! - `feel.Feel`, `button.shade`: the button's behaviour and colours alone, for an app that draws
+//!   with its own renderer (feel.zig).
 //! - `fonts.inter()`: the faces zui ships, Inter Medium and Bold.
 //! - `testing.Harness`: the app's real view with scripted input, a fake clock and the CPU
 //!   canvas, without a window.
@@ -28,6 +30,8 @@ pub const theme = @import("theme.zig");
 pub const event = @import("event.zig");
 /// Fades on the frame clock.
 pub const anim = @import("anim.zig");
+/// How a button feels, without drawing it: for apps with their own renderer.
+pub const feel = @import("feel.zig");
 /// The button.
 pub const button = @import("button.zig");
 /// The faces zui ships (Inter).
@@ -57,6 +61,8 @@ pub const Id = id.Id;
 pub const Theme = theme.Theme;
 /// An input event.
 pub const Event = event.Event;
+/// One control's hover and press between frames.
+pub const Feel = feel.Feel;
 /// How a button is made.
 pub const ButtonOptions = button.Options;
 /// A button's look: primary, normal, plain.

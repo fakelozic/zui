@@ -48,7 +48,9 @@ pub fn Options(comptime State: type) type {
         view: *const fn (*ui.Ui, *State) void,
         /// The look; null takes `ZUI_THEME` from the environment (`light` or `dark`), else dark.
         theme: ?*const ui.Theme = null,
-        /// The fonts; null uses the faces zui ships (Inter Medium and Bold).
+        /// The fonts; null uses the faces zui ships (Inter Medium and Bold). Borrowed, not copied:
+        /// they must outlive the window, and the view may move a variable face to another weight
+        /// before it draws any text (`text.Fonts.vary`).
         fonts: ?*const text.Fonts = null,
         /// Hover and press fades (false: reduced motion).
         motion: bool = true,
@@ -101,7 +103,10 @@ pub fn Runner(comptime State: type) type {
         seat: input.Seat,
         /// The UI.
         ui: ui.Ui,
-        fonts: text.Fonts,
+        /// The app's fonts, or `shipped`.
+        fonts: *const text.Fonts,
+        /// The faces zui ships, when the app gave none.
+        shipped: text.Fonts,
         cache: text.GlyphCache,
         renderer: text.Renderer,
         theme: *const ui.Theme,
@@ -124,7 +129,8 @@ pub fn Runner(comptime State: type) type {
                 .window = undefined,
                 .seat = undefined,
                 .ui = undefined,
-                .fonts = if (options.fonts) |f| f.* else ui.fonts.inter(),
+                .fonts = options.fonts orelse &r.shipped,
+                .shipped = if (options.fonts == null) ui.fonts.inter() else .{},
                 .cache = try .init(gpa, .{}),
                 .renderer = undefined,
                 .theme = options.theme orelse theme,
@@ -132,8 +138,8 @@ pub fn Runner(comptime State: type) type {
                 .view = options.view,
             };
             errdefer r.cache.deinit();
-            r.renderer = .{ .fonts = &r.fonts, .cache = &r.cache };
-            r.ui = .init(gpa, .{ .fonts = &r.fonts, .theme = r.theme, .motion = options.motion });
+            r.renderer = .{ .fonts = r.fonts, .cache = &r.cache };
+            r.ui = .init(gpa, .{ .fonts = r.fonts, .theme = r.theme, .motion = options.motion });
             errdefer r.ui.deinit();
             // Keys by position are all buttons and focus need (Tab, Enter, Space, Escape), so
             // libxkbcommon isn't loaded. Text fields (phase 4) will turn it on.

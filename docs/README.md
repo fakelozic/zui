@@ -25,7 +25,7 @@ How zui thinks. One page per idea.
 | [Protocols](concepts/protocols.md) | The Wayland wire client, interface descriptors, adding an app's own protocols |
 | [Pixels](concepts/pixels.md) | Logical and device pixels, fractional scale, snapping edges |
 | [Drawing](concepts/drawing.md) | The CPU canvas, colours, premultiplied alpha, damage |
-| [Text](concepts/text.md) | TrueType, the rasteriser, glyph cache, what the default text tier can't do |
+| [Text](concepts/text.md) | TrueType, variable fonts, the rasteriser, glyph cache, what the default text tier can't do |
 | [Surfaces](concepts/surfaces.md) | The display and its outputs, windows, buffers and buffer age, scale, frame pacing, blur, layer surfaces and the catcher, the session lock, the scripted compositor |
 | [The loop](concepts/loop.md) | `Loop` or your own `poll`, buffered messages first, bounded reads, deadlines, workers |
 | [Input](concepts/input.md) | The seat, pointer frames and drags, scrolling, keys by position or by layout (xkb), key repeat on the loop, cursor shapes |
