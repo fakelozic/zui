@@ -5,9 +5,16 @@ change it. [PLAN.md](../PLAN.md) says what zui is and in which phases it gets bu
 [cross-platform research](research-2026-12-10-cross-platform.md) has the target folder layout
 (§3), the event-loop problem (§4), the order of platforms (§8) and the risks (§9). This page is
 about how the work is done so that the code, the tests and the docs stay manageable. Written
-2026-12-11.
+2026-12-11 as a proposal.
 
-## Where zui is now
+**Status, 2026-12-13.** Much of §1 to §3 is not built: there are no `platform/` folders, no
+`zig build map` or `zig build check-targets`, no platform-`if` check in `scripts/check.sh` and no
+contract tests. Those passages say what would be done, not what exists. The platform order is
+decided in [PLAN.md](../PLAN.md) §13 (Linux 6.x, so 6.0 or newer, then Android, and Windows once
+stable), KDE Plasma is the first desktop, and the current next steps are in
+[NEXT_PLAN.md](../NEXT_PLAN.md).
+
+## Where zui was on 2026-12-11
 
 - 80 Zig files, about 28,000 lines, 371 tests. Linux (Wayland) only.
 - The build keeps the layers apart: each layer is a module and can import only the layers below it.
@@ -15,6 +22,11 @@ about how the work is done so that the code, the tests and the docs stay managea
   doc checks.
 - Tempo (in zroid-tools) is the Android experiment. Its lessons are in §10 of the research doc.
   tape and lull, Linux apps, move onto zui next.
+
+By 2026-12-13: 133 Zig files in `src/`, about 57,000 lines with their tests, 876 tests, still
+Linux (Wayland) only; the layers below the window also pass their tests on an Android phone. lull
+runs on zui, and tape uses zui's OS layer, keyboard and PNG code; both moved before the
+core/backend split.
 
 At four platforms, zui could reach 100,000+ lines. Nobody (and no agent) keeps that in their head.
 The rules below are there so that nobody has to.
@@ -27,8 +39,8 @@ The rules below are there so that nobody has to.
   commands out (title, cursor, clipboard, haptics, frame rate), and `onEvent`/`onFrame` called by
   whoever owns the main thread (research §4).
 - **Platform code lives only under `platform/<os>/`.** Outside those folders and the one dispatch
-  file, no `builtin.os.tag` checks. A check in `scripts/check.sh` will fail on any it finds, so
-  platform `if`s can't creep into portable code.
+  file, no `builtin.os.tag` checks. A check in `scripts/check.sh` (not built yet) would fail on any
+  it finds, so platform `if`s can't creep into portable code.
 - **The contract changes in one commit.** A change to the contract updates every backend and the
   headless test platform together. The cross-target check (§3) catches a backend left behind.
 - **Order:** do the core/backend split (research §7, items 4–6) *before* tape and lull move onto
@@ -39,11 +51,12 @@ The rules below are there so that nobody has to.
 An agent has a limited context window, and so does a person reading code. These rules mean a change
 starts from a map and opens only the files it needs.
 
-- **A code map.** `zig build map` will write `docs/map.md`: every file with the first line of its
-  `//!` comment, grouped by layer. `check.sh` fails if the map is stale, so it is always true. A
-  session starts by reading the map, not by opening folders.
-- **Files stay under about 1,000 lines**, split by what they do; test files may run longer. Today
-  the largest source file is `draw/canvas.zig` at 1,055 lines. Tempo shows what happens without
+- **A code map** (not built). `zig build map` would write `docs/map.md`: every file with the first
+  line of its `//!` comment, grouped by layer, and `check.sh` would fail if the map were stale. A
+  session would start by reading the map, not by opening folders.
+- **Files stay under about 1,000 lines**, split by what they do; test files may run longer. On
+  2026-12-11 the largest source file was `draw/canvas.zig` at 1,055 lines; by 2026-12-13 it is
+  2,226 with its inline tests, and `ui/ui.zig` 1,909. Tempo shows what happens without
   this rule: its `ui.zig` grew past 2,600 lines and every change to it costs a long read.
 - **Each layer's `root.zig` lists its files** with one line each, and each layer has its own test
   step (`zig build test-<layer>`), so a change runs only the tests it touches.
@@ -62,7 +75,7 @@ Most of zui can be tested on this PC; only the last step of each backend needs i
 | Windows backend | CI (GitHub's Windows runners), then a real machine | tests on CI; how it looks and feels on hardware |
 | iOS backend | CI (GitHub's macOS runners, simulator), then a real iPhone | tests in the simulator; 120 Hz and touch on a device |
 
-- **The cross-target check** (`zig build check-targets`) compiles every portable layer's tests for
+- **The cross-target check** (`zig build check-targets`, not built yet) would compile every portable layer's tests for
   `x86_64-linux`, `aarch64-linux-android`, `x86_64-windows` and `aarch64-ios`. Zig cross-compiles
   without the other systems' SDKs as long as nothing is linked. Two traps were measured on
   2026-12-11:
@@ -91,7 +104,7 @@ Building four backends at once stalls all four. Each step has an app that uses i
 that app's needs decide what gets built (research §8 has the milestones):
 
 1. **Linux:** the core/backend split, then tape and lull move onto zui. They find what the widget
-   layer is missing.
+   layer is missing. (In the event, lull and tape moved first.)
 2. **Android:** Tempo's code (frame pacing, performance hints, IME, insets, haptics) becomes zui's
    Android backend. Tempo then moves onto it.
 3. **Windows:** a small app, ported once the Android backend has shown the contract holds on a
@@ -125,11 +138,14 @@ stays within noise, and the docs for what it needed get written.
 - **Windows hardware.** Is there a Windows machine, or is CI plus a VM the plan?
 - **macOS.** It shares most of its code with iOS. Include it, or iOS only?
 - **CI.** GitHub Actions is free for public repos and has Linux, Windows and macOS runners. Use it?
+  (PLAN.md §11: later, after phase 3b.)
 
-## Next steps, in order
+## Next steps, as proposed on 2026-12-11
 
 1. Add `zig build map`, `zig build check-targets` and the platform-`if` check to `scripts/check.sh`.
 2. Do the core/backend split (research §7, items 4–6). The cross-target check then shows the core
    building for all four targets.
 3. Move tape and lull onto zui.
 4. Then the Android backend, from Tempo.
+
+By 2026-12-13 only step 3 has happened. [NEXT_PLAN.md](../NEXT_PLAN.md) has the current order.

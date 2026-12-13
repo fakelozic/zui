@@ -6,7 +6,6 @@
 const std = @import("std");
 const os = @import("os");
 const wl = @import("wl");
-const draw = @import("draw");
 const root = @import("root.zig");
 
 const p = wl.protocol;

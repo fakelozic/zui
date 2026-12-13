@@ -1,9 +1,11 @@
 //! The few Linux calls the wire client needs, made directly (no libc).
 //!
-//! A stand-in while `zui.os` is being written: lull's `sys.zig` has the same functions, and they
-//! move to `os` once it lands (see docs/concepts/protocols.md, "Where the code came from").
+//! The calls that can fail stay here rather than in `os.sys`: their `Error` is part of `wl.Error`
+//! (and so of `input.Error`) and has no `AlreadyExists`, and their errno goes into this file's
+//! `last`, so a Wayland failure never overwrites `os.sys.last`. The rest are `os.sys`'s own.
 
 const std = @import("std");
+const os = @import("os");
 const linux = std.os.linux;
 
 /// A file descriptor.
@@ -28,17 +30,11 @@ pub fn check(rc: usize) Error!usize {
     };
 }
 
-/// Closes `fd`, ignoring errors (there is nothing useful to do about them).
-pub fn close(fd: fd_t) void {
-    _ = linux.close(fd);
-}
+/// Closes `fd`, ignoring errors (`os.sys.close`).
+pub const close = os.sys.close;
 
-/// Monotonic time, in nanoseconds. Only for measuring waits.
-pub fn monoNs() u64 {
-    var ts: linux.timespec = undefined;
-    _ = linux.clock_gettime(.MONOTONIC, &ts);
-    return @as(u64, @intCast(ts.sec)) * std.time.ns_per_s + @as(u64, @intCast(ts.nsec));
-}
+/// Monotonic time, in nanoseconds (`os.sys.monoNs`). Only for measuring waits.
+pub const monoNs = os.sys.monoNs;
 
 /// Waits on `fds` for up to `timeout_ns` (null: no limit). A signal counts as an ordinary wake.
 pub fn poll(fds: []linux.pollfd, timeout_ns: ?u64) Error!void {
@@ -68,19 +64,9 @@ pub fn socketPair() Error![2]fd_t {
     return fds;
 }
 
-/// A Unix socket address for `dir` + "/" + `name`, or for `name` alone when `dir` is null.
-pub fn unixAddress(dir: ?[]const u8, name: []const u8) error{NameTooLong}!linux.sockaddr.un {
-    var addr: linux.sockaddr.un = .{ .path = @splat(0) };
-    const head = if (dir) |d| d.len + 1 else 0;
-    // The last byte stays 0: the kernel wants a terminated path.
-    if (head + name.len >= addr.path.len) return error.NameTooLong;
-    if (dir) |d| {
-        @memcpy(addr.path[0..d.len], d);
-        addr.path[d.len] = '/';
-    }
-    @memcpy(addr.path[head..][0..name.len], name);
-    return addr;
-}
+/// A Unix socket address for `dir` + "/" + `name`, or for `name` alone when `dir` is null
+/// (`os.sys.unixAddressIn`).
+pub const unixAddress = os.sys.unixAddressIn;
 
 /// A shared-memory file of `size` bytes, close-on-exec.
 pub fn sharedMemory(name: [*:0]const u8, size: usize) Error!fd_t {

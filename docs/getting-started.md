@@ -5,7 +5,7 @@ build on. It grows into a full guide as phase 3a's widgets land.
 
 ## What it runs on
 
-- **Linux 6.x or newer** (the kernel Android phones run today), on a Wayland compositor. Tested on headless KWin 6.8 and Mutter 51; not yet
+- **Linux 6.0 or newer** (the kernel Android phones run today), on a Wayland compositor, KDE Plasma (KWin) first. Tested on headless KWin 6.8 and Mutter 51; not yet
   on Hyprland or in a real desktop session (see [Compositors](compositors.md)). Older kernels aren't supported, and the code doesn't keep
   fallbacks for them.
 - **Zig 0.17.1.** At run time, glibc (for `dlopen`) and libxkbcommon if the app uses xkb keys.
@@ -16,8 +16,9 @@ build on. It grows into a full guide as phase 3a's widgets land.
 ## What works today
 
 Phases 0 to 2 are built and tested, with D-Bus pulled forward from phase 5. Phase 3a has begun:
-`zui.run` opens a window for an immediate-mode view, and the first widgets (a button, a heading
-and a label) work with the mouse and the keyboard. An app can also open windows and draw into
+`zui.run` opens a window for an immediate-mode view, and the first widgets (a button, a heading,
+a label, a paragraph, a toggle and a segmented control) work with the mouse and the keyboard, in
+placed or [flexible](concepts/layout.md) layout. An app can also open windows and draw into
 them itself, as `examples/hello` does.
 
 The first app is `examples/counter`, a count and a button that adds one:

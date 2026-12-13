@@ -15,6 +15,17 @@ const Compositor = surface.testing.Compositor;
 
 const window: u32 = 7;
 
+/// `count` turns of the loop against the scripted compositor: a roundtrip, the dispatch, and an
+/// update with the deadline cleared, so no turn waits.
+fn runTurns(runner: anytype, comp: *Compositor, loop: *surface.Loop, count: usize) !void {
+    for (0..count) |_| {
+        try comp.sync(&runner.display.conn);
+        try loop.dispatch(runner);
+        loop.deadline = null;
+        try runner.update(loop);
+    }
+}
+
 fn translated(ev: input.Event) []const ui.Event {
     const S = struct {
         var buf: [run.max_events]ui.Event = undefined;
@@ -606,36 +617,26 @@ test "with .text, the seat's commits for the window reach the focused text targe
         // test hands the keyboard its commits.
         try testing.expect(r.seat.keyboard.typing != null);
         var loop = surface.Loop.init(&display.conn);
-        const pump = struct {
-            fn turns(rr: *run.Runner(Note), c: *Compositor, l: *surface.Loop, n: usize) !void {
-                for (0..n) |_| {
-                    try c.sync(&rr.display.conn);
-                    try l.dispatch(rr);
-                    l.deadline = null;
-                    try rr.update(l);
-                }
-            }
-        }.turns;
-        try pump(&r, &comp, &loop, 6);
+        try runTurns(&r, &comp, &loop, 6);
         const field = (r.ui.find(.text, "note") orelse return error.NoField).center();
         // Not focused yet: text is refused.
         const typing = &r.seat.keyboard.typing.?;
         typing.waiting = commit(r.window.surface.id, "lost");
-        try pump(&r, &comp, &loop, 2);
+        try runTurns(&r, &comp, &loop, 2);
         try testing.expect(typing.waiting == null);
         try testing.expectEqual(@as(usize, 0), state.len);
         _ = r.ui.input(.{ .pointer_press = .{ .x = field[0], .y = field[1] } });
         _ = r.ui.input(.{ .pointer_release = .{ .x = field[0], .y = field[1] } });
-        try pump(&r, &comp, &loop, 2);
+        try runTurns(&r, &comp, &loop, 2);
         // The longest commit, owned, for this window; then one for another surface.
         var long: [input.Commit.max]u8 = @splat('z');
         long[0] = 'h';
         typing.waiting = commit(r.window.surface.id, &long);
-        try pump(&r, &comp, &loop, 4);
+        try runTurns(&r, &comp, &loop, 4);
         try testing.expectEqual(@as(usize, input.Commit.max), state.len);
         try testing.expectEqual(@as(u8, 'h'), state.buf[0]);
         typing.waiting = commit(r.window.surface.id + 100, "elsewhere");
-        try pump(&r, &comp, &loop, 4);
+        try runTurns(&r, &comp, &loop, 4);
         try testing.expect(typing.waiting == null);
         try testing.expectEqual(@as(usize, input.Commit.max), state.len);
     }
@@ -856,17 +857,7 @@ test "a toggle and a segmented control run on the scripted compositor: drawn, pi
         var loop = surface.Loop.init(&display.conn);
         const t = ui.Theme.dark;
         const id = r.window.surface.id;
-        const pump = struct {
-            fn turns(rr: *run.Runner(Panel), c: *Compositor, l: *surface.Loop, n: usize) !void {
-                for (0..n) |_| {
-                    try c.sync(&rr.display.conn);
-                    try l.dispatch(rr);
-                    l.deadline = null;
-                    try rr.update(l);
-                }
-            }
-        }.turns;
-        try pump(&r, &comp, &loop, 6);
+        try runTurns(&r, &comp, &loop, 6);
         try comp.sync(&display.conn);
         const bottom = r.ui.findChoice("Panel position", "Bottom") orelse return error.NoChoice;
         // The picked choice is the accent, beside its label; the off switch is the track.
@@ -881,7 +872,7 @@ test "a toggle and a segmented control run on the scripted compositor: drawn, pi
             _ = r.ui.input(.{ .pointer_release = .{ .x = p[0], .y = p[1] } });
         }
         const presents = r.presents;
-        try pump(&r, &comp, &loop, 4);
+        try runTurns(&r, &comp, &loop, 4);
         try testing.expectEqual(@as(usize, 2), state.panel);
         try testing.expect(state.blur);
         try testing.expectEqual(presents + 1, r.presents);

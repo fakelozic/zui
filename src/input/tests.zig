@@ -258,7 +258,6 @@ test "devices vanish and come back mid-session: released, told, got afresh" {
     }});
     _ = try h.pump(0);
     try testing.expect(h.seat.deadline() != null);
-    const old_pointer = h.seat.pointer.id;
     // Both unplugged at once: one event says what was lost.
     try h.send(Compositor.setCapabilities, .{0});
     const gone = (try only(try h.pump(0))).devices;
@@ -282,7 +281,6 @@ test "devices vanish and come back mid-session: released, told, got afresh" {
     try testing.expectEqual(@as(u32, 2), h.comp.keyboards_made);
     try testing.expectEqual(@as(u32, 2), h.comp.shape_devices_made);
     try testing.expect(h.seat.pointer.id != 0);
-    _ = old_pointer;
     // Only the keyboard goes: no pointer news.
     try h.send(Compositor.setCapabilities, .{caps.pointer});
     const kb_gone = (try only(try h.pump(0))).devices;

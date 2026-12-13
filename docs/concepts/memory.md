@@ -10,8 +10,9 @@ allocates, when, and how the rules are checked.
   allocator.
 - **Steady paths allocate nothing.** Once an app is running, a frame, a log line, a queue push or
   a spawned program uses memory that already exists. Frame memory reaches a high-water mark and
-  is reused. An allocation test asserts zero allocations on frames 10 to 20 of every example
-  (phase 3a).
+  is reused. Allocation tests assert that steady frames allocate nothing: in `draw`, in the `ui`
+  suites (most on frames 10 to 20, while clicking, typing or animating) and in
+  `examples/controls`. The other examples don't have one yet.
 - **Large scratch memory lives in statics.** The kernel maps a static's pages only when they are
   touched, so a big buffer that is never used costs nothing.
 

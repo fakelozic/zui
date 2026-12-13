@@ -26,7 +26,6 @@
 
 const std = @import("std");
 const wl = @import("wl");
-const draw = @import("draw");
 const surface_mod = @import("surface.zig");
 const display_mod = @import("display.zig");
 

@@ -1,7 +1,8 @@
 # zui documentation
 
-zui is a small Wayland UI library for Zig 0.17.1. It is being built in phases (see
-[PLAN.md](../PLAN.md) §6). This page lists every document.
+zui is a small Wayland UI library for Zig 0.17.1, for Linux 6.0 or newer (KDE Plasma first),
+with Android next. It is being built in phases (see [PLAN.md](../PLAN.md) §6); what comes next is
+in [NEXT_PLAN.md](../NEXT_PLAN.md). This page lists every document.
 
 ## Start here
 
@@ -14,9 +15,9 @@ zui is a small Wayland UI library for Zig 0.17.1. It is being built in phases (s
   performance targets and acceptance tests for animation; the guide ends with the results.
 - [Porting an app onto zui](porting.md): moving an app with its own Wayland, D-Bus and font code
   onto zui, in the order that worked for lull, and what caught us.
-- [Working at scale](working-at-scale.md): how zui stays workable across Linux, Android, Windows
-  and iOS: one core and a backend per platform, a code map, testing four platforms from one PC,
-  one platform at a time.
+- [Working at scale](working-at-scale.md): a proposal (2026-12-11) for keeping zui workable across
+  Linux, Android, Windows and iOS: one core and a backend per platform, a code map, testing four
+  platforms from one PC, one platform at a time. It says which parts exist.
 
 ## Concepts
 
@@ -66,6 +67,8 @@ One short page per big decision: the context, what was decided, and what follows
 - [Compositors](compositors.md): how KWin, Hyprland and Mutter differ, and what zui does about it.
 - [Changelog](../CHANGELOG.md): what changed in each version, with migration notes.
 - [Contributing](../CONTRIBUTING.md): the check script, the rules, snippet markers, commit identity.
+- [Cleanup, 2026-12-13](cleanup-2026-12-13.md): what the cleanup after `c4a9aae` removed or merged,
+  why, and how to bring any of it back.
 
 ## Background
 

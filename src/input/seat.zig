@@ -39,7 +39,6 @@
 const std = @import("std");
 const os = @import("os");
 const wl = @import("wl");
-const keys = @import("keys.zig");
 const pointer_mod = @import("pointer.zig");
 const keyboard_mod = @import("keyboard.zig");
 const xkb = @import("xkb.zig");

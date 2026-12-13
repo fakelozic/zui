@@ -16,7 +16,12 @@ const testing = std.testing;
 const Ui = root.Ui;
 const Choice = root.Choice;
 const Harness = root.testing.Harness;
+const helpers = @import("test_helpers.zig");
 const ms = std.time.ns_per_ms;
+
+const resize = helpers.resize;
+const clickAt = helpers.clickAt;
+const focusedId = helpers.focusedId;
 
 // ── fixtures ──────────────────────────────────────────────────────────────────────────────────
 
@@ -64,10 +69,6 @@ fn start(h: *Harness, s: *Settings, options: root.testing.Options) !void {
     _ = try h.settle(settingsView, s);
 }
 
-fn focusedLabel(h: *const Harness) ?root.Id {
-    return if (h.ui.focused()) |n| n.id else null;
-}
-
 fn id(h: *Harness, group: []const u8, label: []const u8) !root.Id {
     return (try h.choice(group, label)).id;
 }
@@ -78,33 +79,9 @@ fn slideOf(h: *const Harness, which: root.Id) f32 {
     return std.math.nan(f32);
 }
 
-/// The window is resized: a new (cleared) buffer and a build at the new size, then whatever follows.
-fn resize(h: *Harness, size: [2]u32, view: anytype, state: anytype) !void {
-    const buffer = h.scale.bufferSize(size[0], size[1]);
-    const pixels = try h.gpa.alloc(u32, @as(usize, buffer[0]) * buffer[1]);
-    @memset(pixels, 0);
-    h.gpa.free(h.pixels);
-    h.pixels = pixels;
-    h.width = buffer[0];
-    h.height = buffer[1];
-    h.size = size;
-    _ = try h.frame(view, state);
-    _ = try h.settle(view, state);
-}
-
-fn clickAt(h: *Harness, p: [2]f32) void {
-    h.move(p[0], p[1]);
-    h.press(p[0], p[1]);
-    h.release(p[0], p[1]);
-}
-
-/// The text commands in the frame on screen, as strings, for checking what is cut.
+/// Whether a text command in the frame on screen shows exactly `words`.
 fn shows(h: *const Harness, words: []const u8) bool {
-    for (h.ui.list.commands.items) |*cmd| switch (cmd.*) {
-        .text => |*t| if (std.mem.eql(u8, h.ui.list.textOf(t), words)) return true,
-        else => {},
-    };
-    return false;
+    return helpers.textCommand(h, words) != null;
 }
 
 fn showsCut(h: *const Harness, prefix: []const u8) bool {
@@ -165,7 +142,7 @@ test "toggle: Enter flips on key down and never on repeat; Space on release; Esc
         defer h.deinit();
         h.tap(.tab, .{});
         _ = try h.settle(settingsView, &s);
-        try testing.expectEqual((try h.toggle("Blur behind")).id, focusedLabel(&h).?);
+        try testing.expectEqual((try h.toggle("Blur behind")).id, focusedId(&h).?);
         h.key(.enter, true, .{});
         h.repeat(.enter, .{});
         h.repeat(.enter, .{});
@@ -256,7 +233,7 @@ test "toggle: a disabled one shows its value, never flips, takes no focus and is
         var seen: [4]root.Id = undefined;
         for (&seen) |*f| {
             h.tap(.tab, .{});
-            f.* = focusedLabel(&h).?;
+            f.* = focusedId(&h).?;
         }
         try testing.expectEqual((try h.toggle("Blur behind")).id, seen[0]);
         try testing.expectEqual(try id(&h, "Panel position", "Bottom"), seen[1]);
@@ -283,18 +260,18 @@ test "toggle: a key keeps its focus and slide when the label changes; without on
     _ = try h.settle(Keyed.view, &s);
     h.tap(.tab, .{});
     _ = try h.settle(Keyed.view, &s);
-    const was = focusedLabel(&h).?;
+    const was = focusedId(&h).?;
     s.words = "Wireless";
     _ = try h.frame(Keyed.view, &s);
-    try testing.expectEqual(was, focusedLabel(&h).?);
+    try testing.expectEqual(was, focusedId(&h).?);
     h.tap(.enter, .{});
     _ = try h.settle(Keyed.view, &s);
     try testing.expect(s.on);
     s.keyed = false;
     h.ui.needs = true;
     _ = try h.settle(Keyed.view, &s);
-    try testing.expect(focusedLabel(&h).? != was);
-    try testing.expectEqual((try h.toggle("Wireless")).id, focusedLabel(&h).?);
+    try testing.expect(focusedId(&h).? != was);
+    try testing.expectEqual((try h.toggle("Wireless")).id, focusedId(&h).?);
 }
 
 test "toggle: the knob slides from the click's time, turns round from where it is, and then nothing asks for frames" {
@@ -388,7 +365,7 @@ test "segmented: a click picks a choice and returns true; the picked one or a di
         _ = try h.settle(settingsView, &s);
         try testing.expectEqual(@as(usize, 2), s.panel);
         try testing.expectEqual(@as(u32, 1), s.panel_changes);
-        try testing.expectEqual(right.id, focusedLabel(&h).?);
+        try testing.expectEqual(right.id, focusedId(&h).?);
     }
 }
 
@@ -410,7 +387,7 @@ test "segmented: an index out of range, a disabled pick and an empty list are sh
         h.tap(.tab, .{});
         h.tap(.tab, .{});
         _ = try h.settle(settingsView, &s);
-        try testing.expectEqual(try id(&h, "Panel position", "Left"), focusedLabel(&h).?);
+        try testing.expectEqual(try id(&h, "Panel position", "Left"), focusedId(&h).?);
         try testing.expectEqual(@as(u32, 0), s.panel_changes);
         h.tap(.space, .{});
         _ = try h.settle(settingsView, &s);
@@ -465,7 +442,7 @@ test "segmented: a whole control disabled picks nothing and is skipped by Tab" {
     try h.clickChoice("Corners", "Round");
     h.tap(.tab, .{});
     _ = try h.settle(Off.view, &s);
-    try testing.expectEqual((try h.toggle("Shadows")).id, focusedLabel(&h).?);
+    try testing.expectEqual((try h.toggle("Shadows")).id, focusedId(&h).?);
     try testing.expectEqual(@as(usize, 1), s.corner);
     try testing.expectEqual(@as(u32, 0), s.changes);
     try testing.expect((try h.picked("Corners")).selected);
@@ -482,12 +459,12 @@ test "segmented: one Tab stop; arrows move focus and selection together, skip di
         h.tap(.tab, .{});
         h.tap(.tab, .{});
         _ = try h.settle(settingsView, &s);
-        try testing.expectEqual(try id(&h, "Panel position", "Bottom"), focusedLabel(&h).?);
+        try testing.expectEqual(try id(&h, "Panel position", "Bottom"), focusedId(&h).?);
         try testing.expect((try h.choice("Panel position", "Bottom")).focused);
         h.tap(.right, .{});
         _ = try h.settle(settingsView, &s);
         try testing.expectEqual(@as(usize, 2), s.panel);
-        try testing.expectEqual(try id(&h, "Panel position", "Right"), focusedLabel(&h).?);
+        try testing.expectEqual(try id(&h, "Panel position", "Right"), focusedId(&h).?);
         // "Top" is disabled: Right stays at "Right", and nothing changes.
         h.tap(.right, .{});
         h.repeat(.right, .{});
@@ -517,14 +494,14 @@ test "segmented: one Tab stop; arrows move focus and selection together, skip di
         for ([_]root.event.Mods{ .{ .shift = true }, .{ .ctrl = true }, .{ .alt = true }, .{ .super = true } }) |m| h.tap(.right, m);
         _ = try h.settle(settingsView, &s);
         try testing.expectEqual(@as(usize, 0), s.panel);
-        try testing.expectEqual(try id(&h, "Panel position", "Left"), focusedLabel(&h).?);
+        try testing.expectEqual(try id(&h, "Panel position", "Left"), focusedId(&h).?);
         // Tab leaves the group for the next control; Shift+Tab comes back to its stop.
         h.tap(.tab, .{});
-        try testing.expectEqual((try h.toggle("Focus follows the mouse")).id, focusedLabel(&h).?);
+        try testing.expectEqual((try h.toggle("Focus follows the mouse")).id, focusedId(&h).?);
         h.tap(.tab, .{ .shift = true });
-        try testing.expectEqual(try id(&h, "Panel position", "Left"), focusedLabel(&h).?);
+        try testing.expectEqual(try id(&h, "Panel position", "Left"), focusedId(&h).?);
         h.tap(.tab, .{ .shift = true });
-        try testing.expectEqual((try h.toggle("Blur behind")).id, focusedLabel(&h).?);
+        try testing.expectEqual((try h.toggle("Blur behind")).id, focusedId(&h).?);
         try testing.expectEqual(@as(u32, 0), s.blur_changes + s.follow_changes);
     }
 }
@@ -549,7 +526,7 @@ test "segmented: arrows before a frame are handed out in order, one build each, 
     try testing.expectEqual(@as(u32, 3), s.panel_changes);
     // One build per pick, one per click that changed nothing, one to show the last.
     try testing.expect(s.builds - builds <= 7);
-    try testing.expectEqual(try id(&h, "Panel position", "Left"), focusedLabel(&h).?);
+    try testing.expectEqual(try id(&h, "Panel position", "Left"), focusedId(&h).?);
 }
 
 test "segmented: Space held on a choice is let go by an arrow, Escape or losing the window" {
@@ -626,12 +603,12 @@ test "segmented: keyed choices keep focus through a reorder and a new label; a r
     h.tap(.right, .{});
     _ = try h.settle(settingsView, &s);
     const r = try id(&h, "Panel position", "Right");
-    try testing.expectEqual(r, focusedLabel(&h).?);
+    try testing.expectEqual(r, focusedId(&h).?);
     // Reordered: focus stays on "Right"; the index is a place, so it now names "Bottom".
     s.choices = &b;
     h.ui.needs = true;
     _ = try h.settle(settingsView, &s);
-    try testing.expectEqual(r, focusedLabel(&h).?);
+    try testing.expectEqual(r, focusedId(&h).?);
     try testing.expectEqual(try id(&h, "Panel position", "Bottom"), (try h.picked("Panel position")).id);
     try testing.expectEqual(@as(usize, 2), s.panel);
     // Relabelled, and "Right" removed: index 2 is past the end, so nothing is picked and the
@@ -641,7 +618,7 @@ test "segmented: keyed choices keep focus through a reorder and a new label; a r
     h.ui.needs = true;
     _ = try h.settle(settingsView, &s);
     try testing.expectEqual(l, try id(&h, "Panel position", "Gauche"));
-    try testing.expectEqual(l, focusedLabel(&h).?);
+    try testing.expectEqual(l, focusedId(&h).?);
     try testing.expectError(error.NotFound, h.picked("Panel position"));
     try testing.expectEqual(@as(usize, 2), s.panel);
     try testing.expectEqual(@as(u32, 1), s.panel_changes);
@@ -765,7 +742,7 @@ test "controls: a press held through a resize counts only if released over the c
     try testing.expectEqual(@as(u32, 1), w.s.panel_changes);
     // Focus by id survives the reflow: narrow it, then the arrows.
     try resize(&h, .{ 260, 300 }, Wrap.view, &w);
-    try testing.expectEqual(narrow.id, focusedLabel(&h).?);
+    try testing.expectEqual(narrow.id, focusedId(&h).?);
     h.tap(.left, .{});
     _ = try h.settle(Wrap.view, &w);
     try testing.expectEqual(@as(usize, 1), w.s.panel);
@@ -855,7 +832,7 @@ test "controls: only the visible part of a clipped control takes input, at 1x, 1
         h.ui.needs = true;
         _ = try h.settle(Clipped.view, &s);
         h.tap(.tab, .{});
-        try testing.expectEqual(try id(&h, "Letter", "A"), focusedLabel(&h).?);
+        try testing.expectEqual(try id(&h, "Letter", "A"), focusedId(&h).?);
         // The switch: half hidden; the hidden half takes nothing.
         const sw = try h.toggle("");
         try testing.expect(sw.rect.x < inside and sw.rect.right() > outside);
@@ -895,7 +872,7 @@ test "controls: a failed frame keeps the hits, focus and hold of the frame on sc
         try testing.expectEqual(@as(usize, 2), w.s.panel);
         // The frame on screen is the one before: its choices, still where they were.
         try testing.expectEqual(bottom.rect, (try h.choice("Panel position", "Bottom")).rect);
-        try testing.expectEqual(try id(&h, "Panel position", "Right"), focusedLabel(&h).?);
+        try testing.expectEqual(try id(&h, "Panel position", "Right"), focusedId(&h).?);
         // A press held on the toggle survives more failed frames.
         const tg = (try h.toggle("Blur behind")).center();
         h.move(tg[0], tg[1]);
@@ -1247,18 +1224,18 @@ test "segmented: after the app moves the pick under a focused choice, Tab and Sh
             h.tap(.tab, .{});
             h.tap(.tab, .{});
             const bottom = try id(&h, "Panel position", "Bottom");
-            try testing.expectEqual(bottom, focusedLabel(&h).?);
+            try testing.expectEqual(bottom, focusedId(&h).?);
             // The app picks another side: focus stays on "Bottom", the stop moves to the pick.
             s.panel = moved;
             h.ui.needs = true;
             _ = try h.settle(settingsView, &s);
-            try testing.expectEqual(bottom, focusedLabel(&h).?);
+            try testing.expectEqual(bottom, focusedId(&h).?);
             try testing.expect(!(try h.choice("Panel position", "Bottom")).tab_stop);
             h.tap(.tab, .{});
-            try testing.expectEqual((try h.toggle("Focus follows the mouse")).id, focusedLabel(&h).?);
+            try testing.expectEqual((try h.toggle("Focus follows the mouse")).id, focusedId(&h).?);
             h.tap(.tab, .{ .shift = true });
             h.tap(.tab, .{ .shift = true });
-            try testing.expectEqual((try h.toggle("Blur behind")).id, focusedLabel(&h).?);
+            try testing.expectEqual((try h.toggle("Blur behind")).id, focusedId(&h).?);
             try testing.expectEqual(moved, s.panel);
             try testing.expectEqual(@as(u32, 0), s.panel_changes);
         }

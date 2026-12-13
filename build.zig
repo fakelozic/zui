@@ -42,7 +42,7 @@ pub fn build(b: *std.Build) void {
         .device_tests = b.step("device-tests", "Install the test binaries in zig-out/test/, to run elsewhere"),
     };
 
-    // ── os ──────────────────────────────────────────────────────── owner: os agent
+    // ── os ───────────────────────────────────────────────────────────────────────────────────────
     const os_options = b.addOptions();
     os_options.addOption([]const u8, "version", packageVersion(b, @embedFile("build.zig.zon")));
     os_options.addOption(usize, "fuzz_rounds", b.option(usize, "fuzz-rounds", "Rounds per fuzz test (default 300)") orelse 300);
@@ -70,14 +70,14 @@ pub fn build(b: *std.Build) void {
         ctx.test_all.dependOn(&check.step);
     }
 
-    // ── dbus ────────────────────────────────────────────────────── owner: dbus agent
+    // ── dbus ─────────────────────────────────────────────────────────────────────────────────────
     const dbus = ctx.layer("dbus", &.{.{ .name = "os", .module = os }});
 
-    // ── wl ──────────────────────────────────────────────────────── owner: wl agent
+    // ── wl ───────────────────────────────────────────────────────────────────────────────────────
     const wl = ctx.layer("wl", &.{.{ .name = "os", .module = os }});
     wlLayer(ctx, wl);
 
-    // ── draw, text ──────────────────────────────────────────────── owner: draw/text agent
+    // ── draw, text ───────────────────────────────────────────────────────────────────────────────
     // Goldens (tests/golden/*.png): `-Dupdate-goldens=true` rewrites them from the current output.
     // A failed comparison leaves the actual picture in .zig-cache/golden-actual/. The text fuzz
     // test shares the os section's `-Dfuzz-rounds`.
@@ -104,7 +104,7 @@ pub fn build(b: *std.Build) void {
     const fuzz_text = b.addTest(.{ .name = "fuzz-text", .root_module = text, .filters = &.{ "fuzz: TrueType parser", "fuzz: variable font tables" }, .use_llvm = true });
     b.step("fuzz-text", "Fuzz the TrueType parser (add --fuzz=1M)").dependOn(&b.addRunArtifact(fuzz_text).step);
 
-    // ── surface (and Loop) ──────────────────────────────────────── owner: surface agent
+    // ── surface (and Loop) ───────────────────────────────────────────────────────────────────────
     // `Loop` lives in this layer: it routes frame callbacks and buffer releases to surfaces, and
     // nothing below `surface` needs it (docs/concepts/loop.md).
     const surface = ctx.layer("surface", &.{
@@ -113,7 +113,7 @@ pub fn build(b: *std.Build) void {
         .{ .name = "draw", .module = draw },
     });
 
-    // ── input ───────────────────────────────────────────────────── owner: input agent
+    // ── input ────────────────────────────────────────────────────────────────────────────────────
     // Below `surface` (PLAN.md §4.1): it takes the connection and the registry's globals, and
     // loads libxkbcommon at run time, so it needs only `os` and `wl` (src/input/root.zig says why).
     const input = ctx.layer("input", &.{
@@ -121,11 +121,11 @@ pub fn build(b: *std.Build) void {
         .{ .name = "wl", .module = wl },
     });
 
-    // ── motion ────────────────────────────────────────────────────── owner: motion
+    // ── motion ───────────────────────────────────────────────────────────────────────────────────
     // Animation as maths: no imports at all, so any renderer and any loop can use it.
     const motion = ctx.layer("motion", &.{});
 
-    // ── ui ──────────────────────────────────────────────────────── owner: ui (phase 3a)
+    // ── ui ───────────────────────────────────────────────────────────────────────────────────────
     // Portable: only `draw`, `text` and `motion`, no platform (docs/working-at-scale.md §1). Its headless
     // harness draws with Inter; the faces are embedded only where the harness is used.
     const ui = ctx.layer("ui", &.{
@@ -137,7 +137,7 @@ pub fn build(b: *std.Build) void {
     ui.addAnonymousImport("inter_bold", .{ .root_source_file = b.path("assets/fonts/Inter-Bold.ttf") });
     ui.addAnonymousImport("inter_variable", .{ .root_source_file = b.path("assets/fonts/InterVariable.ttf") });
 
-    // ── run: zui.run, the Wayland adapter ──────────────────────── owner: ui (phase 3a)
+    // ── run: zui.run, the Wayland adapter ────────────────────────────────────────────────────────
     // The easy path: a window, the seat and `Loop`, driving a `ui.Ui`. Linux-only, like the
     // layers it joins; `ui` stays portable.
     const run_layer = ctx.layer("run", &.{
@@ -151,7 +151,7 @@ pub fn build(b: *std.Build) void {
         .{ .name = "ui", .module = ui },
     });
 
-    // ── zui: the one module apps import ─────────────────────────── shared: add your layer's line only
+    // ── zui: the one module apps import ──────────────────────────────────────────────────────────
     const zui = b.addModule("zui", .{
         .root_source_file = b.path("src/zui.zig"),
         .target = ctx.target,
@@ -174,7 +174,7 @@ pub fn build(b: *std.Build) void {
     });
     ctx.addTests("zui", zui);
 
-    // ── examples ────────────────────────────────────────────────── owner: surface agent
+    // ── examples ─────────────────────────────────────────────────────────────────────────────────
     // `zig build examples` builds examples/<name>/main.zig into zig-out/bin/<name>; each one's
     // tests run in `zig build test-examples` and `zig build test`. They import `zui` as an app does.
     // Plain `zig build` builds them too: in Debug that costs about a second.
@@ -188,7 +188,6 @@ pub fn build(b: *std.Build) void {
             .optimize = ctx.optimize,
             .imports = &.{.{ .name = "zui", .module = zui }},
         });
-        module.addAnonymousImport("inter_medium", .{ .root_source_file = b.path("assets/fonts/Inter-Medium.ttf") });
         examples.dependOn(&b.addInstallArtifact(b.addExecutable(.{ .name = name, .root_module = module }), .{}).step);
         const run = b.addRunArtifact(b.addTest(.{ .name = "test-" ++ name, .root_module = module, .filters = ctx.filters }));
         test_examples.dependOn(&run.step);
@@ -272,7 +271,7 @@ pub fn build(b: *std.Build) void {
     bench_typography.has_side_effects = true;
     b.step("bench-typography", "Measure what variable fonts cost, headless").dependOn(&bench_typography.step);
 
-    // ── evals ──────────────────────────────────────────────────────── owner: motion
+    // ── evals ────────────────────────────────────────────────────────────────────────────────────
     // Small tasks for a new user of `zui.motion`, person or coding agent (evals/motion/README.md).
     // `zig build eval-motion` proves the checks: they pass the working answers, and fail the starting
     // points and the broken answers with the reason. `zig build eval-motion-<task> -Danswer=FILE`
@@ -299,7 +298,7 @@ pub fn build(b: *std.Build) void {
         b.step("eval-motion-" ++ task[0], "Check -Danswer=FILE against evals/motion/" ++ task[0]).dependOn(&given.step);
     }
 
-    // ── tools: docs, doccheck, docsnip, apidoc ──────────────────────── owner: os agent (phase 0)
+    // ── tools: docs, doccheck, docsnip, apidoc ───────────────────────────────────────────────────
     // `zig build docs`: the API reference from the doc comments, into zig-out/docs.
     const docs_lib = b.addLibrary(.{ .name = "zui", .linkage = .static, .root_module = zui });
     const docs = b.addInstallDirectory(.{ .source_dir = docs_lib.getEmittedDocs(), .install_dir = .prefix, .install_subdir = "docs" });
@@ -419,7 +418,7 @@ fn addEval(ctx: Ctx, zui: *std.Build.Module, comptime task: []const u8, comptime
 }
 
 /// A tool in `tools/<name>.zig`, built for the build machine in Debug, with its tests in
-/// `zig build test-tools` (and so in `zig build test`). Owner: os agent (phase 0 tooling).
+/// `zig build test-tools` (and so in `zig build test`).
 fn addTool(ctx: Ctx, test_tools: *std.Build.Step, comptime name: []const u8) *std.Build.Step.Compile {
     const b = ctx.b;
     const module = b.createModule(.{
@@ -434,7 +433,7 @@ fn addTool(ctx: Ctx, test_tools: *std.Build.Step, comptime name: []const u8) *st
     return b.addExecutable(.{ .name = name, .root_module = module });
 }
 
-// ── wl: protocols, the scanner and the build helper ───────────── owner: wl agent
+// ── wl: protocols, the scanner and the build helper ──────────────────────────────────────────────
 
 /// zui's own protocols, in protocols/: the set every app gets (PLAN.md §4.11).
 pub const protocol_files = [_][]const u8{

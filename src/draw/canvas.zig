@@ -1285,15 +1285,8 @@ const Segment = struct {
     const after: u8 = 255;
 };
 
-fn segmentOf(stops: []const Stop, k: f32) u8 {
-    if (!(k > stops[0].at)) return 0;
-    for (stops[1..], 1..) |b, i| if (k <= b.at) return @intCast(i);
-    return Segment.after;
-}
-
-/// `segmentOf` for every lane when it is the same for all of them; null when the lanes don't
-/// agree on every one of `segmentOf`'s tests (then they may still share a segment, but the
-/// caller just draws them one at a time).
+/// Return the common gradient segment if the lanes agree at each stop.
+/// Otherwise the caller draws the pixels individually.
 fn segmentOfLanes(stops: []const Stop, k: Floats) ?u8 {
     const before = !(k > @as(Floats, @splat(stops[0].at)));
     if (@reduce(.And, before)) return 0;

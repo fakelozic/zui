@@ -215,6 +215,7 @@ uses the LLVM backend, because the default Debug backend emits no coverage for t
   callback; check the deadline while events keep coming, too), plus ryos's server-created ids and `adopt`.
 - `tools/scanner.zig`: lull's scanner (identical in ryos), changed to emit descriptors, doc
   comments and formatted code.
-- `sys.zig`: the few calls the wire needs, from lull's `sys.zig`. They move to `zui.os` once it
-  has them.
+- `sys.zig`: the few calls the wire needs, from lull's `sys.zig`. The ones that are the same in
+  `zui.os` (`close`, `monoNs`, the socket address) are now `os.sys`'s; the ones that can fail keep
+  `wl`'s own error set and errno.
 - `protocols/`: byte-identical copies from lull and ryos.

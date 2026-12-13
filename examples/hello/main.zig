@@ -62,10 +62,6 @@ const Theme = struct {
     }
 };
 
-/// The font zui ships (Inter Medium, OFL). One face only: each embedded face is about 0.4 MB,
-/// and the parts glyphs are read from become resident as text is drawn.
-const inter_medium = @embedFile("inter_medium");
-
 /// The window, its scene, and what draws text into it.
 const App = struct {
     display: *surface.Display,
@@ -129,10 +125,11 @@ const App = struct {
 /// The glyph cache's defaults: it grows to what is drawn (a few kB here), up to 1 MB of glyphs.
 const cache_options: text.GlyphCache.Options = .{};
 
-/// The fonts: Inter Medium, face 0.
+/// The fonts: Inter Medium, face 0, from the faces zui ships (`zui.ui.fonts`). One face only:
+/// each embedded face is about 0.4 MB of the program.
 fn loadFonts() !text.Fonts {
     var fonts: text.Fonts = .{};
-    _ = try fonts.add(inter_medium);
+    _ = try fonts.add(zui.ui.fonts.inter_medium);
     return fonts;
 }
 

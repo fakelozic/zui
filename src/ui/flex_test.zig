@@ -12,38 +12,18 @@ const testing = std.testing;
 const Ui = root.Ui;
 const Area = root.Area;
 const Harness = root.testing.Harness;
+const helpers = @import("test_helpers.zig");
 const ms = std.time.ns_per_ms;
 
+const resize = helpers.resize;
+const clickAt = helpers.clickAt;
+const focusedId = helpers.focusedId;
+const textCommand = helpers.textCommand;
+const lineTop = helpers.lineTop;
+const bodyLine = helpers.bodyLine;
+const bodyWidth = helpers.bodyWidth;
+
 // ── helpers ───────────────────────────────────────────────────────────────────────────────────
-
-/// The window is resized: a new (cleared) buffer and a build at the new size, then whatever follows.
-fn resize(h: *Harness, size: [2]u32, view: anytype, state: anytype) !void {
-    const buffer = h.scale.bufferSize(size[0], size[1]);
-    const pixels = try h.gpa.alloc(u32, @as(usize, buffer[0]) * buffer[1]);
-    @memset(pixels, 0);
-    h.gpa.free(h.pixels);
-    h.pixels = pixels;
-    h.width = buffer[0];
-    h.height = buffer[1];
-    h.size = size;
-    _ = try h.frame(view, state);
-    _ = try h.settle(view, state);
-}
-
-fn clickAt(h: *Harness, p: [2]f32) void {
-    h.move(p[0], p[1]);
-    h.press(p[0], p[1]);
-    h.release(p[0], p[1]);
-}
-
-/// The text command showing exactly `words` in the frame on screen.
-fn textCommand(h: *const Harness, words: []const u8) ?draw.list.Text {
-    for (h.ui.list.commands.items) |*cmd| switch (cmd.*) {
-        .text => |*t| if (std.mem.eql(u8, h.ui.list.textOf(t), words)) return t.*,
-        else => {},
-    };
-    return null;
-}
 
 /// The text commands whose bytes are part of `whole`, in drawing order.
 fn linesOf(h: *const Harness, whole: []const u8, out: []draw.list.Text) usize {
@@ -58,23 +38,6 @@ fn linesOf(h: *const Harness, whole: []const u8, out: []draw.list.Text) usize {
         else => {},
     };
     return n;
-}
-
-/// Where a text command's line box starts (its bounds have a quarter em of room each side).
-fn lineTop(t: draw.list.Text) f32 {
-    return t.bounds.y + t.size * 0.25;
-}
-
-fn bodyStyle(h: *const Harness) text.Style {
-    return .{ .face = h.ui.faces.body, .size = h.ui.theme.body.size };
-}
-
-fn bodyWidth(h: *const Harness, words: []const u8) f32 {
-    return text.measure(h.ui.fonts, bodyStyle(h), words);
-}
-
-fn bodyLine(h: *const Harness) f32 {
-    return h.ui.fonts.get(h.ui.faces.body).lineHeight(h.ui.theme.body.size);
 }
 
 fn buttonLabelWidth(h: *const Harness, label: []const u8) f32 {
@@ -528,10 +491,6 @@ fn fieldPaint(s: *Settings, ui: *Ui, area: Area) void {
     ui.list.box(area.rect, .{ .radius = 6, .border = .{ .width = 1, .color = if (field.focused) ui.theme.focus else ui.theme.normal.border } }, null) catch |e| ui.fail(e);
     const style: text.Style = .{ .face = ui.faces.body, .size = ui.theme.body.size };
     _ = text.addText(&ui.list, ui.fonts, style, area.rect.x + 6, area.rect.y + 4, ui.theme.text, s.field[0..s.field_len], area.rect.w - 12) catch |e| ui.fail(e);
-}
-
-fn focusedId(h: *const Harness) ?root.Id {
-    return if (h.ui.focused()) |n| n.id else null;
 }
 
 test "flex: immediate and flexible parts of one window take clicks in order, one build each, and Tab follows drawing order" {

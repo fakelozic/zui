@@ -39,7 +39,6 @@
 
 const std = @import("std");
 const wl = @import("wl");
-const draw = @import("draw");
 const shm = @import("shm.zig");
 const surface_mod = @import("surface.zig");
 const display_mod = @import("display.zig");

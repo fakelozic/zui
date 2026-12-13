@@ -12,7 +12,8 @@ scripts/check.sh
 It runs each step even when an earlier one fails, and exits non-zero if any failed:
 
 1. `zig fmt --check` on `build.zig`, `src`, `tools`, `tests`, `examples` and `evals`
-2. `zig build test`, with every test run again (not "cached") so the summary has a count. The
+2. `zig build test eval-motion`, with every test run again (not "cached") so the summary has a
+   count; `eval-motion` checks the [motion evaluations](evals/motion/README.md). The
    number of passed tests must reach the minimum in `scripts/min-tests`. A file whose tests were
    cut off still "passes" with 0 tests, so the exit code alone isn't enough. Raise the minimum when
    you add tests.
@@ -27,10 +28,13 @@ It runs each step even when an earlier one fails, and exits non-zero if any fail
 7. `zig build api-check`: `docs/api/*.json` matches the source and the compiler's own list of names. Run
    `zig build api` after changing a public declaration in `motion`, `ui` or `run`, or moving one: the
    files have line numbers.
-8. `scripts/check-consumer.sh` builds the guide's counter in a fresh app from a local archive, offline.
-9. `zig build docs`: the API reference builds (into `zig-out/docs`).
+8. The motion guide's replay at 73 ms, run twice in two processes: the picture and the trace must be
+   the same bytes.
+9. `scripts/check-consumer.sh` builds the guide's counter in a fresh app from a local archive, offline.
+10. `zig build docs`: the API reference builds (into `zig-out/docs`).
 
-Other useful steps: `zig build test-<layer>` (one layer: `os`, `wl`, `draw`, `text`, `motion`, `ui`, `zui`),
+Other useful steps: `zig build test-<layer>` (one layer: `os`, `dbus`, `wl`, `draw`, `text`, `surface`,
+`input`, `motion`, `ui`, `run`, `zui`), `zig build test-examples`,
 `zig build test-tools`, `zig build test -Dtest-filter=<name>` (repeat the option for several),
 `zig build test -Dfuzz-rounds=1000000` to run the fuzz tests in earnest (the default is 300
 rounds), `zig build fuzz-wl --fuzz=1M` and `zig build fuzz-text --fuzz=1M` for the coverage-guided

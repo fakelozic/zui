@@ -22,10 +22,6 @@ fn leaf(w: f32, h: f32) Node {
     return .{ .content = .{ .w = w, .h = h } };
 }
 
-fn sized(w: Size, h: Size) Node {
-    return .{ .w = w, .h = h };
-}
-
 fn expectRect(want: Rect, got: Rect) !void {
     if (@abs(want.x - got.x) > 1e-3 or @abs(want.y - got.y) > 1e-3 or
         @abs(want.w - got.w) > 1e-3 or @abs(want.h - got.h) > 1e-3)

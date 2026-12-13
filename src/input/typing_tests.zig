@@ -4,7 +4,6 @@
 //! the results. One test reads the system's table for a locale.
 
 const std = @import("std");
-const os = @import("os");
 const wl = @import("wl");
 const root = @import("root.zig");
 

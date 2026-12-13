@@ -4,8 +4,6 @@
 //! One progress value shared this way keeps a card's place, size and colour together at every
 //! instant, also when the progress is a spring that turns round half way.
 
-const std = @import("std");
-
 /// `t` of the way from `a` to `b`, for a float, or an array, vector or struct made only of them (a
 /// `draw.Rect`, a `draw.Color`, a `Pose`). Exactly `a` at 0 and `b` at 1. A bouncing spring's `t`
 /// passes 1, and so does the result: cut it with `unit` first for a colour or an opacity.

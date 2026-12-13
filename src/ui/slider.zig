@@ -4,8 +4,7 @@
 //! with the rail it drew and the action it got. Only `std` is imported, nothing allocates, and
 //! the only state is a 16-byte `Gesture` kept while the pointer holds the thumb.
 //!
-//! It is private to the UI package (phase 3a, assignment E). `ui.slider("Volume", &s.volume, .{})`
-//! is built on it later.
+//! It is private to the UI package: no public widget is built on it yet.
 //!
 //! ## The rules
 //!
@@ -16,20 +15,18 @@
 //!   Right on 5 in 0–1 gives 1).
 //! - **Steps.** With no `step` the pointer moves continuously. With a positive `step` the stops
 //!   are `min`, `min + step`, `min + 2·step`, … and always `max` as well, even when the range is not
-//!   a whole number of steps (0–100 by 30 stops at 0, 30, 60, 90 and 100). Qt and GTK also let a
-//!   step end at the maximum; HTML's range input doesn't, and its last stop would be 90, with a
-//!   thumb that never reaches the end of its rail. Halfway between two stops goes to the upper one.
+//!   a whole number of steps (0–100 by 30 stops at 0, 30, 60, 90 and 100). This lets the thumb
+//!   reach the end of its rail. Halfway between two stops goes to the upper one.
 //!   A range within one part in a million of a whole number of steps counts as whole, so
 //!   0–0.1 by 0.01 (10.0000004 steps in `f32`) has 11 stops. The tolerance is capped at
 //!   0.001 of a step so it cannot swallow a sizeable fraction of a step on a long range.
 //! - **Keys.** Increase and Decrease go to the next stop up or down, Home to `min`, End to `max`.
-//!   A key repeat moves exactly like a press; a release does nothing. With no `step` a key moves
-//!   1% of the range: HTML's default step of 1 on its default 0–100, and Qt's single step of 1 on
-//!   its default 0–99. Each key works out its result from the stop index, not by adding to the
-//!   value, so a hundred presses from 0 land on exactly 1 and 37 on exactly `0.37` (as an `f32`).
+//!   A key repeat moves exactly like a press. A release does nothing. With no `step` a key moves
+//!   1% of the range. Using the stop index avoids rounding drift. On the default range, a hundred
+//!   presses from 0 land on exactly 1 and 37 on exactly `0.37` (as an `f32`).
 //!   A value between stops goes to the neighbouring stop, not one step further.
 //! - **Track press.** A press on the rail outside the thumb moves the thumb's centre to the
-//!   pointer at once, and the drag goes on from there (GTK 4's default, HTML, egui).
+//!   pointer at once, and the drag goes on from there.
 //! - **Thumb press.** A press on the thumb changes nothing. The drag keeps the distance between
 //!   the pointer and the thumb's centre, so a thumb grabbed at its edge doesn't jump.
 //! - **Drag.** The value follows the pointer along the rail and stays at an end while the pointer
@@ -38,13 +35,11 @@
 //!   already handled changes nothing, so a change the app made meanwhile stands until the
 //!   pointer really moves. A release is a last move: the position it carries counts, also when
 //!   press, moves and release all arrive between two frames.
-//! - **Cancel** (Escape while dragging, or capture lost: the compositor took the pointer, the
-//!   slider was disabled or disappeared). It undoes the drag and puts back the value from before
-//!   the press, like a button that was pressed and then cancelled does nothing. If the app changed
-//!   the value since the drag last set it, or the drag never set it, cancel does nothing. A value
-//!   that was not finite before a drag that set it comes back as the value the slider showed for
-//!   it (NaN and -inf as `min`, +inf as `max`), never as itself. Escape with no drag going on is
-//!   not the slider's: let it go on to the scope.
+//! - **Cancel.** For Escape, loss of capture or a slider disabled during a drag, call `cancel`
+//!   with the current call's value pointer. It restores the value from before the press. If the
+//!   app changed the value since the drag last set it, or the drag never set it, cancel does
+//!   nothing. If the starting value was nonfinite, a drag that set it restores the displayed
+//!   endpoint (NaN and -inf as `min`, +inf as `max`). Escape outside a drag goes to the scope.
 //! - **Changes.** Every function that can write returns true only when the value really changed
 //!   (`==`, so 0 and -0 are the same; a NaN before is always a change).
 //! - **Disabled.** A press starts nothing, keys and moves change nothing. Cancel still undoes a
@@ -55,7 +50,7 @@
 //! | Input | What happens |
 //! | --- | --- |
 //! | `min` or `max` NaN or infinite | The slider is inert: nothing is ever written, `fraction` is 0, `at` and `bounds` are null. |
-//! | `max < min` | As HTML does: the range is just `min`. |
+//! | `max < min` | The range is just `min`. |
 //! | `max == min` | Every action sets `min`. `fraction` is 0. |
 //! | `step` null, 0, negative, NaN or infinite | No step: a continuous pointer and 1% keys. |
 //! | `step` with more than 2^52 stops in the range | Treated as no step (f64 can no longer count them). |
@@ -70,12 +65,16 @@
 //!
 //! Stops closer together than `f32` can show at their value collapse into one.
 //!
-//! ## For the integration owner
+//! ## Wiring it into a widget
 //!
 //! The rail is one-dimensional: positions are along it, growing from `min` towards `max`. For a
 //! horizontal slider pass x. For a vertical one with `min` at the bottom, or right to left, pass a
-//! coordinate that grows the other way (`-y`, `-x`) and a `start` in the same terms. Use the same
-//! rectangle for input as for drawing (the last frame's).
+//! coordinate that grows the other way (`-y`, `-x`) and a `start` in the same terms. Hit-test a press
+//! against the last drawn frame. Map moves and release using the current rail, even after a resize.
+//!
+//! In this sketch `o` is the slider's options, `rect` its rectangle, `thumb_w` the thumb's width,
+//! `x` the pointer's position along the rail, `value` the app's `*f32` and `state` what the owner
+//! keeps for the slider between frames.
 //!
 //! ```zig
 //! // Each frame: where to draw the thumb.
@@ -90,8 +89,10 @@
 //! changed = state.gesture.move(model, rail, value, x) or changed;
 //! // The release (its position is the pointer frame's), then drop the capture:
 //! changed = state.gesture.release(model, rail, value, x) or changed;
-//! // Escape while captured (consume it), capture lost, disabled or removed:
+//! // Escape while captured (consume it), capture lost or disabled while still present:
 //! changed = state.gesture.cancel(value) or changed;
+//! // If the widget disappears, drop capture and gesture without writing a value.
+//! // Never keep the app's value pointer between calls.
 //!
 //! // Focused and enabled: Left/Down are .decrease, Right/Up .increase (swap for right to left).
 //! // Consume these keys even when nothing changed, so they don't move focus or fire a shortcut.

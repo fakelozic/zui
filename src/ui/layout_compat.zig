@@ -6,6 +6,10 @@
 //! a clipped handle no longer takes presses on its hidden part (its test says so in its name).
 //!
 //! The harness compares every frame with a full redraw, except in the allocation test.
+//!
+//! To run these against v0.1.0, copy this file and `test_helpers.zig` into that release's
+//! `src/ui/` and import this file from the test block in its `src/ui/root.zig`. Only the test
+//! marked "changed after v0.1.0" fails there.
 
 const std = @import("std");
 const draw = @import("draw");
@@ -17,7 +21,16 @@ const testing = std.testing;
 const Ui = root.Ui;
 const Id = root.Id;
 const Harness = root.testing.Harness;
+const helpers = @import("test_helpers.zig");
 const ms = std.time.ns_per_ms;
+
+const resize = helpers.resize;
+const clickAt = helpers.clickAt;
+const focusedId = helpers.focusedId;
+const textCommand = helpers.textCommand;
+const lineTop = helpers.lineTop;
+const bodyLine = helpers.bodyLine;
+const bodyWidth = helpers.bodyWidth;
 
 // ── shared helpers ────────────────────────────────────────────────────────────────────────────
 
@@ -54,15 +67,6 @@ const Log = struct {
     }
 };
 
-/// The text command that shows exactly `words` in the frame on screen, if any.
-fn textCommand(h: *const Harness, words: []const u8) ?draw.list.Text {
-    for (h.ui.list.commands.items) |*cmd| switch (cmd.*) {
-        .text => |*t| if (std.mem.eql(u8, h.ui.list.textOf(t), words)) return t.*,
-        else => {},
-    };
-    return null;
-}
-
 /// Find by scoped id when several buttons have the same visible label.
 fn centerOf(h: *const Harness, id: Id) ![2]f32 {
     for (h.ui.states.items) |st| if (st.id == id and st.seen == h.ui.shown_frame) {
@@ -72,42 +76,11 @@ fn centerOf(h: *const Harness, id: Id) ![2]f32 {
     return error.NotFound;
 }
 
-/// The window is resized: as a configure does in `zui.run`, a new buffer (cleared) and a build at
-/// the new size, then whatever follows. The harness has no resize of its own.
-fn resize(h: *Harness, size: [2]u32, view: anytype, state: anytype) !void {
-    const buffer = h.scale.bufferSize(size[0], size[1]);
-    const pixels = try h.gpa.alloc(u32, @as(usize, buffer[0]) * buffer[1]);
-    @memset(pixels, 0);
-    h.gpa.free(h.pixels);
-    h.pixels = pixels;
-    h.width = buffer[0];
-    h.height = buffer[1];
-    h.size = size;
-    _ = try h.frame(view, state);
-    _ = try h.settle(view, state);
-}
-
 /// The app's state changed outside an event (a timer, a file, another window): it builds again,
 /// with no input, as a view's own wake-up would. Partial damage, unlike `Ui.invalidate`.
 fn rebuild(h: *Harness, view: anytype, state: anytype) !void {
     _ = try h.frame(view, state);
     _ = try h.settle(view, state);
-}
-
-/// Where a text command's line box starts (its bounds have a quarter em of room for overhangs).
-fn lineTop(t: draw.list.Text) f32 {
-    return t.bounds.y + t.size * 0.25;
-}
-
-/// The id of the widget with focus in the frame on screen.
-fn focusedId(h: *const Harness) ?Id {
-    return if (h.ui.focused()) |n| n.id else null;
-}
-
-fn clickAt(h: *Harness, p: [2]f32) void {
-    h.move(p[0], p[1]);
-    h.press(p[0], p[1]);
-    h.release(p[0], p[1]);
 }
 
 /// Starts something the app draws itself, known by `name` in the current scope.
@@ -118,14 +91,6 @@ fn element(ui: *Ui, name: []const u8) void {
 fn box(ui: *Ui, name: []const u8, rect: draw.Rect, style: draw.BoxStyle, shadow: ?draw.Shadow) void {
     element(ui, name);
     ui.list.box(rect, style, shadow) catch |e| ui.fail(e);
-}
-
-fn bodyWidth(h: *const Harness, words: []const u8) f32 {
-    return text.measure(h.ui.fonts, .{ .face = h.ui.faces.body, .size = h.ui.theme.body.size }, words);
-}
-
-fn bodyLine(h: *const Harness) f32 {
-    return h.ui.fonts.get(h.ui.faces.body).lineHeight(h.ui.theme.body.size);
 }
 
 // ── the counter ───────────────────────────────────────────────────────────────────────────────

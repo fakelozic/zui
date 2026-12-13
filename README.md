@@ -12,9 +12,10 @@ A small Zig UI library for Wayland desktop apps, built from code that already sh
 
 **Status: phases 0–2 built** (`os`, `wl`, `draw`, `text`, `surface`, `input`, `dbus`), with docs and 876 tests.
 Phase 3a includes buttons, [toggles and segmented controls](docs/concepts/controls.md).
-[`zui.motion`](docs/concepts/motion.md) moves things the same way at any frame rate (`examples/motion`). See [Getting started](docs/getting-started.md) and the [plan](PLAN.md).
+[`zui.motion`](docs/concepts/motion.md) moves things the same way at any frame rate (`examples/motion`). See [Getting started](docs/getting-started.md), the [plan](PLAN.md) and what comes next
+([NEXT_PLAN.md](NEXT_PLAN.md)).
 
-**Platforms:** Linux 6.x or newer on Wayland today. Android is next. The phase 0–2 layers have passed
+**Platforms:** Linux 6.0 or newer on Wayland today, KDE Plasma (KWin) first. Android is next. The phase 0–2 layers have passed
 tests on a 64-bit ARM phone (`scripts/android-tests.sh`). The new `ui` and `run` tests cross-compile
 for Android and await a device run. Still, a camera app, uses zui's text and threads there.
 The Android window and GPU layer is in design. Windows comes once everything
@@ -109,17 +110,18 @@ research, §3 and §4.
 
 ## Shape
 
-There are two drawing tiers that share types and tests, but not renderers:
+zui plans two drawing tiers that share types and tests, but not renderers. Only the CPU tier is built; the GPU
+tier is phase 7 of the plan:
 
 | Tier | For | How it draws | Comes from |
 |---|---|---|---|
-| CPU (default) | small apps, overlays | software canvas into `wl_shm`, damage-only redraws, own Wayland wire client | lull |
-| GPU (optional) | video and large lists | EGL with GLES 3, one SDF shader, glyph atlas, on libwayland | tape |
+| CPU (default, built) | small apps, overlays | software canvas into `wl_shm`, damage-only redraws, own Wayland wire client | lull |
+| GPU (optional, planned) | video and large lists | EGL with GLES 3, one SDF shader, glyph atlas, on libwayland | tape |
 
-Planned modules: `os`, `wl`, `surface` (toplevel, layer-shell, blur), `input`, `draw`, `text` (with optional HarfBuzz),
-`gpu`, `desktop` (KDE theme), `dbus` (tray, menus, MPRIS, notifications) and `split` (a host process with a window
-child), plus a `ui` layer (widgets, layout, focus, theme) and `zui.run`, the one-call way to start an app. PLAN.md §4
-has the design.
+Built: `os`, `wl`, `surface` (toplevel, layer-shell, blur), `input`, `draw`, `text`, `dbus` (so far the wire, the
+portal's theme, the tray and its menu), `motion`, a `ui` layer (widgets, layout, focus, theme) and `zui.run`, the
+one-call way to start an app. Planned: `gpu`, HarfBuzz in `text`, `desktop` (KDE theme), the rest of `dbus` (MPRIS,
+notifications) and `split` (a host process with a window child). PLAN.md §4 has the design.
 
 ## Rules and plan
 
@@ -130,6 +132,10 @@ plus scopes, Inter as an optional bundled font, zui's own tests in Zig only, CI 
 ## Docs
 
 - [Plan, 2026-12-09](PLAN.md): what zui is, how it is built, in which order, and how it is documented and tested.
+- [Next plan](NEXT_PLAN.md): what comes next, in order.
+- [Cleanup, 2026-12-13](docs/cleanup-2026-12-13.md): what the cleanup after `c4a9aae` removed or merged, and how
+  to bring any of it back.
+- [All docs](docs/README.md): the index.
 - [Research, 2026-12-08](docs/research-2026-12-08.md): an inventory of our own code and where it is duplicated, a
   survey of about 30 Zig and non-Zig UI projects, the options compared, the proposed library, the testing strategy,
   risks and sources.

@@ -30,7 +30,7 @@ tests() {
     local log min passed total
     log=".zig-cache/check-tests.log"
     mkdir -p .zig-cache
-    zig build test --summary all -Dcheck-run="$run_id" >"$log" 2>&1
+    zig build test eval-motion --summary all -Dcheck-run="$run_id" >"$log" 2>&1
     local status=$?
     grep -E '^Build Summary|run test .* (pass|fail)' "$log" | sed 's/^/   /'
     if [ $status -ne 0 ]; then
@@ -78,13 +78,12 @@ replays() {
 }
 
 step "zig fmt --check" zig fmt --check build.zig src tools tests examples evals
-step "tests" tests
+step "tests and motion evaluations" tests
 step "ReleaseSafe build and tests" release
 step "ThreadSanitizer" races
 step "doccheck" zig build doccheck
 step "docsnip-check" zig build docsnip-check
 step "api-check" zig build api-check
-step "motion evaluations" zig build eval-motion --summary none
 step "replay at 73 ms, twice" replays
 step "build the guide's counter from a fresh package" scripts/check-consumer.sh
 step "docs build" zig build docs
