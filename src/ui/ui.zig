@@ -21,6 +21,10 @@
 //! activate). A click focuses a button without showing the ring; the ring shows once the
 //! keyboard is used, and hides while the window doesn't have keyboard focus.
 //!
+//! **Typing** goes to the text target with focus (`textTarget`) in the frame on screen: text as
+//! the platform commits it (`inputText`), and editing keys (Backspace, arrows, Enter). Each comes
+//! out of `typed` once, in the order it came, and in order with clicks.
+//!
 //! **Layout** is one pass for now: a `column` or `row` places each child after the last, with
 //! padding and gaps, and a column can align its children start, centre or end across. The
 //! two-pass layout tree of PLAN.md §4.4 (fit, grow, min and max) comes with the later widgets;
@@ -48,6 +52,7 @@ const event_mod = @import("event.zig");
 const feel_mod = @import("feel.zig");
 const button_mod = @import("button.zig");
 const drag_mod = @import("drag.zig");
+const typing_mod = @import("typing.zig");
 const motion_mod = @import("motion");
 
 const Id = id_mod.Id;
@@ -87,6 +92,8 @@ pub const Role = enum {
     button,
     /// Something that can be dragged (`Ui.handle`).
     handle,
+    /// Something typed into (`Ui.textTarget`).
+    text,
 };
 
 /// How a `Ui` starts.
@@ -180,7 +187,7 @@ pub const WidgetState = struct {
 
 /// A click waiting to be taken, and when it happened (null: nobody said).
 const Click = struct { id: Id, at: ?u64, serial: u64 };
-const Taken = enum { none, click, drag };
+const Taken = enum { none, click, drag, typing };
 
 const Open = struct {
     kind: enum { column, row, scope },
@@ -252,6 +259,8 @@ pub const Ui = struct {
     click_len: usize = 0,
     /// The drag of a handle, and what of it waits to be taken.
     drags: drag_mod.Drags = .{},
+    /// What was typed into text targets and waits to be taken.
+    typing: typing_mod.Queue = .{},
     /// When the event happened that this build (or the one it follows up) took.
     cause: ?u64 = null,
     /// Give each click its own build. Consecutive drag updates can be taken together.
@@ -308,7 +317,7 @@ pub const Ui = struct {
     /// above the widget and one to update hover after layout moves. The queues are bounded,
     /// so a view that invalidates itself every build cannot keep the runner here forever.
     pub fn buildLimit(ui: *const Ui) usize {
-        return @max(3, ui.click_len + ui.drags.len + 2);
+        return @max(3, ui.click_len + ui.drags.len + ui.typing.len + 2);
     }
 
     /// When to wake with nothing else going on, or null: give it to `Loop.wakeAt`. Once it has
@@ -366,7 +375,8 @@ pub const Ui = struct {
             },
             .pointer_release => |pr| {
                 if (pr.button == .left) if (ui.active) |a| {
-                    if (!ui.drags.release(pr.x, pr.y, at) and ui.hitTest(pr.x, pr.y) == a) ui.addClick(a, at);
+                    // A text target is pressed to focus it, not clicked.
+                    if (!ui.drags.release(pr.x, pr.y, at) and ui.hitTest(pr.x, pr.y) == a and !ui.isText(a)) ui.addClick(a, at);
                     ui.active = null;
                     ui.needs = true;
                 };
@@ -444,6 +454,16 @@ pub const Ui = struct {
 
     fn onKey(ui: *Ui, k: event_mod.KeyEvent, at: ?u64) void {
         const plain = !k.mods.ctrl and !k.mods.alt and !k.mods.super;
+        // A text target with focus takes its editing keys, and Space is its text, not a press.
+        if (ui.focusedText()) |t| switch (k.key) {
+            .enter, .escape, .backspace, .delete, .left, .right, .up, .down, .home, .end => {
+                if (k.down and ui.typing.addKey(t, k, ui.drags.last_click, at)) ui.needs = true;
+                // Escape still lets go of a press.
+                if (k.key != .escape) return;
+            },
+            .space => return,
+            .tab, .other => {},
+        };
         switch (k.key) {
             .tab => if (k.down and plain) {
                 ui.moveFocus(!k.mods.shift);
@@ -480,8 +500,32 @@ pub const Ui = struct {
                     ui.needs = true;
                 }
             },
-            .other => {},
+            .backspace, .delete, .left, .right, .up, .down, .home, .end, .other => {},
         }
+    }
+
+    /// Takes text the person typed, at `at` (monotonic ns, as `inputAt`) or untimed: `zui.run`
+    /// passes on the seat's commits (`input.Seat.takeCommit`). It goes to the text target with
+    /// focus in the frame on screen, to come out of `typed`. Returns whether it was taken: false
+    /// with no text target focused, for text that isn't UTF-8 or holds a control character, and
+    /// when `typing.Queue` is full (more than a frame's worth of typing waits).
+    pub fn inputText(ui: *Ui, bytes: []const u8, at: ?u64) bool {
+        const t = ui.focusedText() orelse return false;
+        if (!insertable(bytes)) return false;
+        if (!ui.typing.addText(t, bytes, ui.drags.last_click, at)) return false;
+        ui.needs = true;
+        return true;
+    }
+
+    /// The text target with focus in the frame on screen.
+    fn focusedText(ui: *const Ui) ?Id {
+        const f = ui.focusedEnabled() orelse return null;
+        return if (ui.isText(f)) f else null;
+    }
+
+    fn isText(ui: *const Ui, id: Id) bool {
+        const st = ui.shown(id) orelse return false;
+        return st.role == .text;
     }
 
     /// The topmost widget at (x, y) in the frame on screen (left and top edges in).
@@ -544,12 +588,17 @@ pub const Ui = struct {
         return ui.drags.waiting() and (ui.click_len == 0 or ui.drags.queue[0].after_click < ui.clicks[0].serial);
     }
 
+    // Typing and clicks are ordered the same way; typing and drags need no order between them.
+    fn typingFirst(ui: *const Ui) bool {
+        return ui.typing.waiting() and (ui.click_len == 0 or ui.typing.firstAfterClick() < ui.clicks[0].serial);
+    }
+
     /// Takes the click of `id` if it is the one that has waited longest, and asks for another
     /// frame: the app's state has probably changed, and widgets built before this one (a count
     /// above its button) show it only then. The next click waiting, this widget's or another's, is
     /// taken in that frame, so the app sees clicks in the order they were made.
     fn takeClick(ui: *Ui, id: Id) bool {
-        if (ui.click_len == 0 or ui.clicks[0].id != id or ui.took != .none or ui.dragFirst()) return false;
+        if (ui.click_len == 0 or ui.clicks[0].id != id or ui.took != .none or ui.dragFirst() or ui.typingFirst()) return false;
         ui.caused(.click, ui.clicks[0].at);
         ui.click_len -= 1;
         std.mem.copyForwards(Click, ui.clicks[0..ui.click_len], ui.clicks[1..][0..ui.click_len]);
@@ -584,6 +633,7 @@ pub const Ui = struct {
         // The build after one that took an event shows what that event changed.
         if (ui.took == .none) ui.cause = null;
         ui.took = .none;
+        ui.typing.compact();
         ui.asked = .rest;
         ui.err = null;
         ui.next_order = 0;
@@ -618,6 +668,8 @@ pub const Ui = struct {
         if (ui.took == .none) {
             if (ui.dragFirst()) {
                 ui.drags.drop(ui.drags.queue[0].id);
+            } else if (ui.typingFirst()) {
+                ui.typing.drop(ui.typing.first().?);
             } else if (ui.click_len > 0) ui.dropClicks(ui.clicks[0].id);
         }
 
@@ -629,6 +681,7 @@ pub const Ui = struct {
             if (st.seen != frame) {
                 ui.dropClicks(st.id);
                 ui.drags.drop(st.id);
+                ui.typing.drop(st.id);
                 if (ui.active == st.id) ui.active = null;
                 if (ui.armed == st.id) ui.armed = null;
                 if (ui.focus == st.id) ui.focus = ui.nextFocusAfter(st.order, frame);
@@ -644,7 +697,7 @@ pub const Ui = struct {
         ui.animating = next == .frame;
         ui.fading = fading;
         ui.wake = next.deadline();
-        if (ui.click_len > 0 or ui.drags.waiting()) ui.needs = true;
+        if (ui.click_len > 0 or ui.drags.waiting() or ui.typing.waiting()) ui.needs = true;
         // The layout may have moved a widget under a still pointer: one more frame shows the
         // new hover (research 2026-12-09 §2).
         ui.rehover();
@@ -773,6 +826,43 @@ pub const Ui = struct {
         const d = ui.drags.next(h.id) orelse return null;
         ui.caused(.drag, if (d.timed) d.at else null);
         return d;
+    }
+
+    /// Makes `rect` something typed into, known by `key` in the current scope: a press on it or Tab
+    /// gives it focus, and then typing goes to it. It draws nothing and takes no place in the layout
+    /// (`place` does); the app draws the text and, while `focused`, a caret. Take what was typed
+    /// with `typed`.
+    pub fn textTarget(ui: *Ui, key: []const u8, rect: draw.Rect) typing_mod.Target {
+        const id = id_mod.of(ui.scopeId(), key);
+        if (ui.claim(id, .text, key)) |st| {
+            st.rect = rect;
+            st.enabled = true;
+            st.focusable = true;
+        }
+        const focused_now = ui.focus == id;
+        return .{
+            .id = id,
+            .focused = focused_now,
+            .ring = focused_now and ui.focus_visible and ui.window_focused,
+            .hovered = ui.holds().on(id, true).hovered,
+        };
+    }
+
+    /// The next thing typed into `t`, oldest first, or null: text to insert, or an editing key.
+    /// Call it in a loop; everything waiting comes out in one build. `eventTime` is its time until
+    /// the next one is taken.
+    ///
+    /// ```zig
+    /// while (ui.typed(field)) |t| switch (t) {
+    ///     .text => |s| insert(s),
+    ///     .key => |k| edit(k),
+    /// };
+    /// ```
+    pub fn typed(ui: *Ui, t: typing_mod.Target) ?typing_mod.Typed {
+        if (ui.took == .click or !ui.typingFirst()) return null;
+        const got = ui.typing.next(t.id) orelse return null;
+        ui.caused(.typing, got.at);
+        return got.typed;
     }
 
     // ── layout ───────────────────────────────────────────────────────────────────────────────
@@ -916,12 +1006,15 @@ pub const Ui = struct {
     }
 
     /// A line of text, formatted (`std.fmt`): `ui.label("{d} clicks", .{s.count})`. Formatted
-    /// text past 256 bytes is cut; a line too wide for its container ends in "…".
+    /// text is limited to 256 bytes, keeping whole grapheme clusters. A line too wide for its
+    /// container ends in "…".
     pub fn label(ui: *Ui, comptime fmt: []const u8, args: anytype) void {
-        var buf: [256]u8 = undefined;
+        const limit = 256;
+        var buf: [limit + 4]u8 = undefined; // Look ahead one code point at the byte limit.
         var w: std.Io.Writer = .fixed(&buf);
         w.print(fmt, args) catch {};
-        ui.line(ui.theme.body, ui.faces.body, ui.theme.text, utf8Prefix(w.buffered()));
+        const words = text.graphemePrefix(utf8Prefix(w.buffered()), limit);
+        ui.line(ui.theme.body, ui.faces.body, ui.theme.text, words);
     }
 
     /// A button with a text label. Returns true once for each click (or Enter, or Space released
@@ -933,11 +1026,13 @@ pub const Ui = struct {
     fn line(ui: *Ui, style: theme_mod.TextStyle, face: text.FaceId, color: draw.Color, words: []const u8) void {
         const ts: text.Style = .{ .face = face, .size = style.size };
         const most = ui.available();
-        const w = @min(text.measure(ui.fonts, ts, words), most);
+        // Measured once: the same width places the line and, where it fits, draws it.
+        const full = text.measure(ui.fonts, ts, words);
+        const w = @min(full, most);
         const place_key = ui.placeKey();
         const r = ui.place(w, ui.fonts.get(face).lineHeight(style.size));
         ui.list.element(place_key) catch return ui.fail(error.OutOfMemory);
-        _ = text.addText(&ui.list, ui.fonts, ts, r.x, r.y, color, words, most) catch return ui.fail(error.OutOfMemory);
+        _ = text.render.addMeasured(&ui.list, ui.fonts, ts, r.x, r.y, color, words, full, most) catch return ui.fail(error.OutOfMemory);
     }
 
     /// The state of the stateful widget `id` for this frame, made if new. Null when it can't be
@@ -1030,6 +1125,14 @@ pub const Ui = struct {
     }
 };
 
+/// Text a text target can insert: UTF-8 with no C0 or C1 control character and no DEL.
+fn insertable(bytes: []const u8) bool {
+    const view = std.unicode.Utf8View.init(bytes) catch return false;
+    var it = view.iterator();
+    while (it.nextCodepoint()) |c| if (c < 0x20 or (c >= 0x7f and c <= 0x9f)) return false;
+    return true;
+}
+
 /// The longest prefix of `bytes` that doesn't end inside a UTF-8 character.
 fn utf8Prefix(bytes: []const u8) []const u8 {
     var end = bytes.len;
@@ -1053,4 +1156,92 @@ test "a formatted label cut at its buffer stays whole UTF-8" {
     try std.testing.expectEqualStrings("a\xc3\xa9", utf8Prefix("a\xc3\xa9"));
     try std.testing.expectEqualStrings("a", utf8Prefix("a\xe2\x80"));
     try std.testing.expectEqualStrings("", utf8Prefix(""));
+}
+
+test "a formatted label keeps a whole cluster at the byte limit" {
+    const harness = @import("testing.zig");
+    const View = struct {
+        fn view(ui: *Ui, words: []const u8) void {
+            ui.label("{s}", .{words});
+        }
+    };
+    var h: harness.Harness = undefined;
+    try h.init(std.testing.allocator, .{ .size = .{ 1800, 40 } });
+    defer h.deinit();
+    const prefix: [255]u8 = @splat('i');
+    const short = prefix[0..252];
+    for ([_][2][]const u8{
+        .{ prefix ++ "e", prefix ++ "e" },
+        .{ prefix ++ "ex", prefix ++ "e" },
+        .{ prefix ++ "e\u{301}xyz", &prefix },
+        .{ prefix ++ "1\u{fe0f}\u{20e3}", &prefix },
+        .{ short ++ "👋🏽!", short },
+    }) |pair| {
+        const out = try h.frame(View.view, pair[0]);
+        try std.testing.expectEqual(@as(usize, 1), out.list.commands.items.len);
+        try std.testing.expectEqualStrings(pair[1], out.list.textOf(&out.list.commands.items[0].text));
+    }
+}
+
+test "a line measured once is placed, cut, drawn and damaged as one measured, then fitted" {
+    const harness = @import("testing.zig");
+    const fonts_mod = @import("fonts.zig");
+    const Lines = struct {
+        once: bool,
+        n: usize,
+
+        /// `line` in as many words: measured to place it, then fitted from the start to draw it.
+        fn twice(ui: *Ui, style: theme_mod.TextStyle, words: []const u8) void {
+            const ts: text.Style = .{ .face = ui.faces.body, .size = style.size };
+            const most = ui.available();
+            const key = ui.placeKey();
+            const r = ui.place(@min(text.measure(ui.fonts, ts, words), most), ui.fonts.get(ts.face).lineHeight(ts.size));
+            ui.list.element(key) catch return ui.fail(error.OutOfMemory);
+            _ = text.addText(&ui.list, ui.fonts, ts, r.x, r.y, ui.theme.text, words, most) catch return ui.fail(error.OutOfMemory);
+        }
+
+        fn view(ui: *Ui, s: @This()) void {
+            for ([_]Align{ .start, .center, .end }) |how| {
+                ui.column(.{ .pad = 5, .gap = 3, .@"align" = how });
+                defer ui.end();
+                ui.row(.{ .gap = 4 });
+                for ([_]usize{ 0, s.n }) |n| {
+                    var buf: [64]u8 = undefined;
+                    const words = std.fmt.bufPrint(&buf, "AV To {d} “Wävy”", .{n}) catch unreachable;
+                    if (s.once) ui.label("{s}", .{words}) else twice(ui, ui.theme.body, words);
+                }
+                ui.end();
+                for ([_][]const u8{ "", "Notification settings", "Focus follows the mouse pointer" }) |words|
+                    if (s.once) ui.heading(words) else twice(ui, ui.theme.heading, words);
+            }
+        }
+    };
+    var cut: usize = 0;
+    var shown_whole: usize = 0;
+    for ([_]u32{ 12, 60, 150, 190, 420 }) |width| for ([_]draw.Scale{ .one, .{ .per120 = 180 } }) |scale| {
+        var fonts: text.Fonts = .{};
+        _ = try fonts.addVariable(fonts_mod.inter_variable, &.{.wght(400)});
+        var one: harness.Harness = undefined;
+        try one.init(std.testing.allocator, .{ .size = .{ width, 330 }, .scale = scale, .fonts = &fonts });
+        defer one.deinit();
+        var two: harness.Harness = undefined;
+        try two.init(std.testing.allocator, .{ .size = .{ width, 330 }, .scale = scale, .fonts = &fonts });
+        defer two.deinit();
+        // The text changes, then the weight under the same text, then it goes back.
+        for ([_]usize{ 1, 1, 99, 99, 99, 1 }, [_]f32{ 400, 400, 400, 800, 400, 437 }) |n, weight| {
+            try fonts.vary(0, &.{.wght(weight)});
+            const a = try one.frame(Lines.view, Lines{ .once = true, .n = n });
+            const b = try two.frame(Lines.view, Lines{ .once = false, .n = n });
+            try std.testing.expectEqualSlices(draw.DeviceRect, b.damage.items(), a.damage.items());
+            try std.testing.expectEqualSlices(u32, two.pixels, one.pixels);
+            try std.testing.expectEqual(b.list.commands.items.len, a.list.commands.items.len);
+            for (b.list.commands.items, a.list.commands.items) |*want, *got| {
+                try std.testing.expectEqual(want.*, got.*);
+                const words = a.list.textOf(&got.text);
+                try std.testing.expectEqualStrings(b.list.textOf(&want.text), words);
+                if (std.mem.endsWith(u8, words, text.ellipsis)) cut += 1 else shown_whole += 1;
+            }
+        }
+    };
+    try std.testing.expect(cut > 100 and shown_whole > 100);
 }

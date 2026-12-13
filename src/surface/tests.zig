@@ -975,7 +975,7 @@ fn nextId(c: *const wl.Conn) u32 {
     return 0;
 }
 
-test "frame callbacks still out when the surface goes, or replaced by a configure's frame, give their ids back" {
+test "a configure's frame keeps the callback still out, and one still out when the surface goes gives its id back" {
     var h: Harness = .{};
     h.comp.frames = .held;
     try h.start();
@@ -987,18 +987,36 @@ test "frame callbacks still out when the surface goes, or replaced by a configur
     _ = try h.pump(&t);
     _ = try drawFrame(&t, 0xff000000);
     const first = t.surface.frame_callback;
-    // A configure is answered at once, so its frame asks for a callback while the first is out.
-    try h.send(Compositor.configureToplevel, .{ t.surface.id, 500, 400 });
+    const asked = t.surface.frame_asked;
+    // Configures are answered at once, and their frames ask for nothing more: a compositor that
+    // answers no callback (virtual KWin) and sends a configure per pointer event can't use up the
+    // connection's ids. 600 is more than there are.
+    for (0..600) |_| {
+        // Something changed too, so each is answered with a frame and not a bare commit.
+        t.surface.damageAll();
+        try h.send(Compositor.configureToplevel, .{ t.surface.id, 500, 400 });
+        _ = try h.pump(&t);
+        _ = try drawFrame(&t, 0xff000000);
+        try testing.expectEqual(first, t.surface.frame_callback);
+    }
+    // The unseen rule still counts from the first: the one out is that late.
+    try testing.expectEqual(asked, t.surface.frame_asked);
+    try h.sync();
+    const s = h.comp.surface(t.surface.id).?;
+    try testing.expectEqual(@as(u32, 1), @as(u32, @intCast(std.mem.count(u32, &s.waiting, &.{first}))));
+    try testing.expectEqual(@as(usize, 7), std.mem.count(u32, &s.waiting, &.{0}));
+    // Its answer is the next frame's go.
+    try h.send(Compositor.sendFrames, .{t.surface.id});
     _ = try h.pump(&t);
+    try testing.expectEqual(@as(u32, 0), t.surface.frame_callback);
     _ = try drawFrame(&t, 0xff000000);
     const second = t.surface.frame_callback;
-    try testing.expect(first != 0 and second != 0 and first != second);
-    // The compositor destroys a surface's callbacks with it: a delete_id and no done. Each id comes
+    try testing.expect(second != 0);
+    // The compositor destroys a surface's callbacks with it: a delete_id and no done. The id comes
     // back only if the surface forgot it (zui review 2026-12-09).
     alive = false;
     t.deinit();
     _ = try h.pump({});
-    try testing.expect(h.display.conn.interfaceOf(first) == null);
     try testing.expect(h.display.conn.interfaceOf(second) == null);
     try h.finish();
 }
@@ -1045,7 +1063,7 @@ test "a commit or present that fails forgets the callback it asked for, and keep
     try testing.expect(c.objects[asked].gone);
     _ = try drawFrame(&t, 0xff000000);
 
-    // A configure's frame that fails keeps the callback already out.
+    // A configure's frame that fails keeps the callback already out (it asked for none).
     const still = t.surface.frame_callback;
     try h.send(Compositor.configureToplevel, .{ t.surface.id, 300, 300 });
     _ = try h.pump(&t);
@@ -1056,10 +1074,512 @@ test "a commit or present that fails forgets the callback it asked for, and keep
     try testing.expectError(error.Closed, t.present(&g));
     broken.heal();
     try testing.expectEqual(still, t.surface.frame_callback);
-    try testing.expect(c.objects[asked].gone);
+    try testing.expect(c.objects[asked].interface == null);
     try testing.expect(t.wantsFrame());
     _ = try drawFrame(&t, 0xff000000);
     try h.finish();
+}
+
+// ---- An interactive resize, paced (`Options.pace_resize`) ----
+
+/// Sets the states of every toplevel configure from now on (on the fake's thread).
+fn setStates(comp: *Compositor, list: []const u32) anyerror!void {
+    @memcpy(comp.states[0..list.len], list);
+    comp.state_count = list.len;
+}
+
+const resizing: []const u32 = &.{ p.xdg_toplevel.State.activated, p.xdg_toplevel.State.resizing };
+const activated: []const u32 = &.{p.xdg_toplevel.State.activated};
+const suspended: []const u32 = &.{p.xdg_toplevel.State.suspended};
+
+/// A shown window with its frame callback still out, and the compositor resizing it.
+fn startResize(h: *Harness, t: *Toplevel, pace: bool) !void {
+    h.comp.frames = .held;
+    try h.start();
+    try t.init(&h.display, .{ .surface = .{ .pace_resize = pace } });
+    _ = try h.pump(t);
+    _ = try drawFrame(t, 0xff000000);
+    try h.send(setStates, .{resizing});
+}
+
+test "by default every size of an interactive resize is answered at once" {
+    var h: Harness = .{};
+    var t: Toplevel = undefined;
+    try startResize(&h, &t, (root.Options{}).pace_resize);
+    defer h.finish() catch {};
+    defer t.deinit();
+    for ([_]i32{ 700, 710, 720 }) |w| {
+        try h.send(Compositor.configureToplevel, .{ t.surface.id, w, 400 });
+        _ = try h.pump(&t);
+        _ = try drawFrame(&t, 0xff000000);
+        try h.sync();
+        try testing.expectEqual([2]i32{ w, 400 }, h.comp.bufferSize(t.surface.id).?);
+    }
+    try testing.expectEqual(@as(u32, 4), h.comp.surface(t.surface.id).?.buffer_commits);
+    try h.expectNoProblems();
+}
+
+test "a paced resize gives one frame per callback, at the last size, and the end is answered at once" {
+    var h: Harness = .{};
+    var t: Toplevel = undefined;
+    try startResize(&h, &t, true);
+    defer h.finish() catch {};
+    defer t.deinit();
+    const id = t.surface.id;
+    var pool = t.surface.pool.memory.ptr;
+    var expected: u32 = 1;
+    for ([_][3]i32{ .{ 700, 710, 720 }, .{ 719, 640, 655 } }) |burst| {
+        for (burst) |w| {
+            try h.send(Compositor.configureToplevel, .{ id, w, 400 });
+            _ = try h.pump(&t);
+            try testing.expect(!t.wantsFrame() and t.surface.waiting());
+            try testing.expect(try t.begin() == null);
+            try testing.expectEqual(pool, t.surface.pool.memory.ptr); // no buffers for a size never shown
+            try testing.expect(t.surface.deadline() != null); // a lost callback is noticed
+        }
+        try h.send(Compositor.sendFrames, .{id});
+        _ = try h.pump(&t);
+        try testing.expect(t.wantsFrame());
+        _ = try drawFrame(&t, 0xff000000);
+        try h.sync();
+        expected += 1;
+        const s = h.comp.surface(id).?;
+        try testing.expectEqual([2]i32{ burst[2], 400 }, h.comp.bufferSize(id).?);
+        try testing.expectEqual(expected, s.buffer_commits);
+        try testing.expectEqual(s.sent_serial, s.acked_serial);
+        pool = t.surface.pool.memory.ptr;
+    }
+
+    // The tail: a size still held when the button goes up is shown at once, though the configure
+    // that ends the resize has the same size.
+    try h.send(Compositor.configureToplevel, .{ id, 800, 500 });
+    _ = try h.pump(&t);
+    try testing.expect(!t.wantsFrame());
+    try h.send(setStates, .{activated});
+    try h.send(Compositor.configureToplevel, .{ id, 800, 500 });
+    _ = try h.pump(&t);
+    try testing.expect(t.wantsFrame() and !t.surface.waiting());
+    _ = try drawFrame(&t, 0xff000000);
+    try h.sync();
+    try testing.expectEqual([2]i32{ 800, 500 }, h.comp.bufferSize(id).?);
+    try h.expectNoProblems();
+}
+
+test "a paced resize holds a size no longer than the unseen rule, and an ordinary configure not at all" {
+    var h: Harness = .{};
+    var t: Toplevel = undefined;
+    try startResize(&h, &t, true);
+    defer h.finish() catch {};
+    defer t.deinit();
+    const id = t.surface.id;
+    // An ordinary configure (tiled, maximized) still unanswered when a resize begins keeps its turn.
+    try h.send(setStates, .{activated});
+    try h.send(Compositor.configureToplevel, .{ id, 500, 300 });
+    try h.send(setStates, .{resizing});
+    try h.send(Compositor.configureToplevel, .{ id, 510, 300 });
+    _ = try h.pump(&t);
+    try testing.expect(t.wantsFrame());
+    _ = try drawFrame(&t, 0xff000000);
+
+    // Callbacks stop: the size waits until the surface counts as unseen, then each is answered.
+    try h.send(Compositor.configureToplevel, .{ id, 520, 300 });
+    _ = try h.pump(&t);
+    try testing.expect(!t.wantsFrame());
+    const due = t.surface.deadline().?;
+    try testing.expectEqual(t.surface.frame_asked + root.surface.unseen_ns, due);
+    try testing.expect(t.surface.check(due - 1) == null and !t.wantsFrame());
+    try testing.expect(t.surface.check(due) != null and t.wantsFrame());
+    _ = try drawFrame(&t, 0xff000000);
+    try h.send(Compositor.configureToplevel, .{ id, 530, 300 });
+    _ = try h.pump(&t);
+    try testing.expect(t.wantsFrame());
+    _ = try drawFrame(&t, 0xff000000);
+    try h.expectNoProblems();
+}
+
+test "a window hidden in the middle of a paced resize comes back at its new size at once" {
+    const S = p.xdg_toplevel.State;
+    var h: Harness = .{};
+    var t: Toplevel = undefined;
+    try startResize(&h, &t, true);
+    defer h.finish() catch {};
+    defer t.deinit();
+    const id = t.surface.id;
+    try h.send(Compositor.configureToplevel, .{ id, 700, 400 });
+    _ = try h.pump(&t);
+    try testing.expect(!t.wantsFrame());
+    // Suspended: nothing paces it, whatever else the states say.
+    try h.send(setStates, .{@as([]const u32, &.{ S.resizing, S.suspended })});
+    try h.send(Compositor.configureToplevel, .{ id, 700, 400 });
+    _ = try h.pump(&t);
+    try testing.expect(!t.surface.paced and t.wantsFrame());
+    _ = try drawFrame(&t, 0xff000000);
+    // Shown again at another size, with the callback from before it was hidden never answered.
+    try h.send(setStates, .{activated});
+    try h.send(Compositor.configureToplevel, .{ id, 640, 480 });
+    _ = try h.pump(&t);
+    try testing.expect(t.wantsFrame());
+    _ = try drawFrame(&t, 0xff000000);
+    try h.sync();
+    try testing.expectEqual([2]i32{ 640, 480 }, h.comp.bufferSize(id).?);
+    try h.expectNoProblems();
+}
+
+// ---- A hidden window's spare buffer (`Options.reclaim_hidden_ns`) ----
+
+/// A window whose right picture is known: `paint` changes one box of it and draws just what the
+/// buffer it is given must redraw, so a pixel zui should have asked for and didn't stays wrong.
+const Picture = struct {
+    t: Toplevel = undefined,
+    want: []u32,
+    size: [2]u32,
+    rng: std.Random.DefaultPrng = .init(7),
+
+    fn init(pic: *Picture, h: *Harness, size: [2]u32, options: root.Options) !void {
+        pic.* = .{ .size = size, .want = try testing.allocator.alloc(u32, size[0] * size[1]) };
+        errdefer testing.allocator.free(pic.want);
+        const r = pic.rng.random();
+        for (pic.want) |*v| v.* = @as(u32, 0xff000000) | r.int(u24);
+        try pic.t.init(&h.display, .{ .size = size, .surface = options });
+        _ = try h.pump(&pic.t);
+        // Both buffers drawn and shown once, so there is a spare.
+        for (0..options.buffers) |_| {
+            try pic.paint();
+            _ = try h.pump(&pic.t);
+        }
+    }
+
+    fn deinit(pic: *Picture) void {
+        pic.t.deinit();
+        testing.allocator.free(pic.want);
+    }
+
+    /// Changes one random box and shows it.
+    fn paint(pic: *Picture) !void {
+        const f = try pic.begin();
+        for (f.redraw.items()) |d| for (@intCast(d.y0)..@intCast(d.y1)) |y| for (@intCast(d.x0)..@intCast(d.x1)) |x| {
+            f.pixels[y * f.width + x] = pic.want[y * f.width + x];
+        };
+        try pic.t.present(&f);
+    }
+
+    fn begin(pic: *Picture) !root.Frame {
+        const r = pic.rng.random();
+        const x0 = r.uintLessThan(u32, pic.size[0] - 8);
+        const y0 = r.uintLessThan(u32, pic.size[1] - 8);
+        for (y0..y0 + 8) |y| for (x0..x0 + 8) |x| {
+            pic.want[y * pic.size[0] + x] = @as(u32, 0xff000000) | r.int(u24);
+        };
+        pic.t.surface.damageRect(.{ .x0 = @intCast(x0), .y0 = @intCast(y0), .x1 = @intCast(x0 + 8), .y1 = @intCast(y0 + 8) });
+        return (try pic.t.begin()) orelse error.NoFrame;
+    }
+
+    /// What the compositor shows is the right picture, every pixel of it.
+    fn expectShown(pic: *Picture, h: *Harness) !void {
+        try h.sync();
+        for (pic.want, 0..) |v, i| {
+            const got = h.comp.pixel(pic.t.surface.id, i % pic.size[0], i / pic.size[0]);
+            if (got != v) {
+                std.debug.print("pixel {d},{d}: {?x}, should be {x}\n", .{ i % pic.size[0], i / pic.size[0], got, v });
+                return error.WrongPixel;
+            }
+        }
+    }
+
+    fn hide(pic: *Picture, h: *Harness, on: bool) !void {
+        try h.send(setStates, .{if (on) suspended else activated});
+        try h.send(Compositor.configureToplevel, .{ pic.t.surface.id, 0, 0 });
+        _ = try h.pump(&pic.t);
+    }
+};
+
+const five = 5 * std.time.ns_per_s;
+
+test "a hidden window's spare buffer goes after the delay, and no pixel is wrong when it comes back" {
+    // Odd sizes put the line between the buffers inside a page; the third ends on one.
+    for ([_][2]u32{ .{ 101, 67 }, .{ 333, 101 }, .{ 128, 64 } }) |size| {
+        var h: Harness = .{};
+        try h.start();
+        defer h.finish() catch {};
+        var pic: Picture = undefined;
+        try pic.init(&h, size, .{ .reclaim_hidden_ns = five });
+        defer pic.deinit();
+        const s = &pic.t.surface;
+        for (0..40) |_| {
+            try testing.expect(s.deadline() == null); // visible and idle: nothing to wake for
+            try pic.hide(&h, true);
+            const due = s.hidden_since.? + five;
+            try testing.expectEqual(@as(?u64, due), s.deadline());
+            _ = s.check(due - 1);
+            try testing.expect(s.pool.reclaimable());
+            _ = s.check(due);
+            // Done, and not asked for again: the loop sleeps with no timeout.
+            try testing.expect(!s.pool.reclaimable() and s.deadline() == null);
+            const spare = 1 - s.pool.last_shown.?;
+            try testing.expect(s.pool.age.fresh[spare] and !s.pool.age.fresh[1 - spare]);
+            try pic.expectShown(&h);
+            try pic.hide(&h, false);
+            try pic.expectShown(&h);
+
+            // The first frame back is whole, as the compositor holds the other buffer. The next
+            // ones are small again.
+            for ([_]bool{ true, false, false }) |whole| {
+                const f = try pic.begin();
+                try testing.expectEqual(whole, f.redraw.area() == @as(u64, size[0]) * size[1]);
+                try pic.paint();
+                _ = try h.pump(&pic.t);
+                try pic.expectShown(&h);
+            }
+        }
+        try h.expectNoProblems();
+    }
+}
+
+test "where the compositor releases at once, the second buffer is never drawn and there is nothing to reclaim" {
+    var h: Harness = .{};
+    h.comp.releases = .at_once;
+    try h.start();
+    defer h.finish() catch {};
+    var pic: Picture = undefined;
+    try pic.init(&h, .{ 101, 67 }, .{ .reclaim_hidden_ns = five });
+    defer pic.deinit();
+    const s = &pic.t.surface;
+    try testing.expect(s.pool.age.fresh[1 - s.pool.last_shown.?]);
+    try pic.hide(&h, true);
+    try testing.expect(s.deadline() == null);
+    _ = s.check(s.hidden_since.? + five);
+    try pic.hide(&h, false);
+    // The last buffer shown is free, but kept: the frame back is as small as any other.
+    const f = try pic.begin();
+    try testing.expectEqual(@as(u64, 64), f.redraw.area());
+    try pic.paint();
+    try pic.expectShown(&h);
+    try h.expectNoProblems();
+}
+
+test "coming back in time cancels the reclaim, and hiding again starts the delay again" {
+    var h: Harness = .{};
+    try h.start();
+    defer h.finish() catch {};
+    var pic: Picture = undefined;
+    try pic.init(&h, .{ 101, 67 }, .{ .reclaim_hidden_ns = five });
+    defer pic.deinit();
+    const s = &pic.t.surface;
+    for (0..50) |_| {
+        try pic.hide(&h, true);
+        const due = s.deadline().?;
+        _ = s.check(due - 1);
+        try pic.hide(&h, false);
+        try testing.expect(s.hidden_since == null and s.deadline() == null);
+        _ = s.check(due + five);
+        try testing.expect(s.pool.reclaimable()); // both buffers keep their pixels
+    }
+    const f = try pic.begin();
+    try testing.expect(f.redraw.area() < 3 * 64);
+    // A second hide counts from itself.
+    const before = os.sys.monoNs();
+    try pic.hide(&h, true);
+    try testing.expect(s.hidden_since.? >= before);
+    // Told again that it is suspended, it keeps the first time.
+    const since = s.hidden_since;
+    try pic.hide(&h, true);
+    try testing.expectEqual(since, s.hidden_since);
+    try h.expectNoProblems();
+}
+
+test "a reclaim also follows callbacks that stop, and a return cancels it with the old callback still out" {
+    var h: Harness = .{};
+    try h.start();
+    defer h.finish() catch {};
+    var pic: Picture = undefined;
+    try pic.init(&h, .{ 101, 67 }, .{ .reclaim_hidden_ns = five });
+    defer pic.deinit();
+    const s = &pic.t.surface;
+    const hold = struct {
+        fn frames(comp: *Compositor, how: root.testing.Frames) anyerror!void {
+            comp.frames = how;
+        }
+    }.frames;
+    try h.send(hold, .{.held});
+    try pic.paint();
+    _ = try h.pump(&pic.t);
+    // No `suspended` from this compositor: the unseen rule first, then the delay from there.
+    const unseen = s.deadline().?;
+    try testing.expectEqual(s.frame_asked + root.surface.unseen_ns, unseen);
+    try testing.expect(!s.check(unseen).?.visible);
+    try testing.expectEqual(@as(?u64, unseen + five), s.deadline());
+    // The callback comes: visible, and cancelled.
+    try h.send(Compositor.sendFrames, .{s.id});
+    _ = try h.pump(&pic.t);
+    try testing.expect(s.seen and s.deadline() == null);
+
+    // Unseen, then suspended: the first of the two counts. Then shown again, the old callback
+    // never answered: cancelled all the same, as the window is on screen.
+    try pic.paint();
+    _ = try h.pump(&pic.t);
+    const again = s.deadline().?;
+    _ = s.check(again);
+    try pic.hide(&h, true);
+    try testing.expectEqual(@as(?u64, again + five), s.deadline());
+    try pic.hide(&h, false);
+    try testing.expect(!s.seen and s.deadline() == null);
+    _ = s.check(again + 10 * five);
+    try testing.expect(s.pool.reclaimable());
+    // The callback arriving while suspended doesn't cancel anything.
+    try pic.hide(&h, true);
+    const since = s.hidden_since;
+    try h.send(Compositor.sendFrames, .{s.id});
+    _ = try h.pump(&pic.t);
+    try testing.expect(s.seen and since != null);
+    try testing.expectEqual(since, s.hidden_since);
+    try h.expectNoProblems();
+}
+
+test "a reclaim leaves busy and handed-out buffers alone, and takes a late release when it comes" {
+    var h: Harness = .{};
+    h.comp.releases = .held;
+    try h.start();
+    defer h.finish() catch {};
+    var pic: Picture = undefined;
+    try pic.init(&h, .{ 101, 67 }, .{ .reclaim_hidden_ns = five });
+    defer pic.deinit();
+    const s = &pic.t.surface;
+    const first = 1 - s.pool.last_shown.?;
+    // Both are with the compositor: nothing to do, and nothing to wake for.
+    try pic.hide(&h, true);
+    const late = s.hidden_since.? + 3 * five;
+    try testing.expect(s.deadline() == null);
+    _ = s.check(late);
+    try testing.expect(!s.pool.age.fresh[first]);
+    // Released after the delay: due at once, done once.
+    try h.send(Compositor.release, .{s.pool.buffers[first].id});
+    _ = try h.pump(&pic.t);
+    try testing.expect(s.deadline().? <= late);
+    _ = s.check(late);
+    try testing.expect(s.pool.age.fresh[first] and s.deadline() == null);
+    try pic.expectShown(&h);
+    try pic.hide(&h, false);
+
+    // A frame being drawn as the window is hidden is the app's until it is shown.
+    try h.send(Compositor.release, .{s.pool.buffers[1 - first].id});
+    try pic.paint();
+    _ = try h.pump(&pic.t);
+    try testing.expect(s.pool.buffers[first].busy and !s.pool.buffers[1 - first].busy);
+    const f = try pic.begin();
+    @memcpy(f.pixels, pic.want);
+    try pic.hide(&h, true);
+    try testing.expect(s.deadline() == null);
+    _ = s.check(os.sys.monoNs() + 10 * five);
+    try testing.expectEqualSlices(u32, pic.want, f.pixels);
+    // Shown while hidden, it starts the delay again.
+    const before = os.sys.monoNs();
+    try pic.t.present(&f);
+    try testing.expect(s.hidden_since.? >= before);
+    try pic.expectShown(&h);
+    try h.expectNoProblems();
+}
+
+test "by default a hidden window keeps its buffers and sets no deadline" {
+    var h: Harness = .{};
+    try h.start();
+    defer h.finish() catch {};
+    var pic: Picture = undefined;
+    try pic.init(&h, .{ 101, 67 }, .{});
+    defer pic.deinit();
+    const s = &pic.t.surface;
+    try pic.hide(&h, true);
+    try testing.expect(s.pool.reclaimable() and s.deadline() == null);
+    _ = s.check(std.math.maxInt(u64));
+    try testing.expect(s.pool.reclaimable());
+    try h.expectNoProblems();
+}
+
+test "a hidden window in a loop wakes once to give its buffer back, then sleeps with no timeout" {
+    var h: Harness = .{};
+    try h.start();
+    defer h.finish() catch {};
+    var pic: Picture = undefined;
+    try pic.init(&h, .{ 101, 67 }, .{ .reclaim_hidden_ns = 60 * std.time.ns_per_ms });
+    defer pic.deinit();
+    const App = struct {
+        pic: *Picture,
+        passes: u32 = 0,
+        stop_at: u64,
+
+        pub fn handle(app: *@This(), m: wl.Message) !void {
+            _ = try app.pic.t.handle(m);
+        }
+        pub fn update(app: *@This(), loop: *Loop) !void {
+            const now = os.sys.monoNs();
+            _ = app.pic.t.surface.check(now);
+            app.passes += 1;
+            if (now >= app.stop_at) return loop.stop();
+            // This test's own way out; what zui asks for is checked below.
+            const own = app.pic.t.surface.deadline();
+            loop.wakeAt(own);
+            loop.wakeAt(app.stop_at);
+        }
+    };
+    try pic.hide(&h, true);
+    var loop = Loop.init(&h.display.conn);
+    var app: App = .{ .pic = &pic, .stop_at = os.sys.monoNs() + 250 * std.time.ns_per_ms };
+    try loop.run(&app);
+    try testing.expect(!pic.t.surface.pool.reclaimable() and pic.t.surface.deadline() == null);
+    // The first, the one for the reclaim (two if the kernel woke it a hair early), and the stop.
+    try testing.expect(app.passes >= 3 and app.passes <= 4);
+    try h.expectNoProblems();
+}
+
+test "a loop that checks before it wakes on the deadline sleeps once callbacks stop" {
+    // examples/hello woke on `deadline` without calling `check`: once a callback was late the
+    // deadline stayed in the past, and a hidden window spun a core (2026-12-13).
+    var h: Harness = .{};
+    h.comp.frames = .held; // a window nobody can see: no callback comes
+    try h.start();
+    defer h.finish() catch {};
+    var t: Toplevel = undefined;
+    try t.init(&h.display, .{ .size = .{ 24, 16 } });
+    defer t.deinit();
+    const App = struct {
+        display: *Display,
+        t: *Toplevel,
+        frames: u32 = 0,
+        passes: u32 = 0,
+        unseen: u32 = 0,
+        stop_at: u64,
+
+        pub fn handle(a: *@This(), m: wl.Message) !void {
+            _ = try a.display.handle(m);
+            _ = try a.t.handle(m);
+        }
+        pub fn update(a: *@This(), loop: *Loop) !void {
+            const now = os.sys.monoNs();
+            a.passes += 1;
+            if (now >= a.stop_at) return loop.stop();
+            // The order hello now uses: check, draw, then wake for the deadline.
+            if (a.t.surface.check(now)) |e| if (!e.visible) {
+                a.unseen += 1;
+            };
+            if (a.t.wantsFrame()) {
+                _ = try drawFrame(a.t, 0xff000000);
+                a.frames += 1;
+            }
+            if (a.t.surface.deadline()) |due| try testing.expect(due > now);
+            loop.wakeAt(a.t.surface.deadline());
+            loop.wakeAt(a.stop_at);
+            if (a.passes > 50) return error.Spinning;
+        }
+    };
+    var app: App = .{ .display = &h.display, .t = &t, .stop_at = os.sys.monoNs() + root.surface.unseen_ns + 300 * std.time.ns_per_ms };
+    var loop = Loop.init(&h.display.conn);
+    try loop.run(&app);
+    try testing.expectEqual(@as(u32, 1), app.frames);
+    try testing.expectEqual(@as(u32, 1), app.unseen);
+    try testing.expect(!t.surface.seen and t.surface.deadline() == null);
+    // A few for the configure and the first frame, one for the unseen rule (two if the kernel woke
+    // it a hair early), and the stop: never one per spin.
+    try testing.expect(app.passes <= 10);
+    try h.expectNoProblems();
 }
 
 // ---- Buffers ----

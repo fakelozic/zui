@@ -22,8 +22,8 @@
 //! **Optional symbols.** Everything in `Api` is in libxkbcommon 0.5.0 (2014), and the library is
 //! refused without it. Newer functions go in `Extra`, loaded on their own, so a library too old
 //! for them still gives keysyms and text: `xkb_keysym_to_lower` (0.8.0) has a Latin-1 stand-in.
-//! Compose will be another such library (`os.load.Library` of its own symbols), so a missing
-//! compose function can't take keysyms and text away.
+//! Compose is another such library (compose.zig), so a missing compose function can't take keysyms
+//! and text away.
 //!
 //! xkbcommon allocates its own memory for a keymap and its state, once per keymap; handling a
 //! key allocates nothing.
@@ -287,14 +287,19 @@ pub const Xkb = struct {
     /// (Enter's "\r", Esc, Ctrl+letter's control characters, a C1 control) or more than `buf`
     /// holds.
     pub fn text(x: *const Xkb, code: u32, buf: *[max_text]u8) []const u8 {
-        const s = x.state orelse return buf[0..0];
         var scratch: [max_text + 1]u8 = undefined;
-        const n = x.api.xkb_state_key_get_utf8(s, code +% 8, &scratch, scratch.len);
-        if (n <= 0 or n > max_text) return buf[0..0];
-        const len: usize = @intCast(n);
-        if (!printable(scratch[0..len])) return buf[0..0];
-        @memcpy(buf[0..len], scratch[0..len]);
-        return buf[0..len];
+        const got = x.textInto(code, &scratch);
+        @memcpy(buf[0..got.len], got);
+        return buf[0..got.len];
+    }
+
+    /// `text` into a buffer of any size, one byte of which the library needs for its NUL.
+    pub fn textInto(x: *const Xkb, code: u32, buf: []u8) []const u8 {
+        const s = x.state orelse return buf[0..0];
+        const n = x.api.xkb_state_key_get_utf8(s, code +% 8, buf.ptr, buf.len);
+        if (n <= 0 or n >= buf.len) return buf[0..0];
+        const got = buf[0..@intCast(n)];
+        return if (printable(got)) got else buf[0..0];
     }
 
     /// The Latin keysym shortcuts know key `code` by now, given its keysym `keysym` (see

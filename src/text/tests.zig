@@ -115,19 +115,26 @@ test "text: drawText paints what addText and a replay paint, cut or not" {
     const b_px = try testing.allocator.alloc(u32, size[0] * size[1]);
     defer testing.allocator.free(b_px);
     const style: layout.Style = .{ .size = 13, .spacing = 0.3 };
-    for ([_]?f32{ null, 150, 60 }) |most| {
+    // Compare a title drawn directly, as in Lull, against the spelling a widget might receive.
+    // Exercise clipping with a decomposed accent and an invisible selector as well.
+    const titles = [_][2][]const u8{
+        .{ "Focus follows the mouse", "Focus follows the mouse" },
+        .{ "Café noir", "Cafe\u{301} noir" },
+        .{ "Hạ Long Bay", "Ha\u{323} Long Bay" },
+        .{ "❤ Rain", "❤\u{fe0f} Rain" },
+    };
+    for (titles) |pair| for ([_]?f32{ null, 150, 60, 35.75 }) |most| {
         @memset(a_px, 0xff000000);
         @memset(b_px, 0xff000000);
         var a: draw.Canvas = .init(a_px, size[0], size[1], .xrgb8888, s);
         var b: draw.Canvas = .init(b_px, size[0], size[1], .xrgb8888, s);
-        const words = "Focus follows the mouse";
         l.reset();
-        const listed = try render.addText(&l, &fonts, style, 4.3, 7.6, Color.white, words, most);
+        const listed = try render.addText(&l, &fonts, style, 4.3, 7.6, Color.white, pair[1], most);
         draw.replayAll(&a, &l, .{ .text = renderer.textRenderer() });
-        const drawn = renderer.drawText(&b, style, 4.3, 7.6, Color.white, words, most);
+        const drawn = renderer.drawText(&b, style, 4.3, 7.6, Color.white, pair[0], most);
         try testing.expectEqual(listed, drawn);
         try testing.expectEqualSlices(u32, a_px, b_px);
-    }
+    };
 }
 
 test "text: a 78 px face draws at 5x (the glyph cache's box limit)" {

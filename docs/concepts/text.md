@@ -13,6 +13,10 @@ plainly, what it can't do.
 - **No font fallback.** A character missing from the font draws as the font's "missing" glyph.
   Nothing looks in other fonts.
 - **No ligatures or other OpenType features**, apart from kerning.
+- **Marks are placed only through the font's own letters.** "e" and a separate U+0301 draw as
+  the font's "é", but a mark with no such letter (the stress in Russian "а́", "x̣") is drawn
+  where the pen is, not where the font's anchors would put it. See
+  [Whole characters](#whole-characters).
 
 These come with the HarfBuzz and fontconfig tier in phase 7. Until then, use the default tier
 for Latin, Greek and Cyrillic UI text.
@@ -179,13 +183,58 @@ past its width. `drawText` walks a line once when it has no width limit
 class and coverage tables are now searched by halves, as HarfBuzz does, since the OpenType spec
 keeps their ranges in order.
 
-Cuts are always on a UTF-8 character boundary. Bad UTF-8 never fails: each bad byte becomes
-U+FFFD. A NaN width fits nothing, in `fit` and `wrap` alike.
+Cuts fall between whole characters, never inside one: see [Whole characters](#whole-characters).
+Bad UTF-8 never fails: each bad byte becomes U+FFFD. A NaN width fits nothing, in `fit` and `wrap`
+alike.
 
-`wrap` walks each line once, so its time grows with the text's length: 13 ms for 10,000
-characters in 250 lines (ReleaseSafe, measured), where ryos's version, which measured the whole
-rest for every line, took 784 ms. When negative spacing or kerning can make a line narrower as it
-grows, it still measures the whole rest of the text for each line, as before.
+`wrap` walks each line once and stops where it is too wide, so its time grows with the text's
+length: 2.9 ms for 10,000 characters in 250 lines at 14 px (ReleaseSafe, Core i5-12400F, median
+of 6), where ryos's version, which measured the whole rest for every line, took 784 ms. A word too
+long for a line, or a text with no spaces at all, costs no more. Only when a line can get
+narrower as it grows (letter spacing below zero that a mark with no width has nothing to set
+against, or a font whose kerning pulls a glyph back further than it advances) does it measure the
+whole rest of the text for each line, as before.
+
+### Whole characters
+
+What a reader sees as one character can be several code points: a letter and its accents, a
+flag, an emoji with a skin tone, a keycap. zui finds them with Unicode's rules for grapheme
+clusters (UAX #29, Unicode 18.0), and:
+
+- **never cuts one in two.** `fit` keeps whole characters, and `wrap` breaks a long word between
+  them. A space with a mark on it is a character, not a place to break, and so is the space
+  after an Arabic number sign; plain spaces around them are trimmed as before.
+- **joins a letter and its marks** when the font has the one character for them: "Cafe" with a
+  separate U+0301 draws exactly as "Café", the same glyphs, places and width. The marks are those
+  from U+0300 to U+036F, the ones Latin, Greek and Cyrillic use, in Unicode's order (NFD). The pen
+  looks past a step the font lacks: "e", dot below, circumflex is "ệ" in a font without "ẹ".
+- **draws nothing for characters that are never drawn**: joiners, variation selectors, direction
+  marks, the soft hyphen and the others Unicode calls default ignorable. They have no width, take
+  no letter spacing, and the letters either side kern as if they weren't there, as in HarfBuzz.
+  They were the font's "missing" box. The Hangul fillers are the exception, as in HarfBuzz: a font
+  that has one draws it.
+
+`Pen` gives one glyph for a letter joined with its marks, and its `char` spans all their bytes.
+Its `code` is then the one character ("é"), which the bytes don't hold.
+
+What it costs: measuring a 49-character ASCII line takes 1% more instructions than before, a line
+with accents 1 to 2% more, and wrapping a long plain text 2% fewer (callgrind, ReleaseSafe).
+The tables are 11 KB.
+
+What it doesn't do:
+
+- Lines still break only at spaces, so Chinese, Japanese and Thai text wraps only where a word
+  is too long for a line. A zero-width space is no break either.
+- A mark with no letter for it in the font, and marks out of Unicode's order, stay glyphs of their
+  own, drawn where the pen is ([What it can't do](#what-it-cant-do)).
+- One font draws a run: a character the font lacks is still its "missing" box, one box for each
+  code point. An emoji is boxes, kept together.
+- Letter spacing still goes after every code point that is drawn, so a letter with a mark the
+  font has no letter for gets it twice.
+
+The tables come from the Unicode Character Database 18.0.0 (see `THIRD_PARTY.md`).
+`src/text/testing/unicode.py` writes `src/text/unicode_tables.zig` again, or checks it with
+`--check`, and the tests run every line of Unicode's `GraphemeBreakTest.txt`.
 
 `Style` holds the face, size, extra letter spacing and `tabular`.
 

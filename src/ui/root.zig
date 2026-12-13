@@ -14,6 +14,8 @@
 //!
 //! - Motion: `Ui.animate`, `follow`, `progress` and `request` show `zui.motion`'s tracks and
 //!   timelines in a view; `Ui.handle` and `dragged` are for dragging (drag.zig).
+//! - Typing: `Ui.textTarget` and `typed` take text and editing keys for a field the app draws,
+//!   `Ui.inputText` what the platform committed (typing.zig).
 //!
 //! **Portable.** This layer imports only `draw`, `text` and `motion`: no Wayland, no system calls. A
 //! platform adapter feeds it events and shows its draw list: `zui.run` does that on Wayland,
@@ -35,6 +37,8 @@ pub const event = @import("event.zig");
 pub const anim = @import("anim.zig");
 /// Drags of a `Ui.handle`.
 pub const drag = @import("drag.zig");
+/// Typing into text targets: what waits, and what one take gives.
+pub const typing = @import("typing.zig");
 /// How a button feels, without drawing it: for apps with their own renderer.
 pub const feel = @import("feel.zig");
 /// The button.
@@ -72,6 +76,10 @@ pub const Feel = feel.Feel;
 pub const Handle = drag.Handle;
 /// One thing that happened to a drag (`Ui.dragged`).
 pub const Drag = drag.Drag;
+/// Something typed into, as `Ui.textTarget` made it this frame.
+pub const TextTarget = typing.Target;
+/// One thing typed into a text target (`Ui.typed`): text or an editing key.
+pub const Typed = typing.Typed;
 /// How a button is made.
 pub const ButtonOptions = button.Options;
 /// A button's look: primary, normal, plain.
@@ -84,4 +92,5 @@ test {
     _ = @import("tests.zig");
     _ = @import("docs_test.zig");
     _ = @import("motion_test.zig");
+    _ = @import("typing_test.zig");
 }

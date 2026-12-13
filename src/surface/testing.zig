@@ -903,7 +903,7 @@ pub const Compositor = struct {
                     return;
                 };
                 if (b.busy and next != before) comp.note("surface {d}: buffer {d} attached while busy", .{ s.id, next });
-                if (next == before) comp.note("surface {d}: the shown buffer {d} attached again", .{ s.id, next });
+                if (b.busy and next == before) comp.note("surface {d}: the shown buffer {d} attached again", .{ s.id, next });
                 if (s.acked_serial == 0) comp.note("surface {d}: a buffer before the first configure was acked", .{s.id});
                 if (@rem(b.width, s.buffer_scale) != 0 or @rem(b.height, s.buffer_scale) != 0) comp.note("surface {d}: buffer {d}x{d} not divisible by scale {d}", .{ s.id, b.width, b.height, s.buffer_scale });
                 if (s.role == .lock) {

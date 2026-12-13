@@ -2,6 +2,9 @@
 //!
 //! Each layer is its own build module and can import only the layers below it (PLAN.md §4.1).
 
+/// The version of this copy of zui, from its package manifest.
+pub const version = @import("build_options").version;
+
 /// The operating-system layer: system calls, signals, spawning, private files, a lock and a
 /// waking queue, error words, the `dlopen` loader and the logger.
 pub const os = @import("os");
@@ -40,4 +43,8 @@ pub const run = runner.run;
 
 test {
     @import("std").testing.refAllDecls(@This());
+}
+
+test "the library reports a semantic version" {
+    _ = try @import("std").SemanticVersion.parse(version);
 }

@@ -248,12 +248,16 @@ const Live = struct {
     loop: surface.Loop = undefined,
 
     fn start(l: *Live, comp: Compositor) !void {
+        return l.startWith(comp, .{ .size = .{ 200, 60 }, .view = Slide.view });
+    }
+
+    fn startWith(l: *Live, comp: Compositor, options: run.Options(Slide)) !void {
         l.* = .{ .comp = comp };
         const conn = try l.comp.start();
         errdefer l.comp.join() catch {};
         try l.display.initConn(conn);
         errdefer l.display.deinit();
-        try l.r.init(testing.allocator, &l.display, &l.state, .{ .size = .{ 200, 60 }, .view = Slide.view }, &ui.Theme.dark);
+        try l.r.init(testing.allocator, &l.display, &l.state, options, &ui.Theme.dark);
         l.loop = .init(&l.display.conn);
     }
 
@@ -313,6 +317,101 @@ test "motion waits for the compositor: nothing is built while a frame callback i
     try testing.expect(l.loop.deadline == null and !l.r.ui.needsFrame() and !l.r.window.wantsFrame());
 }
 
+/// Gives every toplevel configure from now on the state `state`, or none (on the fake's thread).
+fn setState(comp: *Compositor, state: ?u32) anyerror!void {
+    comp.states[0] = state orelse 0;
+    comp.state_count = @intFromBool(state != null);
+}
+
+test "a suspended window builds nothing, gives its spare buffer back, and catches up in one build" {
+    const suspended = wl.protocol.xdg_toplevel.State.suspended;
+    var l: Live = undefined;
+    const after = 30 * std.time.ns_per_ms;
+    try l.startWith(.{ .watchdog_ns = 10 * std.time.ns_per_s }, .{ .size = .{ 201, 61 }, .view = Slide.view, .reclaim_hidden_ns = after });
+    defer l.stop();
+    try l.turn(6);
+    const s = &l.r.window.surface;
+    // Both buffers drawn: a change after the first frame.
+    l.state.to = 20;
+    l.r.ui.needs = true;
+    for (0..200) |_| {
+        try l.turn(1);
+        if (!l.r.ui.needsFrame() and s.frame_callback == 0) break;
+        os.sys.sleepNs(2 * std.time.ns_per_ms);
+    }
+    try testing.expect(s.pool.reclaimable() and l.loop.deadline == null);
+
+    try l.comp.send(&l.display.conn, setState, .{suspended});
+    try l.comp.send(&l.display.conn, Compositor.configureToplevel, .{ s.id, 0, 0 });
+    try l.turn(1);
+    const builds = l.r.builds;
+    const presents = l.r.presents;
+    // Something moves and something waits for a time that passes, while nobody can see it.
+    l.state.to = 150;
+    l.state.wait_until = os.sys.monoNs();
+    l.r.ui.needs = true;
+    // The real loop: one sleep until the spare goes, then one without a timeout.
+    const due = s.hidden_since.? + after;
+    try testing.expectEqual(@as(?u64, due), l.loop.deadline);
+    var passes: u32 = 0;
+    while (l.loop.deadline != null) : (passes += 1) {
+        try l.loop.wait();
+        try l.loop.dispatch(&l.r);
+        try l.r.update(&l.loop);
+    }
+    try testing.expect(os.sys.monoNs() >= due and passes <= 2);
+    try testing.expect(!s.pool.reclaimable());
+    try testing.expectEqual(builds, l.r.builds);
+
+    // Shown again: one build and one frame, at the time it is now, with no stale pixel.
+    try l.comp.send(&l.display.conn, setState, .{@as(?u32, null)});
+    try l.comp.send(&l.display.conn, Compositor.configureToplevel, .{ s.id, 0, 0 });
+    try l.turn(1);
+    try testing.expectEqual(builds + 1, l.r.builds);
+    try testing.expectEqual(presents + 1, l.r.presents);
+    try testing.expect(l.state.woke != null);
+    for (0..200) |_| {
+        try l.turn(1);
+        if (!l.r.ui.needsFrame() and s.frame_callback == 0) break;
+        os.sys.sleepNs(2 * std.time.ns_per_ms);
+    }
+    const background: ?u32 = ui.Theme.dark.background.pixel();
+    try l.comp.sync(&l.display.conn);
+    for (0..61) |y| for (0..201) |x| {
+        const inside = x >= 150 and x < 160 and y < 10;
+        try testing.expectEqual(if (inside) 0xffffffff else background, l.comp.pixel(s.id, x, y));
+    };
+}
+
+test "a paced resize builds once per frame callback, at the last size" {
+    var l: Live = undefined;
+    try l.startWith(.{ .frames = .held, .watchdog_ns = 10 * std.time.ns_per_s }, .{ .size = .{ 200, 60 }, .view = Slide.view, .pace_resize = true });
+    defer l.stop();
+    try l.turn(6);
+    const id = l.r.window.surface.id;
+    const builds = l.r.builds;
+    try l.comp.send(&l.display.conn, setState, .{wl.protocol.xdg_toplevel.State.resizing});
+    for ([_]i32{ 210, 220, 230 }) |w| {
+        try l.comp.send(&l.display.conn, Compositor.configureToplevel, .{ id, w, 70 });
+        try l.turn(1);
+        // Nothing but the unseen rule to wake for.
+        try testing.expectEqual(l.r.window.surface.deadline(), l.loop.deadline);
+        try testing.expect(l.loop.deadline.? > os.sys.monoNs());
+    }
+    try testing.expectEqual(builds, l.r.builds);
+    try l.comp.send(&l.display.conn, Compositor.sendFrames, .{id});
+    try l.turn(1);
+    try testing.expectEqual(builds + 1, l.r.builds);
+    try testing.expectEqual(@as(u64, 2), l.r.presents);
+    try l.comp.sync(&l.display.conn);
+    try testing.expectEqual(@as(?[2]i32, .{ 230, 70 }), l.comp.bufferSize(id));
+    // The end of the resize isn't paced.
+    try l.comp.send(&l.display.conn, setState, .{@as(?u32, null)});
+    try l.comp.send(&l.display.conn, Compositor.configureToplevel, .{ id, 240, 70 });
+    try l.turn(1);
+    try testing.expectEqual(@as(u64, 3), l.r.presents);
+}
+
 test "a view that waits for a time sleeps until then, and is built once for it" {
     var l: Live = undefined;
     try l.start(.{ .watchdog_ns = 10 * std.time.ns_per_s });
@@ -334,4 +433,148 @@ test "a view that waits for a time sleeps until then, and is built once for it" 
     try testing.expectEqual(presents, l.r.presents);
     try l.turn(1);
     try testing.expect(l.loop.deadline == null);
+}
+
+test "editing keys for text targets: by keysym when there is one, so the keypad follows Num Lock" {
+    const k = struct {
+        fn of(key: input.Key, sym: input.keys.Keysym) []const ui.Event {
+            return translated(.{ .key = .{ .key = key, .sym = sym, .state = .pressed, .surface = window } });
+        }
+    };
+    const sym = input.keys.keysym;
+    // By position (no keymap).
+    const pairs = [_]struct { input.Key, ui.event.Key }{
+        .{ .backspace, .backspace }, .{ .delete, .delete }, .{ .left, .left }, .{ .right, .right },
+        .{ .up, .up },               .{ .down, .down },     .{ .home, .home }, .{ .end, .end },
+    };
+    for (pairs) |p| try testing.expectEqual(p[1], k.of(p[0], sym.none)[0].key.key);
+    // By keysym: the keypad's 4 with Num Lock off is Left; on, it is "4", text and no key.
+    try testing.expectEqual(ui.event.Key.left, k.of(.kp_4, 0xff96)[0].key.key);
+    try testing.expectEqual(ui.event.Key.delete, k.of(.kp_dot, 0xff9f)[0].key.key);
+    try testing.expectEqual(@as(usize, 0), k.of(.kp_4, '4').len);
+    try testing.expectEqual(ui.event.Key.home, k.of(.home, sym.home)[0].key.key);
+    // Neo's arrows on letter keys go by what they are.
+    try testing.expectEqual(ui.event.Key.left, k.of(.s, sym.left)[0].key.key);
+    try testing.expectEqual(@as(usize, 0), k.of(.left, 'h').len);
+    try testing.expectEqual(@as(usize, 0), translated(.{ .key = .{ .key = .backspace, .state = .pressed, .surface = 99 } }).len);
+}
+
+test "a commit's time is stamped like an event's" {
+    const ms = std.time.ns_per_ms;
+    const now: u64 = 5_000_000 * ms + 123;
+    try testing.expectEqual(4_999_993 * ms, run.stampMs(4_999_993, now));
+    try testing.expectEqual(now, run.stampMs(0, now));
+    try testing.expectEqual(now, run.stampMs(77, now));
+}
+
+/// A field that keeps what was typed into it.
+const Note = struct {
+    buf: [600]u8 = undefined,
+    len: usize = 0,
+
+    fn view(u: *ui.Ui, s: *Note) void {
+        u.column(.{ .pad = 8 });
+        defer u.end();
+        const t = u.textTarget("note", u.place(150, 24));
+        while (u.typed(t)) |x| switch (x) {
+            .text => |w| {
+                @memcpy(s.buf[s.len..][0..w.len], w);
+                s.len += w.len;
+            },
+            .key => |key| if (key.key == .backspace and s.len > 0) {
+                s.len -= 1;
+            },
+        };
+    }
+};
+
+fn commit(surface_id: u32, words: []const u8) input.Commit {
+    var c: input.Commit = .{ .len = @intCast(words.len), .surface = surface_id, .serial = 1, .time = 0 };
+    @memcpy(c.buf[0..words.len], words);
+    return c;
+}
+
+test "with .text, the seat's commits for the window reach the focused text target, others' are dropped" {
+    const gpa = testing.allocator;
+    var comp: Compositor = .{ .watchdog_ns = 10 * std.time.ns_per_s };
+    var display: surface.Display = undefined;
+    const conn = try comp.start();
+    display.initConn(conn) catch |err| {
+        comp.join() catch {};
+        return err;
+    };
+    var state: Note = .{};
+    var r: run.Runner(Note) = undefined;
+    {
+        errdefer {
+            display.deinit();
+            comp.join() catch {};
+        }
+        try r.init(gpa, &display, &state, .{ .size = .{ 200, 60 }, .view = Note.view, .text = true, .compose = .text("<Multi_key> <e> : \"é\"\n") }, &ui.Theme.dark);
+        defer r.deinit();
+        // The seat reads the layout and commits text; this compositor offers no seat, so the
+        // test hands the keyboard its commits.
+        try testing.expect(r.seat.keyboard.typing != null);
+        var loop = surface.Loop.init(&display.conn);
+        const pump = struct {
+            fn turns(rr: *run.Runner(Note), c: *Compositor, l: *surface.Loop, n: usize) !void {
+                for (0..n) |_| {
+                    try c.sync(&rr.display.conn);
+                    try l.dispatch(rr);
+                    l.deadline = null;
+                    try rr.update(l);
+                }
+            }
+        }.turns;
+        try pump(&r, &comp, &loop, 6);
+        const field = (r.ui.find(.text, "note") orelse return error.NoField).center();
+        // Not focused yet: text is refused.
+        const typing = &r.seat.keyboard.typing.?;
+        typing.waiting = commit(r.window.surface.id, "lost");
+        try pump(&r, &comp, &loop, 2);
+        try testing.expect(typing.waiting == null);
+        try testing.expectEqual(@as(usize, 0), state.len);
+        _ = r.ui.input(.{ .pointer_press = .{ .x = field[0], .y = field[1] } });
+        _ = r.ui.input(.{ .pointer_release = .{ .x = field[0], .y = field[1] } });
+        try pump(&r, &comp, &loop, 2);
+        // The longest commit, owned, for this window; then one for another surface.
+        var long: [input.Commit.max]u8 = @splat('z');
+        long[0] = 'h';
+        typing.waiting = commit(r.window.surface.id, &long);
+        try pump(&r, &comp, &loop, 4);
+        try testing.expectEqual(@as(usize, input.Commit.max), state.len);
+        try testing.expectEqual(@as(u8, 'h'), state.buf[0]);
+        typing.waiting = commit(r.window.surface.id + 100, "elsewhere");
+        try pump(&r, &comp, &loop, 4);
+        try testing.expect(typing.waiting == null);
+        try testing.expectEqual(@as(usize, input.Commit.max), state.len);
+    }
+    display.deinit();
+    try comp.join();
+    try testing.expectEqual(@as(usize, 0), comp.problem_count);
+}
+
+test "without .text the seat stays positional: no libxkbcommon, no commits" {
+    const gpa = testing.allocator;
+    var comp: Compositor = .{ .watchdog_ns = 10 * std.time.ns_per_s };
+    var display: surface.Display = undefined;
+    const conn = try comp.start();
+    display.initConn(conn) catch |err| {
+        comp.join() catch {};
+        return err;
+    };
+    var state: Note = .{};
+    var r: run.Runner(Note) = undefined;
+    {
+        errdefer {
+            display.deinit();
+            comp.join() catch {};
+        }
+        try r.init(gpa, &display, &state, .{ .size = .{ 200, 60 }, .view = Note.view }, &ui.Theme.dark);
+        defer r.deinit();
+        try testing.expect(r.seat.keyboard.typing == null and r.seat.keyboard.xkb == null);
+        try testing.expectEqualStrings("xkb is off (Options.xkb)", r.seat.keyboard.why());
+    }
+    display.deinit();
+    try comp.join();
 }

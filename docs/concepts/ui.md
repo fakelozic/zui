@@ -183,6 +183,57 @@ The app still decides what a click is (release over the pressed control), and ke
 `Ui`'s. [tape](https://github.com/fakelozic/tape) draws its round buttons this way, with OpenGL
 over a video.
 
+## Typing into a text target
+
+A text field is a place the app draws its own text in. `Ui.textTarget(key, rect)` makes that
+place something typed into, as `handle` makes one dragged: a press on it or Tab gives it focus,
+and what is typed goes to it. `Ui.typed` gives it out, oldest first:
+
+<!-- snippet: src/ui/docs_test.zig#text-target -->
+```zig
+fn searchView(ui: *Ui, s: *Search) void {
+    ui.column(.{ .pad = 16, .gap = 8 });
+    defer ui.end();
+    const box = ui.place(240, 32);
+    const field = ui.textTarget("query", box); // a press or Tab focuses it
+    while (ui.typed(field)) |t| switch (t) {
+        .text => |words| if (s.len + words.len <= s.query.len) {
+            @memcpy(s.query[s.len..][0..words.len], words);
+            s.len += words.len;
+        },
+        .key => |k| switch (k.key) {
+            .backspace => while (s.len > 0) { // one code point; a real field erases a grapheme
+                s.len -= 1;
+                if (s.query[s.len] & 0xc0 != 0x80) break;
+            },
+            .enter => s.searched += 1,
+            else => {},
+        },
+    };
+    ui.label("{s}{s}", .{ s.query[0..s.len], if (field.focused) "|" else "" }); // a caret, for now
+    if (ui.button("Search", .{})) s.searched += 1;
+}
+```
+
+- **Text** is what the platform committed (`Ui.inputText`: `zui.run` passes on the seat's
+  commits, see [input](input.md#typed-text-dead-keys-and-compose)): a letter, an é from a dead
+  key, a Compose result, the " " of Space. It is UTF-8, never a control character, and only valid
+  until the next frame begins, so copy it.
+- **Keys** are the editing keys while the target has focus: Backspace, Delete, the arrows, Home,
+  End, Enter and Escape, with their repeats and modifiers. Tab still moves focus. Space types and
+  presses nothing, Enter clicks no button, and a press on the target is no click.
+- **Once, in order.** Each comes out once, to the target that had focus in the frame on screen
+  when it came, even if focus moves before the next frame. Text and keys keep their order with
+  each other and with clicks: "a", a click on Send, "b" lets Send see "a" alone. Everything
+  waiting for one target comes out in one build.
+- **Dropped**, as clicks are: what waits for a target that isn't built any more, or that was built
+  and didn't ask, and anything past `typing.Queue`'s 64 items or 4 KiB (more than a frame's worth
+  of typing). `inputText` returns false then, and while no text target has focus.
+
+This is typing, not a text field: the app keeps the text and the caret, draws them and moves the
+caret. Selection, the clipboard, Ctrl+A and Ctrl+Backspace (letters with Ctrl aren't `ui.Key`s),
+and placing the caret where the pointer pressed are not there yet.
+
 ## Theme
 
 `Theme.dark` (the default) and `Theme.light` give every colour, per kind and per state, plus
@@ -253,7 +304,11 @@ The [full-window measurements](drawing.md#frame-times) cover larger redraws.
 ## The runner
 
 `zui.run` (in `src/run/`) is the Wayland adapter. It turns the seat's events into `ui.Event`s
-(keys by position, so Tab, Enter, Space and Escape work without xkb). It builds only when the
+(keys by position, so Tab, Enter, Space and Escape work without xkb). `.text = true` is for apps
+with text targets: the seat reads the person's layout, dead keys and Compose (libxkbcommon), the
+editing keys go by keysym (the keypad's arrows follow Num Lock), and each commit for the window
+goes to `Ui.inputText` right after its key. Without it nothing changes and the library is never
+loaded. It builds only when the
 window is ready for a frame and something changed (the UI asked for a frame, the size or the
 scale). It sends only the damaged rectangles. Its tests run the counter on the scripted
 compositor: the first frame's pixels, no frame while idle, and a resize.
@@ -265,11 +320,11 @@ drag off, Tab, Enter, Space, Escape, and 10 s idle with no CPU ticks and no wake
 
 ## Not yet
 
-- Widgets other than the button, heading and label: toggles, sliders, text fields, scrolling,
-  menus. Icon and round buttons.
+- Widgets other than the button, heading and label: toggles, sliders, a text field (typing into
+  a target is there, above), scrolling, menus. Icon and round buttons.
 - The two-pass layout (above).
 - Window decorations where the compositor draws none (Mutter): the counter's window has no title
   bar there yet.
-- The desktop's light or dark setting and accent colour from the portal; key layouts (xkb) and
-  typed text; pointer cursor shapes over buttons.
+- The desktop's light or dark setting and accent colour from the portal; input methods
+  (`text-input-v3`, preedit); pointer cursor shapes over buttons and text targets.
 - Accessibility (AT-SPI). The ids and roles it will need are already there.

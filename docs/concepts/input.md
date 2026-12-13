@@ -215,13 +215,114 @@ that a key labelled with a letter belongs to that letter: on French AZERTY the k
 
 Text never holds control characters: Ctrl+A types nothing. Ctrl with a letter outside ASCII still
 gives that letter (Ctrl and the Russian "а"), so a text field checks `mods.ctrl` first. Enter,
-Tab, Backspace and Delete are keys, not text. Compose sequences and dead keys (é from ´ then e)
-are not read yet.
+Tab, Backspace and Delete are keys, not text. Dead keys and Compose sequences (é from ´ then e)
+are opt-in: see the next section.
 
 The keymap arrives as a file. zui maps it read-only, checks its size against the file first (a
 short file would crash the app when read), refuses keymaps larger than 4 MiB, and always closes
 the file. libxkbcommon reads it with no include paths and no environment: everything it needs
 is in the keymap.
+
+## Typed text: dead keys and Compose
+
+A key event's text is one key's text, at most 16 bytes, and it can't say "´ then e is é". An app
+with text fields turns on `Options.compose`. Then typed text comes on its own, as an
+`input.Commit`, and key events carry no text at all (`k.text()` is empty), so nothing is typed
+twice:
+
+<!-- snippet: src/input/docs_test.zig#compose -->
+```zig
+try field.seat.init(&display.conn, &display.globals, .{ .compose = .of(env) });
+defer field.seat.deinit();
+```
+
+`.of(env)` picks the sequences the person's locale has (`LC_ALL`, `LC_CTYPE`, `LANG`, as
+`setlocale` does), with their own `~/.XCompose` on top, the way GTK and Qt read them. A locale
+the system has no file for gets "C"'s, which has the same dead keys. `.text(...)` gives the
+sequences themselves, for tests.
+
+`seat.takeCommit()` hands out what was typed. It is a pull, not a new `input.Event`, so apps that
+switch over every event don't change. Take it after every `handle` and after the repeats in
+`update`:
+
+<!-- snippet: src/input/docs_test.zig#commit -->
+```zig
+/// A text field that takes dead keys and Compose: text comes as commits, keys as events.
+const Field = struct {
+    seat: input.Seat = undefined,
+    surface: u32 = 0,
+    text: [256]u8 = undefined,
+    len: usize = 0,
+
+    pub fn handle(f: *Field, m: wl.Message) !void {
+        if (try f.seat.handle(m)) |event| f.onInput(event);
+        f.takeText();
+    }
+
+    pub fn update(f: *Field, loop: anytype) void {
+        while (f.seat.repeat(os.sys.monoNs())) |event| f.onInput(event);
+        f.takeText(); // the key that ended a sequence repeats as text alone
+        loop.wakeAt(f.seat.deadline());
+    }
+
+    fn onInput(f: *Field, event: input.Event) void {
+        switch (event) {
+            // Keys are for editing and shortcuts; `k.text()` is empty with compose on.
+            .key => |k| if (k.state != .released and k.is(.backspace, .{})) f.eraseOne(),
+            else => {},
+        }
+    }
+
+    /// After every message: what was typed. Take it even when nothing wants it, or the next
+    /// commit for another surface replaces it.
+    fn takeText(f: *Field) void {
+        const c = f.seat.takeCommit() orelse return;
+        if (c.surface != f.surface) return;
+        const t = c.text(); // owned by `c`: up to `input.Commit.max` bytes, never a control
+        if (f.len + t.len > f.text.len) return;
+        @memcpy(f.text[f.len..][0..t.len], t);
+        f.len += t.len;
+    }
+
+    fn eraseOne(f: *Field) void {
+        // One code point; a real field erases a grapheme (`text.unicode`).
+        while (f.len > 0) {
+            f.len -= 1;
+            if (f.text[f.len] & 0xc0 != 0x80) break;
+        }
+    }
+};
+```
+
+What the seat does with each key:
+
+- **A plain key** gives its key event, as ever, and commits its text. A held key's repeats do
+  the same.
+- **A dead key, or a key in the middle of a sequence**, gives no key event at all: not its
+  press, its repeats or its release. It types nothing, and since nothing repeats, the app has no
+  wake-up to wait for.
+- **The key that ends a sequence** commits the sequence's text (é) and gives no key event, so
+  "´ Space" typing "'" can't press a focused button too. Held down, it repeats as itself (e), as
+  text alone. A one-key sequence (`<KP_Separator> : "."`) repeats its own text.
+- **A key that breaks a sequence off** (´ then f, which has no sequence) is swallowed with the
+  accent, as GTK and Ghostty do. Backspace in a sequence takes back only the accent.
+- **Ctrl, Alt or Super held** ends any sequence and commits nothing: the key event is a shortcut.
+  AltGr is none of them, so AltGr+E types € on a German keyboard. The key event of a shortcut
+  goes by the key, never by the text: Ctrl+Shift+Z stays Ctrl+Shift+Z.
+- **Focus leaving or coming, a new keymap or a switch of layout** forgets a sequence begun, so the
+  next letter types itself. Keys that a sequence swallowed still come up unseen.
+
+A commit owns its text (up to `input.Commit.max`, 255 bytes, the most a Compose result can be)
+and says which surface had focus, with the serial and time of its key. It is never empty and
+never holds a control character: a sequence that gives one (`<Multi_key> <b> : BackSpace`) types
+nothing. Text typed while no surface has focus is dropped. Text not taken yet is joined with the
+next for the same surface, up to 255 bytes; past that, or for another surface, the new commit
+replaces it, so an app that takes after every message loses nothing.
+
+Compose needs xkb mode and the library's compose functions (`os.load.Library`, apart from the
+keymap's). Without the compose functions (or the locale's file), keys type as without
+`Options.compose`, still as commits; in positional mode nothing is typed at all. Either way
+`seat.keyboard.composeWhy()` says why in a few words.
 
 ## Key repeat
 
@@ -277,9 +378,8 @@ that every pointer frame has one owner.
 ## What isn't there yet
 
 - **Clipboard and drag and drop** (`wl_data_device`): planned.
-- **Compose and dead keys**, and input methods (`text-input-v3`): phase 4 brings text fields.
-  Compose will load its xkbcommon functions as a library of their own (`os.load.Library`), so
-  a library without them still gives keysyms and text.
+- **Input methods** (`text-input-v3`, and preedit: the accent shown while a sequence goes on).
+  Commits are the place their text will come from.
 - **More than one seat.**
 - **Touch** (`wl_touch`): the `.devices` event says when there is one, but its events are not
   read.

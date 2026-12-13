@@ -4,7 +4,8 @@
 //! for repeats and sets cursors. Nothing may crash, every error must be the wire's
 //! `BadMessage`, the seat's state must stay within its bounds, and no descriptor may leak. Every
 //! pointer frame must have one owner (`Owners`), and the compositor must see no cursor request
-//! with a serial no enter had.
+//! with a serial no enter had. With `Options.compose`, every commit must be printable UTF-8 of
+//! at most `Commit.max` bytes for a surface the keyboard entered, and no key event may carry text.
 //! `zig build test -Dfuzz-rounds=N` runs more rounds.
 
 const std = @import("std");
@@ -185,15 +186,48 @@ const Owners = struct {
     }
 };
 
-fn run(xkb_on: bool, seed: u64) !void {
+/// What one run turns on.
+const Mode = enum { positional, xkb, compose };
+
+/// Sequences for the compose mode: dead keys of us(intl), Compose on the right Alt, one long result
+/// and one that isn't text.
+const sequences =
+    \\<dead_acute> <e> : "é"
+    \\<dead_acute> <space> : "'"
+    \\<dead_grave> <a> : "à"
+    \\<dead_diaeresis> <u> : "ü"
+    \\<Multi_key> <o> <c> : "©"
+    \\<Multi_key> <l> : "a result longer than any key event's sixteen bytes of text"
+    \\<Multi_key> <b> : BackSpace
+    \\<KP_Separator> : "."
+    \\
+;
+
+/// The commit waiting, if any: well-formed, and for the surface that has focus (checked after
+/// every message, so focus hasn't moved since).
+fn checkCommit(seat: *root.Seat) !void {
+    const t = std.testing;
+    const c = seat.takeCommit() orelse return;
+    try t.expect(c.text().len > 0 and c.text().len <= root.Commit.max);
+    try t.expect(root.xkb.printable(c.text()));
+    try t.expect(c.surface != 0);
+    try t.expectEqual(seat.keyboard.focus, c.surface);
+}
+
+fn run(mode: Mode, seed: u64) !void {
+    const xkb_on = mode != .positional;
     const gpa = std.testing.allocator;
-    const text: []u8 = root.testing.serializedKeymap(gpa, "us") catch try gpa.dupe(u8, "");
+    const names: root.testing.RuleNames = if (mode == .compose)
+        .{ .layout = "us", .variant = "intl", .options = "compose:ralt" }
+    else
+        .{};
+    const text: []u8 = root.testing.serializedKeymapNames(gpa, names) catch try gpa.dupe(u8, "");
     defer gpa.free(text);
     const fds_before = try countFds();
     {
         var h: root.testing.Harness = .{ .comp = .{ .seat_version = if (xkb_on) 11 else 7 } };
         defer h.finish() catch {};
-        try h.start(.{ .xkb = xkb_on });
+        try h.start(.{ .xkb = xkb_on, .compose = if (mode == .compose) .text(sequences) else null });
         var surfaces: [3]u32 = undefined;
         for (&surfaces) |*s| s.* = try h.surface();
         var rng: Rng = .init(seed);
@@ -217,8 +251,10 @@ fn run(xkb_on: bool, seed: u64) !void {
                     if (got) |e| switch (e) {
                         .pointer => |*f| try owners.check(f),
                         .devices => |d| if (!d.pointer) owners.reset(),
+                        .key => |*k| if (mode == .compose) try std.testing.expectEqualStrings("", k.text()),
                         else => {},
                     };
+                    try checkCommit(&h.seat);
                     try checkState(&h.seat);
                 }
                 if (h.conn.out_len == 0) break;
@@ -228,6 +264,8 @@ fn run(xkb_on: bool, seed: u64) !void {
                 var repeats: usize = 0;
                 while (h.seat.repeat(now)) |e| {
                     try std.testing.expectEqual(root.KeyState.repeated, e.key.state);
+                    if (mode == .compose) try std.testing.expectEqualStrings("", e.key.text());
+                    try checkCommit(&h.seat);
                     repeats += 1;
                     try std.testing.expect(repeats == 1); // never a burst
                 }
@@ -262,9 +300,13 @@ fn countFds() !usize {
 }
 
 test "fuzz: random seat, pointer and keyboard messages, positional keys on a v7 seat" {
-    try run(false, 0x5eed_1);
+    try run(.positional, 0x5eed_1);
 }
 
 test "fuzz: random seat, pointer and keyboard messages, with libxkbcommon on a v11 seat" {
-    try run(true, 0x5eed_2);
+    try run(.xkb, 0x5eed_2);
+}
+
+test "fuzz: the same with dead keys and Compose on, us(intl) and Compose on the right Alt" {
+    try run(.compose, 0x5eed_3);
 }

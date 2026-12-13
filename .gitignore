@@ -1,2 +1,4 @@
 .zig-cache/
 zig-out/
+# Per-machine record of installed apps and work in progress.
+/VERSIONS.md

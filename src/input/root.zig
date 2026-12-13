@@ -9,6 +9,8 @@
 //! - `Key`, `Mods`: keys by position and the modifiers, enough for shortcuts with no library.
 //!   With libxkbcommon each key also has its keysym, its text and its Latin label in the
 //!   person's layout, and shortcut letters match by label (`KeyEvent.is`).
+//! - `Commit`: typed text, with dead keys and Compose, for an app that takes text
+//!   (`Options.compose`, `Seat.takeCommit`). Off unless asked for.
 //! - Key repeat: `Seat.deadline()` for the loop's `wakeAt`, `Seat.repeat(now)` for the repeats
 //!   due.
 //! - `Shape`: cursor shapes by name (`wp_cursor_shape_v1`).
@@ -21,9 +23,7 @@
 //! round, so the dependency must point this way. `draw` isn't needed: positions stay plain
 //! `f32` logical pixels.
 //!
-//! Not here yet: clipboard (phase 4), compose and dead keys (phase 4, on the same xkb context,
-//! with its functions loaded as a library of their own so a missing one can't take keysyms and
-//! text away), cursor images for compositors without cursor shapes, more than one seat, touch,
+//! Not here yet: clipboard (phase 4), input methods (`text-input-v3`), cursor images for compositors without cursor shapes, more than one seat, touch,
 //! tablets. See docs/concepts/input.md.
 
 const std = @import("std");
@@ -38,6 +38,10 @@ pub const keyboard = @import("keyboard.zig");
 pub const keymap = @import("keymap.zig");
 /// libxkbcommon through `dlopen`.
 pub const xkb = @import("xkb.zig");
+/// Dead keys and Compose sequences, through libxkbcommon.
+pub const compose = @import("compose.zig");
+/// Typed text as commits, and the keys a sequence ate.
+pub const typing = @import("typing.zig");
 /// Key repeat timing.
 pub const repeat = @import("repeat.zig");
 /// Cursor shapes.
@@ -65,6 +69,8 @@ pub const Button = pointer.Button;
 pub const KeyEvent = event.KeyEvent;
 /// A key's state in a `KeyEvent`.
 pub const KeyState = event.KeyState;
+/// Typed text to insert (`Options.compose`).
+pub const Commit = event.Commit;
 /// Keyboard focus came or went.
 pub const Focus = event.Focus;
 /// The seat's devices after a change.
@@ -96,9 +102,13 @@ test {
     std.testing.refAllDecls(keyboard.Keyboard);
     std.testing.refAllDecls(keymap.Mapped);
     std.testing.refAllDecls(xkb.Xkb);
+    std.testing.refAllDecls(compose.Compose);
+    std.testing.refAllDecls(compose.Source);
+    std.testing.refAllDecls(typing.Typing);
     std.testing.refAllDecls(repeat.Repeat);
     std.testing.refAllDecls(testing.Compositor);
     _ = @import("tests.zig");
+    _ = @import("typing_tests.zig");
     _ = @import("fuzz.zig");
     _ = @import("docs_test.zig");
 }

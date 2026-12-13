@@ -53,6 +53,7 @@ const App = struct {
     /// After every message is handled: draw if a frame is wanted, then say when to wake.
     pub fn update(app: *App, loop: *surface.Loop) !void {
         if (app.closing) return loop.stop();
+        _ = app.window.surface.check(os.sys.monoNs()); // `.visible = false` once frames stop
         if (app.window.wantsFrame()) {
             if (try app.window.begin()) |frame| {
                 var canvas = frame.canvas(); // logical pixels in, device pixels out
@@ -64,7 +65,7 @@ const App = struct {
                 try app.window.present(&frame); // asks for the next frame callback too
             }
         }
-        loop.wakeAt(app.window.surface.deadline()); // the unseen rule's check
+        loop.wakeAt(app.window.surface.deadline()); // when to check again; never without `check` above
     }
 };
 // end-snippet

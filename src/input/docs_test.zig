@@ -184,3 +184,119 @@ test "the docs' example: a drag, a scroll, typing, a key repeat with the loop, C
     display.conn.deinit();
     try comp.join();
 }
+
+// snippet: commit
+/// A text field that takes dead keys and Compose: text comes as commits, keys as events.
+const Field = struct {
+    seat: input.Seat = undefined,
+    surface: u32 = 0,
+    text: [256]u8 = undefined,
+    len: usize = 0,
+
+    pub fn handle(f: *Field, m: wl.Message) !void {
+        if (try f.seat.handle(m)) |event| f.onInput(event);
+        f.takeText();
+    }
+
+    pub fn update(f: *Field, loop: anytype) void {
+        while (f.seat.repeat(os.sys.monoNs())) |event| f.onInput(event);
+        f.takeText(); // the key that ended a sequence repeats as text alone
+        loop.wakeAt(f.seat.deadline());
+    }
+
+    fn onInput(f: *Field, event: input.Event) void {
+        switch (event) {
+            // Keys are for editing and shortcuts; `k.text()` is empty with compose on.
+            .key => |k| if (k.state != .released and k.is(.backspace, .{})) f.eraseOne(),
+            else => {},
+        }
+    }
+
+    /// After every message: what was typed. Take it even when nothing wants it, or the next
+    /// commit for another surface replaces it.
+    fn takeText(f: *Field) void {
+        const c = f.seat.takeCommit() orelse return;
+        if (c.surface != f.surface) return;
+        const t = c.text(); // owned by `c`: up to `input.Commit.max` bytes, never a control
+        if (f.len + t.len > f.text.len) return;
+        @memcpy(f.text[f.len..][0..t.len], t);
+        f.len += t.len;
+    }
+
+    fn eraseOne(f: *Field) void {
+        // One code point; a real field erases a grapheme (`text.unicode`).
+        while (f.len > 0) {
+            f.len -= 1;
+            if (f.text[f.len] & 0xc0 != 0x80) break;
+        }
+    }
+};
+// end-snippet
+
+test "the docs' text field: a dead key, a letter, Backspace, then the repeat of the letter" {
+    const gpa = testing.allocator;
+    const intl = try input.testing.keymapNamesOrSkip(gpa, .{ .layout = "us", .variant = "intl" });
+    defer gpa.free(intl);
+    var comp: input.testing.Compositor = .{ .keymap = .{ .bytes = intl }, .repeat_info = .{ 25, 300 } };
+    var display: struct { conn: wl.Conn, globals: wl.Globals = .{} } = .{ .conn = try comp.start() };
+    var field: Field = .{};
+    {
+        errdefer {
+            display.conn.deinit();
+            comp.join() catch {};
+        }
+        try display.globals.listen(&display.conn);
+        var collect: input.testing.Harness.Collect = .{ .globals = &display.globals };
+        try display.conn.roundtrip(&collect);
+        const compositor = (try display.globals.bind(&display.conn, p.wl_compositor, 6)).?;
+        field.surface = try p.wl_compositor.create_surface(&display.conn, compositor);
+        // The environment's locale (here none: "C") picks the system's Compose file.
+        const env: os.Environ = .empty;
+        // snippet: compose
+        try field.seat.init(&display.conn, &display.globals, .{ .compose = .of(env) });
+        defer field.seat.deinit();
+        // end-snippet
+        const pump = struct {
+            fn run(f: *Field, c: *input.testing.Compositor, conn: *wl.Conn) !void {
+                for (0..3) |_| {
+                    try c.sync(conn);
+                    while (try conn.next()) |m| try f.handle(m);
+                }
+            }
+        }.run;
+        try pump(&field, &comp, &display.conn);
+        if (field.seat.keyboard.composeWhy().len > 0) {
+            std.debug.print("skipped: {s}\n", .{field.seat.keyboard.composeWhy()});
+            return error.SkipZigTest;
+        }
+        const s = field.surface;
+        var none: [4]u8 = undefined;
+        const apostrophe = input.Key.apostrophe.code();
+        try comp.send(&display.conn, input.testing.Compositor.keyboardEvents, .{&[_]p.wl_keyboard.Event{
+            .{ .enter = .{ .serial = 1, .surface = s, .keys = keyArray(&.{}, &none) } },
+            .{ .key = .{ .serial = 2, .time = 0, .key = apostrophe, .state = 1 } },
+            .{ .key = .{ .serial = 3, .time = 0, .key = apostrophe, .state = 0 } },
+            .{ .key = .{ .serial = 4, .time = 0, .key = input.Key.e.code(), .state = 1 } },
+            .{ .key = .{ .serial = 5, .time = 0, .key = input.Key.e.code(), .state = 0 } },
+            .{ .key = .{ .serial = 6, .time = 0, .key = input.Key.a.code(), .state = 1 } },
+            .{ .key = .{ .serial = 7, .time = 0, .key = input.Key.a.code(), .state = 0 } },
+            .{ .key = .{ .serial = 8, .time = 0, .key = input.Key.backspace.code(), .state = 1 } },
+            .{ .key = .{ .serial = 9, .time = 0, .key = input.Key.backspace.code(), .state = 0 } },
+            .{ .key = .{ .serial = 10, .time = 0, .key = apostrophe, .state = 1 } },
+            .{ .key = .{ .serial = 11, .time = 0, .key = apostrophe, .state = 0 } },
+            .{ .key = .{ .serial = 12, .time = 0, .key = input.Key.e.code(), .state = 1 } },
+        }});
+        try pump(&field, &comp, &display.conn);
+        try testing.expectEqualStrings("éé", field.text[0..field.len]);
+        // Holding the e that ended "´ e" types e, as text alone.
+        var loop: Loop = .{};
+        field.update(&loop);
+        const due = loop.deadline.?;
+        while (os.sys.monoNs() < due) os.sys.sleepNs(due - os.sys.monoNs());
+        loop = .{};
+        field.update(&loop);
+        try testing.expectEqualStrings("éée", field.text[0..field.len]);
+    }
+    display.conn.deinit();
+    try comp.join();
+}

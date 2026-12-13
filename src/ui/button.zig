@@ -61,7 +61,7 @@ pub fn button(ui: *Ui, label: []const u8, options: Options) bool {
     const id = id_mod.of(ui.scopeId(), options.key orelse label);
     const style: text.Style = .{ .face = ui.faces.button, .size = t.button.size };
     const label_w = text.measure(ui.fonts, style, label);
-    const w = @min(widthOf(ui, label), ui.available());
+    const w = @min(widthFor(t, label_w), ui.available());
     // Drawn without state (a duplicate id), it is known by its place, as text is.
     const place_key = ui.placeKey();
     const rect = ui.place(w, t.control_height);
@@ -101,7 +101,11 @@ pub fn button(ui: *Ui, label: []const u8, options: Options) bool {
 /// behind it, before it is made.
 pub fn widthOf(ui: *const Ui, label: []const u8) f32 {
     const t = ui.theme;
-    const label_w = text.measure(ui.fonts, .{ .face = ui.faces.button, .size = t.button.size }, label);
+    return widthFor(t, text.measure(ui.fonts, .{ .face = ui.faces.button, .size = t.button.size }, label));
+}
+
+/// How wide a button is around a label `label_w` wide, where there is room.
+fn widthFor(t: *const theme_mod.Theme, label_w: f32) f32 {
     return @max(label_w + 2 * t.control_pad, t.control_min_width);
 }
 
@@ -167,7 +171,7 @@ fn paint(ui: *Ui, rect: draw.Rect, label: []const u8, label_w: f32, options: Opt
     const whole = label_w + 2 * t.control_pad <= rect.w;
     const x = if (whole) rect.x + (rect.w - label_w) / 2 else rect.x + t.control_pad;
     const top = rect.y + (rect.h - face.lineHeight(style.size)) / 2;
-    _ = try text.addText(&ui.list, ui.fonts, style, x, top, l.text, label, if (whole) null else room);
+    _ = try text.render.addMeasured(&ui.list, ui.fonts, style, x, top, l.text, label, label_w, if (whole) null else room);
 
     if (ring) {
         const out = t.focus_gap + t.focus_width;
@@ -203,4 +207,58 @@ test "a plain button's hover fades in from nothing without darkening" {
     try std.testing.expectEqual(t.plain.hover.r, half.r);
     try std.testing.expect(half.a > 0 and half.a < t.plain.hover.a);
     try std.testing.expect(look(t, .plain, true, 0, 0).fill.isClear());
+}
+
+test "a button's label is placed and cut the same with its width measured once" {
+    const harness = @import("testing.zig");
+    const fonts_mod = @import("fonts.zig");
+    const labels = [_][]const u8{ "", "OK", "Reset", "AVATAR To “Wävy”", "A label far too long for most of these" };
+    const Buttons = struct {
+        fn view(ui: *Ui, _: void) void {
+            ui.column(.{ .pad = 7, .gap = 3 });
+            defer ui.end();
+            for (labels) |label| _ = button(ui, label, .{ .kind = .plain });
+        }
+    };
+    var fonts: text.Fonts = .{};
+    _ = try fonts.addVariable(fonts_mod.inter_variable, &.{.wght(400)});
+    var want: draw.List = .init(std.testing.allocator);
+    defer want.deinit();
+    var cut: usize = 0;
+    var nothing: usize = 0;
+    for ([_]u32{ 20, 46, 52, 90, 137, 400 }) |width| {
+        var h: harness.Harness = undefined;
+        try h.init(std.testing.allocator, .{ .size = .{ width, 260 }, .fonts = &fonts });
+        defer h.deinit();
+        const t = h.ui.theme;
+        const style: text.Style = .{ .face = h.ui.faces.button, .size = t.button.size };
+        for ([_]f32{ 400, 800, 437, 400 }) |weight| {
+            try fonts.vary(0, &.{.wght(weight)});
+            const out = try h.frame(Buttons.view, {});
+            // What each label is, worked out apart from `button`: measured again, then fitted.
+            want.reset();
+            for (labels) |label| {
+                const rect = h.ui.find(.button, label).?.rect;
+                try std.testing.expectEqual(@min(widthOf(&h.ui, label), @as(f32, @floatFromInt(width)) - 14), rect.w);
+                const label_w = text.measure(&fonts, style, label);
+                const whole = label_w + 2 * t.control_pad <= rect.w;
+                const x = if (whole) rect.x + (rect.w - label_w) / 2 else rect.x + t.control_pad;
+                const top = rect.y + (rect.h - fonts.get(style.face).lineHeight(style.size)) / 2;
+                _ = try text.addText(&want, &fonts, style, x, top, t.plain.text, label, if (whole) null else @max(rect.w - 2 * t.control_pad, 0));
+            }
+            var n: usize = 0;
+            for (out.list.commands.items) |*cmd| if (cmd.* == .text) {
+                try std.testing.expect(n < want.commands.items.len);
+                const other = &want.commands.items[n].text;
+                n += 1;
+                try std.testing.expectEqual(other.*, cmd.text);
+                const words = out.list.textOf(&cmd.text);
+                try std.testing.expectEqualStrings(want.textOf(other), words);
+                if (std.mem.endsWith(u8, words, text.ellipsis)) cut += 1;
+            };
+            try std.testing.expectEqual(want.commands.items.len, n);
+            nothing += labels.len - n;
+        }
+    }
+    try std.testing.expect(cut > 10 and nothing > 0);
 }

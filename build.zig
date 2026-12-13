@@ -8,6 +8,21 @@
 
 const std = @import("std");
 
+/// Read the version of a Zig package from its manifest. An app can call
+/// `@import("zui").packageVersion(b, @embedFile("build.zig.zon"))` in its own build.
+pub fn packageVersion(b: *std.Build, manifest: [:0]const u8) []const u8 {
+    var diagnostics: std.zon.parse.Diagnostics = undefined;
+    const info = std.zon.parse.fromSlice(struct { version: []const u8 }, .{
+        .gpa = b.allocator,
+        .arena = b.allocator,
+        .source = manifest,
+        .diagnostics = &diagnostics,
+        .ignore_unknown_fields = true,
+    }) catch @panic("cannot read the version in build.zig.zon");
+    _ = std.SemanticVersion.parse(info.version) catch @panic("invalid version in build.zig.zon");
+    return info.version;
+}
+
 pub fn build(b: *std.Build) void {
     const ctx: Ctx = .{
         .b = b,
@@ -29,6 +44,7 @@ pub fn build(b: *std.Build) void {
 
     // ── os ──────────────────────────────────────────────────────── owner: os agent
     const os_options = b.addOptions();
+    os_options.addOption([]const u8, "version", packageVersion(b, @embedFile("build.zig.zon")));
     os_options.addOption(usize, "fuzz_rounds", b.option(usize, "fuzz-rounds", "Rounds per fuzz test (default 300)") orelse 300);
     // One module for the options: two `createModule()` calls on the same file break the zui test.
     const build_options = os_options.createModule();
@@ -143,6 +159,7 @@ pub fn build(b: *std.Build) void {
         .link_libc = true,
         .sanitize_thread = ctx.sanitize_thread,
         .imports = &.{
+            .{ .name = "build_options", .module = build_options },
             .{ .name = "os", .module = os },
             .{ .name = "dbus", .module = dbus },
             .{ .name = "wl", .module = wl },

@@ -1,0 +1,2 @@
+# Keep the Unicode test corpus byte-identical to the upstream file, including its header.
+src/text/testing/GraphemeBreakTest.txt -text whitespace=-blank-at-eol

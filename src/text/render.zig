@@ -13,7 +13,20 @@ const cache_mod = @import("cache.zig");
 /// Adds one line of text whose line box's top-left is (`x`, `top`), in logical pixels. With
 /// `max_width`, text that doesn't fit is cut and ends in "…". Returns the width drawn.
 pub fn addText(l: *draw.List, fonts: *const layout.Fonts, style: layout.Style, x: f32, top: f32, color: draw.Color, words: []const u8, max_width: ?f32) error{OutOfMemory}!f32 {
-    const shown: layout.Fit = if (max_width) |most| layout.fit(fonts, style, words, most) else uncut(fonts, style, words);
+    return addShown(l, fonts, style, x, top, color, if (max_width) |most| layout.fit(fonts, style, words, most) else uncut(words, layout.measure(fonts, style, words)));
+}
+
+/// Like `addText`, reusing the width measured for layout. Pass the result of `layout.measure`
+/// for these exact fonts, style and words. Measure again after changing a face with `Fonts.vary`.
+/// Only overflowing lines need a second pass through `layout.fit`. Returns the width drawn.
+pub fn addMeasured(l: *draw.List, fonts: *const layout.Fonts, style: layout.Style, x: f32, top: f32, color: draw.Color, words: []const u8, width: f32, max_width: ?f32) error{OutOfMemory}!f32 {
+    // The question `layout.fit` asks, the same way round: a NaN doesn't fit.
+    const fits = if (max_width) |most| width <= most else true;
+    return addShown(l, fonts, style, x, top, color, if (fits) uncut(words, width) else layout.fit(fonts, style, words, max_width.?));
+}
+
+/// Adds the command for a line that has been laid out: the one place its bounds are worked out.
+fn addShown(l: *draw.List, fonts: *const layout.Fonts, style: layout.Style, x: f32, top: f32, color: draw.Color, shown: layout.Fit) error{OutOfMemory}!f32 {
     const face = fonts.get(style.face);
     const width = shown.total;
     // Too narrow for even "…": nothing to draw.
@@ -35,8 +48,8 @@ pub fn addText(l: *draw.List, fonts: *const layout.Fonts, style: layout.Style, x
     return width;
 }
 
-fn uncut(fonts: *const layout.Fonts, style: layout.Style, words: []const u8) layout.Fit {
-    const width = layout.measure(fonts, style, words);
+/// A line that isn't cut, `width` wide.
+fn uncut(words: []const u8, width: f32) layout.Fit {
     return .{ .text = words, .cut = false, .dots = false, .width = width, .total = width };
 }
 
@@ -130,3 +143,55 @@ pub const Renderer = struct {
         return pen.x;
     }
 };
+
+test "addMeasured adds exactly what addText adds: whole, cut, too narrow, and at a varied weight" {
+    const testing = std.testing;
+    var fonts: layout.Fonts = .{};
+    _ = try fonts.add(@embedFile("inter_medium"));
+    const varied = try fonts.addVariable(@embedFile("inter_variable"), &.{.wght(400)});
+    var a: draw.List = .init(testing.allocator);
+    defer a.deinit();
+    var b: draw.List = .init(testing.allocator);
+    defer b.deinit();
+    const lines = [_][]const u8{ "", "i", "Notification settings", "AVATAR To 12:07 “Wävy” Tế", "Ha\u{323} Long Bay", "❤\u{fe0f} Rain", "bad \xff\xc3 bytes" };
+    var cuts: usize = 0;
+    var nothings: usize = 0;
+    for ([_]f32{ 400, 800, 437 }) |weight| {
+        // The same face id, other widths: nothing may be kept from the last weight.
+        try fonts.vary(varied, &.{.wght(weight)});
+        for ([_]layout.Style{
+            .{ .size = 14 },
+            .{ .face = varied, .size = 15 },
+            .{ .face = varied, .size = 13.3, .spacing = 0.4, .tabular = true },
+            .{ .size = 14, .spacing = -0.7 },
+            .{ .size = 14, .spacing = std.math.nan(f32) },
+        }) |style| for (lines) |words| {
+            const full = layout.measure(&fonts, style, words);
+            for ([_]?f32{
+                null,                                             full,              std.math.nextAfter(f32, full, 0),
+                std.math.nextAfter(f32, full, std.math.inf(f32)), full * 0.9,        full * 0.4,
+                3,                                                0,                 -5,
+                std.math.inf(f32),                                std.math.nan(f32),
+            }) |most| {
+                a.reset();
+                b.reset();
+                const want = try addText(&a, &fonts, style, 4.3, 5.6, .white, words, most);
+                const got = try addMeasured(&b, &fonts, style, 4.3, 5.6, .white, words, full, most);
+                try testing.expectEqual(@as(u32, @bitCast(want)), @as(u32, @bitCast(got)));
+                try testing.expectEqual(a.commands.items.len, b.commands.items.len);
+                if (a.commands.items.len == 0) {
+                    nothings += 1;
+                    continue;
+                }
+                const run = &a.commands.items[0].text;
+                const other = &b.commands.items[0].text;
+                inline for (@typeInfo(draw.list.Text).@"struct".field_names) |name|
+                    try testing.expect(std.mem.eql(u8, std.mem.asBytes(&@field(run, name)), std.mem.asBytes(&@field(other, name))));
+                try testing.expectEqualStrings(a.textOf(run), b.textOf(other));
+                if (a.textOf(run).len != words.len or !std.mem.eql(u8, a.textOf(run), words)) cuts += 1;
+            }
+        };
+    }
+    // All three answers came up.
+    try testing.expect(cuts > 50 and nothings > 50);
+}

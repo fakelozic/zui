@@ -6,12 +6,13 @@
 //! ```
 //!
 //! It is a small adapter around the same frame the test harness builds: the Wayland window
-//! (`surface.Toplevel`), the seat (`input.Seat`, keys by position: no libxkbcommon is loaded),
-//! `surface.Loop`, and a `ui.Ui`. Each pass of the loop:
+//! (`surface.Toplevel`), the seat (`input.Seat`, keys by position: no libxkbcommon is loaded
+//! unless `Options.text` asks for typing), `surface.Loop`, and a `ui.Ui`. Each pass of the loop:
 //!
 //! 1. Every Wayland message is handled first (buffered ones too). Pointer frames, keys and
 //!    keyboard focus for the window become `ui.Event`s, taken at once (`translate`), each with the
-//!    time it happened (`stamp`).
+//!    time it happened (`stamp`). With `Options.text`, what the seat commits as typed goes to
+//!    `Ui.inputText` right after the key that typed it.
 //! 2. A frame is built only when something needs one: input that changed what is shown, a new
 //!    size or scale, something moving or fading, or a time the view waits for (`Ui.deadline`), and
 //!    only when the compositor is ready for a frame (no frame callback out). The clock is read once
@@ -58,6 +59,19 @@ pub fn Options(comptime State: type) type {
         fonts: ?*const text.Fonts = null,
         /// Motion and fades (false: reduced motion). The view can change it with `Ui.setMotion`.
         motion: bool = true,
+        /// Typing for text targets (`Ui.textTarget`): libxkbcommon is loaded for the person's layout,
+        /// dead keys and Compose (`input.Options.compose`), and what they type goes to `Ui.inputText`.
+        /// False (buttons only): keys by position, and the library is never loaded.
+        text: bool = false,
+        /// With `text`: whose Compose sequences. Null takes the locale from the environment in
+        /// `run`, and "C" in `runOn`.
+        compose: ?input.compose.Source = null,
+        /// Experimental: one frame per refresh while the window is being resized
+        /// (`surface.Options.pace_resize`).
+        pace_resize: bool = false,
+        /// Experimental: how long the window is hidden before its spare buffer's memory is given
+        /// back; null never does (`surface.Options.reclaim_hidden_ns`).
+        reclaim_hidden_ns: ?u64 = null,
     };
 }
 
@@ -73,7 +87,9 @@ pub fn run(init: std.process.Init, comptime State: type, state: *State, options:
     try display.init(environ);
     defer display.deinit();
     const theme = options.theme orelse themeFrom(environ);
-    try runOn(init.gpa, &display, State, state, options, theme);
+    var with_locale = options;
+    if (options.text and options.compose == null) with_locale.compose = .of(environ);
+    try runOn(init.gpa, &display, State, state, with_locale, theme);
 }
 
 /// The theme `ZUI_THEME` names: `light`, or dark for anything else.
@@ -146,14 +162,18 @@ pub fn Runner(comptime State: type) type {
             r.ui = .init(gpa, .{ .fonts = r.fonts, .theme = r.theme, .motion = options.motion });
             errdefer r.ui.deinit();
             // Keys by position are all buttons and focus need (Tab, Enter, Space, Escape), so
-            // libxkbcommon isn't loaded. Text fields (phase 4) will turn it on.
-            try r.seat.init(&display.conn, &display.globals, .{ .xkb = false });
+            // libxkbcommon is loaded only for typing.
+            try r.seat.init(&display.conn, &display.globals, .{
+                .xkb = options.text,
+                .compose = if (options.text) options.compose orelse .named("C") else null,
+            });
             errdefer r.seat.deinit();
             try r.window.init(display, .{
                 .title = options.title,
                 .app_id = options.app_id,
                 .size = options.size,
                 .min_size = options.min_size,
+                .surface = .{ .pace_resize = options.pace_resize, .reclaim_hidden_ns = options.reclaim_hidden_ns },
             });
         }
 
@@ -174,6 +194,7 @@ pub fn Runner(comptime State: type) type {
                 else => {},
             };
             if (try r.seat.handle(m)) |ev| r.feed(ev);
+            r.feedText(os.sys.monoNs());
         }
 
         fn feed(r: *Self, ev: input.Event) void {
@@ -184,19 +205,28 @@ pub fn Runner(comptime State: type) type {
             for (events) |e| _ = r.ui.inputAt(e, at);
         }
 
+        /// What the seat committed as typed, for the window (taken even when it isn't, so it
+        /// can't wait for another surface's next key).
+        fn feedText(r: *Self, now: u64) void {
+            const c = r.seat.takeCommit() orelse return;
+            if (c.surface != r.window.surface.id) return;
+            _ = r.ui.inputText(c.text(), stampMs(c.time, now));
+        }
+
         /// After the messages: key repeats, then a build if one is needed and the compositor is
         /// ready, then a frame if the surface wants one, then the next wake.
         pub fn update(r: *Self, loop: *surface.Loop) !void {
             if (r.closing) return loop.stop();
             const now = os.sys.monoNs();
             while (r.seat.repeat(now)) |ev| r.feed(ev);
+            r.feedText(now); // the key that ended a dead-key sequence repeats as text alone
             _ = r.window.surface.check(now);
             const s = &r.window.surface;
             const size = r.window.size();
             const scale = s.wanted();
             const fresh = size[0] != r.built[0] or size[1] != r.built[1] or scale.per120 != r.built[2];
             const ready = s.configured and size[0] > 0 and size[1] > 0 and !r.window.states.suspended and
-                (s.frame_callback == 0 or s.must_commit);
+                !s.waiting();
             if (ready and (fresh or r.ui.needsFrameAt(now))) try r.build(size, scale, now);
             s.animate(r.ui.animating);
             if (r.window.wantsFrame()) if (try r.window.begin()) |frame| {
@@ -240,11 +270,15 @@ pub fn Runner(comptime State: type) type {
 /// ago on that clock it is used, so motion starts when the button was pressed and not when we got
 /// to read it. Otherwise, and for events without a time, it is `now`.
 pub fn stamp(ev: input.Event, now: u64) u64 {
-    const ms: u32 = switch (ev) {
+    return stampMs(switch (ev) {
         .pointer => |f| f.time,
         .key => |k| k.time,
         else => 0,
-    };
+    }, now);
+}
+
+/// `stamp` for an event time in ms (0: none), such as an `input.Commit`'s.
+pub fn stampMs(ms: u32, now: u64) u64 {
     if (ms == 0) return now;
     const now_ms = now / std.time.ns_per_ms;
     const ago = @as(u32, @truncate(now_ms)) -% ms;
@@ -287,7 +321,7 @@ pub fn translate(ev: input.Event, window: u32, out: *[max_events]ui.Event) []ui.
                 .enter, .kp_enter => .enter,
                 .space => .space,
                 .escape => .escape,
-                else => return out[0..0],
+                else => editKey(&k) orelse return out[0..0],
             };
             push(out, &n, .{ .key = .{
                 .key = key,
@@ -307,6 +341,34 @@ pub fn translate(ev: input.Event, window: u32, out: *[max_events]ui.Event) []ui.
         .modifiers, .keymap => {},
     }
     return out[0..n];
+}
+
+/// The editing key `k` is for a text target. With a keysym it goes by that, so the keypad's 4 is
+/// Left only with Num Lock off; by position, the keypad is digits.
+fn editKey(k: *const input.KeyEvent) ?ui.event.Key {
+    const sym = input.keys.keysym;
+    if (k.sym != sym.none) return switch (k.sym) {
+        sym.backspace => .backspace,
+        sym.delete, 0xff9f => .delete, // KP_Delete
+        sym.left, 0xff96 => .left, // KP_Left
+        sym.right, 0xff98 => .right,
+        sym.up, 0xff97 => .up,
+        sym.down, 0xff99 => .down,
+        sym.home, 0xff95 => .home,
+        sym.end, 0xff9c => .end,
+        else => null,
+    };
+    return switch (k.key) {
+        .backspace => .backspace,
+        .delete => .delete,
+        .left => .left,
+        .right => .right,
+        .up => .up,
+        .down => .down,
+        .home => .home,
+        .end => .end,
+        else => null,
+    };
 }
 
 fn push(out: *[max_events]ui.Event, n: *usize, e: ui.Event) void {

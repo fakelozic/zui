@@ -8,7 +8,9 @@
 A small Zig UI library for Wayland desktop apps, built from code that already ships in
 [lull](https://github.com/fakelozic/lull) and [tape](https://github.com/fakelozic/tape).
 
-**Status: phases 0–2 built** (`os`, `wl`, `draw`, `text`, `surface`, `input`, `dbus`), with docs and 623 tests.
+**[v0.1.0](CHANGELOG.md)** · Read `zui.version` to check which version your app uses.
+
+**Status: phases 0–2 built** (`os`, `wl`, `draw`, `text`, `surface`, `input`, `dbus`), with docs and 705 tests.
 Phase 3a, the widgets, has begun: `zui.run` and a polished button run `examples/counter`, and
 [`zui.motion`](docs/concepts/motion.md) moves things the same way at any frame rate (`examples/motion`). See [Getting started](docs/getting-started.md) and the [plan](PLAN.md).
 
@@ -27,7 +29,7 @@ zui is an early preview: one widget so far (the button), and the API will change
 
 ```sh
 git clone https://github.com/fakelozic/zui && cd zui
-zig build test               # 623 tests, no screen needed
+zig build test               # 705 tests, no screen needed
 zig build && ./zig-out/bin/hello   # a themed window with text
 ./zig-out/bin/counter        # PLAN.md's first app: a count and a button
 ./zig-out/bin/typography     # one variable font, any weight and optical size
@@ -40,8 +42,19 @@ For CPU [drawing times](docs/concepts/drawing.md#frame-times), run
 `zig build bench-canvas -Doptimize=ReleaseSafe`. This works without a display.
 
 To add zui to an app, follow the [tested counter setup](docs/getting-started.md#adding-zui-to-an-app).
-The `v0.0.1` tag predates the widget API. The guide pins a revision with `Ui` and `run` and
-explains how to use a local checkout for motion.
+It fetches `v0.1.0`, which includes widgets, motion and `zui.run`. If you're upgrading from
+`v0.0.1`, see the [migration notes](CHANGELOG.md#breaking).
+
+Two features are opt-in in `zui.run`.
+
+- **Typing.** Set `.text = true` to load libxkbcommon for keyboard layouts, dead keys and
+  Compose. Use `Ui.textTarget` and `Ui.typed` for a field you draw yourself. By default,
+  `zui.run` handles keys by position. Apps using `input.Seat` directly can enable
+  [Compose](docs/concepts/input.md#typed-text-dead-keys-and-compose) with `input.Options.compose`.
+- **Wayland experiments.** Use `pace_resize` to group interactive resize events within a frame,
+  or `reclaim_hidden_ns` to release spare buffer memory after a window has been hidden for a while.
+  Both default to off. See [Surfaces](docs/concepts/surfaces.md#interactive-resizing-experimental)
+  for measurements and limitations.
 
 ## Made with zui
 

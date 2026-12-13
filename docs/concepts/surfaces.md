@@ -76,6 +76,7 @@ const App = struct {
     /// After every message is handled: draw if a frame is wanted, then say when to wake.
     pub fn update(app: *App, loop: *surface.Loop) !void {
         if (app.closing) return loop.stop();
+        _ = app.window.surface.check(os.sys.monoNs()); // `.visible = false` once frames stop
         if (app.window.wantsFrame()) {
             if (try app.window.begin()) |frame| {
                 var canvas = frame.canvas(); // logical pixels in, device pixels out
@@ -87,7 +88,7 @@ const App = struct {
                 try app.window.present(&frame); // asks for the next frame callback too
             }
         }
-        loop.wakeAt(app.window.surface.deadline()); // the unseen rule's check
+        loop.wakeAt(app.window.surface.deadline()); // when to check again; never without `check` above
     }
 };
 ```
@@ -304,7 +305,11 @@ at most once per refresh, and not at all while the compositor isn't showing it. 
 exceptions:
 
 - A **configure** is answered at once, callback or not: the compositor waits for that commit.
-  That frame's callback replaces the one still out, whose `done` then no longer counts.
+  That frame keeps the callback still out instead of asking for another, so a surface never has
+  more than one. KWin, Mutter and wlroots answer every callback asked for since their last repaint
+  together, so the old one comes when a new one would. Asking for a new one each time cost one of
+  the connection's 512 ids per frame until the compositor answered: virtual KWin answers none and
+  sends a configure for every pointer event of a resize, and zui ran out of ids within a second.
 - An **animation** (`surface.animate(true)`) wants a frame after every callback, damaged or
   not. `commit(true)` asks for a callback without a new buffer.
 
@@ -321,6 +326,67 @@ says `.visible = false`, once. Stop animating then. The callback's arrival says 
 true`. `surface.deadline()` is when to check next; pass it to `loop.wakeAt`, which the example
 above does. A toplevel's suspended state says the same thing earlier, with a configure:
 `window.visible()` combines both.
+
+The deadline stays in the past until `surface.check(now)` has run, so call `check` before you pass
+`deadline()` on, on every pass. A loop that wakes for it and never checks spins a core as soon as
+a callback is a second late.
+
+### Interactive resizing (experimental)
+
+While the person drags an edge, KWin sends a new size for every pointer event: 1,994 new sizes
+from 2,000 moves at 1,000 a second on virtual KWin 6.8.4, whether the window answers or not. That
+is about 17 sizes per refresh at 60 Hz and 7 at 144 Hz. By default zui answers each one with a
+whole frame in new buffers, as it answers any configure. On virtual KWin that was 2,000 frames in
+2 s, 757 ms of drawing for a 700×400 window.
+
+`Options.pace_resize = true` (`.pace_resize` in `zui.run`) makes such a frame wait for the
+callback while the compositor says `resizing`: the sizes that arrive between two refreshes give
+one frame, at the last of them. The rest is unchanged:
+
+- Every other configure is answered at once: the end of the resize (a size still held back is
+  shown then, even when the last configure repeats it), maximize, tiling, and one still waiting
+  when a resize begins.
+- A hidden window (`suspended`) is never paced, and one that comes back is answered at once.
+- If callbacks stop, a size waits no longer than the unseen rule (one second), and then each is
+  answered at once again.
+
+It is off by default because the evidence is half in. Mutter already sends one size per callback
+(283 of 286 callbacks during a 1,000 Hz drag at 144 Hz, and 118 of 119 at 60 Hz), so there the
+option changes nothing: the same frames, the last size shown within a millisecond of its
+configure. KWin's rate above comes from virtual KWin, which can't composite without a GPU, so it
+answers no callbacks at all: how many sizes a compositing KWin sends per callback, and whether it
+holds a callback back until the resize's commit (which would make each size wait the full second),
+is not measured. Try it on a real KWin desktop before turning it on.
+
+### Giving back a hidden window's memory (experimental)
+
+A window keeps both its buffers while hidden. `Options.reclaim_hidden_ns` (`.reclaim_hidden_ns`
+in `zui.run`) gives back the memory of the spare ones once the window has been hidden that long:
+suspended (minimised, another workspace), or its callbacks stopped. It runs in `check`, so an app
+that calls `check` and passes `deadline()` to its loop needs nothing more; with it off (null, the
+default) neither does anything new.
+
+- Only a buffer the compositor has released, that isn't the last one shown and isn't handed out
+  by `begin`, goes. Only pages wholly inside it go (the kernel's page size, not the target's
+  smallest), since two buffers can share one. The file keeps its size and the compositor is told
+  nothing.
+- That buffer is marked fresh first, so its next frame is drawn whole; a refusal from the kernel
+  costs a whole redraw, never a wrong pixel.
+- Coming back before the delay cancels it. A frame drawn while hidden starts the delay again, and
+  a buffer released after the delay is given back as it comes. With nothing to give back the
+  surface sets no deadline, so a hidden window sleeps.
+
+On virtual KWin 6.8.4 (minimise through the window, restore through a KWin script, 100 times each),
+a 1001×701 window went from 5,484 to 2,748 KiB of shared memory and a 1200×700 one from 6,564 to
+3,288 KiB, with one loop pass while hidden and no picture wrong. The first frame back was drawn
+whole, in at most 5.6 ms (ReleaseSafe, a plain scene of boxes); the next took 0.03 ms. Mutter
+releases each buffer at once, so zui draws every frame into the same one and the second is never
+touched: there is nothing to give back.
+
+The price is that first frame. At 2880×1800 a whole repaint took 5.84 ms without text in the
+Ghostty study, close to a 144 Hz refresh, so keep the delay at some seconds (5 is a start) and leave
+it off for windows that are shown and hidden often. Not yet measured: a real desktop's task-bar
+previews and Alt+Tab, fractional scale, and windows full of text.
 
 ## Glass and blur
 

@@ -42,11 +42,11 @@ pub const Glyph = struct {
 pub const GlyphCache = struct {
     /// How big a cache may get.
     pub const Options = struct {
-        /// Slots the table starts with; rounded up to a power of two. Made by `init` (16 bytes
+        /// Slots the table starts with; rounded up to a power of two. Made by `init` (24 bytes
         /// each).
         slots: u32 = 1024,
         /// The most slots the table grows to; rounded up to a power of two, and never below
-        /// `slots`. Three quarters of them hold glyphs. The default, 16,384, is 256 KB.
+        /// `slots`. Three quarters of them hold glyphs. The default, 16,384, is 384 KiB.
         max_slots: u32 = 16384,
         /// The most bytes of coverage kept. The arena grows to it as glyphs are drawn.
         bytes: usize = 1 << 20,
@@ -326,6 +326,8 @@ test "the slot table grows past its start, so a big working set stays warm" {
     var fonts: layout.Fonts = .{};
     _ = try fonts.add(@embedFile("inter_medium"));
     const face = fonts.get(0);
+    // What `Options` says a slot costs.
+    try std.testing.expectEqual(@as(usize, 24), @sizeOf(GlyphCache.Entry));
     var cache: GlyphCache = try .init(gpa, .{ .slots = 64, .max_slots = 1024 });
     defer cache.deinit();
     const chars = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";

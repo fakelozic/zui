@@ -12,12 +12,19 @@
 //!
 //! **Frames.** Every `present` asks for a frame callback, and the next frame waits for it, so a
 //! surface draws at most once per refresh and not at all while the compositor isn't showing it.
-//! A configure may be answered at once, callback or not. A configure that changes nothing the
-//! buffer shows (same size, same scale, a buffer already up) is answered by `answer` with a bare
+//! A configure may be answered at once, callback or not; that frame keeps the callback still out
+//! instead of asking for another, so there is never more than one. A configure that changes
+//! nothing the buffer shows (same size, same scale, a buffer already up) is answered by `answer` with a bare
 //! commit, not a new frame: KWin re-configures a window when it gains focus, and drawing that
 //! frame into the second buffer made its pages resident for nothing. If an asked-for callback hasn't come
 //! after `unseen_ns`, the surface counts as unseen (lull: the compositor stops frame callbacks for
 //! a window nobody can see) and says so once; the callback's arrival makes it seen again.
+//!
+//! Two opt-in options change what happens at the edges of that, both off until a real KWin has shown
+//! they pay (docs/concepts/surfaces.md): `Options.pace_resize` lets the sizes of an interactive
+//! resize wait for the callback too, and `Options.reclaim_hidden_ns` gives back the spare buffers'
+//! memory once the surface has been hidden that long. Both run on `deadline` and `check`, which an
+//! app calls anyway.
 //!
 //! **Damage.** Logical pixels in, device pixels out: damage is in buffer (device) pixels, as
 //! `damage_buffer` takes it. A resize or a scale change damages everything. With several buffers,
@@ -106,6 +113,21 @@ pub const Options = struct {
     /// nothing paces the frames (each `begin` waits only for a free buffer), the surface is never
     /// unseen, and `animate` keeps nothing coming.
     frame_callbacks: bool = true,
+    /// Experimental, off by default. While the compositor says the window is being resized
+    /// (`xdg_toplevel`'s `resizing` state), a new size waits for the frame callback too: sizes
+    /// that arrive between two refreshes give one frame, at the last of them, instead of one
+    /// frame and one new pool each. Every other configure (the end of the resize included) is
+    /// still answered at once, and so are sizes once callbacks stop (`unseen_ns`). Off costs
+    /// nothing; on, a size can show up to one refresh later. Whether it saves anything depends on
+    /// how many sizes the compositor sends per refresh, which isn't measured on a real KWin.
+    pace_resize: bool = false,
+    /// Experimental, off (null) by default. Once the surface has been hidden this long (suspended,
+    /// or its frame callbacks stopped; a frame drawn meanwhile starts the time again), `check`
+    /// gives back the memory of the buffers nobody needs (`shm.Pool.reclaim`): half of a hidden
+    /// window's pixels with two buffers. The price is the first frame after it comes back, drawn
+    /// whole when the compositor holds the other buffer (KWin). Keep it at some seconds, so
+    /// switching workspaces back and forth costs nothing; `std.time.ns_per_s * 5` is a start.
+    reclaim_hidden_ns: ?u64 = null,
 };
 
 /// A buffer ready to draw into, from `Surface.begin`.
@@ -172,6 +194,9 @@ pub const Surface = struct {
     configured: bool = false,
     /// A configure waits for its commit: the next frame needn't wait for a frame callback.
     must_commit: bool = false,
+    /// That configure came during an interactive resize, under `Options.pace_resize`: its frame
+    /// waits for the callback after all (`waiting`). The role sets it.
+    paced: bool = false,
     /// Device rectangles changed since the last present.
     damage: draw.Region = .{},
     /// Everything changed (a resize, a scale change, the first frame).
@@ -184,6 +209,11 @@ pub const Surface = struct {
     animating: bool = false,
     /// Frame callbacks arrive (see `unseen_ns`).
     seen: bool = true,
+    /// The role says nobody can see it (`setSuspended`).
+    suspended: bool = false,
+    /// Since when it has been hidden, or last drawn while hidden (monotonic ns); null when it isn't
+    /// hidden. See `Options.reclaim_hidden_ns`.
+    hidden_since: ?u64 = null,
     /// The viewport destination last sent, or the buffer scale last sent without a viewport.
     sent_destination: [2]u32 = .{ 0, 0 },
     sent_buffer_scale: u32 = 1,
@@ -275,6 +305,7 @@ pub const Surface = struct {
             s.frame_callback = 0;
             if (!s.seen) {
                 s.seen = true;
+                if (!s.suspended) s.hidden_since = null;
                 return .{ .visible = true };
             }
             return .frame;
@@ -417,11 +448,26 @@ pub const Surface = struct {
         s.animating = on;
     }
 
+    /// Whether the next frame must wait for the frame callback still out. A configure's needn't,
+    /// except a `paced` one, and that only while callbacks come and a frame is up.
+    pub fn waiting(s: *const Surface) bool {
+        if (s.frame_callback == 0) return false;
+        return !s.must_commit or (s.paced and s.shown and s.seen);
+    }
+
+    /// The role says whether the compositor has suspended the surface. Coming back always cancels a
+    /// pending reclaim, even with an old callback still out.
+    pub fn setSuspended(s: *Surface, on: bool) void {
+        if (on == s.suspended) return;
+        s.suspended = on;
+        if (!on) s.hidden_since = null else if (s.hidden_since == null) s.hidden_since = os.sys.monoNs();
+    }
+
     /// Whether drawing a frame now would be shown: configured, the compositor ready for one, and
     /// something to draw (damage, an animation, or a configure to answer).
     pub fn wantsFrame(s: *const Surface) bool {
         if (!s.configured or s.size[0] == 0 or s.size[1] == 0) return false;
-        if (s.frame_callback != 0 and !s.must_commit) return false;
+        if (s.waiting()) return false;
         return s.must_commit or s.damage_all or !s.damage.isEmpty() or s.animating;
     }
 
@@ -430,7 +476,7 @@ pub const Surface = struct {
     /// a frame callback is still out, or every buffer is busy (a release brings one back).
     pub fn begin(s: *Surface) Error!?Frame {
         if (!s.configured or s.size[0] == 0 or s.size[1] == 0) return null;
-        if (s.frame_callback != 0 and !s.must_commit) return null;
+        if (s.waiting()) return null;
         const scale = s.wanted();
         const size = try s.bufferSize();
         if (!s.pool.fits(size[0], size[1], s.options.format)) {
@@ -444,6 +490,7 @@ pub const Surface = struct {
         // Only looked at: `present` records it, so a frame given up on loses nothing (zui review
         // 2026-12-11, ZUI-06).
         const redraw = s.pool.needs(index, &changed);
+        s.pool.drawing = index;
         return .{
             .pixels = s.pool.pixels(index),
             .width = size[0],
@@ -457,11 +504,15 @@ pub const Surface = struct {
 
     /// Shows a frame from `begin`: asks for a frame callback, attaches the buffer, damages what
     /// changed and commits. The role's double-buffered state (geometry, regions) is sent before.
-    /// A callback still out (a configure answered before it came) is replaced: its done no longer
-    /// counts. If the present fails, the new callback is forgotten and the old one kept.
+    /// A callback still out (a configure answered before it came) is kept, not replaced: KWin,
+    /// Mutter and wlroots answer every callback asked for since their last repaint together at the
+    /// next one, so it comes when a new one would. A new one each time took one of the connection's
+    /// 512 ids per frame until the compositor answered; virtual KWin answers none and sends a
+    /// configure per pointer event during a resize, and zui ran out of ids within a second
+    /// (2026-12-13). If the present fails, a callback it asked for is forgotten.
     pub fn present(s: *Surface, f: *const Frame) Error!void {
         const c = &s.display.conn;
-        const callback = if (s.options.frame_callbacks) try p.wl_surface.frame(c, s.id) else 0;
+        const callback = if (s.options.frame_callbacks and s.frame_callback == 0) try p.wl_surface.frame(c, s.id) else 0;
         // tape: if this frame never commits, its callback never comes, and nothing would ever be
         // drawn again. Forgotten, not just dropped, so its id comes back if it went out after all
         // (zui review 2026-12-09).
@@ -476,11 +527,11 @@ pub const Surface = struct {
             try p.wl_surface.damage_buffer(c, s.id, area.x0, area.y0, @intCast(area.width()), @intCast(area.height()));
         }
         try p.wl_surface.commit(c, s.id);
-        // The one this replaces is forgotten, so its done is dropped and its id still comes back,
-        // even if the surface is destroyed before that done (zui review 2026-12-09).
-        if (s.frame_callback != 0) c.forget(s.frame_callback);
-        s.frame_callback = callback;
-        if (callback != 0) s.frame_asked = os.sys.monoNs();
+        if (callback != 0) {
+            s.frame_callback = callback;
+            s.frame_asked = os.sys.monoNs();
+        }
+        if (s.hidden_since != null) s.hidden_since = os.sys.monoNs();
         const changed: draw.Region = if (s.damage_all) .of(.whole(f.width, f.height)) else s.damage;
         s.pool.shown(f.index, &changed);
         s.pool.markBusy(f.index);
@@ -522,19 +573,40 @@ pub const Surface = struct {
     }
 
     /// When `check` next needs to run (monotonic ns), or null: the time an asked-for frame
-    /// callback turns the surface unseen.
+    /// callback turns the surface unseen, or a hidden one's spare buffers go. It stays in the past
+    /// until `check` has run, so a loop that only wakes for it and never checks would spin.
     pub fn deadline(s: *const Surface) ?u64 {
+        const unseen = s.unseenAt() orelse return s.reclaimAt();
+        return @min(unseen, s.reclaimAt() orelse return unseen);
+    }
+
+    /// The unseen rule: once an asked-for frame callback is `unseen_ns` late, says `.visible =
+    /// false`, once. Then `Options.reclaim_hidden_ns`. Call it when `deadline` passes (or every
+    /// pass of the loop, before drawing; it is cheap).
+    pub fn check(s: *Surface, now: u64) ?Event {
+        var event: ?Event = null;
+        if (s.unseenAt()) |at| if (now >= at) {
+            s.seen = false;
+            if (s.hidden_since == null) s.hidden_since = now;
+            event = .{ .visible = false };
+        };
+        if (s.reclaimAt()) |at| if (now >= at) {
+            _ = s.pool.reclaim();
+        };
+        return event;
+    }
+
+    fn unseenAt(s: *const Surface) ?u64 {
         if (s.frame_callback == 0 or !s.seen) return null;
         return s.frame_asked + unseen_ns;
     }
 
-    /// The unseen rule: once an asked-for frame callback is `unseen_ns` late, says `.visible =
-    /// false`, once. Call it when `deadline` passes (or every pass of the loop; it is cheap).
-    pub fn check(s: *Surface, now: u64) ?Event {
-        const due = s.deadline() orelse return null;
-        if (now < due) return null;
-        s.seen = false;
-        return .{ .visible = false };
+    /// Null also when there is nothing to give back: a hidden surface then sleeps with no timeout
+    /// until the compositor releases a buffer.
+    fn reclaimAt(s: *const Surface) ?u64 {
+        const after = s.options.reclaim_hidden_ns orelse return null;
+        const since = s.hidden_since orelse return null;
+        return if (s.pool.reclaimable()) since +| after else null;
     }
 
     /// Sets the input region: only `rects` (logical surface pixels: x, y, w, h) take pointer and

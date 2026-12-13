@@ -252,6 +252,12 @@ pub const Mods = struct {
         return m.shift == want.shift and m.ctrl == want.ctrl and m.alt == want.alt and m.super == want.super;
     }
 
+    /// A key pressed with these types its text: Ctrl, Alt and Super make it a shortcut instead. AltGr
+    /// is none of them (it picks the third letter of a key), so "€" on a German keyboard types.
+    pub fn types(m: Mods) bool {
+        return !(m.ctrl or m.alt or m.super);
+    }
+
     /// None of Shift, Ctrl, Alt and Super is on.
     pub fn none(m: Mods) bool {
         return m.only(.{});

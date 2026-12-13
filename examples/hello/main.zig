@@ -90,6 +90,9 @@ const App = struct {
     /// After the messages: rebuild the scene if the size changed, draw if a frame is wanted.
     pub fn update(app: *App, loop: *surface.Loop) !void {
         if (app.closing) return loop.stop();
+        // The unseen rule. `deadline` stays in the past until `check` has run: without it, a
+        // window whose frame callbacks stopped (hidden) spun a core waking for it.
+        _ = app.window.surface.check(zui.os.sys.monoNs());
         const size = app.window.size();
         if (size[0] != app.built[0] or size[1] != app.built[1]) {
             try app.build(size);
@@ -105,7 +108,7 @@ const App = struct {
                 try app.window.present(&frame);
             }
         }
-        loop.wakeAt(app.window.surface.deadline());
+        loop.wakeAt(app.window.surface.deadline()); // when to check again; never without `check` above
     }
 
     /// The scene for a logical size: a heading, and a card with a line of text under it.

@@ -220,6 +220,16 @@ pub const Harness = struct {
         return h.ui.find(.handle, key_name) orelse error.NotFound;
     }
 
+    /// The text target `key` in the frame on screen.
+    pub fn textTarget(h: *Harness, key_name: []const u8) Error!ui_mod.Node {
+        return h.ui.find(.text, key_name) orelse error.NotFound;
+    }
+
+    /// Text typed now, as the platform commits it; true if a text target with focus took it.
+    pub fn typeText(h: *Harness, bytes: []const u8) bool {
+        return h.ui.inputText(bytes, h.now);
+    }
+
     /// The buffer as a PNG file's bytes. The caller frees them.
     pub fn png(h: *Harness, gpa: std.mem.Allocator) ![]u8 {
         const c = h.canvas();

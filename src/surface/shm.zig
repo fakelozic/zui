@@ -9,7 +9,9 @@
 //! last shown (PLAN.md §4.5).
 //!
 //! Memory: one memfd, mapped once. Its pages cost nothing until drawn on, so a second buffer that
-//! is never needed costs nothing either.
+//! is never needed costs nothing either. `reclaim` gives back the pages of buffers nobody needs while
+//! a surface is hidden (after Ghostty, which frees its swap chain then); the file keeps its size and
+//! the `wl_buffer`s stay as they are, so the compositor is told nothing.
 
 const std = @import("std");
 const os = @import("os");
@@ -17,6 +19,7 @@ const wl = @import("wl");
 const draw = @import("draw");
 
 const p = wl.protocol;
+const linux = std.os.linux;
 
 /// The most buffers in one pool (as many as `draw.BufferAge` tracks).
 pub const max_buffers = draw.BufferAge.max_buffers;
@@ -59,6 +62,12 @@ pub const Pool = struct {
     format: draw.Format = .xrgb8888,
     /// What each buffer still has to catch up on (see `take`).
     age: draw.BufferAge = .{},
+    /// The buffer handed out to draw into and not shown yet (`Surface.begin` sets it, `shown`
+    /// clears it): `reclaim` leaves it alone.
+    drawing: ?u8 = null,
+    /// The buffer shown last: `reclaim` leaves it alone, released or not. It has the least to catch
+    /// up on, so where the compositor releases at once (Mutter) the next frame stays a small one.
+    last_shown: ?u8 = null,
 
     /// Makes `count` buffers of `width` × `height` pixels in `format` (destroying any it had).
     /// Every buffer starts "fresh": the first frame drawn into each is drawn whole. On failure the
@@ -136,6 +145,8 @@ pub const Pool = struct {
     pub fn shown(pool: *Pool, index: u8, changed: *const draw.Region) void {
         pool.age.frame(changed);
         _ = pool.age.take(index, pool.width, pool.height);
+        pool.last_shown = index;
+        pool.drawing = null;
     }
 
     /// `needs` and `shown` at once, for a frame that is sure to be shown.
@@ -150,6 +161,40 @@ pub const Pool = struct {
         const n = @as(usize, pool.width) * pool.height;
         const all: [*]u32 = @ptrCast(pool.memory.ptr);
         return all[index * n ..][0..n];
+    }
+
+    /// Whether `reclaim` has something to give back.
+    pub fn reclaimable(pool: *const Pool) bool {
+        for (0..pool.count) |i| if (pool.spare(@intCast(i)) != null) return true;
+        return false;
+    }
+
+    /// Gives back the memory of every spare buffer: drawn on, released by the compositor, not the
+    /// one shown last and not being drawn. Each is drawn whole when next used. Only pages wholly
+    /// inside a buffer go, as neighbours can share one. Returns the bytes given back.
+    pub fn reclaim(pool: *Pool) usize {
+        var bytes: usize = 0;
+        for (0..pool.count) |i| {
+            const pages = pool.spare(@intCast(i)) orelse continue;
+            // Marked first, whatever the kernel answers: a refusal then costs one whole redraw, never
+            // a wrong pixel, and isn't tried again until the buffer has been drawn.
+            pool.age.fresh[i] = true;
+            pool.age.pending[i].clear();
+            // The mapping is shared: this empties the file's pages, not only our view of them.
+            if (linux.errno(linux.madvise(pages.ptr, pages.len, linux.MADV.REMOVE)) == .SUCCESS) bytes += pages.len;
+        }
+        return bytes;
+    }
+
+    /// The whole pages inside buffer `i`, when it is one `reclaim` may empty.
+    fn spare(pool: *const Pool, i: u8) ?[]align(std.heap.page_size_min) u8 {
+        if (pool.buffers[i].busy or pool.age.fresh[i] or pool.drawing == i or pool.last_shown == i) return null;
+        // The kernel's page size, which can be larger than the target's smallest (arm64: 4 to 64 KiB).
+        const page = std.heap.pageSize();
+        const one = @as(usize, pool.width) * pool.height * 4;
+        const start = std.mem.alignForward(usize, i * one, page);
+        const end = std.mem.alignBackward(usize, (i + 1) * one, page);
+        return if (start < end) @alignCast(pool.memory[start..end]) else null;
     }
 
     /// Marks buffer `index` as attached: it stays busy until the compositor releases it.
@@ -207,6 +252,81 @@ test "a pool's buffers are made, released by id, and caught up by age" {
     // The first buffer missed the small change while the second was drawn: it catches up on it.
     const catch_up = pool.take(first, &.{});
     try std.testing.expectEqual(@as(u64, 4), catch_up.area());
+}
+
+/// How many pages of `memory` hold something (shared memory's pages go when a hole is made in them).
+fn resident(memory: []align(std.heap.page_size_min) const u8) !usize {
+    var seen: [4096]u8 = undefined;
+    const n = std.math.divCeil(usize, memory.len, std.heap.pageSize()) catch unreachable;
+    if (linux.errno(linux.syscall3(.mincore, @intFromPtr(memory.ptr), memory.len, @intFromPtr(&seen))) != .SUCCESS) return error.Failed;
+    var count: usize = 0;
+    for (seen[0..n]) |s| count += s & 1;
+    return count;
+}
+
+test "reclaim empties only whole pages of spare buffers, at odd sizes, and never a busy, shown or drawn one" {
+    const page = std.heap.pageSize();
+    var c: wl.Conn = .{ .fd = -1 };
+    defer c.deinit();
+    c.objects[1] = .{ .interface = &p.wl_display.interface, .version = 1 };
+    const shm = try c.create(&p.wl_shm.interface, 1);
+    // Buffers that end inside a page, one that ends on one, and one smaller than a page.
+    for ([_][2]u32{ .{ 333, 257 }, .{ 501, 301 }, .{ 256, 256 }, .{ 7, 5 } }) |size| {
+        var pool: Pool = .{};
+        try pool.resize(&c, shm, size[0], size[1], .xrgb8888, 4);
+        defer pool.deinit(&c);
+        try std.testing.expect(!pool.reclaimable()); // nothing drawn yet
+        // All four shown in turn; 3 last. 0 is with the compositor and 1 handed out again.
+        for (0..4) |i| {
+            @memset(pool.pixels(@intCast(i)), 0xff000001 + @as(u32, @intCast(i)));
+            pool.shown(@intCast(i), &.of(.whole(size[0], size[1])));
+        }
+        pool.markBusy(0);
+        pool.drawing = 1;
+        const full = try resident(pool.memory);
+
+        const one = @as(usize, size[0]) * size[1] * 4;
+        const start = std.mem.alignForward(usize, 2 * one, page);
+        const end = std.mem.alignBackward(usize, 3 * one, page);
+        const expected = if (end > start) end - start else 0;
+        try std.testing.expectEqual(expected > 0, pool.reclaimable());
+        try std.testing.expectEqual(expected, pool.reclaim());
+        try std.testing.expectEqual(full - expected / page, try resident(pool.memory));
+        // The others keep every pixel, also in the pages they share with the emptied one.
+        for ([_]u8{ 0, 1, 3 }) |i| {
+            for (pool.pixels(i)) |v| try std.testing.expectEqual(0xff000001 + @as(u32, i), v);
+            try std.testing.expect(!pool.age.fresh[i]);
+        }
+        // Emptied once: nothing more to do until it has been drawn and shown again.
+        try std.testing.expect(!pool.reclaimable());
+        try std.testing.expectEqual(@as(usize, 0), pool.reclaim());
+        try std.testing.expectEqual(expected > 0, pool.age.fresh[2]);
+        if (expected > 0) try std.testing.expectEqual(@as(u64, size[0]) * size[1], pool.needs(2, &.{}).area());
+
+        // Shown, a buffer is no longer being drawn; another one shown makes it spare in turn.
+        pool.shown(1, &.{});
+        try std.testing.expect(pool.drawing == null and pool.last_shown == 1);
+        try std.testing.expectEqual(expected > 0, pool.reclaimable()); // 3 now
+    }
+}
+
+test "a reclaim the kernel refuses costs a whole redraw and isn't tried again" {
+    var c: wl.Conn = .{ .fd = -1 };
+    defer c.deinit();
+    c.objects[1] = .{ .interface = &p.wl_display.interface, .version = 1 };
+    const shm = try c.create(&p.wl_shm.interface, 1);
+    var pool: Pool = .{};
+    try pool.resize(&c, shm, 128, 64, .xrgb8888, 2);
+    defer pool.deinit(&c);
+    for (0..2) |i| {
+        @memset(pool.pixels(@intCast(i)), 0xff00ff00);
+        pool.shown(@intCast(i), &.{});
+    }
+    // Locked pages can't be taken away (madvise(2): EINVAL).
+    if (linux.errno(linux.mlock(pool.memory.ptr, pool.memory.len)) != .SUCCESS) return error.SkipZigTest;
+    try std.testing.expectEqual(@as(usize, 0), pool.reclaim());
+    try std.testing.expect(pool.age.fresh[0] and !pool.reclaimable());
+    for (pool.pixels(0)) |v| try std.testing.expectEqual(@as(u32, 0xff00ff00), v);
 }
 
 test "a resize that runs out of ids leaves no pool behind on the connection" {

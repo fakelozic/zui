@@ -56,8 +56,9 @@ theme, and testing a view without a window.
   this layer alone.
 - **`zui.wl`**: zui's own Wayland wire client with 11 protocols, and a build helper that adds an
   app's own protocols on the same connection. See [Protocols](concepts/protocols.md).
-- **`zui.draw`** and **`zui.text`**: the CPU canvas (squircle boxes, analytic shadows, gradients,
-  premultiplied glass), damage tracking, golden-image tests, TrueType text with a glyph cache. See
+- **`zui.draw`** and **`zui.text`** provide a CPU canvas with squircle boxes, shadows, gradients
+  and glass, damage tracking, golden-image tests and TrueType text with a glyph cache.
+  Wrapping and ellipsis cuts keep each grapheme cluster together. See
   [Pixels](concepts/pixels.md), [Drawing](concepts/drawing.md) and [Text](concepts/text.md).
 - **`zui.surface`**: windows, layer surfaces (bars, overlays, the invisible input catcher), session
   lock surfaces, shared-memory buffers with buffer age, fractional scale, frame pacing, blur, and
@@ -87,11 +88,11 @@ PLAN.md §6 lists every phase.
 
 ## Adding zui to an app
 
-Start in an empty project folder with `zig init`, or use an existing app. The `v0.0.1` tag
-predates `zui.Ui` and `zui.run`. Fetch this published revision for the counter.
+Start in an empty project folder with `zig init`, or use an existing app. This release
+includes the widgets, motion and `zui.run`. Read `zui.version` to see the linked version.
 
 ```sh
-zig fetch --save "git+https://github.com/fakelozic/zui#2f60fb012a3709a370d3aa26b3c6aa379bc12e308a656641c616c4dd6790067d"
+zig fetch --save "git+https://github.com/fakelozic/zui#v0.1.0"
 ```
 
 This adds `.zui` with a `.url` and a `.hash` to your `build.zig.zon`, and Zig checks the hash on
@@ -99,7 +100,7 @@ every build. Zig 0.17 unpacks dependencies into `zig-pkg/` in your project, so a
 your `.gitignore`. To pin a commit instead of a release, give its full 64-digit id: zui's git
 objects use SHA-256, and a short id fails with "ref not found".
 
-For `zui.motion`, use a checkout containing the motion layer. Replace the entire `.zui`
+To work on the app and zui together, replace the entire `.zui`
 entry under `.dependencies` with `.zui = .{ .path = "../zui" }` if the checkout is next to
 your app. Don't run `zig fetch --save` over a `.path` entry. Zig 0.17.1
 writes the URL into `.path`. Edit `.url` and `.hash` by hand instead, taking the hash from

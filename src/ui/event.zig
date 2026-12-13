@@ -15,7 +15,7 @@ pub const Button = enum {
 };
 
 /// The keys widgets react to. Others are `other`: widgets ignore them, so a platform need not
-/// send them at all.
+/// send them at all. Text isn't keys: it comes through `Ui.inputText`.
 pub const Key = enum {
     /// Tab: the next control (with Shift: the one before).
     tab,
@@ -25,6 +25,22 @@ pub const Key = enum {
     space,
     /// Escape: cancels a press.
     escape,
+    /// Backspace: a text target erases before the caret (`Ui.typed`).
+    backspace,
+    /// Delete: a text target erases after the caret.
+    delete,
+    /// The arrows, Home and End: a text target moves its caret.
+    left,
+    /// See `left`.
+    right,
+    /// See `left`.
+    up,
+    /// See `left`.
+    down,
+    /// See `left`.
+    home,
+    /// See `left`.
+    end,
     /// Any other key.
     other,
 };

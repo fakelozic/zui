@@ -100,6 +100,32 @@ five seconds; `es2gears_wayland` drew no frames there either. zui's unseen rule 
 surface unseen after a second. Test frame pacing, CPU and drawing on headless Mutter, which
 does composite. Seen with zui's probe (2026-12-09); lull's testing notes say the same.
 
+Why: without a render device KWin 6.8.4 has no compositor to run. Its log says "Found no render
+device!", `KWIN_COMPOSE=Q` (QPainter) is refused by the virtual backend, and KWin nested in a
+headless Mutter refuses it too ("zwp_linux_dmabuf_v1 v4 or newer is needed", then it quits). So
+no frame callback timing can come from KWin in the GPU-less sandbox (2026-12-13).
+
+It still handles windows: configures, `suspended`, buffer releases and interactive resizes all
+work there. Since it never answers a callback, a client that asks for a new one with each frame
+keeps every id: zui did, and ran out of its 512 ids during a resize. It now never has more than
+one callback out (see [Surfaces](concepts/surfaces.md#frame-pacing-and-the-unseen-rule)).
+
+### KWin sends a size for every pointer event of a resize
+
+During an interactive resize KWin 6.8.4 sends a configure for every pointer event: 1,994 new
+sizes from 2,000 moves at 1,000 a second, also to a window that acks and never commits. Mutter
+51 waits: one new size per frame callback, at 60 and at 144 Hz. `Options.pace_resize` (off by
+default) makes the extra sizes wait for the callback; whether a compositing KWin also sends
+several per callback is not measured. Seen with zui's probe on virtual KWin and headless Mutter,
+pointer driven by `org_kde_kwin_fake_input` and Mutter's remote desktop (2026-12-13).
+
+### KWin suspends a minimised window and gives back the spare buffer
+
+Minimised through `xdg_toplevel.set_minimized`, a window on virtual KWin 6.8.4 gets a configure
+with `suspended` at once, and the buffer it isn't showing is already released. Restored (by a
+KWin script), `suspended` goes. What `Options.reclaim_hidden_ns` needs, in each of 100 rounds at
+1001×701 and at 1200×700 (2026-12-13). Mutter releases every buffer at once (see above).
+
 ### Headless Mutter drops each virtual device's first event
 
 In a sandbox, headless Mutter's remote desktop drops the first event of each virtual input

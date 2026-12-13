@@ -273,6 +273,11 @@ pub const Toplevel = struct {
                     t.window = t.pick(t.pending_size, t.pending_states);
                     t.states = t.pending_states;
                     if (t.states.floating()) t.floating_size = t.window;
+                    const s = &t.surface;
+                    s.setSuspended(t.states.suspended);
+                    // `must_commit` without `paced`: another configure still waits for its frame,
+                    // and that one is answered at once.
+                    s.paced = s.options.pace_resize and t.states.resizing and !t.states.suspended and (s.paced or !s.must_commit);
                     const outer = t.surfaceSize();
                     t.surface.configure(outer[0], outer[1]);
                     // The window moved within the same surface (maximized at exactly the floating

@@ -108,7 +108,10 @@ pub const Loop = struct {
 
     /// Wakes the loop at `t` (monotonic ns, `zui.os.sys.monoNs`) at the latest. Deadlines last one
     /// wait: set the ones still needed on every update. Null does nothing, so a surface's
-    /// `deadline()` can be passed straight in.
+    /// `deadline()` can be passed straight in. A time that has passed makes the next `wait` not
+    /// sleep, so do (or drop) what was due before asking again: call `Surface.check` before passing
+    /// its `deadline()` on, and don't ask for a time only a frame would deal with while the window is
+    /// hidden. Asked again every pass, it keeps a core busy.
     pub fn wakeAt(loop: *Loop, t: ?u64) void {
         const at = t orelse return;
         loop.deadline = if (loop.deadline) |d| @min(d, at) else at;

@@ -99,6 +99,12 @@ latest: a tooltip in 500 ms, the next second of a clock, a key repeat. The earli
 A deadline lasts one wait, so `update` sets the ones still needed every time. `wakeAt(null)`
 does nothing, so a surface's `deadline()` can be passed straight in.
 
+A time that has passed makes the next `wait` return at once, so ask for it only once what was due
+has been done. A surface's `deadline()` stays in the past until its `check(now)` has run: call
+`check` first. And a time that only a frame deals with (a note that a paint clears) means nothing
+while the window is hidden, as no frame comes; asked again on every pass, it keeps a core busy.
+`zui.run` asks only for times still ahead.
+
 `wait` uses `ppoll`, so the timeout has nanosecond resolution; the kernel decides how late the
 wake really is.
 

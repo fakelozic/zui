@@ -3,9 +3,61 @@
 Every change an app might notice, newest first. Breaking changes say how to migrate. Versions are
 `v0.x.y` until 1.0; before 1.0 a minor version may break things, and each break is listed here.
 
-## Unreleased
+## v0.1.0 (2026-12-13)
 
-Fixes from the review of v0.0.1 (2026-12-11, 25 findings, all checked twice and all real).
+This release includes the 25 fixes from the review of v0.0.1. The new `zui.version`
+constant gives the package version linked into an app.
+
+### Text layout and rendering
+
+- `text.wrap` avoids rescanning the remaining paragraph for every line when a combining
+  accent or a zero-width space leaves the pen in place. A font or spacing setting that can
+  move the pen backwards still uses the conservative path.
+- `text.fit` and `text.wrap` keep grapheme clusters together. The 256-byte limit on a formatted
+  `Ui.label` also respects these boundaries. Use `text.graphemePrefix` for a byte limit of your own.
+- Common decomposed accents use the combined glyph when the font supplies it. Selectors and
+  joiners no longer produce missing-glyph boxes. This can change widths and line breaks.
+  See [Text](docs/concepts/text.md) for the limits of the built-in renderer.
+- Labels, headings and buttons reuse the width they measured for layout. Custom widgets can use
+  `text.render.addMeasured` with the result of `text.measure` from the same font instance, style
+  and text. Clipped lines still use the usual ellipsis and kerning rules.
+- The Zig package now includes [third-party notices](THIRD_PARTY.md), with the Unicode data notice.
+
+### Typing (opt-in)
+
+`zui.run` handles keys by position unless you enable typing. The lower-level `input.Seat`
+continues to load libxkbcommon for keyboard layouts by default. Both APIs leave Compose
+tables unloaded until requested.
+
+- `input.Options.compose` (`.of(environ)` for the person's locale, or `.named("C")`) turns on dead
+  keys and Compose. Typed text then comes as an `input.Commit` from `Seat.takeCommit`, after every
+  `handle` and every `repeat`, and `KeyEvent.text()` is always empty, so nothing is typed twice.
+  `Keyboard.composeWhy` says in a few words why Compose is off. Also `input.compose` and
+  `input.typing`. See [Input](docs/concepts/input.md#typed-text-dead-keys-and-compose).
+- `Ui.textTarget(key, rect)` makes a field the app draws itself: a press or Tab focuses it, and
+  `Ui.typed` hands out its text and editing keys (Backspace, Delete, arrows, Home, End, Enter,
+  Escape) once each, in the order they came and in order with clicks. `Ui.inputText` takes what the
+  platform committed. The queue is bounded (`ui.typing.Queue`: 64 items, 4 kB of text) and
+  allocates nothing; what doesn't fit is dropped and `inputText` says so. Also `ui.TextTarget`,
+  `ui.Typed`, `ui.typing`, `Harness.textTarget` and `Harness.typeText`.
+- `zui.run`: `Options.text = true` loads libxkbcommon for the person's layout, Compose and dead keys,
+  and passes commits to `Ui.inputText` right after the key that typed them. `Options.compose` picks
+  whose sequences (the environment's locale in `run`, "C" in `runOn`). `runner.stampMs` times a
+  commit as `stamp` times an event.
+
+### Wayland
+
+- A surface has at most one frame callback out. A configure answered before the callback came keeps
+  the one still out instead of asking for another (KWin, Mutter and wlroots answer them all together
+  at their next repaint anyway). Asking for a new one each time cost one of the connection's 512 ids
+  per frame: virtual KWin, which answers none and sends a configure for every pointer event of a
+  resize, ran zui out of ids (`error.TooManyObjects`) within a second.
+- Two experimental `surface.Options`, both **off by default** until a real KWin shows they pay:
+  `pace_resize` (sizes of an interactive resize wait for the frame callback, one frame per refresh)
+  and `reclaim_hidden_ns` (a window hidden that long gives back its spare buffers' memory, about
+  half of it with two buffers; the first frame back is drawn whole). `zui.run` passes both on from
+  its own `Options`. Also `Surface.waiting`, `Surface.setSuspended`, `shm.Pool.reclaim` and
+  `Pool.reclaimable`. See [Surfaces](docs/concepts/surfaces.md#interactive-resizing-experimental).
 
 ### Breaking
 
@@ -15,8 +67,13 @@ Fixes from the review of v0.0.1 (2026-12-11, 25 findings, all checked twice and 
   must ask `clicked` in the same build, as `button` does. A click nobody asks for is dropped.
   Clicks and drag updates keep their arrival order, including when timestamps match. The runner
   and replay use `Ui.buildLimit()` to process a burst of queued input before presenting.
-- `ui.Error` has `BadMotion`, `ui.Role` has `handle` and `ui.Output` has `next`: an exhaustive `switch`
-  needs the first two, and code that makes an `Output` itself the third.
+- Update exhaustive switches for the new members of `ui.Error` (`BadMotion`), `ui.Role`
+  (`handle` and `text`) and `ui.event.Key` (`backspace`, `delete`, `left`, `right`, `up`, `down`,
+  `home` and `end`). If you construct `ui.Output` directly, set its new `next` field.
+- An app with its own loop must call `surface.check(now)` before it passes `surface.deadline()` to
+  `Loop.wakeAt`, on every pass. The deadline stays in the past until `check` has run, so a loop that
+  only wakes for it spins a core once a window is hidden. `zui.run` always did;
+  `examples/hello` didn't, and does now.
 - `ui.anim.Anim.set` with a duration of 0 ends a fade that is already on its way to the same value. It
   left it running, so turning on reduced motion half way didn't take hold.
 - `ui.testing.Harness.settle` also waits for the times a view asked for, and gives up after 500 frames, not
@@ -113,8 +170,10 @@ Fixes from the review of v0.0.1 (2026-12-11, 25 findings, all checked twice and 
 
 - A drag now reaches the release point even if the final coordinates arrive only on button up.
   Repeating the last position no longer changes the speed of a fling.
-- The counter setup now pins a published revision with the widget API. The original tag
-  predates `zui.Ui` and `zui.run`.
+- The counter setup fetches the `v0.1.0` tag, which has the widgets, motion and `zui.run`. The
+  `v0.0.1` tag predates them, and motion no longer needs a local checkout.
+- `examples/hello` no longer spins a core while its window is hidden (its frame callbacks withheld):
+  it calls `surface.check` before it wakes for `surface.deadline`.
 - A button made exactly as wide as its label could cut it ("Res…" for "Reset") when the label's
   width wasn't a round number. Static Inter at whole sizes never did.
 - Damage: two unchanged elements that swap paint order now damage where they overlap. Raising

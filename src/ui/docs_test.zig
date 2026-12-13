@@ -181,3 +181,53 @@ test "docs: a spring that a sequence starts is the same however late the frame t
         try testing.expectEqual([2]f32{ 1, 1 }, s.drawn);
     }
 }
+
+const Search = struct {
+    query: [256]u8 = undefined,
+    len: usize = 0,
+    searched: u32 = 0,
+};
+
+// snippet: text-target
+fn searchView(ui: *Ui, s: *Search) void {
+    ui.column(.{ .pad = 16, .gap = 8 });
+    defer ui.end();
+    const box = ui.place(240, 32);
+    const field = ui.textTarget("query", box); // a press or Tab focuses it
+    while (ui.typed(field)) |t| switch (t) {
+        .text => |words| if (s.len + words.len <= s.query.len) {
+            @memcpy(s.query[s.len..][0..words.len], words);
+            s.len += words.len;
+        },
+        .key => |k| switch (k.key) {
+            .backspace => while (s.len > 0) { // one code point; a real field erases a grapheme
+                s.len -= 1;
+                if (s.query[s.len] & 0xc0 != 0x80) break;
+            },
+            .enter => s.searched += 1,
+            else => {},
+        },
+    };
+    ui.label("{s}{s}", .{ s.query[0..s.len], if (field.focused) "|" else "" }); // a caret, for now
+    if (ui.button("Search", .{})) s.searched += 1;
+}
+// end-snippet
+
+test "docs: a search box takes a click, typing, Backspace and Enter" {
+    var h: Harness = undefined;
+    try h.init(testing.allocator, .{});
+    defer h.deinit();
+    var s: Search = .{};
+    _ = try h.settle(searchView, &s);
+    const c = (try h.textTarget("query")).center();
+    h.move(c[0], c[1]);
+    h.press(c[0], c[1]);
+    h.release(c[0], c[1]);
+    _ = h.typeText("café");
+    h.tap(.backspace, .{});
+    _ = h.typeText("e!");
+    h.tap(.enter, .{});
+    _ = try h.settle(searchView, &s);
+    try testing.expectEqualStrings("cafe!", s.query[0..s.len]);
+    try testing.expectEqual(@as(u32, 1), s.searched);
+}

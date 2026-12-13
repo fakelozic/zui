@@ -49,7 +49,9 @@ pub const KeyEvent = struct {
     /// Its time in ms (base undefined); 0 for zui's own repeats.
     time: u32 = 0,
 
-    /// The text it types (xkb mode, pressed or repeated): printable UTF-8, or empty.
+    /// The text it types (xkb mode, pressed or repeated): printable UTF-8, or empty. Always empty
+    /// with `Options.compose`: text then comes from `Seat.takeCommit` alone, so nothing can be typed
+    /// twice.
     pub fn text(e: *const KeyEvent) []const u8 {
         return e.text_buf[0..e.text_len];
     }
@@ -76,6 +78,28 @@ pub const KeyEvent = struct {
         if (e.label == keys.keysym.none) return e.key == key;
         if (key.letter()) |l| return e.label == l;
         return e.key == key and !(e.label >= 'a' and e.label <= 'z');
+    }
+};
+
+/// Text to insert where the person is typing (`Options.compose`, `Seat.takeCommit`): what a key
+/// typed, or what several did together. It may come with no `KeyEvent` at all. It owns its bytes:
+/// copy it, keep it, nothing else writes to it.
+pub const Commit = struct {
+    buf: [max]u8 = undefined,
+    len: u8 = 0,
+    /// The surface that had keyboard focus when it was typed (0: none).
+    surface: u32 = 0,
+    /// The serial of the press that typed it (the last one, for text of several).
+    serial: u32 = 0,
+    /// That press's time in ms (base undefined); 0 for zui's own repeats.
+    time: u32 = 0,
+
+    /// The longest text one commit holds, in bytes: the longest libxkbcommon gives for a sequence.
+    pub const max = 255;
+
+    /// The text: printable UTF-8, never empty.
+    pub fn text(c: *const Commit) []const u8 {
+        return c.buf[0..c.len];
     }
 };
 

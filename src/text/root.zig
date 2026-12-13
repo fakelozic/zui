@@ -1,9 +1,9 @@
 //! zui.text: TrueType fonts, the glyph cache, measuring, wrapping, the "…" cut, and drawing text.
 //!
 //! The default text tier is our own: `glyf` outlines, `cmap` 4 and 12, advances, GPOS pair kerning
-//! and the font-rs rasteriser (in `zui.draw`). It does Latin, Greek, Cyrillic and other scripts
-//! whose characters map one to one onto glyphs. It does **not** do complex scripts (Arabic, Indic),
-//! emoji or font fallback; those wait for the optional HarfBuzz tier (phase 7).
+//! and the font-rs rasteriser (in `zui.draw`). It keeps grapheme clusters together when cutting
+//! text and combines common accents when the font has the corresponding letter. Complex shaping
+//! (Arabic, Indic), emoji rendering and font fallback await the optional HarfBuzz tier (phase 7).
 //! docs/concepts/text.md says what that means for an app.
 
 const std = @import("std");
@@ -57,6 +57,21 @@ pub const wrap = layout.wrap;
 pub const addText = render.addText;
 /// The "…" character.
 pub const ellipsis = layout.ellipsis;
+
+/// The longest prefix of `words` within `max_bytes` that ends between grapheme clusters.
+/// For a bounded formatter, include up to four extra bytes so the next code point is available
+/// to decide the break. A letter and a following accent, for instance, must stay together.
+pub fn graphemePrefix(words: []const u8, max_bytes: usize) []const u8 {
+    if (words.len <= max_bytes) return words;
+    var chars: layout.Chars = .{ .bytes = words };
+    var breaker: @import("unicode.zig").Breaker = .{};
+    var end: usize = 0;
+    while (chars.next()) |c| {
+        if (c.start > max_bytes) break;
+        if (breaker.next(c.code)) end = c.start;
+    }
+    return words[0..end];
+}
 
 test {
     std.testing.refAllDecls(@This());

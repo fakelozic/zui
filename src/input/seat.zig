@@ -43,6 +43,7 @@ const keys = @import("keys.zig");
 const pointer_mod = @import("pointer.zig");
 const keyboard_mod = @import("keyboard.zig");
 const xkb = @import("xkb.zig");
+const compose = @import("compose.zig");
 const cursor = @import("cursor.zig");
 const event = @import("event.zig");
 
@@ -65,6 +66,11 @@ pub const Options = struct {
     /// False: positional keys only, and the library is never loaded (smaller, for an app that
     /// only needs shortcuts).
     xkb: bool = true,
+    /// Dead keys and Compose sequences, and typed text as commits: for an app a person types into.
+    /// `.compose = .of(environ)` takes the sequences of the person's locale. Text then comes from
+    /// `Seat.takeCommit` and no longer from `KeyEvent.text`. Null: neither, and nothing is loaded.
+    /// Needs `xkb`.
+    compose: ?compose.Source = null,
     /// The newest `wl_seat` version to bind, 1 to `max_version`.
     max_version: u32 = max_version,
     /// The cursor shape set when the pointer enters a surface, until `setCursor` changes it.
@@ -121,6 +127,7 @@ pub const Seat = struct {
                 s.keyboard.useXkb(null, std.mem.sliceTo(&why, 0));
             }
         } else s.keyboard.useXkb(null, "xkb is off (Options.xkb)");
+        s.keyboard.useCompose(options.compose);
     }
 
     /// Lets the devices, the cursor device, the manager and the seat go (on a live connection),
@@ -168,6 +175,17 @@ pub const Seat = struct {
     pub fn repeat(s: *Seat, now: u64) ?event.Event {
         const e = s.keyboard.repeatDue(now) orelse return null;
         return .{ .key = e };
+    }
+
+    /// The text typed since the last call, or null: with `Options.compose`, ask after every `handle`
+    /// and every `repeat`, whatever they returned (a composed "é" comes with no key event), and
+    /// after the event they returned. The commit is the caller's, and is given once.
+    ///
+    /// Ask also while nothing takes text, and drop what comes: text left here is joined by the next
+    /// (or replaced, for another surface or past `Commit.max`), and would turn up in the next field
+    /// opened. Drop it too for a key that was a shortcut of its own, such as "/" to open a search.
+    pub fn takeCommit(s: *Seat) ?event.Commit {
+        return s.keyboard.takeCommit();
     }
 
     /// Takes one Wayland message, now. Null for messages that aren't the seat's, and for its

@@ -12,6 +12,10 @@
 //! modifier key pressed before focus counts) but are not turned into presses, as the protocol
 //! asks. `leave` resets the keyboard's whole logical state: held keys, the repeat, the modifiers.
 //!
+//! **Typed text.** Without `Options.compose` a key's text is in its `KeyEvent`, and dead keys type
+//! nothing. With it, text comes as commits (`takeCommit`, typing.zig) and a sequence's keys aren't
+//! told as keys.
+//!
 //! **The keymap's descriptor** is closed on every path, right after it is read.
 //!
 //! From ryos's `kbd.zig` (keymap, state, text, repeat clamps), tape's keyboard handler (format
@@ -24,6 +28,8 @@ const wl = @import("wl");
 const keys = @import("keys.zig");
 const keymap = @import("keymap.zig");
 const xkb = @import("xkb.zig");
+const compose = @import("compose.zig");
+const typing_mod = @import("typing.zig");
 const repeat_mod = @import("repeat.zig");
 const event = @import("event.zig");
 
@@ -51,6 +57,8 @@ pub const Keyboard = struct {
     repeat: repeat_mod.Repeat = .{},
     /// libxkbcommon and the keymap, when the library is loaded; null for positional only.
     xkb: ?xkb.Xkb = null,
+    /// Typed text as commits, with dead keys and Compose; null: text is in the key events.
+    typing: ?typing_mod.Typing = null,
     why_buf: [192]u8 = undefined,
     why_len: u8 = 0,
 
@@ -65,6 +73,19 @@ pub const Keyboard = struct {
     pub fn why(k: *const Keyboard) []const u8 {
         if (k.mode() == .xkb) return "";
         return k.why_buf[0..k.why_len];
+    }
+
+    /// Why dead keys and Compose sequences don't work (empty when they do): they are off, there is
+    /// no keymap, libxkbcommon lacks the functions, or there is no Compose file.
+    pub fn composeWhy(k: *const Keyboard) []const u8 {
+        const t = if (k.typing) |*t| t else return "compose is off (Options.compose)";
+        if (t.sequences != null) return if (k.mode() == .xkb) "" else k.why();
+        return if (t.tried) t.why() else k.why();
+    }
+
+    /// The text typed since the last call, or null (always null without `useCompose`).
+    pub fn takeCommit(k: *Keyboard) ?event.Commit {
+        return if (k.typing) |*t| t.take() else null;
     }
 
     /// The keys held now (evdev codes), including those already held when focus came.
@@ -84,12 +105,21 @@ pub const Keyboard = struct {
 
     /// Gives the keymap and the library's state back.
     pub fn deinit(k: *Keyboard) void {
+        if (k.typing) |*t| t.stop();
         if (k.xkb) |*x| x.deinit();
         k.xkb = null;
     }
 
+    /// Text comes as commits from now on, with the sequences of `source`; null: in the key events
+    /// again, without sequences. The table is read with the next keymap. Needs `useXkb`.
+    pub fn useCompose(k: *Keyboard, source: ?compose.Source) void {
+        if (k.typing) |*t| t.stop();
+        k.typing = if (source) |s| .{ .source = s } else null;
+    }
+
     /// Uses `api` for keymaps from now on (null: positional only, with `reason` as the why).
     pub fn useXkb(k: *Keyboard, api: ?*const xkb.Api, reason: []const u8) void {
+        if (k.typing) |*t| t.stop();
         if (k.xkb) |*x| x.deinit();
         k.xkb = if (api) |a| .{ .api = a } else null;
         k.say("{s}", .{reason});
@@ -120,6 +150,7 @@ pub const Keyboard = struct {
         k.focus = 0;
         k.held_len = 0;
         k.repeat.stop();
+        if (k.typing) |*t| t.forget();
         k.setMods(0, 0, 0, 0);
     }
 
@@ -141,6 +172,8 @@ pub const Keyboard = struct {
                 defer os.sys.close(fd);
                 // A held key's code may mean another key in the new map (tape).
                 k.repeat.stop();
+                // So may the rest of a sequence. Its keys still come up unseen.
+                if (k.typing) |*t| t.breakOff();
                 k.loadKeymap(m.format, fd, m.size);
                 // The new state starts from the modifiers already in force.
                 k.setMods(k.mods.depressed, k.mods.latched, k.mods.locked, k.mods.group);
@@ -171,14 +204,26 @@ pub const Keyboard = struct {
                 switch (state) {
                     .pressed => {
                         k.hold(m.key);
+                        const kind = k.typed(m.key, m.serial, m.time);
+                        // A dead key held down types nothing, so there is nothing to wake for. A
+                        // key held before it stops too: its letters would land in the sequence.
+                        if (kind == .silent) {
+                            k.repeat.stop();
+                            return null;
+                        }
                         // A key that doesn't repeat (Shift) leaves a held key repeating, as X does.
                         if (k.repeats(m.key)) k.repeat.start(m.key, m.serial, now);
+                        if (kind == .composed) return null;
                     },
-                    // The compositor repeats (v10): never repeat it a second time here.
-                    .repeated => k.repeat.compositorRepeats(),
+                    .repeated => {
+                        // The compositor repeats (v10): never repeat it a second time here.
+                        k.repeat.compositorRepeats();
+                        if (!k.typedAgain(m.key, m.serial, m.time)) return null;
+                    },
                     .released => {
                         k.unhold(m.key);
                         k.repeat.released(m.key);
+                        if (k.typing) |*t| if (t.released(m.key)) return null;
                     },
                 }
                 return .{ .key = k.keyEvent(m.key, state, m.serial, m.time) };
@@ -186,6 +231,8 @@ pub const Keyboard = struct {
             .modifiers => |m| {
                 const before = k.mods;
                 k.setMods(m.mods_depressed, m.mods_latched, m.mods_locked, m.group);
+                // Another layout: its first letter starts afresh, it doesn't vanish with the accent.
+                if (before.group != k.mods.group) if (k.typing) |*t| t.breakOff();
                 if (before.eql(k.mods)) return null;
                 return .{ .modifiers = k.mods };
             },
@@ -196,10 +243,30 @@ pub const Keyboard = struct {
         }
     }
 
-    /// The held key's repeat, if one is due at `now`.
+    /// The held key's repeat, if one is due at `now`. With `useCompose`, look at `takeCommit` also
+    /// when this is null: the key that ended a sequence repeats as text alone.
     pub fn repeatDue(k: *Keyboard, now: u64) ?event.KeyEvent {
         const code = k.repeat.due(now) orelse return null;
+        if (!k.typedAgain(code, k.repeat.serial, 0)) return null;
         return k.keyEvent(code, .repeated, k.repeat.serial, 0);
+    }
+
+    fn pressOf(k: *const Keyboard, code: u32, serial: u32, time: u32) typing_mod.Press {
+        return .{ .code = code, .mods = k.mods, .surface = k.focus, .serial = serial, .time = time };
+    }
+
+    /// What the press of `code` is, its text committed. Without `useCompose` or a keymap, a key.
+    fn typed(k: *Keyboard, code: u32, serial: u32, time: u32) typing_mod.Typing.Kind {
+        const t = if (k.typing) |*t| t else return .key;
+        const x = if (k.xkb) |*x| x else return .key;
+        return if (x.ready()) t.press(x, k.pressOf(code, serial, time)) else .key;
+    }
+
+    /// The same for a repeat: whether there is a key event for it.
+    fn typedAgain(k: *Keyboard, code: u32, serial: u32, time: u32) bool {
+        const t = if (k.typing) |*t| t else return true;
+        const x = if (k.xkb) |*x| x else return true;
+        return t.repeat(x, k.pressOf(code, serial, time));
     }
 
     fn loadKeymap(k: *Keyboard, format: u32, fd: os.sys.fd_t, size: u32) void {
@@ -220,6 +287,7 @@ pub const Keyboard = struct {
             error.BadKeymap => k.say("libxkbcommon couldn't read the keymap", .{}),
             error.NoContext, error.NoState => k.say("libxkbcommon ran out of memory", .{}),
         };
+        if (k.typing) |*t| if (x.ready()) t.start(x.context.?);
     }
 
     fn repeats(k: *const Keyboard, code: u32) bool {
@@ -246,7 +314,7 @@ pub const Keyboard = struct {
             // Read again for each repeat: a Shift pressed meanwhile turns "a" into "A" (ryos).
             out.sym = x.sym(code);
             out.label = x.label(code, out.sym);
-            if (state != .released) out.text_len = @intCast(x.text(code, &out.text_buf).len);
+            if (state != .released and k.typing == null) out.text_len = @intCast(x.text(code, &out.text_buf).len);
         };
         return out;
     }

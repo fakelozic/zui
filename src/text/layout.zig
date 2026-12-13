@@ -5,13 +5,16 @@
 //! `Pen` walks a string glyph by glyph, with kerning, letter spacing and tabular digits. Measuring,
 //! cutting, wrapping and drawing all use it, so a measured width is exactly the drawn one.
 //!
-//! The cut and wrap come from ryos's `ui.fit` and `ui.wrap`, cutting on UTF-8 character boundaries.
+//! The cut and wrap come from ryos's `ui.fit` and `ui.wrap`. They cut between the characters a
+//! reader sees (grapheme clusters, unicode.zig): a letter keeps its marks, and an emoji its parts.
 //! Bytes that aren't valid UTF-8 are read as U+FFFD one byte at a time (tape's lesson), so bad
 //! text still lays out instead of vanishing.
 
 const std = @import("std");
+const builtin = @import("builtin");
 const font_mod = @import("font.zig");
 const variable = @import("variable.zig");
+const unicode = @import("unicode.zig");
 
 const Font = font_mod.Font;
 const Kerning = font_mod.Kerning;
@@ -172,6 +175,10 @@ pub const Chars = struct {
     pub fn next(it: *Chars) ?Char {
         if (it.at >= it.bytes.len) return null;
         const start = it.at;
+        if (it.bytes[start] < 0x80) {
+            it.at = start + 1;
+            return .{ .code = it.bytes[start], .start = start, .end = start + 1 };
+        }
         const len = std.unicode.utf8ByteSequenceLength(it.bytes[start]) catch return it.bad(start);
         if (len > it.bytes.len - start) return it.bad(start);
         const code = std.unicode.utf8Decode(it.bytes[start..][0..len]) catch return it.bad(start);
@@ -186,13 +193,23 @@ pub const Chars = struct {
 };
 
 /// A glyph placed by `Pen`: draw `glyph` with its origin `x` logical pixels from the run's start.
+/// `char` spans all the bytes the glyph stands for. For a letter drawn as one with its marks, its
+/// `code` is the one character for them all ("é" for "e" and U+0301), which the bytes don't hold.
 pub const Placed = struct {
     glyph: u16,
     x: f32,
     char: Char,
 };
 
+/// How many glyphs pens have placed on this thread. Tests count `wrap`'s work with it, which says
+/// the same on every machine.
+threadlocal var placed_in_tests: if (builtin.is_test) usize else void = if (builtin.is_test) 0 else {};
+
 /// Lays out a string glyph by glyph: kerning, spacing and tabular digits.
+///
+/// A letter and the marks after it are one glyph when the font has the one character for them.
+/// Characters that are never drawn (joiners, selectors, soft hyphens) are a space with no width,
+/// and the letters on either side kern as if they weren't there, as HarfBuzz has it.
 pub const Pen = struct {
     face: *const Face,
     style: Style,
@@ -219,20 +236,104 @@ pub const Pen = struct {
 
     /// The next glyph, moving the pen past it.
     pub fn next(p: *Pen) ?Placed {
-        const c = p.chars.next() orelse return null;
+        return (p.move() orelse return null).placed;
+    }
+
+    /// A glyph, and the two steps the pen took for it, in logical pixels.
+    const Move = struct { placed: Placed, kerning: f32, advance: f32 };
+
+    inline fn move(p: *Pen) ?Move {
+        var c = p.chars.next() orelse return null;
+        if (builtin.is_test) placed_in_tests += 1;
+        if (unicode.ignorable(c.code)) if (p.hidden(c)) |placed| return .{ .placed = placed, .kerning = 0, .advance = 0 };
         const f = &p.face.font;
-        const id = f.glyphIndex(c.code);
+        var id = f.glyphIndex(c.code);
+        // U+0300 to U+037F start with byte 0xcc or 0xcd.
+        const at = p.chars.at;
+        if (at < p.chars.bytes.len and p.chars.bytes[at] & 0xfe == 0xcc) p.join(&c, &id);
         const tab = p.style.tabular and c.code >= '0' and c.code <= '9';
-        p.x += p.kern(id, tab);
+        const kerning = p.kern(id, tab);
+        p.x += kerning;
         const own = f.advance(id);
-        const advance = if (tab) p.face.digit_advance else own;
-        const placed: Placed = .{ .glyph = id, .x = p.x + (advance - own) / 2 * p.per_unit, .char = c };
-        p.x += advance * p.per_unit + p.style.spacing;
+        const wide = if (tab) p.face.digit_advance else own;
+        const placed: Placed = .{ .glyph = id, .x = p.x + (wide - own) / 2 * p.per_unit, .char = c };
+        const advance = wide * p.per_unit + p.style.spacing;
+        p.x += advance;
         p.prev = id;
         p.prev_tabular = tab;
-        return placed;
+        return .{ .placed = placed, .kerning = kerning, .advance = advance };
+    }
+
+    /// What stands for a character that is never drawn: a space where the pen is. Null for a
+    /// Hangul filler the font has a blank for.
+    fn hidden(p: *const Pen, c: Char) ?Placed {
+        const f = &p.face.font;
+        if (unicode.filler(c.code) and f.glyphIndex(c.code) != 0) return null;
+        const space = f.glyphIndex(' ');
+        // A font without a space would draw its "missing" box. No font has a glyph 0xffff, as the
+        // count is 16 bits, so that draws nothing.
+        return .{ .glyph = if (space != 0) space else 0xffff, .x = p.x, .char = c };
+    }
+
+    /// Takes the marks after `c` into it, as many as one character of the font stands for.
+    fn join(p: *Pen, c: *Char, id: *u16) void {
+        var whole = c.code;
+        var taken = p.chars.at;
+        while (p.chars.next()) |mark| {
+            whole = unicode.compose(whole, mark.code) orelse break;
+            // The font may lack "ẹ" and still have "ệ": look on.
+            const glyph = p.face.font.glyphIndex(whole);
+            if (glyph == 0) continue;
+            c.* = .{ .code = whole, .start = c.start, .end = mark.end };
+            id.* = glyph;
+            taken = mark.end;
+        }
+        p.chars.at = taken;
     }
 };
+
+/// Where the cluster that starts at `start` ends: the next place a cut may go.
+fn clusterEnd(words: []const u8, start: usize) usize {
+    if (start + 1 >= words.len) return words.len;
+    // Two ASCII characters are never one cluster, but for CR LF.
+    if (words[start] < 0x80 and words[start + 1] < 0x80 and words[start] != '\r') return start + 1;
+    var breaker: unicode.Breaker = .{};
+    var chars: Chars = .{ .bytes = words, .at = start };
+    while (chars.next()) |c| {
+        if (breaker.next(c.code) and c.start != start) return c.start;
+    }
+    return words.len;
+}
+
+/// Whether the cluster that starts at `at` is a space and nothing else. A space can carry a mark.
+fn spaceAt(words: []const u8, at: usize) bool {
+    return at < words.len and words[at] == ' ' and clusterEnd(words, at) == at + 1;
+}
+
+/// `words` without the spaces it starts with. One that carries a mark stays.
+fn trimStart(words: []const u8) []const u8 {
+    var start: usize = 0;
+    while (spaceAt(words, start)) start += 1;
+    return words[start..];
+}
+
+/// `words` without the spaces it ends with. One that belongs to the character before it stays.
+fn trimEnd(words: []const u8) []const u8 {
+    var end = words.len;
+    while (end > 0 and words[end - 1] == ' ' and !takesNext(words[0 .. end - 1])) end -= 1;
+    return words[0..end];
+}
+
+/// Whether the last character of `words` takes what follows it into its cluster (GB9b: an Arabic
+/// number sign, say).
+fn takesNext(words: []const u8) bool {
+    if (words.len == 0 or words[words.len - 1] < 0x80) return false;
+    var start = words.len - 1;
+    while (start > 0 and words.len - start < 4 and words[start] & 0xc0 == 0x80) start -= 1;
+    var chars: Chars = .{ .bytes = words, .at = start };
+    const last = chars.next().?;
+    return last.end == words.len and unicode.class(last.code) == .prepend;
+}
 
 /// How wide `words` is, in logical pixels.
 pub fn measure(fonts: *const Fonts, style: Style, words: []const u8) f32 {
@@ -248,8 +349,8 @@ pub fn measure(fonts: *const Fonts, style: Style, words: []const u8) f32 {
 /// and `dots` false.
 pub const Fit = struct { text: []const u8, cut: bool, dots: bool, width: f32, total: f32 };
 
-/// `words` cut on a character boundary so that it and a following "…" fit in `max` logical pixels
-/// (ryos's `ui.fit`), or whole if it fits. The "…" is measured kerned against the character before
+/// `words` cut between two whole characters (a letter keeps its marks) so that it and a following
+/// "…" fit in `max` logical pixels (ryos's `ui.fit`), or whole if it fits. The "…" is measured kerned against the character before
 /// it, as it is drawn; if not even "…" fits, nothing does (zui review 2026-12-11, ZUI-18: v0.0.1
 /// measured the "…" on its own and still drew it in a width too small for it).
 pub fn fit(fonts: *const Fonts, style: Style, words: []const u8, max: f32) Fit {
@@ -264,8 +365,10 @@ pub fn fit(fonts: *const Fonts, style: Style, words: []const u8, max: f32) Fit {
     var total = dots;
     var fits_with_dots = dots <= max;
     const dots_fit = fits_with_dots;
+    var cluster_end = clusterEnd(words, 0);
     while (pen.next()) |p| {
-        if (!fits_with_dots) continue;
+        if (!fits_with_dots or p.char.end < cluster_end) continue;
+        cluster_end = clusterEnd(words, p.char.end);
         const with = pen.x + pen.kern(dots_glyph, false) + dots;
         if (with <= max) {
             end = p.char.end;
@@ -279,18 +382,19 @@ pub fn fit(fonts: *const Fonts, style: Style, words: []const u8, max: f32) Fit {
 }
 
 /// Breaks `words` into at most `lines.len` lines of at most `max` logical pixels, at spaces; a word
-/// too long for a line is cut between characters (ryos's `ui.wrap`). The last line holds whatever
+/// too long for a line is cut between whole characters (ryos's `ui.wrap`), and holds at least one.
+/// The spaces at a break are left out, but not one that carries a mark. The last line holds whatever
 /// is left: draw it with a `fit` so it ends in "…". Returns the number of lines. A NaN `max` fits
 /// nothing, as in `fit`.
 ///
 /// Each line is walked once with one pen, which gives both its last word break that fits and its
-/// last character that fits. ryos's version measured the whole rest for every line and every
-/// candidate line from its start: quadratic, 534 ms for 10,000 characters (zui review
-/// 2026-12-09). The lines are the same.
+/// last character that fits, and the walk ends where the line is too wide. ryos's version measured
+/// the whole rest for every line and every candidate line from its start: quadratic, 534 ms for
+/// 10,000 characters (zui review 2026-12-09). The lines are the same.
 pub fn wrap(fonts: *const Fonts, style: Style, words: []const u8, max: f32, lines: [][]const u8) usize {
     // `> max` alone let a NaN fit everything (zui review 2026-12-09).
     const most = if (std.math.isNan(max)) 0 else max;
-    var rest = std.mem.trim(u8, words, " ");
+    var rest = trimEnd(trimStart(words));
     // A line that is too wide stays too wide only if widths never shrink; otherwise the whole rest
     // is measured, as ryos did, in case it fits after all. Checked only once a line is too wide,
     // so a text that fits takes one pass: a 10-character label went from 3 to 6.6 µs when it was
@@ -305,20 +409,27 @@ pub fn wrap(fonts: *const Fonts, style: Style, words: []const u8, max: f32, line
             break;
         }
         var pen: Pen = .init(fonts, style, rest);
-        // The last word break that fits, and the last character end before the first that doesn't.
+        // The last word break that fits, and the last cluster end before the first that doesn't.
         var end: usize = 0;
         var cut: usize = 0;
         var cut_done = false;
-        var first: usize = 0;
         var whole = true;
+        var cluster_end = clusterEnd(rest, 0);
         while (pen.next()) |placed| {
             const at = placed.char.end;
-            if (first == 0) first = at;
             const over = pen.x > most;
-            if (!cut_done) {
-                if (over) cut_done = true else cut = at;
+            if (over) {
+                if (grows == null) grows = neverShrinks(fonts, style, rest);
+                // Nothing from here on fits: no need to look for the end of the word.
+                if (grows.?) {
+                    whole = false;
+                    break;
+                }
             }
-            if (at == rest.len or rest[at] == ' ') {
+            if (at < cluster_end) continue;
+            cluster_end = clusterEnd(rest, at);
+            if (over) cut_done = true else if (!cut_done) cut = at;
+            if (at == rest.len or (rest[at] == ' ' and cluster_end == at + 1)) {
                 if (over) {
                     whole = false;
                     break;
@@ -326,7 +437,6 @@ pub fn wrap(fonts: *const Fonts, style: Style, words: []const u8, max: f32, line
                 end = at;
             }
         }
-        if (!whole and grows == null) grows = alwaysGrows(fonts, style, rest);
         if (!whole and !grows.?) {
             while (pen.next()) |_| {}
             whole = pen.x <= most;
@@ -337,39 +447,54 @@ pub fn wrap(fonts: *const Fonts, style: Style, words: []const u8, max: f32, line
             break;
         }
         // One long word: as many characters as fit, and at least one.
-        if (end == 0) end = if (cut > 0) cut else first;
-        lines[n] = std.mem.trimEnd(u8, rest[0..end], " ");
+        if (end == 0) end = if (cut > 0) cut else clusterEnd(rest, 0);
+        lines[n] = trimEnd(rest[0..end]);
         n += 1;
-        rest = std.mem.trimStart(u8, rest[end..], " ");
+        rest = trimStart(rest[end..]);
     }
     return n;
 }
 
-/// Whether a pen over any part of `words` only ever moves right, by enough that float rounding
-/// can't undo it: then a line too wide at one point is too wide at every later one. Every step is
-/// checked with its kerning and without (a line's first character has none). False with a
-/// negative spacing or a kerning that outweighs an advance.
-fn alwaysGrows(fonts: *const Fonts, style: Style, words: []const u8) bool {
+/// Whether a pen over any part of `words` that starts where a cluster does never moves left, float
+/// rounding included: then a line too wide at one point is too wide at every later one.
+///
+/// This looks at the steps the pen adds, not at how far it seemed to move. A kerning too small to
+/// move a pen far along a long text still moves one near the start of a line, and a step that only
+/// rounded to nothing can round to less than nothing elsewhere. So:
+///
+/// - An advance, with its letter spacing, must not be negative. Zero is fine: a pen rounds `x + a`
+///   to no less than `x` for any `a` from zero up, however small. An accent or a zero-width space
+///   has none, and one of them used to send the whole text down the slow path, 55 times the time
+///   for 10,000 characters (2026-12-13).
+/// - Kerning that pulls left must be outweighed by the advance after it, by more than the two
+///   roundings can lose.
+fn neverShrinks(fonts: *const Fonts, style: Style, words: []const u8) bool {
     var pen: Pen = .init(fonts, style, words);
-    var least = std.math.inf(f32);
-    // At least as far as any pen over any part of `words` gets.
-    var reach: f32 = 0;
-    var before: f32 = 0;
-    while (pen.next()) |placed| {
-        const tab = style.tabular and placed.char.code >= '0' and placed.char.code <= '9';
-        const own = if (tab) pen.face.digit_advance else pen.face.font.advance(placed.glyph);
-        const plain = own * pen.per_unit + style.spacing;
-        const step = pen.x - before;
-        before = pen.x;
-        if (!(plain > 0) or !(step > 0)) return false;
-        least = @min(least, plain, step);
-        reach += plain + @abs(step - plain);
+    // The least a kerned-left glyph moves the pen by in all.
+    var least = std.math.inf(f64);
+    // At least as far from the start as any pen over any part of `words` gets.
+    var reach: f64 = 0;
+    while (pen.move()) |m| {
+        // Written so that a NaN doesn't pass.
+        if (!(m.advance >= 0)) return false;
+        if (!(m.kerning >= 0)) {
+            const both = @as(f64, m.advance) + m.kerning;
+            if (!(both > 0)) return false;
+            least = @min(least, both);
+        }
+        reach += @as(f64, m.advance) + @abs(m.kerning);
     }
-    // Each step is two roundings in the pen and two here: 8 units in the last place at `reach`.
+    if (least == std.math.inf(f64)) return true;
+    // Each of the two roundings loses at most 2^-24 of `reach`. This is 8 times both.
     return least > reach * 0x1p-20;
 }
 
 const testing = std.testing;
+
+test {
+    _ = unicode;
+    _ = @import("unicode_tests.zig");
+}
 
 fn testFonts() !Fonts {
     var f: Fonts = .{};
@@ -581,7 +706,7 @@ test "the one-pass wrap breaks every text exactly as the quadratic one did" {
             .spacing = if (r.uintLessThan(u8, 8) == 0) -8 * r.float(f32) else r.float(f32) * 2 - 0.3,
             .tabular = r.boolean(),
         };
-        if (!alwaysGrows(&f, style, std.mem.trim(u8, text, " "))) shrinking += 1;
+        if (!neverShrinks(&f, style, std.mem.trim(u8, text, " "))) shrinking += 1;
         const max = switch (r.uintLessThan(u8, 6)) {
             0 => 0,
             1 => -5,
@@ -610,4 +735,144 @@ test "wrap fits nothing in a NaN width, as fit does" {
     try testing.expectEqualStrings("b", lines[1]);
     try testing.expectEqualStrings("cd", lines[2]);
     try testing.expectEqualStrings("", fit(&f, .{}, "ab cd", std.math.nan(f32)).text);
+}
+
+/// Inter Medium with some glyphs' advances changed, in font units.
+var changed_font: [@embedFile("inter_medium").len]u8 = undefined;
+
+fn fontsWith(changes: []const struct { u21, u16 }) !Fonts {
+    @memcpy(&changed_font, @embedFile("inter_medium"));
+    var fonts: Fonts = .{};
+    _ = try fonts.add(&changed_font);
+    const font = &fonts.faces[0].font;
+    for (changes) |change| std.mem.writeInt(u16, changed_font[font.hmtx + @as(usize, font.glyphIndex(change[0])) * 4 ..][0..2], change[1], .big);
+    return fonts;
+}
+
+test "a character with no width doesn't send wrap down its slow path" {
+    const fonts = try testFonts();
+    var lines: [1000][]const u8 = undefined;
+    var buf: [4100]u8 = undefined;
+    // An accent the letter takes in, one it can't, a zero-width space, a selector; and for
+    // comparison none. Then a text with no spaces at all.
+    for ([_][]const u8{ "", "\u{301}", "\u{325}", "\u{200b}", "\u{fe0f}", "\u{301}\u{301}" }) |extra| {
+        for ([_][]const u8{ "evening rain on the ", "evening-rain-on-the-" }) |words| {
+            var len: usize = 0;
+            while (len < 4000) : (len += words.len) @memcpy(buf[len..][0..words.len], words);
+            const middle = 2001; // after an "e"
+            std.mem.copyBackwards(u8, buf[middle + extra.len .. len + extra.len], buf[middle..len]);
+            @memcpy(buf[middle..][0..extra.len], extra);
+            for ([_]f32{ 300, 60 }) |max| for ([_]f32{ 0, 0.4 }) |spacing| {
+                // Each of these took the slow path before: a few seconds in Debug.
+                placed_in_tests = 0;
+                const n = wrap(&fonts, .{ .spacing = spacing }, buf[0 .. len + extra.len], max, &lines);
+                errdefer std.debug.print("{d} lines, {d} glyphs for {d} bytes\n", .{ n, placed_in_tests, len });
+                try testing.expect(n > 50 and n < lines.len);
+                // Once to check that widths only grow, once for the lines, and at each line's end
+                // the part of a word that goes to the next. It was a hundred times the text.
+                try testing.expect(placed_in_tests < 4 * len);
+            };
+        }
+    }
+    // A text that fits is walked once and nothing is checked.
+    placed_in_tests = 0;
+    try testing.expectEqual(@as(usize, 1), wrap(&fonts, .{}, "Evening rain", 500, &lines));
+    try testing.expectEqual(@as(usize, 12), placed_in_tests);
+}
+
+test "what counts as never shrinking: the steps themselves, not how far the pen seemed to go" {
+    const plain = try testFonts();
+    const at = plain.get(0);
+    const kern_av = at.kern(at.font.glyphIndex('A'), at.font.glyphIndex('V'));
+    try testing.expect(kern_av < 0);
+    const tighter: u16 = @intFromFloat(-kern_av);
+
+    for ([_][]const u8{ "AVAV", "a\u{301}b", "x\u{301}y", "\u{200b}", "a\u{fe0f}", "", "\u{430}\u{301}" }) |words|
+        try testing.expect(neverShrinks(&plain, .{}, words));
+    // Spacing that outweighs a letter, or that a mark with no width has nothing against. A hidden
+    // character gets no spacing.
+    try testing.expect(neverShrinks(&plain, .{ .spacing = -0.3 }, "a\u{200b}\u{fe0f}b"));
+    try testing.expect(!neverShrinks(&plain, .{ .spacing = -0.3 }, "x\u{301}y"));
+    try testing.expect(!neverShrinks(&plain, .{ .spacing = -8 }, "ill"));
+    for ([_]Style{ .{ .size = std.math.nan(f32) }, .{ .spacing = std.math.nan(f32) }, .{ .size = std.math.inf(f32) }, .{ .size = -14 } }) |style|
+        try testing.expect(!neverShrinks(&plain, style, "AV"));
+
+    // A "V" with no width of its own that is kerned left of the "A", one the kerning takes exactly
+    // all of, and one that is left a single unit.
+    const none = try fontsWith(&.{.{ 'V', 0 }});
+    try testing.expect(neverShrinks(&none, .{}, "VVV"));
+    try testing.expect(!neverShrinks(&none, .{}, "AV"));
+    const exact = try fontsWith(&.{.{ 'V', tighter }});
+    try testing.expect(!neverShrinks(&exact, .{}, "AV"));
+    const unit = try fontsWith(&.{.{ 'V', tighter + 1 }});
+    try testing.expect(neverShrinks(&unit, .{}, "AV"));
+    // Far along a line a unit is lost in the rounding: then it isn't enough.
+    var long: [40_000]u8 = undefined;
+    for (&long, 0..) |*c, i| c.* = "AV"[i % 2];
+    try testing.expect(!neverShrinks(&unit, .{}, &long));
+}
+
+/// A long text for a test.
+var long_text: [200_000]u8 = undefined;
+
+test "a kerning too small to move the pen far along a line still counts" {
+    // "V" has no width and "W" is as wide as a font allows. Far enough along a line of "W"s, "V"'s
+    // kerning against "A" is less than the pen can tell: there it seems to stand still. At the
+    // start of a line the same pair moves it left.
+    const fonts = try fontsWith(&.{ .{ 'V', 0 }, .{ 'W', 65535 } });
+    const face = fonts.get(0);
+    const kerning = face.kern(face.font.glyphIndex('A'), face.font.glyphIndex('V')) * face.perUnit(14);
+    try testing.expect(kerning < 0);
+    var pen: Pen = .init(&fonts, .{}, "WWWW");
+    var n: usize = 0;
+    while (pen.x + kerning != pen.x) : (n += 1) {
+        pen.chars.at = 0;
+        _ = pen.next();
+    }
+    try testing.expect(n + 2 <= long_text.len);
+    const text = long_text[0 .. n + 2];
+    @memset(text[0..n], 'W');
+    text[n..][0..2].* = "AV".*;
+    pen = .init(&fonts, .{}, text);
+    for (0..n + 1) |_| _ = pen.next();
+    const before = pen.x;
+    _ = pen.next();
+    try testing.expectEqual(before, pen.x);
+    try testing.expect(measure(&fonts, .{}, "AV") < measure(&fonts, .{}, "A"));
+    try testing.expect(!neverShrinks(&fonts, .{}, text));
+}
+
+test "wrap matches the quadratic one on fonts whose letters kern to nothing, or less" {
+    const plain = try testFonts();
+    const at = plain.get(0);
+    const tighter: u16 = @intFromFloat(-at.kern(at.font.glyphIndex('A'), at.font.glyphIndex('V')));
+    var rng: std.Random.DefaultPrng = .init(0x6b65_726e);
+    const r = rng.random();
+    // No marks: the quadratic one doesn't know of them.
+    const pieces = [_][]const u8{ "AV", "VA", "V", "A", "T", "o", "i", " ", " " };
+    for ([_]u16{ 0, 1, tighter - 1, tighter, tighter + 1 }) |advance| {
+        const fonts = try fontsWith(&.{.{ 'V', advance }});
+        var buf: [120]u8 = undefined;
+        for (0..if (builtin.mode == .debug) 25 else 600) |_| {
+            var len: usize = 0;
+            while (len < buf.len - 4) {
+                const piece = pieces[r.uintLessThan(usize, pieces.len)];
+                @memcpy(buf[len..][0..piece.len], piece);
+                len += piece.len;
+            }
+            const style: Style = .{ .size = 4 + r.float(f32) * 30, .spacing = if (r.boolean()) 0 else r.float(f32) * 0.02 - 0.01 };
+            // Widths the text really reaches, so a line is decided on the last bit.
+            var pen: Pen = .init(&fonts, style, buf[0..len]);
+            for (0..1 + r.uintLessThan(usize, 12)) |_| _ = pen.next();
+            var old: [24][]const u8 = undefined;
+            var new: [24][]const u8 = undefined;
+            const a = wrapQuadratic(&fonts, style, buf[0..len], pen.x, &old);
+            const b = wrap(&fonts, style, buf[0..len], pen.x, &new);
+            try testing.expectEqual(a, b);
+            for (old[0..a], new[0..b]) |x, y| {
+                try testing.expectEqual(x.ptr, y.ptr);
+                try testing.expectEqual(x.len, y.len);
+            }
+        }
+    }
 }
