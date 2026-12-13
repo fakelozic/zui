@@ -34,10 +34,11 @@ How zui thinks. One page per idea.
 | [Input](concepts/input.md) | The seat, pointer frames and drags, scrolling, keys by position or by layout (xkb), key repeat on the loop, cursor shapes |
 | [D-Bus](concepts/dbus.md) | The session bus without libdbus, serving an object, the portal's theme, a tray icon with a menu |
 | [Widgets](concepts/ui.md) | `Ui` and `zui.run`: the counter app, a frame, ids, keys and scopes, the button, the theme, testing a view without a window |
+| [Controls](concepts/controls.md) | Toggles and segmented choices, keyboard navigation, disabled states, sizing and testing |
 | [Motion](concepts/motion.md) | Springs that turn round, flings, sequences, transforms, the event's time, reduced motion, replaying one instant, debugging, what it costs |
+| [Layout](concepts/layout.md) | Placed at once or flexible: regions, sizes and floors, alignment and baselines, clips and input, drawing your own thing in a box, what it costs |
 
-Planned (PLAN.md §5.1): their own pages for layout, focus and theming, as the phase 3a widgets
-grow.
+Planned (PLAN.md §5.1): their own pages for focus and theming, as the phase 3a widgets grow.
 
 ## Decisions
 

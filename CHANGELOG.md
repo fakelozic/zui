@@ -3,6 +3,28 @@
 Every change an app might notice, newest first. Breaking changes say how to migrate. Versions are
 `v0.x.y` until 1.0; before 1.0 a minor version may break things, and each break is listed here.
 
+## 0.2.0-dev (unreleased)
+
+- [Toggles and segmented controls](docs/concepts/controls.md) work in both layouts.
+  Use `Ui.toggle` or `Ui.toggleWith` for a boolean and `Ui.segmented` for a choice.
+  The app owns each value. See `examples/controls` for keyboard and pointer input.
+- **Migration** — Exhaustive switches on `ui.Role` must also handle `.toggle`,
+  `.segmented` and `.segment`. Custom themes can set `track` and `thumb` to
+  override the dark defaults.
+- `text.measure` now lets the compiler skip unused glyph positions while measuring width.
+- [Flexible layout](docs/concepts/layout.md) shares space between rows, columns and
+  stacks. Use `Ui.flex` to start a region, `Ui.paragraph` for wrapping text and
+  `Ui.custom` to paint into the assigned rectangle. See `examples/layout`.
+- Pointer presses respect the clips used for drawing. A drag that starts inside a
+  clip still follows the pointer outside it. Tab skips fully clipped controls.
+  A failed frame preserves hit areas, focus and held presses from the last
+  successful frame without repeating actions.
+- **Migration** — Exhaustive switches on `ui.Error` must handle `error.BadLayout`.
+  Inside a flexible region call immediate placement and input helpers from
+  `Ui.custom` after the region has determined its geometry.
+- The scripted Wayland compositor now reads the correct pixels after a resize
+  when the client reuses a shared-memory pool ID.
+
 ## v0.1.0 (2026-12-13)
 
 This release includes the 25 fixes from the review of v0.0.1. The new `zui.version`

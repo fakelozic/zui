@@ -1663,6 +1663,30 @@ test "a frame given up on before present loses nothing: the next begin asks for 
     try h.finish();
 }
 
+test "the scripted compositor reads the new pixels when resizes reuse shared memory pool ids" {
+    var h: Harness = .{};
+    try h.start();
+    defer h.finish() catch {};
+    var t: Toplevel = undefined;
+    try t.init(&h.display, .{ .size = .{ 160, 100 } });
+    defer t.deinit();
+    _ = try h.pump(&t);
+    const id = t.surface.id;
+    // Create more pools than the fake has slots, retiring old ones along the way.
+    for (0..root.testing.max + 4) |i| {
+        if (i != 0) {
+            const w: i32 = if (i % 2 == 0) 160 else 144;
+            try h.send(Compositor.configureToplevel, .{ id, w, 100 });
+            _ = try h.pump(&t);
+        }
+        const color: u32 = 0xff123400 + @as(u32, @intCast(i));
+        _ = try drawFrame(&t, color);
+        _ = try h.pump(&t);
+        try testing.expectEqual(@as(?u32, color), h.comp.pixel(id, 10, 10));
+    }
+    try h.finish();
+}
+
 test "with releases on replace two buffers take turns" {
     var h: Harness = .{};
     try h.start();

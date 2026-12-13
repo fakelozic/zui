@@ -16,7 +16,8 @@ and `ui` while keeping its own loop.
  zui.run        one call opens windows, runs the loop, calls your view   (phase 3a: one
                 window on Wayland)
  zui.ui         ids and state, layout, widgets, focus, theme, animation  (phase 3a: the
-                core, one-pass layout, button, heading, label)
+                core, immediate and flexible layout, button, heading, label,
+                paragraph, toggle and segmented control)
  zui.motion     springs, flings, curves, timelines, transforms: maths    (phase 3a: done)
                 only, imports nothing
  zui.draw       Color, Rect, the draw list, the CPU canvas               (phase 2: done)

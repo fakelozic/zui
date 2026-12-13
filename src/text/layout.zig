@@ -338,7 +338,8 @@ fn takesNext(words: []const u8) bool {
 /// How wide `words` is, in logical pixels.
 pub fn measure(fonts: *const Fonts, style: Style, words: []const u8) f32 {
     var pen: Pen = .init(fonts, style, words);
-    while (pen.next()) |_| {}
+    // Inline the pen step so the compiler can discard the unused glyph positions.
+    while (pen.move()) |_| {}
     return pen.x;
 }
 

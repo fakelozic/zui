@@ -196,6 +196,96 @@ test "the counter settles after a resize and drains a burst of clicks before sle
     _ = wl;
 }
 
+/// A flexible region beside what is placed at once: a fixed button and a paragraph that wraps.
+const Applied = struct { count: u32 = 0 };
+
+fn appliedView(u: *ui.Ui, s: *Applied) void {
+    u.column(.{ .pad = 12, .gap = 8 });
+    defer u.end();
+    u.heading("Display");
+    {
+        u.flex(.{ .dir = .row, .w = .grow, .gap = 8 });
+        defer u.end();
+        if (u.button("Apply", .{ .kind = .primary })) s.count += 1;
+        u.paragraph("Applies the new scale to every window, and keeps it after a restart.", .{});
+    }
+    u.label("Applied {d} times", .{s.count});
+}
+
+fn appliedLabelY(u: *const ui.Ui) !f32 {
+    for (u.list.commands.items) |*cmd| switch (cmd.*) {
+        .text => |*line| if (std.mem.startsWith(u8, u.list.textOf(line), "Applied ")) return line.bounds.y,
+        else => {},
+    };
+    return error.NoLabel;
+}
+
+test "a flexible region runs on the scripted compositor: drawn, reflowed by a resize, clicked, then idle" {
+    const gpa = testing.allocator;
+    var comp: Compositor = .{ .watchdog_ns = 10 * std.time.ns_per_s };
+    var display: surface.Display = undefined;
+    const conn = try comp.start();
+    display.initConn(conn) catch |err| {
+        comp.join() catch {};
+        return err;
+    };
+    var state: Applied = .{};
+    var r: run.Runner(Applied) = undefined;
+    {
+        errdefer {
+            display.deinit();
+            comp.join() catch {};
+        }
+        try r.init(gpa, &display, &state, .{ .size = .{ 480, 200 }, .view = appliedView }, &ui.Theme.dark);
+        defer r.deinit();
+        var loop = surface.Loop.init(&display.conn);
+        const t = ui.Theme.dark;
+        const id = r.window.surface.id;
+        var pass: usize = 0;
+        while (pass < 6) : (pass += 1) {
+            try comp.sync(&display.conn);
+            try loop.dispatch(&r);
+            try r.update(&loop);
+        }
+        try testing.expectEqual(@as(u64, 1), r.presents);
+        try comp.sync(&display.conn);
+        const wide = (r.ui.find(.button, "Apply") orelse return error.NoButton).rect;
+        const wide_label_y = try appliedLabelY(&r.ui);
+        try testing.expectEqual(@as(?u32, t.primary.fill.pixel()), comp.pixel(id, @intFromFloat(wide.x + 6), @intFromFloat(wide.y + wide.h / 2)));
+
+        // Narrower: the paragraph wraps onto more lines; the button keeps its place and width.
+        try comp.send(&display.conn, Compositor.configureToplevel, .{ id, 220, 200 });
+        pass = 0;
+        while (pass < 6) : (pass += 1) {
+            try comp.sync(&display.conn);
+            try loop.dispatch(&r);
+            try r.update(&loop);
+        }
+        try testing.expectEqual(@as(u64, 2), r.presents);
+        try testing.expectEqual(@as(?[2]i32, .{ 220, 200 }), comp.bufferSize(id));
+        const narrow = (r.ui.find(.button, "Apply") orelse return error.NoButton).rect;
+        try testing.expectEqual(wide, narrow);
+        try testing.expect(try appliedLabelY(&r.ui) > wide_label_y);
+        try testing.expectEqual(@as(?u32, t.primary.fill.pixel()), comp.pixel(id, @intFromFloat(narrow.x + 6), @intFromFloat(narrow.y + narrow.h / 2)));
+
+        // Three clicks before one presentation: each its own build, all shown in that one frame.
+        r.ui.setMotion(false);
+        for (0..3) |_| {
+            _ = r.ui.input(.{ .pointer_press = .{ .x = narrow.x + 4, .y = narrow.y + 4 } });
+            _ = r.ui.input(.{ .pointer_release = .{ .x = narrow.x + 4, .y = narrow.y + 4 } });
+        }
+        try r.update(&loop);
+        try testing.expectEqual(@as(u32, 3), state.count);
+        try testing.expectEqual(@as(u64, 3), r.presents);
+        loop.deadline = null;
+        try r.update(&loop);
+        try testing.expect(!r.ui.needsFrame() and r.ui.deadline() == null);
+    }
+    display.deinit();
+    try comp.join();
+    try testing.expectEqual(@as(usize, 0), comp.problem_count);
+}
+
 test "an event's own time is used when it reads as just now on our clock, else its arrival" {
     const ms = std.time.ns_per_ms;
     const now: u64 = 5_000_000 * ms + 123;
@@ -577,4 +667,234 @@ test "without .text the seat stays positional: no libxkbcommon, no commits" {
     }
     display.deinit();
     try comp.join();
+}
+
+/// A toggle and the panel position, for keys that come from the seat.
+const Panel = struct { blur: bool = false, panel: usize = 1, changes: u32 = 0, flips: u32 = 0 };
+
+const panel_sides = [_]ui.Choice{ .{ .label = "Left" }, .{ .label = "Bottom" }, .{ .label = "Right" }, .{ .label = "Top", .enabled = false } };
+
+fn panelView(u: *ui.Ui, s: *Panel) void {
+    u.column(.{ .pad = 12, .gap = 8 });
+    defer u.end();
+    if (u.toggle("Blur behind", &s.blur)) s.flips += 1;
+    if (u.segmented("Panel position", &s.panel, &panel_sides, .{})) s.changes += 1;
+}
+
+/// The seat of `zui.run` without `.text` (keys by position, no libxkbcommon), its events turned
+/// into UI events by `run.translate` and given to a headless UI, as `Runner.feed` does.
+const SeatKeys = struct {
+    seat: input.testing.Harness = .{},
+    h: ui.testing.Harness = undefined,
+    surface: u32 = 0,
+    serial: u32 = 10,
+    /// The seat's clock, ms.
+    ms: u32 = 1000,
+
+    fn start(k: *SeatKeys) !void {
+        try k.seat.start(.{ .xkb = false, .compose = null });
+        errdefer k.seat.finish() catch {};
+        try testing.expect(k.seat.seat.keyboard.xkb == null);
+        k.surface = try k.seat.surface();
+        try k.h.init(testing.allocator, .{ .size = .{ 420, 140 }, .motion = false });
+    }
+
+    fn finish(k: *SeatKeys) void {
+        k.h.deinit();
+        k.seat.finish() catch {};
+    }
+
+    /// Hands what the seat said to the UI, through `translate`; returns how many UI events.
+    fn pump(k: *SeatKeys) !usize {
+        var n: usize = 0;
+        for (try k.seat.pump(@as(u64, k.ms) * std.time.ns_per_ms)) |ev| n += k.feed(ev);
+        return n;
+    }
+
+    fn feed(k: *SeatKeys, ev: input.Event) usize {
+        var buf: [run.max_events]ui.Event = undefined;
+        const events = run.translate(ev, k.surface, &buf);
+        for (events) |e| _ = k.h.ui.inputAt(e, k.h.now);
+        return events.len;
+    }
+
+    fn post(k: *SeatKeys, events: []const wl.protocol.wl_keyboard.Event) !void {
+        try k.seat.send(input.testing.Compositor.keyboardEvents, .{events});
+    }
+
+    /// A key pressed (`down`) or released, by position.
+    fn key(k: *SeatKeys, which: input.Key, down: bool) !usize {
+        k.serial += 1;
+        k.ms += 5;
+        try k.post(&.{.{ .key = .{ .serial = k.serial, .time = k.ms, .key = which.code(), .state = @intFromBool(down) } }});
+        return k.pump();
+    }
+
+    fn tap(k: *SeatKeys, which: input.Key) !void {
+        try testing.expectEqual(@as(usize, 1), try k.key(which, true));
+        try testing.expectEqual(@as(usize, 1), try k.key(which, false));
+    }
+
+    fn mods(k: *SeatKeys, depressed: u32) !void {
+        k.serial += 1;
+        try k.post(&.{.{ .modifiers = .{ .serial = k.serial, .mods_depressed = depressed, .mods_latched = 0, .mods_locked = 0, .group = 0 } }});
+        _ = try k.pump();
+    }
+
+    fn settle(k: *SeatKeys, s: *Panel) !void {
+        _ = try k.h.settle(panelView, s);
+    }
+
+    fn focused(k: *SeatKeys) ?ui.Id {
+        return if (k.h.ui.focused()) |f| f.id else null;
+    }
+};
+
+test "seat keys with typing off pick and flip through translate: Tab, Space, arrows with repeats, Home, End, Escape, focus loss" {
+    var k: SeatKeys = .{};
+    try k.start();
+    defer k.finish();
+    var s: Panel = .{};
+    try k.settle(&s);
+    // Keyboard focus comes to the window.
+    try k.post(&.{.{ .enter = .{ .serial = 1, .surface = k.surface, .keys = .{ .bytes = &.{} } } }});
+    _ = try k.pump();
+    // A letter is no key for widgets: nothing reaches the UI.
+    try testing.expectEqual(@as(usize, 0), try k.key(.a, true));
+    try testing.expectEqual(@as(usize, 0), try k.key(.a, false));
+
+    // Tab to the toggle; Space flips it on release.
+    try k.tap(.tab);
+    try k.settle(&s);
+    try testing.expectEqual(k.h.ui.find(.toggle, "Blur behind").?.id, k.focused().?);
+    _ = try k.key(.space, true);
+    try k.settle(&s);
+    try testing.expect(!s.blur and k.h.ui.find(.toggle, "Blur behind").?.pressed);
+    _ = try k.key(.space, false);
+    try k.settle(&s);
+    try testing.expect(s.blur);
+    // Space then Escape: let go, no flip.
+    _ = try k.key(.space, true);
+    try k.tap(.escape);
+    _ = try k.key(.space, false);
+    try k.settle(&s);
+    try testing.expectEqual(@as(u32, 1), s.flips);
+
+    // Tab into the segmented control at its stop; Right picks "Right" and moves focus with it.
+    try k.tap(.tab);
+    try k.settle(&s);
+    try testing.expectEqual(k.h.ui.findChoice("Panel position", "Bottom").?.id, k.focused().?);
+    try k.tap(.right);
+    try k.settle(&s);
+    try testing.expectEqual(@as(usize, 2), s.panel);
+    // Left held: the seat repeats it (after 600 ms, then every 40 ms) down to "Left", and stops.
+    _ = try k.key(.left, true);
+    const pressed_at = @as(u64, k.ms) * std.time.ns_per_ms;
+    var repeats: usize = 0;
+    var now = pressed_at;
+    while (repeats < 4) {
+        now += std.time.ns_per_ms;
+        if (now > pressed_at + 2 * std.time.ns_per_s) return error.NoRepeat;
+        if (k.seat.seat.repeat(now)) |ev| {
+            try testing.expect(ev.key.state == .repeated);
+            try testing.expectEqual(@as(usize, 1), k.feed(ev));
+            repeats += 1;
+        }
+    }
+    try testing.expect(now - pressed_at >= 600 * std.time.ns_per_ms);
+    _ = try k.key(.left, false);
+    try k.settle(&s);
+    try testing.expectEqual(@as(usize, 0), s.panel);
+    try testing.expectEqual(@as(u32, 3), s.changes);
+    try testing.expectEqual(k.h.ui.findChoice("Panel position", "Left").?.id, k.focused().?);
+    // End skips the disabled "Top"; Home goes back.
+    try k.tap(.end);
+    try k.settle(&s);
+    try testing.expectEqual(@as(usize, 2), s.panel);
+    try k.tap(.home);
+    try k.settle(&s);
+    try testing.expectEqual(@as(usize, 0), s.panel);
+    // Shift+Tab leaves the group for the toggle.
+    try k.mods(input.keys.mask.shift);
+    try k.tap(.tab);
+    try k.mods(0);
+    try testing.expectEqual(k.h.ui.find(.toggle, "Blur behind").?.id, k.focused().?);
+    // Space held when the window loses keyboard focus: nothing flips, and no release is needed.
+    _ = try k.key(.space, true);
+    k.serial += 1;
+    try k.post(&.{.{ .leave = .{ .serial = k.serial, .surface = k.surface } }});
+    _ = try k.pump();
+    try k.settle(&s);
+    try testing.expect(!k.h.ui.window_focused);
+    k.serial += 1;
+    try k.post(&.{.{ .enter = .{ .serial = k.serial, .surface = k.surface, .keys = .{ .bytes = &.{} } } }});
+    _ = try k.pump();
+    try k.settle(&s);
+    try testing.expectEqual(@as(u32, 1), s.flips);
+    try testing.expectEqual(@as(u32, 5), s.changes);
+    try testing.expect(!k.h.ui.needsFrame() and k.h.ui.deadline() == null);
+}
+
+test "a toggle and a segmented control run on the scripted compositor: drawn, picked and flipped, then idle" {
+    const gpa = testing.allocator;
+    var comp: Compositor = .{ .watchdog_ns = 10 * std.time.ns_per_s };
+    var display: surface.Display = undefined;
+    const conn = try comp.start();
+    display.initConn(conn) catch |err| {
+        comp.join() catch {};
+        return err;
+    };
+    var state: Panel = .{};
+    var r: run.Runner(Panel) = undefined;
+    {
+        errdefer {
+            display.deinit();
+            comp.join() catch {};
+        }
+        try r.init(gpa, &display, &state, .{ .size = .{ 420, 140 }, .view = panelView, .motion = false }, &ui.Theme.dark);
+        defer r.deinit();
+        var loop = surface.Loop.init(&display.conn);
+        const t = ui.Theme.dark;
+        const id = r.window.surface.id;
+        const pump = struct {
+            fn turns(rr: *run.Runner(Panel), c: *Compositor, l: *surface.Loop, n: usize) !void {
+                for (0..n) |_| {
+                    try c.sync(&rr.display.conn);
+                    try l.dispatch(rr);
+                    l.deadline = null;
+                    try rr.update(l);
+                }
+            }
+        }.turns;
+        try pump(&r, &comp, &loop, 6);
+        try comp.sync(&display.conn);
+        const bottom = r.ui.findChoice("Panel position", "Bottom") orelse return error.NoChoice;
+        // The picked choice is the accent, beside its label; the off switch is the track.
+        try testing.expectEqual(@as(?u32, t.primary.fill.pixel()), comp.pixel(id, @intFromFloat(bottom.rect.x + 6), @intFromFloat(bottom.rect.y + bottom.rect.h / 2)));
+        const blur = r.ui.find(.toggle, "Blur behind") orelse return error.NoToggle;
+        const sw = ui.toggle.switchRect(&t, blur.rect);
+        try testing.expectEqual(@as(?u32, t.track.fill.pixel()), comp.pixel(id, @intFromFloat(sw.right() - 6), @intFromFloat(sw.y + sw.h / 2)));
+        // A click on "Right" and one on the switch before one presentation.
+        const right = (r.ui.findChoice("Panel position", "Right") orelse return error.NoChoice).center();
+        for ([_][2]f32{ right, blur.center() }) |p| {
+            _ = r.ui.input(.{ .pointer_press = .{ .x = p[0], .y = p[1] } });
+            _ = r.ui.input(.{ .pointer_release = .{ .x = p[0], .y = p[1] } });
+        }
+        const presents = r.presents;
+        try pump(&r, &comp, &loop, 4);
+        try testing.expectEqual(@as(usize, 2), state.panel);
+        try testing.expect(state.blur);
+        try testing.expectEqual(presents + 1, r.presents);
+        try comp.sync(&display.conn);
+        const now_right = r.ui.findChoice("Panel position", "Right") orelse return error.NoChoice;
+        try testing.expectEqual(@as(?u32, t.primary.fill.pixel()), comp.pixel(id, @intFromFloat(now_right.rect.x + 6), @intFromFloat(now_right.rect.y + now_right.rect.h / 2)));
+        // On, with the pointer still over it: the accent's hover colour.
+        try testing.expectEqual(@as(?u32, t.primary.hover.pixel()), comp.pixel(id, @intFromFloat(sw.x + 6), @intFromFloat(sw.y + sw.h / 2)));
+        // Idle: nothing to build, no frame, no deadline.
+        try r.update(&loop);
+        try testing.expect(!r.ui.needsFrame() and loop.deadline == null and !r.window.wantsFrame());
+    }
+    display.deinit();
+    try comp.join();
+    try testing.expectEqual(@as(usize, 0), comp.problem_count);
 }

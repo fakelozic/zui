@@ -1,0 +1,470 @@
+//! The segmented control: one of a few choices, side by side in one track, for an index the app
+//! keeps (PLAN.md §6.1: corner shape, panel position).
+//!
+//! ```zig
+//! const sides = [_]zui.ui.Choice{ .{ .label = "Left" }, .{ .label = "Bottom" }, .{ .label = "Right", .enabled = false } };
+//! if (ui.segmented("Panel position", &s.panel, &sides, .{})) save(s);
+//! ```
+//!
+//! **The value is the app's.** `index.*` is read every build and written only when the person
+//! picks another choice; the call returns true in that build and false otherwise. A redraw never
+//! writes it, whatever it holds:
+//!
+//! - **empty** (no choices): an empty, faded track; nothing to pick, no Tab stop.
+//! - **out of range** (`index.*` past the last choice, such as `std.math.maxInt(usize)` for "not
+//!   set yet", or a list that got shorter): nothing is shown picked until the person picks one.
+//! - **disabled choice picked**: it shows picked, faded; it can't be picked again, and the Tab
+//!   stop is the first enabled choice.
+//! - **removed**: the index is a place in the list, so after a removal it names whatever is there
+//!   now (or nothing). Focus and hover follow each choice's id (`Choice.key`, else its label), so
+//!   they stay on the same choice when others come and go, and move to the control's stop when
+//!   the focused choice goes.
+//!
+//! **Input.** A choice acts like a button (button.zig): a press and a release over the same choice
+//! picks it, as do Enter and Space released on it; a press dragged off, Escape, losing the window's
+//! focus or a cancel pick nothing. The control is one Tab stop: the picked choice, or the first
+//! enabled one when the picked one can't take focus. Left and Right move focus and selection
+//! together to the next choice that can take focus (skipping disabled and wholly clipped ones;
+//! they stop at the ends), Home and End to the first and last. Up and Down are left alone.
+//!
+//! **Looks.** The picked choice is the accent (`theme.primary`) and slides to a new one
+//! (`theme.slide_ns`; reduced motion jumps; a new pick while it slides turns it round). Hover and
+//! held tint a choice as a button's are; focus is a ring around the focused choice; a disabled
+//! choice is faded. Choices are as wide as the widest, so the track doesn't jump. In a narrow
+//! place the control's own label is cut with "…" first, then the choices lose padding, and only
+//! then are their labels cut; in a flexible region the choices keep their labels whole.
+//!
+//! Ids: the control's is its label (or `.key`) in the current scope, each choice's its own key or
+//! label inside that. Queries: `Ui.findChoice`, `Ui.selectedChoice`.
+
+const std = @import("std");
+const draw = @import("draw");
+const text = @import("text");
+const ui_mod = @import("ui.zig");
+const id_mod = @import("id.zig");
+const theme_mod = @import("theme.zig");
+const feel_mod = @import("feel.zig");
+const flex_mod = @import("flex.zig");
+const button_mod = @import("button.zig");
+const toggle_mod = @import("toggle.zig");
+const layout = @import("layout.zig");
+
+const Ui = ui_mod.Ui;
+
+/// One choice of a segmented control.
+pub const Choice = struct {
+    /// What it shows.
+    label: []const u8,
+    /// Its id instead of the label, inside the control: for a label that changes (a translation)
+    /// or repeats.
+    key: ?[]const u8 = null,
+    /// False: drawn faded; it can't be picked, takes no focus, and the arrows skip it.
+    enabled: bool = true,
+};
+
+/// How a segmented control is made.
+pub const Options = struct {
+    /// Its id instead of the label, in the current scope.
+    key: ?[]const u8 = null,
+    /// False: every choice is disabled.
+    enabled: bool = true,
+    /// Draw its own label before the track. False still names it for queries (a toolbar's
+    /// "Day | Week | Month").
+    show_label: bool = true,
+};
+
+/// Ids of segmented elements in the draw list are the control's id mixed with this.
+const paint_domain: u64 = 0x7365_676d_656e_0001;
+
+/// See toggle.zig: a label this much wider than its room is still drawn whole.
+const slack: f32 = 0.01;
+
+/// What `Ui.segmented` does.
+pub fn segmented(ui: *Ui, label: []const u8, index: *usize, choices: []const Choice, options: Options) bool {
+    const t = ui.theme;
+    const r = &ui.region;
+    const gid = id_mod.of(ui.scopeId(), options.key orelse label);
+    const shown_label: []const u8 = if (options.show_label) label else "";
+    const lstyle = labelStyle(ui);
+    const label_w = text.measure(ui.fonts, lstyle, shown_label);
+    const label_min = if (shown_label.len == 0) 0 else @min(label_w, text.measure(ui.fonts, lstyle, text.ellipsis));
+    const flexible = ui.flexible();
+    const place_key = ui.placeKey();
+
+    // The choices are kept in the region's storage, in either layout: placed at once they are
+    // drawn below and given back.
+    const seg_start = r.segments.items.len;
+    const byte_start = r.bytes.items.len;
+    defer if (!flexible) {
+        r.segments.items.len = seg_start;
+        r.bytes.items.len = byte_start;
+    };
+    r.segments.ensureUnusedCapacity(ui.gpa, choices.len) catch {
+        ui.fail(error.OutOfMemory);
+        return false;
+    };
+    const label_span = r.copy(ui.gpa, shown_label) orelse {
+        ui.fail(error.OutOfMemory);
+        return false;
+    };
+    var widest: f32 = 0;
+    const cstyle = choiceStyle(ui);
+    for (choices) |c| {
+        const w = text.measure(ui.fonts, cstyle, c.label);
+        widest = @max(widest, w);
+        const span = r.copy(ui.gpa, c.label) orelse {
+            ui.fail(error.OutOfMemory);
+            return false;
+        };
+        r.segments.appendAssumeCapacity(.{ .label = span, .label_w = w, .enabled = options.enabled and c.enabled, .picked = false, .shown = .{}, .ring = false, .state = null });
+    }
+    const n = choices.len;
+    const rect: draw.Rect = if (flexible) .{} else ui.place(@min(natural(t, label_w, widest, n), ui.available()), t.control_height);
+
+    // The control first, then its choices: they are on top of it for input.
+    var key = place_key;
+    var group: ?u32 = null;
+    if (ui.claim(gid, .segmented, label)) |st| {
+        key = gid ^ paint_domain;
+        group = indexOf(ui, st);
+        st.enabled = options.enabled;
+        st.focusable = false;
+        st.tab_stop = false;
+    }
+    var changed = false;
+    for (choices, 0..) |c, i| {
+        const seg = &r.segments.items[seg_start + i];
+        const sid = id_mod.of(gid, c.key orelse c.label);
+        const st = ui.claim(sid, .segment, c.label) orelse continue;
+        seg.state = indexOf(ui, st);
+        // Taken even when disabled, so a click made before it was disabled doesn't wait forever.
+        if (ui.clicked(sid) and seg.enabled and index.* != i) {
+            index.* = i;
+            changed = true;
+        }
+    }
+
+    const picked: ?usize = if (index.* < n) index.* else null;
+    // The one Tab stop: the picked choice, else the first that can take focus.
+    var stop: ?usize = if (picked) |p| (if (r.segments.items[seg_start + p].enabled) p else null) else null;
+    if (stop == null) for (r.segments.items[seg_start..][0..n], 0..) |seg, i| if (seg.enabled) {
+        stop = i;
+        break;
+    };
+    const now = ui.info.now;
+    const timing: feel_mod.Timing = .of(t, ui.motion);
+    for (r.segments.items[seg_start..][0..n], choices, 0..) |*seg, c, i| {
+        seg.picked = picked == i;
+        const si = seg.state orelse continue;
+        const st = &ui.states.items[si];
+        const sid = id_mod.of(gid, c.key orelse c.label);
+        st.enabled = seg.enabled;
+        st.focusable = seg.enabled;
+        st.tab_stop = stop == i;
+        st.checked = seg.picked;
+        st.group = gid;
+        if (seg.enabled) {
+            st.feel.update(ui.holds().on(sid, true), timing, now);
+            seg.ring = ui.focus == sid and ui.focus_visible and ui.window_focused;
+        } else {
+            st.feel = .{};
+        }
+        seg.shown = st.feel.shown(now);
+    }
+
+    // Where the selection is in this frame: it slides from the last pick, and appears at once.
+    var pill: ?f32 = if (picked) |p| @floatFromInt(p) else null;
+    if (group) |gi| {
+        const st = &ui.states.items[gi];
+        if (picked) |p| {
+            const to: f32 = @floatFromInt(p);
+            if (st.fresh or st.pick == null) st.slide.jump(to) else st.slide.set(to, ui.eventTime(), if (ui.motion) t.slide_ns else 0);
+            st.pick = @intCast(p);
+            pill = st.slide.value(now);
+        } else {
+            st.pick = null;
+            st.slide.jump(0);
+        }
+    }
+
+    const sg: flex_mod.Segmented = .{
+        .paint = paintPlaced,
+        .key = key,
+        .label = label_span,
+        .label_w = label_w,
+        .label_min = label_min,
+        .choices = .{ .start = @intCast(seg_start), .len = @intCast(n) },
+        .widest = widest,
+        .pill = pill,
+        .enabled = options.enabled,
+        .state = group,
+    };
+    if (flexible) {
+        const face = ui.fonts.get(if (shown_label.len > 0) lstyle.face else cstyle.face);
+        const size = if (shown_label.len > 0) lstyle.size else cstyle.size;
+        const node: layout.Node = .{ .content = .{
+            .w = natural(t, label_w, widest, n),
+            .min_w = least(t, label_min, widest, n),
+            .h = t.control_height,
+            .baseline = (t.control_height - face.lineHeight(size)) / 2 + face.ascent(size),
+        } };
+        flex_mod.record(ui, node, .{ .segmented = sg });
+        return changed;
+    }
+    mark(ui, rect, &sg, false);
+    ui.list.element(key) catch {
+        ui.fail(error.OutOfMemory);
+        return changed;
+    };
+    paint(ui, rect, &sg) catch ui.fail(error.OutOfMemory);
+    return changed;
+}
+
+fn indexOf(ui: *const Ui, st: *const ui_mod.WidgetState) u32 {
+    return @intCast((@intFromPtr(st) - @intFromPtr(ui.states.items.ptr)) / @sizeOf(ui_mod.WidgetState));
+}
+
+/// Draws a segmented control of a flexible region in the box it got: from here on input finds
+/// it and its choices there.
+fn paintPlaced(ui: *Ui, rect: draw.Rect, sg: *const flex_mod.Segmented) void {
+    mark(ui, rect, sg, true);
+    ui.list.element(sg.key) catch return ui.fail(error.OutOfMemory);
+    paint(ui, rect, sg) catch ui.fail(error.OutOfMemory);
+}
+
+/// Gives the control and each choice its rectangle in `rect` (and, in a region, its place in
+/// drawing order), and marks them drawn here.
+fn mark(ui: *Ui, rect: draw.Rect, sg: *const flex_mod.Segmented, reorder: bool) void {
+    const a = arrange(ui.theme, rect, sg.label_w, sg.label_min, sg.widest, sg.choices.len);
+    if (sg.state) |gi| {
+        const st = &ui.states.items[gi];
+        st.rect = rect;
+        if (reorder) {
+            st.order = ui.next_order;
+            ui.next_order += 1;
+        }
+        ui.drawn(st);
+    }
+    for (ui.region.segments.items[sg.choices.start..][0..sg.choices.len], 0..) |seg, i| {
+        const si = seg.state orelse continue;
+        const st = &ui.states.items[si];
+        st.rect = a.slice(i);
+        if (reorder) {
+            st.order = ui.next_order;
+            ui.next_order += 1;
+        }
+        ui.drawn(st);
+    }
+}
+
+fn labelStyle(ui: *const Ui) text.Style {
+    return .{ .face = ui.faces.body, .size = ui.theme.body.size };
+}
+
+fn choiceStyle(ui: *const Ui) text.Style {
+    return .{ .face = ui.faces.button, .size = ui.theme.button.size };
+}
+
+/// A choice's width where there is room: its label and padding, never narrower than tall.
+fn choiceWidth(t: *const theme_mod.Theme, widest: f32) f32 {
+    return @max(widest + 2 * t.segment_pad, t.control_height);
+}
+
+/// The least a choice is given before its label is cut: the label with a little padding.
+fn choiceFloor(t: *const theme_mod.Theme, widest: f32) f32 {
+    return @min(widest + 2 * floorPad(t), choiceWidth(t, widest));
+}
+
+fn floorPad(t: *const theme_mod.Theme) f32 {
+    return @min(t.segment_pad, t.track_inset + 5);
+}
+
+fn trackWidth(t: *const theme_mod.Theme, widest: f32, n: usize) f32 {
+    if (n == 0) return t.control_min_width;
+    return @as(f32, @floatFromInt(n)) * choiceWidth(t, widest);
+}
+
+/// How wide a segmented control is where there is room.
+fn natural(t: *const theme_mod.Theme, label_w: f32, widest: f32, n: usize) f32 {
+    const head = if (label_w > 0) label_w + t.label_gap else 0;
+    return head + trackWidth(t, widest, n);
+}
+
+/// The least a flexible region gives it: its label cut to "…", every choice's label whole.
+fn least(t: *const theme_mod.Theme, label_min: f32, widest: f32, n: usize) f32 {
+    const head = if (label_min > 0) label_min + t.label_gap else 0;
+    if (n == 0) return head + t.control_min_width;
+    return head + @as(f32, @floatFromInt(n)) * choiceFloor(t, widest);
+}
+
+/// Where a segmented control's parts go in its box.
+pub const Arranged = struct {
+    /// The room its own label has (0: not drawn).
+    label_room: f32,
+    /// The track, choices side by side inside.
+    track: draw.Rect,
+    /// Each choice's width.
+    choice_w: f32,
+
+    /// The `i`th choice's rectangle (fractional `i` for the selection between two).
+    pub fn at(a: Arranged, i: f32) draw.Rect {
+        return .{ .x = a.track.x + i * a.choice_w, .y = a.track.y, .w = a.choice_w, .h = a.track.h };
+    }
+
+    /// The `i`th choice's rectangle.
+    pub fn slice(a: Arranged, i: usize) draw.Rect {
+        return a.at(@floatFromInt(i));
+    }
+};
+
+/// Shares `rect.w` out: the control's label gives way to "…" first, then the choices lose padding
+/// down to their floor, then the label goes, and only then are the choices' labels cut.
+pub fn arrange(t: *const theme_mod.Theme, rect: draw.Rect, label_w: f32, label_min: f32, widest: f32, n: usize) Arranged {
+    var gap: f32 = if (label_w > 0) t.label_gap else 0;
+    var label_room = label_w;
+    var track_w = trackWidth(t, widest, n);
+    const track_min = if (n == 0) track_w else @as(f32, @floatFromInt(n)) * choiceFloor(t, widest);
+    var excess = label_room + gap + track_w - rect.w;
+    if (excess > 0) {
+        const cut = @min(excess, label_room - label_min);
+        label_room -= cut;
+        excess -= cut;
+    }
+    if (excess > 0) {
+        const cut = @min(excess, track_w - track_min);
+        track_w -= cut;
+        excess -= cut;
+    }
+    if (excess > 0 and label_room > 0) {
+        excess -= label_room + gap;
+        label_room = 0;
+        gap = 0;
+    }
+    if (excess > 0) track_w = @max(track_w - excess, 0);
+    const x = rect.x + if (label_room > 0) label_room + gap else 0;
+    return .{
+        .label_room = label_room,
+        .track = .{ .x = x, .y = rect.y, .w = track_w, .h = rect.h },
+        .choice_w = if (n == 0) 0 else track_w / @as(f32, @floatFromInt(n)),
+    };
+}
+
+fn paint(ui: *Ui, rect: draw.Rect, sg: *const flex_mod.Segmented) error{OutOfMemory}!void {
+    const t = ui.theme;
+    const r = &ui.region;
+    const segs = r.segments.items[sg.choices.start..][0..sg.choices.len];
+    const n = segs.len;
+    const a = arrange(t, rect, sg.label_w, sg.label_min, sg.widest, n);
+    const live = sg.enabled and n > 0;
+    const fade: f32 = if (live) 1 else t.disabled_fill;
+
+    // Its own label, cut with "…" when it has less room than it needs.
+    if (a.label_room > 0) {
+        const style = labelStyle(ui);
+        const top = rect.y + (rect.h - ui.fonts.get(style.face).lineHeight(style.size)) / 2;
+        const whole = sg.label_w <= a.label_room + slack;
+        _ = try text.render.addMeasured(&ui.list, ui.fonts, style, rect.x, top, if (sg.enabled) t.text else t.disabled_text, r.bytesOf(sg.label), sg.label_w, if (whole) null else a.label_room);
+    }
+
+    try ui.list.box(a.track, .{
+        .radius = t.radius,
+        .exponent = t.exponent,
+        .fill = t.track.fill.fade(fade),
+        .border = .{ .width = 1, .color = t.track.border.fade(fade) },
+    }, null);
+    if (n == 0) return;
+
+    const inner = @max(t.radius - t.track_inset, 0);
+    const pill: ?f32 = if (sg.pill) |p| std.math.clamp(p, 0, @as(f32, @floatFromInt(n - 1))) else null;
+    // How far the selection covers choice `i`, 0 to 1.
+    const cover = struct {
+        fn of(p: ?f32, i: usize) f32 {
+            const at = p orelse return 0;
+            return std.math.clamp(1 - @abs(at - @as(f32, @floatFromInt(i))), 0, 1);
+        }
+    }.of;
+
+    // Hover and held tints of choices that aren't picked.
+    for (segs, 0..) |seg, i| {
+        if (seg.picked or !seg.enabled or (seg.shown.hover <= 0 and seg.shown.press <= 0)) continue;
+        try ui.list.box(a.slice(i).inset(t.track_inset), .{
+            .radius = inner,
+            .exponent = t.exponent,
+            .fill = button_mod.shade(t.track, seg.shown).fill,
+        }, null);
+    }
+    // Thin lines between choices where neither side is tinted or selected.
+    for (1..n) |i| {
+        const quiet = 1 - @max(@max(cover(pill, i - 1), cover(pill, i)), @max(tint(segs[i - 1]), tint(segs[i])));
+        if (quiet <= 0) continue;
+        const s = a.slice(i);
+        const margin = t.track_inset + 6;
+        if (s.h <= 2 * margin) continue;
+        try ui.list.box(.{ .x = s.x - 0.5, .y = s.y + margin, .w = 1, .h = s.h - 2 * margin }, .{ .fill = t.track.border.fade(0.6 * quiet * fade) }, null);
+    }
+    // The selection.
+    if (pill) |p| {
+        const chosen = for (segs) |seg| {
+            if (seg.picked) break seg;
+        } else segs[@intFromFloat(@round(p))];
+        const fill = if (chosen.enabled) button_mod.shade(t.primary, chosen.shown).fill else t.primary.fill.fade(t.disabled_fill);
+        try ui.list.box(a.at(p).inset(t.track_inset), .{ .radius = inner, .exponent = t.exponent, .fill = fill }, null);
+    }
+    // The labels, centred; cut with "…" only below the floor.
+    const style = choiceStyle(ui);
+    const top = rect.y + (rect.h - ui.fonts.get(style.face).lineHeight(style.size)) / 2;
+    const room = @max(a.choice_w - 2 * floorPad(t), 0);
+    for (segs, 0..) |seg, i| {
+        const s = a.slice(i);
+        const whole = seg.label_w <= room + slack;
+        const w = if (whole) seg.label_w else room;
+        const color = if (seg.enabled) toggle_mod.blend(t.track.text, t.primary.text, cover(pill, i)) else t.disabled_text;
+        _ = try text.render.addMeasured(&ui.list, ui.fonts, style, s.x + (s.w - w) / 2, top, color, r.bytesOf(seg.label), seg.label_w, if (whole) null else room);
+    }
+    // Focus: a ring just inside the focused choice's edge, clear of the selection.
+    for (segs, 0..) |seg, i| if (seg.ring) {
+        try ui.list.box(a.slice(i), .{
+            .radius = t.radius,
+            .exponent = t.exponent,
+            .border = .{ .width = t.focus_width, .color = t.focus },
+        }, null);
+    };
+}
+
+fn tint(seg: flex_mod.Segment) f32 {
+    if (seg.picked or !seg.enabled) return 0;
+    return @max(seg.shown.hover, seg.shown.press);
+}
+
+test "arrange: the label gives way first, then padding, then the label goes, then choice labels are cut" {
+    const t = &theme_mod.Theme.dark;
+    const widest: f32 = 40;
+    const n = 3;
+    const nat = natural(t, 100, widest, n);
+    const at: draw.Rect = .{ .x = 10, .w = nat, .h = 36 };
+    var a = arrange(t, at, 100, 8, widest, n);
+    try std.testing.expectEqual(@as(f32, 100), a.label_room);
+    try std.testing.expectEqual(choiceWidth(t, widest), a.choice_w);
+    try std.testing.expectEqual(@as(f32, 10 + 100 + 12), a.track.x);
+    // 50 narrower: the label is cut by 50, choices keep their width.
+    a = arrange(t, .{ .x = 10, .w = nat - 50, .h = 36 }, 100, 8, widest, n);
+    try std.testing.expectEqual(@as(f32, 50), a.label_room);
+    try std.testing.expectEqual(choiceWidth(t, widest), a.choice_w);
+    // Narrower than the label's floor and the choices' natural width: choices shrink to the floor.
+    const floor_total = least(t, 8, widest, n);
+    a = arrange(t, .{ .w = floor_total, .h = 36 }, 100, 8, widest, n);
+    try std.testing.expectEqual(@as(f32, 8), a.label_room);
+    try std.testing.expectApproxEqAbs(choiceFloor(t, widest), a.choice_w, 1e-4);
+    // Narrower still: the label goes, then the choices shrink below their floor.
+    a = arrange(t, .{ .w = floor_total - 10, .h = 36 }, 100, 8, widest, n);
+    try std.testing.expectEqual(@as(f32, 0), a.label_room);
+    try std.testing.expectEqual(@as(f32, 0), a.track.x);
+    try std.testing.expectApproxEqAbs(choiceFloor(t, widest), a.choice_w, 1e-4);
+    a = arrange(t, .{ .w = 30, .h = 36 }, 100, 8, widest, n);
+    try std.testing.expectApproxEqAbs(@as(f32, 10), a.choice_w, 1e-4);
+    a = arrange(t, .{ .w = 0, .h = 36 }, 100, 8, widest, n);
+    try std.testing.expectEqual(@as(f32, 0), a.choice_w);
+    // No choices: an empty track as wide as the narrowest button.
+    a = arrange(t, .{ .w = 300, .h = 36 }, 0, 0, 0, 0);
+    try std.testing.expectEqual(t.control_min_width, a.track.w);
+}

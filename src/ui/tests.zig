@@ -576,6 +576,35 @@ test "a frame that runs out of memory is reported, and the next one is whole" {
     try testing.expect(h.ui.find(.button, "Add one") != null);
 }
 
+test "failed placement keeps the previous button clickable" {
+    // v0.1.0 published the failed frame's rectangles: the click at the button's shown place was lost.
+    const Case = struct {
+        fail: bool = false,
+        count: usize = 0,
+        fn view(ui: *Ui, s: *@This()) void {
+            ui.column(.{ .pad = 12 });
+            defer ui.end();
+            if (s.fail) _ = ui.place(20, 80);
+            if (ui.button("Save", .{})) s.count += 1;
+            if (s.fail) ui.fail(error.OutOfMemory);
+        }
+    };
+    var h: Harness = undefined;
+    try h.init(testing.allocator, .{ .size = .{ 200, 180 }, .motion = false });
+    defer h.deinit();
+    var s: Case = .{};
+    _ = try h.settle(Case.view, &s);
+    const p = (try h.button("Save")).center();
+    s.fail = true;
+    try testing.expectError(error.OutOfMemory, h.frame(Case.view, &s));
+    s.fail = false;
+    h.move(p[0], p[1]);
+    h.press(p[0], p[1]);
+    h.release(p[0], p[1]);
+    _ = try h.settle(Case.view, &s);
+    try testing.expectEqual(@as(usize, 1), s.count);
+}
+
 test "pictures: the counter at rest, hovered, pressed and focused (dark, 1x)" {
     var h: Harness = undefined;
     try start(&h, .{ .size = .{ 240, 140 } });

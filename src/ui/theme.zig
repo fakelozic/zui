@@ -74,6 +74,21 @@ pub const Theme = struct {
     /// Gap between a control and its focus ring.
     focus_gap: f32 = 2,
 
+    /// The track of a switch that is off and of a segmented control, in each state; `text` is the
+    /// label of a choice that isn't selected and `border` the track's edge. A switch that is on and
+    /// the selected choice take `primary`. The default is the dark theme's.
+    track: ButtonColors = dark_track,
+    /// The knob of a switch that is off (on, it is `primary.text`). The default is the dark theme's.
+    thumb: Color = .hex(0xc9cdd5),
+    /// A switch's track, logical pixels: width and height.
+    switch_size: [2]f32 = .{ 44, 24 },
+    /// Space between a track's edge and its knob, or a segmented control's selected choice.
+    track_inset: f32 = 3,
+    /// Space between a choice's edge and its label in a segmented control, where there is room.
+    segment_pad: f32 = 12,
+    /// Space between a toggle's or segmented control's own label and the control.
+    label_gap: f32 = 12,
+
     /// Ordinary text.
     body: TextStyle = .{ .size = 14, .weight = 500 },
     /// A heading.
@@ -88,6 +103,17 @@ pub const Theme = struct {
     /// How long a press takes to let go, in ns. The press itself shows on the next frame: a
     /// press that eases in reads as lag (knowledge bank, 2026-12-11).
     release_ns: u64 = 140 * std.time.ns_per_ms,
+    /// How long a switch's knob, or a segmented control's selection, takes to slide to its new
+    /// place, in ns. Reduced motion jumps.
+    slide_ns: u64 = 150 * std.time.ns_per_ms,
+
+    const dark_track: ButtonColors = .{
+        .fill = .hex(0x2f343e),
+        .hover = .hex(0x393e49),
+        .pressed = .hex(0x434854),
+        .text = .hex(0xf2f3f5),
+        .border = .hex(0x6b7280),
+    };
 
     /// zui's dark theme.
     pub const dark: Theme = .{
@@ -145,6 +171,14 @@ pub const Theme = struct {
             .text = .hex(0x1d4ed8),
         },
         .disabled_text = .hex(0x8a909c),
+        .track = .{
+            .fill = .hex(0xe3e6eb),
+            .hover = .hex(0xd9dde3),
+            .pressed = .hex(0xcfd3da),
+            .text = .hex(0x1b1e24),
+            .border = .hex(0x858b97),
+        },
+        .thumb = .hex(0x5f6572),
     };
 };
 
@@ -188,6 +222,34 @@ test "every button state's label is legible: 4.5:1 or more (WCAG AA)" {
 
 test "the focus ring stands out from the window: 3:1 or more (WCAG 1.4.11)" {
     for ([_]Theme{ .dark, .light }) |t| try std.testing.expect(contrast(t.focus, t.background) >= 3);
+}
+
+test "switches and segmented controls are legible in every state (WCAG 1.4.3 and 1.4.11)" {
+    for ([_]Theme{ .dark, .light }) |t| {
+        for ([_]Color{ t.track.fill, t.track.hover, t.track.pressed }) |fill| {
+            const shown = over(fill, t.background);
+            // A choice's label on the track, and an off knob against its track.
+            try std.testing.expect(contrast(t.track.text, shown) >= 4.5);
+            try std.testing.expect(contrast(t.thumb, shown) >= 3);
+        }
+        // The off track's edge against the window, and an on knob against the accent.
+        try std.testing.expect(contrast(t.track.border, t.background) >= 3);
+        for ([_]Color{ t.primary.fill, t.primary.hover, t.primary.pressed }) |fill|
+            try std.testing.expect(contrast(t.primary.text, fill) >= 3);
+    }
+    // The defaults are the dark theme's, so a theme written from scratch still has a track.
+    const plain: Theme = .{
+        .background = Theme.dark.background,
+        .text = Theme.dark.text,
+        .dim = Theme.dark.dim,
+        .focus = Theme.dark.focus,
+        .primary = Theme.dark.primary,
+        .normal = Theme.dark.normal,
+        .plain = Theme.dark.plain,
+        .disabled_text = Theme.dark.disabled_text,
+    };
+    try std.testing.expectEqual(Theme.dark.track, plain.track);
+    try std.testing.expect(plain.thumb.eql(Theme.dark.thumb));
 }
 
 test "contrast of black and white is 21" {

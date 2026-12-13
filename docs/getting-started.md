@@ -26,6 +26,8 @@ The first app is `examples/counter`, a count and a button that adds one:
 zig build examples
 zig-out/bin/counter                  # inside a Wayland session
 ZUI_THEME=light zig-out/bin/counter  # the light theme
+zig-out/bin/layout                   # resizable settings, in 0.2.0-dev
+zig-out/bin/controls                 # toggles and segmented choices, in 0.2.0-dev
 zig build test-ui test-run test-examples
 ```
 
@@ -43,9 +45,10 @@ See [Widgets](concepts/ui.md) for the counter's code, how ids, focus and the but
 theme, and testing a view without a window.
 
 - **`zui.ui`** and **`zui.run`**: the immediate-mode core (frames, input, focus, ids and scopes,
-  one-pass `column` and `row`, automatic damage), the button in three kinds, headings and labels,
+  immediate rows and columns, automatic damage), buttons, headings, labels,
   dark and light themes, a headless test harness with goldens, and the Wayland runner. See
-  [Widgets](concepts/ui.md).
+  [Widgets](concepts/ui.md). The development checkout adds [flexible layout](concepts/layout.md),
+  wrapping paragraphs, [toggles and segmented choices](concepts/controls.md).
 
 - **`zui.motion`**: springs that can turn round half way, flings, timelines, keyframes and 2D transforms,
   as maths that any renderer and loop can use. See [Motion](concepts/motion.md).
@@ -80,7 +83,7 @@ windows have none yet.
 
 | Phase | What you get |
 |---|---|
-| 3a | The rest of the widgets, the two-pass layout, the portal's theme: a window with working controls in about 40 lines (`zui.run` and the button are here) |
+| 3a | The rest of the widgets, the portal's theme: a window with working controls in about 40 lines (`zui.run`, the button and [flexible layout](concepts/layout.md) are here) |
 | 3b | The settings kit: rows, sidebars, card grids, lists |
 | 4 | Text fields, popups, menus, dialogs, the clipboard |
 
@@ -100,6 +103,7 @@ every build. Zig 0.17 unpacks dependencies into `zig-pkg/` in your project, so a
 your `.gitignore`. To pin a commit instead of a release, give its full 64-digit id: zui's git
 objects use SHA-256, and a short id fails with "ref not found".
 
+The [flexible layout example](concepts/layout.md) requires the development checkout.
 To work on the app and zui together, replace the entire `.zui`
 entry under `.dependencies` with `.zui = .{ .path = "../zui" }` if the checkout is next to
 your app. Don't run `zig fetch --save` over a `.path` entry. Zig 0.17.1

@@ -2,8 +2,9 @@
 
 zui's widget layer is immediate mode ([decision 0001](../decisions/0001-immediate-mode.md)): the
 app describes its screen from its own state every frame, and a widget call that was activated
-returns `true`. This page covers what exists today: the `Ui` core, the button, the window runner
-and the headless test harness. The code is in `src/ui/` (portable: it imports only `draw`,
+returns `true`. This page covers the `Ui` core, the button, the window runner
+and the headless test harness. See [Controls](controls.md) for toggles and segmented choices.
+The code is in `src/ui/` (portable: it imports only `draw`,
 `text` and `motion`) and `src/run/` (the Wayland side).
 
 ## The first app
@@ -132,7 +133,8 @@ How it behaves:
   counts on release over the same button. Dragging off shows it at rest; dragging back on shows
   it pressed again; a release off it, a cancel from the compositor, or Escape drops the click. A
   press that began somewhere else never activates it.
-- **Keyboard.** Tab and Shift+Tab move focus in build order, wrapping, and skip disabled buttons.
+- **Keyboard.** Tab and Shift+Tab move focus in build order, wrapping at the ends. They skip
+  disabled and fully clipped controls.
   Enter activates on key down; Space shows the press and activates on release; key repeats never
   activate. Escape, Tab away or the window losing focus cancels a held Space.
 - **Focus ring.** A click focuses the button without a ring; the ring shows once the keyboard is
@@ -249,9 +251,11 @@ and take the nearest face. With a [variable font](text.md#variable-fonts) that c
 
 ## Layout
 
-One pass for now. A `column` or `row` places each child after the last, with padding and a gap,
-and a column can centre or end-align its children (`.@"align"`). The two-pass layout of PLAN.md
-§4.4 (fit, grow, min and max sizes) comes with the next widgets; the calls stay the same.
+A `column` or `row` places each child after the last, with padding and a gap, as soon as it is
+built, and a column can centre or end-align its children (`.@"align"`). Inside `ui.flex` the same
+calls are flexible: the region is sized together when it ends (fit, grow, fixed and percent sizes,
+min and max), so a row can give a wrapping `paragraph` what its button leaves, and `custom` draws
+anything else in the box it gets. [Layout](layout.md) covers both, and how they mix.
 
 ## Testing a view without a window
 
@@ -320,9 +324,10 @@ drag off, Tab, Enter, Space, Escape, and 10 s idle with no CPU ticks and no wake
 
 ## Not yet
 
-- Widgets other than the button, heading and label: toggles, sliders, a text field (typing into
-  a target is there, above), scrolling, menus. Icon and round buttons.
-- The two-pass layout (above).
+- Sliders, text fields, scrolling, menus, icon buttons and round buttons. A field you draw
+  yourself can already receive text through a text target.
+- A grid, scrolling regions, and a size of a widget's own in a flexible region
+  ([layout](layout.md#limits)).
 - Window decorations where the compositor draws none (Mutter): the counter's window has no title
   bar there yet.
 - The desktop's light or dark setting and accent colour from the portal; input methods

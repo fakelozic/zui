@@ -27,6 +27,8 @@ const ui_mod = @import("ui.zig");
 const id_mod = @import("id.zig");
 const theme_mod = @import("theme.zig");
 const feel_mod = @import("feel.zig");
+const flex_mod = @import("flex.zig");
+const layout = @import("layout.zig");
 
 const Ui = ui_mod.Ui;
 
@@ -61,19 +63,27 @@ pub fn button(ui: *Ui, label: []const u8, options: Options) bool {
     const id = id_mod.of(ui.scopeId(), options.key orelse label);
     const style: text.Style = .{ .face = ui.faces.button, .size = t.button.size };
     const label_w = text.measure(ui.fonts, style, label);
-    const w = @min(widthFor(t, label_w), ui.available());
+    // In a flexible region it has no place yet: it takes its click now and is drawn where the
+    // region puts it.
+    const flexible = ui.flexible();
+    const w = if (flexible) 0 else @min(widthFor(t, label_w), ui.available());
     // Drawn without state (a duplicate id), it is known by its place, as text is.
     const place_key = ui.placeKey();
-    const rect = ui.place(w, t.control_height);
+    const rect: draw.Rect = if (flexible) .{} else ui.place(w, t.control_height);
     const now = ui.info.now;
 
     var shown: feel_mod.Shown = .{};
     var clicked = false;
     var ring = false;
     var key = place_key;
+    var state: ?u32 = null;
     if (ui.claim(id, .button, label)) |st| {
         key = id ^ paint_domain;
-        st.rect = rect;
+        state = @intCast((@intFromPtr(st) - @intFromPtr(ui.states.items.ptr)) / @sizeOf(ui_mod.WidgetState));
+        if (!flexible) {
+            st.rect = rect;
+            ui.drawn(st);
+        }
         st.enabled = options.enabled;
         st.focusable = options.enabled;
         const took = ui.clicked(id);
@@ -82,11 +92,37 @@ pub fn button(ui: *Ui, label: []const u8, options: Options) bool {
             st.feel.update(ui.holds().on(id, true), .of(t, ui.motion), now);
             ring = ui.focus == id and ui.focus_visible and ui.window_focused;
         } else {
-            if (ui.active == id) ui.active = null;
-            if (ui.armed == id) ui.armed = null;
             st.feel = .{};
         }
         shown = st.feel.shown(now);
+    }
+
+    if (flexible) {
+        const span = ui.region.copy(ui.gpa, label) orelse {
+            ui.fail(error.OutOfMemory);
+            return clicked;
+        };
+        const face = ui.fonts.get(style.face);
+        const lh = face.lineHeight(style.size);
+        // As wide as it is elsewhere, and never so narrow that its label is cut.
+        const node: layout.Node = .{ .content = .{
+            .w = widthFor(t, label_w),
+            .min_w = label_w + 2 * t.control_pad,
+            .h = t.control_height,
+            .baseline = (t.control_height - lh) / 2 + face.ascent(style.size),
+        } };
+        flex_mod.record(ui, node, .{ .button = .{
+            .paint = paintPlaced,
+            .key = key,
+            .label = span,
+            .label_w = label_w,
+            .kind = options.kind,
+            .enabled = options.enabled,
+            .shown = shown,
+            .ring = ring,
+            .state = state,
+        } });
+        return clicked;
     }
 
     ui.list.element(key) catch {
@@ -95,6 +131,21 @@ pub fn button(ui: *Ui, label: []const u8, options: Options) bool {
     };
     paint(ui, rect, label, label_w, options, shown, ring) catch ui.fail(error.OutOfMemory);
     return clicked;
+}
+
+/// Draws a button of a flexible region in the box it got: from here on input finds it there.
+fn paintPlaced(ui: *Ui, rect: draw.Rect, b: *const flex_mod.Button) void {
+    if (b.state) |i| {
+        const st = &ui.states.items[i];
+        st.rect = rect;
+        // Its place in drawing order: what is on top, and Tab's order.
+        st.order = ui.next_order;
+        ui.next_order += 1;
+        ui.drawn(st);
+    }
+    ui.list.element(b.key) catch return ui.fail(error.OutOfMemory);
+    paint(ui, rect, ui.region.bytesOf(b.label), b.label_w, .{ .kind = b.kind, .enabled = b.enabled }, b.shown, b.ring) catch
+        ui.fail(error.OutOfMemory);
 }
 
 /// How wide the button labelled `label` is where there is room: for placing it, or something beside or

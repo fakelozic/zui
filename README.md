@@ -8,10 +8,10 @@
 A small Zig UI library for Wayland desktop apps, built from code that already ships in
 [lull](https://github.com/fakelozic/lull) and [tape](https://github.com/fakelozic/tape).
 
-**[v0.1.0](CHANGELOG.md)** · Read `zui.version` to check which version your app uses.
+**[0.2.0-dev](CHANGELOG.md)** · Latest tag [v0.1.0](https://github.com/fakelozic/zui/tree/v0.1.0) · Read `zui.version` to check which version your app uses.
 
-**Status: phases 0–2 built** (`os`, `wl`, `draw`, `text`, `surface`, `input`, `dbus`), with docs and 705 tests.
-Phase 3a, the widgets, has begun: `zui.run` and a polished button run `examples/counter`, and
+**Status: phases 0–2 built** (`os`, `wl`, `draw`, `text`, `surface`, `input`, `dbus`), with docs and 876 tests.
+Phase 3a includes buttons, [toggles and segmented controls](docs/concepts/controls.md).
 [`zui.motion`](docs/concepts/motion.md) moves things the same way at any frame rate (`examples/motion`). See [Getting started](docs/getting-started.md) and the [plan](PLAN.md).
 
 **Platforms:** Linux 6.x or newer on Wayland today. Android is next. The phase 0–2 layers have passed
@@ -23,18 +23,24 @@ works and is stable ([research](docs/research-2026-12-09-android.md)). Tempo and
 
 ## Try it
 
-zui is an early preview: one widget so far (the button), and the API will change before 1.0 (the
-[changelog](CHANGELOG.md) lists every break and how to migrate). You need Linux on Wayland and exactly
+zui is an early preview. The API will change before 1.0. The
+[changelog](CHANGELOG.md) lists each break and how to migrate. You need Linux on Wayland and exactly
 [Zig 0.17.1](https://ziglang.org/download/).
 
 ```sh
 git clone https://github.com/fakelozic/zui && cd zui
-zig build test               # 705 tests, no screen needed
+zig build test               # 876 tests, no screen needed
 zig build && ./zig-out/bin/hello   # a themed window with text
 ./zig-out/bin/counter        # PLAN.md's first app: a count and a button
 ./zig-out/bin/typography     # one variable font, any weight and optical size
 ./zig-out/bin/motion         # springs, a throw and a timeline
+./zig-out/bin/layout         # resize a flexible settings view
+./zig-out/bin/controls       # toggle settings and pick a panel position
 ```
+
+The development checkout adds [flexible layout](docs/concepts/layout.md). Use `ui.flex`
+to share space between controls and wrap paragraphs as the window resizes. Existing
+`ui.row`, `ui.column` and `ui.place` calls continue to work outside a flexible region.
 
 To measure [frame pacing](docs/concepts/ui.md#measuring-frame-pacing), run
 `zig build bench-counter -Doptimize=ReleaseSafe`. It uses a private 144 Hz virtual display.
@@ -67,6 +73,8 @@ Two features are opt-in in `zui.run`.
 - [still](https://github.com/fakelozic/zroid-tools/tree/main/apps/still): a fast, no-processing camera for Android.
   Its text comes from zui's font reader and rasteriser, baked per size so it stays sharp, and its threads hand work
   over with `zui.os.sync`. Its camera, GPU drawing and Android glue are its own until zui has an Android layer.
+- [Tempo](https://github.com/fakelozic/zroid-tools/tree/main/apps/tempo) is a focus timer and task list for Android.
+  It uses zui to read fonts and rasterise text and icons into a shared GPU atlas.
 
 ## Why
 

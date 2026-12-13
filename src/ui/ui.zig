@@ -25,10 +25,9 @@
 //! the platform commits it (`inputText`), and editing keys (Backspace, arrows, Enter). Each comes
 //! out of `typed` once, in the order it came, and in order with clicks.
 //!
-//! **Layout** is one pass for now: a `column` or `row` places each child after the last, with
-//! padding and gaps, and a column can align its children start, centre or end across. The
-//! two-pass layout tree of PLAN.md §4.4 (fit, grow, min and max) comes with the later widgets;
-//! this API stays.
+//! **Layout** places children immediately in a `column` or `row`. Inside `flex` the UI measures
+//! children together, wraps paragraphs at the assigned width and paints them when the region
+//! closes. Use `custom` for drawing and input that depend on the resolved rectangle.
 //!
 //! **Damage** is automatic: each widget's commands form one `draw.List` element, keyed by its id
 //! (or, for text with no id, by its place in its parent), and `draw.Damage` compares them with
@@ -51,9 +50,14 @@ const theme_mod = @import("theme.zig");
 const event_mod = @import("event.zig");
 const feel_mod = @import("feel.zig");
 const button_mod = @import("button.zig");
+const toggle_mod = @import("toggle.zig");
+const segmented_mod = @import("segmented.zig");
+const anim_mod = @import("anim.zig");
 const drag_mod = @import("drag.zig");
 const typing_mod = @import("typing.zig");
 const motion_mod = @import("motion");
+const layout = @import("layout.zig");
+const flex_mod = @import("flex.zig");
 
 const Id = id_mod.Id;
 const Theme = theme_mod.Theme;
@@ -77,6 +81,11 @@ pub const Error = error{
     /// can't be used. The track is left as it was. Only safe builds report it; others go on with
     /// the old target.
     BadMotion,
+    /// A flexible region can't be laid out: a size that is negative, not finite or out of order,
+    /// a percentage outside 0 to 1, more than 16,384 boxes, an immediate placement or hit
+    /// target inside a `flex` (use `custom`),
+    /// or a `flex` opened while another region's `custom` paints. Nothing of the region is drawn.
+    BadLayout,
 };
 
 /// How deep containers and scopes nest.
@@ -85,6 +94,22 @@ pub const max_depth = 32;
 pub const max_pending = 32;
 /// Frames a widget's state is kept after it was last built.
 pub const keep_frames = 3;
+/// The most bytes a `paragraph` shows.
+pub const max_paragraph = 4096;
+
+/// Draw-list keys of a flexible box's clip are its place key mixed with this.
+const clip_domain: u64 = 0x636c_6970_0000_0001;
+
+/// A `custom` leaf's size outside a flexible region, where only the width has a parent to grow in.
+fn immediateSize(s: Size, natural: f32, most: ?f32) f32 {
+    const v = switch (s.rule) {
+        .fixed => |v| v,
+        .fit => natural,
+        .grow => if (most) |m| @max(m, natural) else natural,
+        .percent => |f| if (most) |m| f * m else natural,
+    };
+    return @min(@max(v, s.min), s.max);
+}
 
 /// What a stateful widget is, for queries (tests now, a screen reader later).
 pub const Role = enum {
@@ -94,6 +119,13 @@ pub const Role = enum {
     handle,
     /// Something typed into (`Ui.textTarget`).
     text,
+    /// A switch that is on or off (`Ui.toggle`): `Node.checked` says which.
+    toggle,
+    /// A segmented control (`Ui.segmented`): the group of its choices, labelled with its own label.
+    segmented,
+    /// One choice of a segmented control: `Node.selected` says whether it is the one picked, and
+    /// `Node.group` is its control's id.
+    segment,
 };
 
 /// How a `Ui` starts.
@@ -131,8 +163,84 @@ pub const Output = struct {
     next: Next,
 };
 
-/// Alignment across a column.
+/// Alignment across a column, or on either axis of a `flex` box.
 pub const Align = enum { start, center, end };
+
+/// How one axis of a `flex` box or a `custom` leaf is sized: `.fit` (its content), `.grow` (its
+/// content, then a share of what its parent has left), `.fixed(px)` or `.percent(fraction)` of its
+/// parent's inner span, each clamped to `.min` and `.max`: `.{ .rule = .grow, .max = 320 }`.
+pub const Size = layout.Size;
+
+/// A box of a flexible region (`Ui.flex`): sized with its siblings once the region is complete,
+/// so a row can give a paragraph what its fixed neighbours leave.
+pub const Flex = struct {
+    /// How its children follow each other: `.column`, `.row`, or `.stack` (on top of each other,
+    /// the last painted last).
+    dir: Dir = .column,
+    /// Its width. The outermost box is sized inside the width its parent has left.
+    w: Size = .fit,
+    /// Its height. The outermost box is sized inside the height down to the window's bottom.
+    h: Size = .fit,
+    /// Space inside its edges, logical pixels.
+    pad: f32 = 0,
+    /// Space between its children along a row or column.
+    gap: f32 = 0,
+    /// Where children sit across a column (each one) or along a row (the whole group); in a stack, each.
+    align_x: Align = .start,
+    /// Where children sit across a row (each one) or along a column (the whole group); in a stack, each.
+    align_y: Align = .start,
+    /// In a row: children with text share one baseline, centred in the row with its group (`align_y`
+    /// is not used); children without a baseline are centred.
+    baseline: bool = false,
+    /// Children are cut to its box, for drawing and for input alike.
+    clip: bool = false,
+
+    /// How children follow each other.
+    pub const Dir = layout.Dir;
+
+    fn node(f: Flex) layout.Node {
+        return .{
+            .dir = f.dir,
+            .w = f.w,
+            .h = f.h,
+            .pad = .all(f.pad),
+            .gap = f.gap,
+            .align_x = axisAlign(f.align_x),
+            .align_y = if (f.baseline and f.dir == .row) .baseline else axisAlign(f.align_y),
+            .overflow_x = if (f.clip) .clip else .visible,
+            .overflow_y = if (f.clip) .clip else .visible,
+        };
+    }
+};
+
+fn axisAlign(a: Align) layout.Align {
+    return switch (a) {
+        .start => .start,
+        .center => .center,
+        .end => .end,
+    };
+}
+
+/// Something the app draws itself (`Ui.custom`): how big it is.
+pub const Leaf = struct {
+    /// Its width's rule.
+    w: Size = .fit,
+    /// Its height's rule.
+    h: Size = .fit,
+    /// Its own size where it has room: what `.fit` gives, and the least `.fit` and `.grow` shrink
+    /// to (use a `.min` below it, with `natural` 0, for something that may get narrower).
+    natural: [2]f32 = .{ 0, 0 },
+    /// Its first text baseline from its top, for a row that lines up baselines.
+    baseline: ?f32 = null,
+};
+
+/// Where a `custom` leaf ended up: draw in `rect`, and start its draw-list elements with `key`.
+pub const Area = struct {
+    /// Its box, logical pixels.
+    rect: draw.Rect,
+    /// A paint key for its drawing that stays the same from frame to frame (its place in its parent).
+    key: u64,
+};
 
 /// How a `column` or `row` places its children.
 pub const Container = struct {
@@ -160,12 +268,46 @@ pub const Node = struct {
     hovered: bool,
     /// It is held down (pointer or Space).
     pressed: bool,
+    /// A toggle that is on.
+    checked: bool = false,
+    /// A segmented control's choice that is the one picked.
+    selected: bool = false,
+    /// The segmented control a choice belongs to, by id; null for anything else.
+    group: ?Id = null,
+    /// Tab stops here: false for the choices of a segmented control other than its one stop.
+    tab_stop: bool = true,
+    /// The part of `rect` that its clips let show, logical pixels (rounded out to device pixels):
+    /// where input can reach it. Empty when it is entirely clipped.
+    visible: draw.Rect = .{},
 
     /// Its centre: where a test clicks it.
     pub fn center(n: Node) [2]f32 {
         return .{ n.rect.x + n.rect.w / 2, n.rect.y + n.rect.h / 2 };
     }
+
+    /// The centre of the part of it that shows: where a person can click a clipped control.
+    pub fn target(n: Node) [2]f32 {
+        return .{ n.visible.x + n.visible.w / 2, n.visible.y + n.visible.h / 2 };
+    }
 };
+
+/// A widget as the frame on screen shows it: what input finds. Only a frame that succeeds replaces it.
+pub const Hit = struct {
+    rect: draw.Rect,
+    /// The clip it was drawn under, in device pixels: only the part of `rect` inside it is hit.
+    clip: draw.DeviceRect,
+    order: u32,
+    role: Role,
+    label_hash: u64,
+    enabled: bool,
+    focusable: bool,
+    checked: bool = false,
+    group: ?Id = null,
+    tab_stop: bool = true,
+};
+
+/// A clip that cuts nothing.
+const everywhere: draw.DeviceRect = .{ .x0 = -(1 << 28), .y0 = -(1 << 28), .x1 = 1 << 28, .y1 = 1 << 28 };
 
 /// One widget's state between frames.
 pub const WidgetState = struct {
@@ -181,16 +323,38 @@ pub const WidgetState = struct {
     seen: u64 = 0,
     focusable: bool = false,
     enabled: bool = true,
+    /// The clip in force where it was drawn this build (`Ui.drawn`), in device pixels.
+    clip: draw.DeviceRect = everywhere,
     /// How far its hover and press show.
     feel: feel_mod.Feel = .{},
+    /// A toggle that is on; a segmented control's choice that is picked. Set each build.
+    checked: bool = false,
+    /// The segmented control a choice belongs to. Set each build.
+    group: ?Id = null,
+    /// Tab stops here (false: a segmented control's choice other than its one stop). Set each build.
+    tab_stop: bool = true,
+    /// A switch's knob, or a segmented control's selection, on its way to its place.
+    slide: anim_mod.Anim = .{},
+    /// The choice a segmented control's selection last headed for, or null for none.
+    pick: ?u32 = null,
+    /// This build made it, or it wasn't built in the one before: nothing slides into place.
+    fresh: bool = true,
+    /// Where the frame on screen shows it, or null when that frame doesn't.
+    hit: ?Hit = null,
 };
+
+/// A widget given its place this build, and the command it was drawn from: its clip is the one in
+/// force there.
+const Mark = struct { state: u32, cmd: u32 };
 
 /// A click waiting to be taken, and when it happened (null: nobody said).
 const Click = struct { id: Id, at: ?u64, serial: u64 };
 const Taken = enum { none, click, drag, typing };
 
 const Open = struct {
-    kind: enum { column, row, scope },
+    /// `flex`: a box of the region being recorded. `cell`: a `custom` leaf being painted, which
+    /// places its children as a column from its top-left.
+    kind: enum { column, row, scope, flex, cell },
     /// The id scope inside.
     scope: Id,
     /// The paint-key scope of children with no id.
@@ -206,6 +370,9 @@ const Open = struct {
     cross: f32 = 0,
     count: u32 = 0,
     style: Container = .{},
+    /// For `flex`: its node in the region's tree, and whether it is the region's outermost box.
+    node: u32 = 0,
+    root: bool = false,
 };
 
 /// The immediate-mode UI of one window.
@@ -229,7 +396,8 @@ pub const Ui = struct {
 
     /// The frame being built, or the last one built.
     frame_no: u64 = 0,
-    /// The last finished frame: its rectangles are what input is matched against.
+    /// The last frame that succeeded: what its widgets showed (`WidgetState.hit`) is what input
+    /// is matched against.
     shown_frame: u64 = 0,
     building: bool = false,
     info: FrameInfo = .{ .size = .{ 0, 0 }, .now = 0 },
@@ -280,6 +448,12 @@ pub const Ui = struct {
     /// The label of the last duplicate id (cut to fit).
     duplicate_buf: [64]u8 = undefined,
     duplicate_len: usize = 0,
+    /// Each widget given its place this build, in draw order: `endFrame` finds their clips.
+    marks: std.ArrayList(Mark) = .empty,
+    /// The scale of the frame on screen: what the clips of its hits are in.
+    shown_scale: draw.Scale = .one,
+    /// The flexible region of this build (flex.zig): kept between frames for its storage.
+    region: flex_mod.Region = .{},
 
     /// A UI whose memory comes from `gpa`.
     pub fn init(gpa: std.mem.Allocator, options: Options) Ui {
@@ -298,6 +472,8 @@ pub const Ui = struct {
         ui.list.deinit();
         ui.damage.deinit();
         ui.states.deinit(ui.gpa);
+        ui.marks.deinit(ui.gpa);
+        ui.region.deinit(ui.gpa);
         ui.* = undefined;
     }
 
@@ -420,7 +596,7 @@ pub const Ui = struct {
         const timing: feel_mod.Timing = .of(ui.theme, ui.motion);
         for ([_]?Id{ before.hot, before.active, before.armed, after.hot, after.active, after.armed }) |touched| {
             const id = touched orelse continue;
-            for (ui.states.items) |*st| if (st.id == id and st.seen == ui.shown_frame and st.enabled and st.role == .button) {
+            for (ui.states.items) |*st| if (st.id == id) if (st.hit) |h| if (h.enabled and feels(h.role)) {
                 st.feel.update(after.on(id, true), timing, at);
             };
         }
@@ -500,8 +676,48 @@ pub const Ui = struct {
                     ui.needs = true;
                 }
             },
-            .backspace, .delete, .left, .right, .up, .down, .home, .end, .other => {},
+            // A segmented control's choice takes the arrows along its row, Home and End. Up and
+            // Down are left alone: they will move between rows and scroll.
+            .left, .right, .home, .end => if (k.down and plain and !k.mods.shift) ui.moveChoice(k.key, at),
+            .backspace, .delete, .up, .down, .other => {},
         }
+    }
+
+    /// Moves focus and selection together from the focused choice of a segmented control to the
+    /// next (`right`) or previous (`left`) one that can take focus, or the first (`home`) or last
+    /// (`end`), skipping disabled and wholly clipped ones, without wrapping. The move is a click
+    /// on the new choice: it is picked in the next build, in order with every other click.
+    fn moveChoice(ui: *Ui, key: event_mod.Key, at: ?u64) void {
+        const f = ui.focusedEnabled() orelse return;
+        const cur = ui.shown(f) orelse return;
+        if (cur.role != .segment) return;
+        const g = cur.group orelse return;
+        var to: ?Id = null;
+        var to_order: u32 = 0;
+        for (ui.states.items) |*st| {
+            const h = st.hit orelse continue;
+            if (h.role != .segment or h.group != g or !h.enabled or !h.focusable) continue;
+            const better = switch (key) {
+                .right => h.order > cur.order and (to == null or h.order < to_order),
+                .left => h.order < cur.order and (to == null or h.order > to_order),
+                .home => to == null or h.order < to_order,
+                .end => to == null or h.order > to_order,
+                else => false,
+            };
+            if (better) {
+                to = st.id;
+                to_order = h.order;
+            }
+        }
+        // The keyboard is in use, at the end too.
+        if (!ui.focus_visible) ui.needs = true;
+        ui.focus_visible = true;
+        const t = to orelse return;
+        if (t == f and cur.checked) return;
+        // Space held on the choice it leaves lets go without picking it.
+        ui.armed = null;
+        ui.focus = t;
+        ui.addClick(t, at);
     }
 
     /// Takes text the person typed, at `at` (monotonic ns, as `inputAt`) or untimed: `zui.run`
@@ -528,21 +744,26 @@ pub const Ui = struct {
         return st.role == .text;
     }
 
-    /// The topmost widget at (x, y) in the frame on screen (left and top edges in).
+    /// The topmost widget at (x, y) in the frame on screen (left and top edges in), counting only
+    /// the part of each that its clips left visible: the device pixel under the point must be one
+    /// the frame could paint it in.
     fn hitTest(ui: *const Ui, x: f32, y: f32) ?Id {
-        var best: ?*const WidgetState = null;
+        var best: ?Id = null;
+        var top: u32 = 0;
         for (ui.states.items) |*st| {
-            if (st.seen != ui.shown_frame or ui.shown_frame == 0) continue;
-            if (!st.rect.contains(x, y)) continue;
-            if (best == null or st.order > best.?.order) best = st;
+            const h = st.hit orelse continue;
+            if (!h.rect.contains(x, y) or !visible(h.clip, ui.shown_scale, x, y)) continue;
+            if (best == null or h.order > top) {
+                best = st.id;
+                top = h.order;
+            }
         }
-        return if (best) |b| b.id else null;
+        return best;
     }
 
-    /// A widget's state if the frame on screen has it.
-    fn shown(ui: *const Ui, id: Id) ?*const WidgetState {
-        if (ui.shown_frame == 0) return null;
-        for (ui.states.items) |*st| if (st.id == id and st.seen == ui.shown_frame) return st;
+    /// How the frame on screen shows widget `id`, if it does.
+    fn shown(ui: *const Ui, id: Id) ?Hit {
+        for (ui.states.items) |*st| if (st.id == id) return st.hit;
         return null;
     }
 
@@ -552,27 +773,39 @@ pub const Ui = struct {
         return if (st.enabled and st.focusable) f else null;
     }
 
-    /// Moves focus to the next (or previous) focusable widget of the frame on screen, wrapping.
+    /// Moves focus to the next (or previous) focusable widget of the frame on screen, wrapping. A
+    /// segmented control is one stop: Tab leaves it for the next widget, and enters it at its stop.
     fn moveFocus(ui: *Ui, forward: bool) void {
-        const cur: ?u32 = if (ui.focus) |f| if (ui.shown(f)) |st| (if (st.focusable) st.order else null) else null else null;
+        const now: ?Hit = if (ui.focus) |f| ui.shown(f) else null;
+        const cur: ?u32 = if (now) |st| (if (st.focusable) st.order else null) else null;
+        const group: ?Id = if (now) |st| st.group else null;
         var best: ?*const WidgetState = null;
         var wrap: ?*const WidgetState = null;
         for (ui.states.items) |*st| {
-            if (st.seen != ui.shown_frame or ui.shown_frame == 0 or !st.focusable) continue;
+            const h = st.hit orelse continue;
+            if (!h.focusable or !h.tab_stop) continue;
+            if (group != null and h.group == group) continue;
             if (forward) {
-                if (wrap == null or st.order < wrap.?.order) wrap = st;
-                if (cur) |c| if (st.order > c and (best == null or st.order < best.?.order)) {
+                if (wrap == null or h.order < wrap.?.hit.?.order) wrap = st;
+                if (cur) |c| if (h.order > c and (best == null or h.order < best.?.hit.?.order)) {
                     best = st;
                 };
             } else {
-                if (wrap == null or st.order > wrap.?.order) wrap = st;
-                if (cur) |c| if (st.order < c and (best == null or st.order > best.?.order)) {
+                if (wrap == null or h.order > wrap.?.hit.?.order) wrap = st;
+                if (cur) |c| if (h.order < c and (best == null or h.order > best.?.hit.?.order)) {
                     best = st;
                 };
             }
         }
-        const to = best orelse wrap;
+        // Nothing else to go to: a segmented control alone keeps focus at its stop.
+        const to = best orelse wrap orelse if (group) |g| ui.stopOf(g) else null;
         ui.focus = if (to) |t| t.id else null;
+    }
+
+    /// The Tab stop of the segmented control `group` in the frame on screen.
+    fn stopOf(ui: *const Ui, group: Id) ?*const WidgetState {
+        for (ui.states.items) |*st| if (st.hit) |h| if (h.group == group and h.focusable and h.tab_stop) return st;
+        return null;
     }
 
     fn addClick(ui: *Ui, id: Id, at: ?u64) void {
@@ -640,6 +873,8 @@ pub const Ui = struct {
         ui.overflow = 0;
         ui.hint = 0;
         ui.list.reset();
+        ui.marks.clearRetainingCapacity();
+        ui.region.reset();
         ui.faces = .{
             .body = ui.fonts.byWeight(ui.theme.body.weight),
             .heading = ui.fonts.byWeight(ui.theme.heading.weight),
@@ -656,12 +891,28 @@ pub const Ui = struct {
 
     /// Ends the frame: its commands, what changed, and whether a fade still runs. The frame's
     /// first error, if any, is returned instead, and the next frame is drawn whole.
+    ///
+    /// A frame that fails is never shown, so input goes on finding what the last frame that
+    /// succeeded showed: its widgets where they were, with their clips. Nothing it left out counts
+    /// as gone, and nothing is given back: an action the view already took stays taken.
     pub fn endFrame(ui: *Ui) Error!Output {
         if (!ui.building) return error.NoFrame;
         if (ui.depth != 1 or ui.overflow != 0) ui.fail(error.Unbalanced);
         ui.building = false;
         const now = ui.info.now;
         const frame = ui.frame_no;
+
+        const buffer = ui.info.scale.bufferSize(ui.info.size[0], ui.info.size[1]);
+        var region: draw.Region = .{};
+        if (ui.err == null) region = ui.damage.compute(&ui.list, ui.info.scale, buffer[0], buffer[1]) catch |e| blk: {
+            ui.fail(e);
+            break :blk .{};
+        };
+        if (ui.err) |e| {
+            ui.damage.invalidate();
+            ui.needs = true;
+            return e;
+        }
 
         // If nobody asked for the oldest event, don't let it block the queue. Do this
         // before removing vanished widgets so we don't discard the next widget's event.
@@ -673,26 +924,54 @@ pub const Ui = struct {
             } else if (ui.click_len > 0) ui.dropClicks(ui.clicks[0].id);
         }
 
-        // Widgets that are gone: their clicks go, and a press, Space or focus on them ends.
+        // Each widget's clip, from the clip commands drawn before it, as replay meets them.
+        ui.clipMarks(.whole(buffer[0], buffer[1]));
+
+        // Widgets that are gone: their clicks go, and a press, Space or focus on them ends. The
+        // rest become what input finds until the next frame that succeeds.
         var fading = false;
         var i: usize = 0;
         while (i < ui.states.items.len) {
             const st = &ui.states.items[i];
+            // A failed build must not cancel a press or move focus on the frame still shown.
+            if (st.seen != frame or !st.enabled) {
+                if (ui.active == st.id) ui.active = null;
+            }
+            if (st.seen != frame or !st.focusable) {
+                if (ui.armed == st.id) ui.armed = null;
+                if (ui.focus == st.id) {
+                    ui.focus = ui.nextFocusAfter(if (st.hit) |h| h.order else st.order, if (st.hit) |h| h.group else st.group, frame);
+                    ui.needs = true;
+                }
+            }
             if (st.seen != frame) {
+                st.hit = null;
                 ui.dropClicks(st.id);
                 ui.drags.drop(st.id);
                 ui.typing.drop(st.id);
-                if (ui.active == st.id) ui.active = null;
-                if (ui.armed == st.id) ui.armed = null;
-                if (ui.focus == st.id) ui.focus = ui.nextFocusAfter(st.order, frame);
                 if (st.seen + keep_frames < frame) {
                     _ = ui.states.swapRemove(i);
                     continue;
                 }
-            } else if (st.feel.moving(now)) fading = true;
+            } else {
+                st.hit = .{
+                    .rect = st.rect,
+                    .clip = st.clip,
+                    .order = st.order,
+                    .role = st.role,
+                    .label_hash = st.label_hash,
+                    .enabled = st.enabled,
+                    .focusable = st.focusable,
+                    .checked = st.checked,
+                    .group = st.group,
+                    .tab_stop = st.tab_stop,
+                };
+                if (st.feel.moving(now) or st.slide.moving(now)) fading = true;
+            }
             i += 1;
         }
         ui.shown_frame = frame;
+        ui.shown_scale = ui.info.scale;
         const next: Next = if (fading) .frame else ui.asked;
         ui.animating = next == .frame;
         ui.fading = fading;
@@ -701,27 +980,50 @@ pub const Ui = struct {
         // The layout may have moved a widget under a still pointer: one more frame shows the
         // new hover (research 2026-12-09 §2).
         ui.rehover();
-
-        const buffer = ui.info.scale.bufferSize(ui.info.size[0], ui.info.size[1]);
-        const region = ui.damage.compute(&ui.list, ui.info.scale, buffer[0], buffer[1]) catch |e| blk: {
-            ui.fail(e);
-            break :blk draw.Region{};
-        };
-        if (ui.err) |e| {
-            ui.damage.invalidate();
-            ui.needs = true;
-            return e;
-        }
         return .{ .list = &ui.list, .damage = region, .animating = ui.animating, .next = next };
     }
 
-    /// Where focus goes when its widget disappears: the first focusable widget built after the
-    /// place it had, else the last one before it, else nowhere.
-    fn nextFocusAfter(ui: *const Ui, order: u32, frame: u64) ?Id {
+    /// Gives each widget `drawn` this build the clip in force where it was drawn: one walk of the
+    /// list with the clip stack replay and damage use.
+    fn clipMarks(ui: *Ui, whole: draw.DeviceRect) void {
+        var clips: draw.list.ClipStack = .init(whole);
+        const commands = ui.list.commands.items;
+        var c: usize = 0;
+        for (ui.marks.items) |m| {
+            while (c < m.cmd) : (c += 1) clips.apply(&commands[c], ui.info.scale);
+            const st = &ui.states.items[m.state];
+            st.clip = clips.top;
+            // A fully clipped control has no visible focus target. Pointer capture is
+            // independent, so an ongoing drag can still travel outside this clip.
+            if (st.focusable and st.rect.snap(ui.info.scale).meet(st.clip).isEmpty()) st.focusable = false;
+        }
+        // A segmented control whose stop is clipped away moves its stop to a choice that shows.
+        for (ui.marks.items) |m| {
+            const st = &ui.states.items[m.state];
+            const g = st.group orelse continue;
+            if (!st.tab_stop or st.focusable) continue;
+            st.tab_stop = false;
+            for (ui.marks.items) |o| {
+                const other = &ui.states.items[o.state];
+                if (other.group == g and other.focusable) {
+                    other.tab_stop = true;
+                    break;
+                }
+            }
+        }
+    }
+
+    /// Where focus goes when its widget disappears: the stop of the segmented control it was a
+    /// choice of, else the first focusable widget built after the place it had, else the last one
+    /// before it, else nowhere.
+    fn nextFocusAfter(ui: *const Ui, order: u32, group: ?Id, frame: u64) ?Id {
+        if (group) |g| for (ui.states.items) |*st| {
+            if (st.seen == frame and st.group == g and st.focusable and st.tab_stop) return st.id;
+        };
         var after: ?*const WidgetState = null;
         var before: ?*const WidgetState = null;
         for (ui.states.items) |*st| {
-            if (st.seen != frame or !st.focusable) continue;
+            if (st.seen != frame or !st.focusable or !st.tab_stop) continue;
             if (st.order >= order) {
                 if (after == null or st.order < after.?.order) after = st;
             } else if (before == null or st.order > before.?.order) before = st;
@@ -802,14 +1104,17 @@ pub const Ui = struct {
 
     /// Makes `rect` something that can be dragged, known by `key` in the current scope: a press on
     /// it starts a drag that goes on wherever the pointer goes until the release. It draws nothing
-    /// and takes no place in the layout (`place` does). Later ones are on top. Take what happened to
-    /// it with `dragged`.
+    /// and takes no place in the layout (`place` does). Later ones are on top. Only the part the
+    /// clips in force let show takes a press (`draw.List.pushClip`); a drag that began there goes on
+    /// outside them. In a flexible region call this from `custom` once the box has a place.
+    /// Take what happened to it with `dragged`.
     pub fn handle(ui: *Ui, key: []const u8, rect: draw.Rect) drag_mod.Handle {
         const id = id_mod.of(ui.scopeId(), key);
         if (ui.claim(id, .handle, key)) |st| {
             st.rect = rect;
             st.enabled = true;
             st.focusable = false;
+            ui.drawn(st);
         }
         const r = ui.holds().on(id, true);
         return .{ .id = id, .held = ui.active == id, .hovered = r.hovered };
@@ -830,14 +1135,16 @@ pub const Ui = struct {
 
     /// Makes `rect` something typed into, known by `key` in the current scope: a press on it or Tab
     /// gives it focus, and then typing goes to it. It draws nothing and takes no place in the layout
-    /// (`place` does); the app draws the text and, while `focused`, a caret. Take what was typed
-    /// with `typed`.
+    /// (`place` does); the app draws the text and, while `focused`, a caret. As for `handle`, only
+    /// its visible part takes a press. In a flexible region call this from `custom` once the
+    /// box has a place. Take what was typed with `typed`.
     pub fn textTarget(ui: *Ui, key: []const u8, rect: draw.Rect) typing_mod.Target {
         const id = id_mod.of(ui.scopeId(), key);
         if (ui.claim(id, .text, key)) |st| {
             st.rect = rect;
             st.enabled = true;
             st.focusable = true;
+            ui.drawn(st);
         }
         const focused_now = ui.focus == id;
         return .{
@@ -867,14 +1174,141 @@ pub const Ui = struct {
 
     // ── layout ───────────────────────────────────────────────────────────────────────────────
 
-    /// Opens a column: children go one under the other. Close it with `end`.
+    /// Opens a column: children go one under the other. Close it with `end`. Inside a `flex`, it is a
+    /// flexible column: as wide as its parent column (or its content in a row), as tall as its content.
     pub fn column(ui: *Ui, style: Container) void {
+        if (ui.flexible()) {
+            const nodes = ui.region.tree.nodes.items;
+            const parent = ui.container().node;
+            const in_row = parent < nodes.len and nodes[parent].dir == .row;
+            return ui.flex(.{ .dir = .column, .w = if (in_row) .fit else .grow, .pad = style.pad, .gap = style.gap, .align_x = style.@"align" });
+        }
         ui.open(.column, style);
     }
 
-    /// Opens a row: children go one after the other, left to right. Close it with `end`.
+    /// Opens a row: children go one after the other, left to right. Close it with `end`. Inside a
+    /// `flex`, it is a flexible row that fits its content, and shrinks it when its parent is narrower.
     pub fn row(ui: *Ui, style: Container) void {
+        if (ui.flexible()) return ui.flex(.{ .dir = .row, .pad = style.pad, .gap = style.gap });
         ui.open(.row, style);
+    }
+
+    /// Opens a box of a flexible region; close it with `end`. Outside a region it starts one in the
+    /// place the next child would get, as wide as what is left there.
+    ///
+    /// In a region nothing has a place until the outermost `flex` ends: then every box is sized
+    /// (`Size`), paragraphs wrap at the widths they got, and everything is placed and drawn.
+    /// `column`, `row`, `label`, `heading`, `paragraph`, `button` and `scope` work inside, and
+    /// `custom` draws anything else into the box it gets. A button takes its click at once; it
+    /// shows it where the region puts it. The view is called once: nothing is built twice to be
+    /// measured.
+    ///
+    /// ```zig
+    /// ui.flex(.{ .dir = .row, .w = .grow, .gap = 8 });
+    /// defer ui.end();
+    /// if (ui.button("Apply", .{})) s.applied = true; // keeps its width
+    /// ui.paragraph("{s}", .{s.note}); // takes the rest, and wraps in it
+    /// ```
+    pub fn flex(ui: *Ui, style: Flex) void {
+        const r = &ui.region;
+        if (ui.flexible()) {
+            const parent = ui.container();
+            const key = ui.childKey(parent);
+            parent.count += 1;
+            const index = r.open(ui.gpa, style.node(), .{ .key = key, .what = .{ .box = .{ .clip = style.clip } } });
+            if (!ui.push()) return;
+            ui.stack[ui.depth - 1] = .{ .kind = .flex, .scope = ui.stack[ui.depth - 2].scope, .key = key, .node = index orelse 0 };
+            return;
+        }
+        if (r.painting) {
+            // Another region's `custom` is painting: its storage is in use. A scope keeps `end` balanced.
+            ui.fail(error.BadLayout);
+            return ui.scope(@as(u8, 0));
+        }
+        const parent = ui.container();
+        const at = ui.peek(parent);
+        const key = std.hash.Wyhash.hash(parent.key, std.mem.asBytes(&parent.count));
+        if (!ui.push()) return;
+        r.reset();
+        r.recording = true;
+        r.area = .{ .x = at[0], .y = at[1], .w = at[2], .h = @max(@as(f32, @floatFromInt(ui.info.size[1])) - at[1], 0) };
+        _ = r.open(ui.gpa, style.node(), .{ .key = key, .what = .{ .box = .{ .clip = style.clip } } });
+        ui.stack[ui.depth - 1] = .{ .kind = .flex, .scope = ui.stack[ui.depth - 2].scope, .key = key, .node = 0, .root = true };
+    }
+
+    /// Something the app draws itself, `leaf` big: `paint(ctx, ui, area)` draws it into the box it
+    /// gets. In a flexible region that is when the region is placed, in its order among the rest;
+    /// elsewhere it is placed (`place`) and painted at once. `ctx` is a pointer that must stay valid
+    /// until then (the app's state, usually). `paint` is called once a frame, never to measure.
+    ///
+    /// While `paint` runs, the box is a column from its top-left: `available` is its width,
+    /// `place` and the widgets go inside it, and `handle` and `textTarget` take its clips. Start
+    /// its own drawing with `ui.list.element(area.key)`. It can't open another `flex`.
+    pub fn custom(ui: *Ui, leaf: Leaf, ctx: anytype, comptime paint: fn (@TypeOf(ctx), *Ui, Area) void) void {
+        const Ctx = @TypeOf(ctx);
+        if (@typeInfo(Ctx) != .pointer) @compileError("custom: ctx must be a pointer, such as the app's state");
+        const Paint = struct {
+            fn call(p: *anyopaque, u: *Ui, a: Area) void {
+                paint(@ptrCast(@alignCast(p)), u, a);
+            }
+        };
+        const c: flex_mod.Custom = .{ .ctx = @ptrCast(@constCast(ctx)), .paint = &Paint.call, .scope = ui.scopeId() };
+        if (ui.flexible()) {
+            const box: layout.Node = .{ .w = leaf.w, .h = leaf.h, .content = .{
+                .w = leaf.natural[0],
+                .h = leaf.natural[1],
+                .baseline = leaf.baseline,
+            } };
+            return flex_mod.record(ui, box, .{ .custom = c });
+        }
+        const most = ui.available();
+        const w = immediateSize(leaf.w, leaf.natural[0], most);
+        const h = immediateSize(leaf.h, leaf.natural[1], null);
+        const key = ui.placeKey();
+        ui.paintCell(ui.place(w, h), key, c);
+    }
+
+    /// Wrapped text, formatted (`std.fmt`) like `label`: as many lines as it needs at its width,
+    /// broken at spaces and explicit newlines. Empty lines keep their height. Shows up to 4096
+    /// bytes in whole grapheme clusters and 256 lines. In a flexible
+    /// region it grows to take the width its neighbours leave (never narrower than its widest
+    /// word) and is wrapped once, at that width. Elsewhere it wraps at `available`.
+    pub fn paragraph(ui: *Ui, comptime fmt: []const u8, args: anytype) void {
+        const style: text.Style = .{ .face = ui.faces.body, .size = ui.theme.body.size };
+        const color = ui.theme.text;
+        const r = &ui.region;
+        const span = ui.formatInto(max_paragraph, fmt, args) orelse return;
+        const words = r.bytesOf(span);
+        const face = ui.fonts.get(style.face);
+        const lh = face.lineHeight(style.size);
+        if (ui.flexible()) {
+            const e = flex_mod.extent(ui.fonts, style, words);
+            const box: layout.Node = .{ .w = .grow, .content = .{ .w = e[0], .min_w = e[1], .h = lh, .baseline = face.ascent(style.size) } };
+            return flex_mod.record(ui, box, .{ .paragraph = .{ .style = style, .color = color, .bytes = span } });
+        }
+        // Not kept: drawn now, so the bytes go back once they are in the list.
+        defer r.bytes.items.len = span.start;
+        const most = ui.available();
+        const n = flex_mod.wrapParagraph(ui.fonts, style, words, most, &r.wrapped);
+        var widths: [flex_mod.max_lines]f32 = undefined;
+        var widest: f32 = 0;
+        for (r.wrapped[0..n], widths[0..n]) |ln, *w| {
+            w.* = text.measure(ui.fonts, style, ln);
+            widest = @max(widest, w.*);
+        }
+        const key = ui.placeKey();
+        const rect = ui.place(@min(widest, most), @as(f32, @floatFromInt(@max(n, 1))) * lh);
+        ui.list.element(key) catch return ui.fail(error.OutOfMemory);
+        for (r.wrapped[0..n], widths[0..n], 0..) |ln, w, k| {
+            _ = text.render.addMeasured(&ui.list, ui.fonts, style, rect.x, rect.y + @as(f32, @floatFromInt(k)) * lh, color, ln, w, most) catch
+                return ui.fail(error.OutOfMemory);
+        }
+    }
+
+    /// Whether the next child goes into a flexible region (`flex`): it gets its place when the
+    /// region ends, so `place` can't give one now (use `custom`).
+    pub fn flexible(ui: *Ui) bool {
+        return ui.container().kind == .flex;
     }
 
     /// Opens an id scope: widgets inside get ids from `key` and their labels, so the same label
@@ -886,7 +1320,8 @@ pub const Ui = struct {
         ui.stack[ui.depth - 1] = .{ .kind = .scope, .scope = id_mod.ofValue(parent.scope, key), .key = parent.key };
     }
 
-    /// Closes the last `column`, `row` or `scope`.
+    /// Closes the last `column`, `row`, `flex` or `scope`. Closing the outermost `flex` sizes,
+    /// places and draws its region.
     pub fn end(ui: *Ui) void {
         if (ui.overflow > 0) {
             ui.overflow -= 1;
@@ -894,8 +1329,18 @@ pub const Ui = struct {
         }
         if (ui.depth <= 1) return ui.fail(error.Unbalanced);
         const done = ui.stack[ui.depth - 1];
+        // A `custom` painting closed more than it opened: its box stays open until it returns.
+        if (done.kind == .cell) return ui.fail(error.Unbalanced);
         ui.depth -= 1;
-        if (done.kind == .scope) return;
+        switch (done.kind) {
+            .scope => return,
+            .flex => {
+                ui.region.close(done.node);
+                if (done.root) ui.finishRegion();
+                return;
+            },
+            else => {},
+        }
         const parent = ui.container();
         const pad = done.style.pad;
         // A column fills its parent column's width (so its own children can centre in it); in
@@ -934,7 +1379,7 @@ pub const Ui = struct {
         return true;
     }
 
-    /// The innermost column or row.
+    /// The innermost column, row, flexible box or custom box.
     fn container(ui: *Ui) *Open {
         var d = ui.depth;
         while (d > 1 and ui.stack[d - 1].kind == .scope) d -= 1;
@@ -975,22 +1420,124 @@ pub const Ui = struct {
         return .{ .x = x, .y = at[1], .w = w, .h = h };
     }
 
-    /// The width a new child of the innermost container may take.
+    /// The width a new child of the innermost container may take. In a flexible region, nothing
+    /// is sized yet: the width the region may take, an upper bound.
     pub fn available(ui: *Ui) f32 {
         const c = ui.container();
+        if (c.kind == .flex) return ui.region.area.w;
         return ui.peek(c)[2];
     }
 
     /// Reserves a `w` × `h` rectangle for the next child (aligned as its column says). For
-    /// widgets built outside zui.
+    /// widgets built outside zui. In a flexible region there is no place yet: it fails with
+    /// `error.BadLayout` and gives an empty rectangle (use `custom`).
     pub fn place(ui: *Ui, w: f32, h: f32) draw.Rect {
-        return ui.advance(ui.container(), @max(w, 0), @max(h, 0), true);
+        const c = ui.container();
+        if (c.kind == .flex) {
+            ui.fail(error.BadLayout);
+            return .{ .x = ui.region.area.x, .y = ui.region.area.y };
+        }
+        return ui.advance(c, @max(w, 0), @max(h, 0), true);
     }
 
     /// The paint key for the next child without an id: its parent's key and its place.
     pub fn placeKey(ui: *Ui) u64 {
-        const c = ui.container();
+        return ui.childKey(ui.container());
+    }
+
+    fn childKey(ui: *Ui, c: *const Open) u64 {
+        _ = ui;
         return std.hash.Wyhash.hash(c.key ^ 0x7465_7874, std.mem.asBytes(&c.count));
+    }
+
+    /// Formats into the region's bytes, at most `limit`, whole clusters.
+    fn formatInto(ui: *Ui, limit: usize, comptime fmt: []const u8, args: anytype) ?flex_mod.Span {
+        const r = &ui.region;
+        // Four more bytes: the code point after the limit decides where the last cluster ends.
+        r.bytes.ensureUnusedCapacity(ui.gpa, limit + 4) catch {
+            ui.fail(error.OutOfMemory);
+            return null;
+        };
+        var w: std.Io.Writer = .fixed(r.bytes.unusedCapacitySlice()[0 .. limit + 4]);
+        w.print(fmt, args) catch {};
+        const words = text.graphemePrefix(utf8Prefix(w.buffered()), limit);
+        const start = r.bytes.items.len;
+        r.bytes.items.len += words.len;
+        return .{ .start = @intCast(start), .len = @intCast(words.len) };
+    }
+
+    /// The outermost `flex` ended: size and place its tree, give it its place in its parent, and
+    /// draw it.
+    fn finishRegion(ui: *Ui) void {
+        const r = &ui.region;
+        r.recording = false;
+        if (r.broken) return ui.fail(error.OutOfMemory);
+        r.solve(ui.gpa, ui.fonts) catch |e| return ui.fail(switch (e) {
+            error.OutOfMemory => error.OutOfMemory,
+            else => error.BadLayout,
+        });
+        const root = r.solver.boxes()[0].rect;
+        const placed = ui.advance(ui.container(), root.w, root.h, true);
+        r.painting = true;
+        defer r.painting = false;
+        ui.paintRegion(placed.x - root.x, placed.y - root.y);
+    }
+
+    /// Draws the region's items in tree order, each in its box moved by (`dx`, `dy`), with a clip
+    /// around the children of each box that clips.
+    fn paintRegion(ui: *Ui, dx: f32, dy: f32) void {
+        const r = &ui.region;
+        const nodes = r.tree.nodes.items;
+        const boxes = r.solver.boxes();
+        // Where each open clip ends: one past its box's last descendant.
+        var ends: [max_depth]u32 = undefined;
+        var clips: usize = 0;
+        for (r.items.items, boxes, 0..) |*item, b, iu| {
+            const i: u32 = @intCast(iu);
+            while (clips > 0 and ends[clips - 1] <= i) : (clips -= 1) ui.list.popClip() catch ui.fail(error.OutOfMemory);
+            const rect: draw.Rect = .{ .x = b.rect.x + dx, .y = b.rect.y + dy, .w = b.rect.w, .h = b.rect.h };
+            switch (item.what) {
+                .box => |bx| if (bx.clip and clips < ends.len) {
+                    ui.list.element(item.key ^ clip_domain) catch ui.fail(error.OutOfMemory);
+                    ui.list.pushClip(rect) catch ui.fail(error.OutOfMemory);
+                    ends[clips] = nodes[i].end;
+                    clips += 1;
+                },
+                .line => |ln| {
+                    ui.list.element(item.key) catch ui.fail(error.OutOfMemory);
+                    _ = text.render.addMeasured(&ui.list, ui.fonts, ln.style, rect.x, rect.y, ln.color, r.bytesOf(ln.bytes), ln.width, rect.w) catch
+                        ui.fail(error.OutOfMemory);
+                },
+                .paragraph => |p| {
+                    ui.list.element(item.key) catch ui.fail(error.OutOfMemory);
+                    const lh = ui.fonts.get(p.style.face).lineHeight(p.style.size);
+                    for (r.lines.items[p.lines.start..][0..p.lines.len], 0..) |ln, k| {
+                        const top = rect.y + @as(f32, @floatFromInt(k)) * lh;
+                        _ = text.render.addMeasured(&ui.list, ui.fonts, p.style, rect.x, top, p.color, r.bytesOf(ln.bytes), ln.width, rect.w) catch
+                            ui.fail(error.OutOfMemory);
+                    }
+                },
+                .button => |*bt| bt.paint(ui, rect, bt),
+                .toggle => |*tg| tg.paint(ui, rect, tg),
+                .segmented => |*sg| sg.paint(ui, rect, sg),
+                .custom => |c| ui.paintCell(rect, item.key, c),
+            }
+        }
+        while (clips > 0) : (clips -= 1) ui.list.popClip() catch ui.fail(error.OutOfMemory);
+    }
+
+    /// Runs a `custom` paint function in `rect`, with a column there for what it places.
+    fn paintCell(ui: *Ui, rect: draw.Rect, key: u64, c: flex_mod.Custom) void {
+        if (!ui.push()) return;
+        const depth = ui.depth;
+        const overflow = ui.overflow;
+        ui.stack[depth - 1] = .{ .kind = .cell, .scope = c.scope, .key = key, .x = rect.x, .y = rect.y, .avail = rect.w };
+        c.paint(c.ctx, ui, .{ .rect = rect, .key = key });
+        if (ui.depth != depth or ui.overflow != overflow) {
+            ui.fail(error.Unbalanced);
+            ui.overflow = overflow;
+        }
+        ui.depth = depth - 1;
     }
 
     /// The id scope widgets are in now.
@@ -1023,8 +1570,42 @@ pub const Ui = struct {
         return button_mod.button(ui, words, options);
     }
 
+    /// A switch labelled `words`, on while `value.*` is true. A click on it (its label too), Enter,
+    /// or Space released on it flips `value.*`, and returns true in that build; it returns false
+    /// otherwise, and never changes `value.*` by itself: `_ = ui.toggle("Blur behind", &s.blur);`.
+    pub fn toggle(ui: *Ui, words: []const u8, value: *bool) bool {
+        return toggle_mod.toggle(ui, words, value, .{});
+    }
+
+    /// `toggle` with options: a `.key` for a label that changes or repeats, and `.enabled`.
+    pub fn toggleWith(ui: *Ui, words: []const u8, value: *bool, options: toggle_mod.Options) bool {
+        return toggle_mod.toggle(ui, words, value, options);
+    }
+
+    /// A segmented control labelled `words`: one of `choices` is picked, the one at `index.*`.
+    /// Picking another (a click, Enter or Space on it, or the arrows) sets `index.*` and returns true
+    /// in that build; it returns false otherwise and never changes `index.*` by itself. An index
+    /// outside `choices` shows nothing picked until the person picks one. See segmented.zig.
+    ///
+    /// ```zig
+    /// const sides = [_]zui.ui.Choice{ .{ .label = "Left" }, .{ .label = "Bottom" }, .{ .label = "Right" } };
+    /// _ = ui.segmented("Panel position", &s.panel, &sides, .{});
+    /// ```
+    pub fn segmented(ui: *Ui, words: []const u8, index: *usize, choices: []const segmented_mod.Choice, options: segmented_mod.Options) bool {
+        return segmented_mod.segmented(ui, words, index, choices, options);
+    }
+
     fn line(ui: *Ui, style: theme_mod.TextStyle, face: text.FaceId, color: draw.Color, words: []const u8) void {
         const ts: text.Style = .{ .face = face, .size = style.size };
+        if (ui.flexible()) {
+            // Kept whole until the region is placed; cut with "…" if it gets less than its width.
+            const full = text.measure(ui.fonts, ts, words);
+            const f = ui.fonts.get(face);
+            const dots = @min(full, text.measure(ui.fonts, ts, text.ellipsis));
+            const span = ui.region.copy(ui.gpa, words) orelse return ui.fail(error.OutOfMemory);
+            const box: layout.Node = .{ .content = .{ .w = full, .min_w = dots, .h = f.lineHeight(style.size), .baseline = f.ascent(style.size) } };
+            return flex_mod.record(ui, box, .{ .line = .{ .style = ts, .color = color, .bytes = span, .width = full } });
+        }
         const most = ui.available();
         // Measured once: the same width places the line and, where it fits, draws it.
         const full = text.measure(ui.fonts, ts, words);
@@ -1062,7 +1643,16 @@ pub const Ui = struct {
             return null;
         }
         // A widget not built last frame starts afresh: no fade from an old life.
-        if (st.seen + 1 != ui.frame_no) st.feel = .{};
+        st.fresh = found == null or st.seen + 1 != ui.frame_no;
+        if (st.fresh) {
+            st.feel = .{};
+            st.slide = .{};
+            st.pick = null;
+        }
+        st.checked = false;
+        st.group = null;
+        st.tab_stop = true;
+        st.clip = everywhere;
         st.role = role;
         st.label_hash = std.hash.Wyhash.hash(0, visible_label);
         st.seen = ui.frame_no;
@@ -1070,6 +1660,18 @@ pub const Ui = struct {
         ui.next_order += 1;
         ui.hint = index + 1;
         return st;
+    }
+
+    /// Notes that `st` (from `claim`) has its `rect` for this frame and is drawn from here on:
+    /// input finds it only where the clip in force now (`draw.List.pushClip`) lets it show. A
+    /// widget never marked `drawn` is hit anywhere in its `rect`. In a flexible region
+    /// register hit areas from a `custom` paint callback, after placement.
+    pub fn drawn(ui: *Ui, st: *const WidgetState) void {
+        // During recording neither the position nor the clip of this region is known.
+        if (ui.region.recording) return ui.fail(error.BadLayout);
+        const index = (@intFromPtr(st) - @intFromPtr(ui.states.items.ptr)) / @sizeOf(WidgetState);
+        ui.marks.append(ui.gpa, .{ .state = @intCast(index), .cmd = @intCast(ui.list.commands.items.len) }) catch
+            ui.fail(error.OutOfMemory);
     }
 
     /// What the pointer and Space hold now: `ui.holds().on(id, enabled)` is what they do to the
@@ -1088,42 +1690,102 @@ pub const Ui = struct {
     /// The one widget of `role` labelled `visible_label` in the frame on screen; null when there
     /// is none, or more than one.
     pub fn find(ui: *const Ui, role: Role, visible_label: []const u8) ?Node {
-        const h = std.hash.Wyhash.hash(0, visible_label);
-        var hit: ?*const WidgetState = null;
+        const want = std.hash.Wyhash.hash(0, visible_label);
+        var found: ?Node = null;
         for (ui.states.items) |*st| {
-            if (st.seen != ui.shown_frame or ui.shown_frame == 0 or st.role != role or st.label_hash != h) continue;
-            if (hit != null) return null;
-            hit = st;
+            const h = st.hit orelse continue;
+            if (h.role != role or h.label_hash != want) continue;
+            if (found != null) return null;
+            found = ui.node(st.id, h);
         }
-        const st = hit orelse return null;
-        return ui.node(st);
+        return found;
+    }
+
+    /// The choice labelled `choice` of the one segmented control labelled `group` in the frame on
+    /// screen; null when there is no such control or choice, or more than one.
+    pub fn findChoice(ui: *const Ui, group: []const u8, choice: []const u8) ?Node {
+        const g = ui.find(.segmented, group) orelse return null;
+        const want = std.hash.Wyhash.hash(0, choice);
+        var found: ?Node = null;
+        for (ui.states.items) |*st| {
+            const h = st.hit orelse continue;
+            if (h.role != .segment or h.group != g.id or h.label_hash != want) continue;
+            if (found != null) return null;
+            found = ui.node(st.id, h);
+        }
+        return found;
+    }
+
+    /// The picked choice of the one segmented control labelled `group` in the frame on screen; null
+    /// when nothing is picked (or there is no such control).
+    pub fn selectedChoice(ui: *const Ui, group: []const u8) ?Node {
+        const g = ui.find(.segmented, group) orelse return null;
+        for (ui.states.items) |*st| {
+            const h = st.hit orelse continue;
+            if (h.role == .segment and h.group == g.id and h.checked) return ui.node(st.id, h);
+        }
+        return null;
     }
 
     /// The widget with keyboard focus, as the frame on screen shows it.
     pub fn focused(ui: *const Ui) ?Node {
         const f = ui.focus orelse return null;
-        return ui.node(ui.shown(f) orelse return null);
+        return ui.node(f, ui.shown(f) orelse return null);
     }
 
     /// The widget the pointer holds pressed, as the frame on screen shows it.
     pub fn held(ui: *const Ui) ?Node {
         const a = ui.active orelse return null;
-        return ui.node(ui.shown(a) orelse return null);
+        return ui.node(a, ui.shown(a) orelse return null);
     }
 
-    fn node(ui: *const Ui, st: *const WidgetState) Node {
-        const r = ui.holds().on(st.id, st.enabled);
+    fn node(ui: *const Ui, id: Id, h: Hit) Node {
+        const r = ui.holds().on(id, h.enabled);
         return .{
-            .id = st.id,
-            .role = st.role,
-            .rect = st.rect,
-            .enabled = st.enabled,
-            .focused = ui.focus == st.id,
+            .id = id,
+            .role = h.role,
+            .rect = h.rect,
+            .enabled = h.enabled,
+            .focused = ui.focus == id,
             .hovered = r.hovered,
             .pressed = r.held,
+            .checked = h.role == .toggle and h.checked,
+            .selected = h.role == .segment and h.checked,
+            .group = h.group,
+            .tab_stop = h.focusable and h.tab_stop,
+            .visible = shownPart(h.rect, h.clip, ui.shown_scale),
         };
     }
 };
+
+/// Whether widgets of `role` have a hover and press that fade.
+fn feels(role: Role) bool {
+    return switch (role) {
+        .button, .toggle, .segment => true,
+        .handle, .text, .segmented => false,
+    };
+}
+
+/// The part of `rect` inside `clip` (device pixels at `scale`), in logical pixels.
+fn shownPart(rect: draw.Rect, clip: draw.DeviceRect, scale: draw.Scale) draw.Rect {
+    const f = scale.factor();
+    const c: draw.Rect = .fromCorners(
+        @as(f32, @floatFromInt(clip.x0)) / f,
+        @as(f32, @floatFromInt(clip.y0)) / f,
+        @as(f32, @floatFromInt(clip.x1)) / f,
+        @as(f32, @floatFromInt(clip.y1)) / f,
+    );
+    return rect.intersect(c);
+}
+
+/// Whether the device pixel under the logical point (x, y) at `scale` is inside `clip`: the
+/// pixels a clip lets through are exactly the ones its snapped device rectangle covers.
+fn visible(clip: draw.DeviceRect, scale: draw.Scale, x: f32, y: f32) bool {
+    const f = scale.factor();
+    const px = draw.geom.toInt(@floor(x * f));
+    const py = draw.geom.toInt(@floor(y * f));
+    return px >= clip.x0 and px < clip.x1 and py >= clip.y0 and py < clip.y1;
+}
 
 /// Text a text target can insert: UTF-8 with no C0 or C1 control character and no DEL.
 fn insertable(bytes: []const u8) bool {

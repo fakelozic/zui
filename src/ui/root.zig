@@ -1,11 +1,14 @@
-//! zui.ui: the immediate-mode widget layer. Ids and state, a one-pass layout, the theme,
+//! zui.ui: the immediate-mode widget layer. Ids and state, immediate and flexible layout, the theme,
 //! focus and keyboard, fades, automatic damage, and the first widgets.
 //!
 //! - `Ui`: one window's UI. `beginFrame`, the app's view, `endFrame` (ui.zig).
 //! - `Event`: what a platform tells it: pointer, keys, window focus (event.zig).
 //! - `Theme`: colours, sizes, text styles and motion, dark and light (theme.zig).
-//! - Widgets: `heading`, `label`, `button` (button.zig); containers `column`, `row`, and
-//!   `scope` for ids in loops.
+//! - Widgets: `heading`, `label`, `paragraph`, `button` (button.zig), `toggle` (toggle.zig) and
+//!   `segmented` (segmented.zig); containers `column`, `row`, and `scope` for ids in loops.
+//! - Flexible layout: `Ui.flex` opens a region whose boxes are sized together when it ends
+//!   (`Flex`, `Size`), with wrapped paragraphs and `Ui.custom` for the app's own drawing in the
+//!   box it gets (`Leaf`, `Area`). See docs/concepts/layout.md.
 //! - `feel.Feel`, `button.shade`: the button's behaviour and colours alone, for an app that draws
 //!   with its own renderer (feel.zig).
 //! - `fonts.inter()`: the faces zui ships, Inter Medium and Bold.
@@ -43,6 +46,10 @@ pub const typing = @import("typing.zig");
 pub const feel = @import("feel.zig");
 /// The button.
 pub const button = @import("button.zig");
+/// The toggle switch.
+pub const toggle = @import("toggle.zig");
+/// The segmented control.
+pub const segmented = @import("segmented.zig");
 /// The faces zui ships (Inter).
 pub const fonts = @import("fonts.zig");
 /// The headless harness.
@@ -60,6 +67,14 @@ pub const Output = ui.Output;
 pub const Error = ui.Error;
 /// How a column or row places its children.
 pub const Container = ui.Container;
+/// A box of a flexible region (`Ui.flex`).
+pub const Flex = ui.Flex;
+/// How one axis of a flexible box or a `custom` leaf is sized.
+pub const Size = ui.Size;
+/// How big something the app draws itself (`Ui.custom`) is.
+pub const Leaf = ui.Leaf;
+/// Where a `custom` leaf ended up.
+pub const Area = ui.Area;
 /// A stateful widget found by a query.
 pub const Node = ui.Node;
 /// What a stateful widget is.
@@ -84,6 +99,12 @@ pub const Typed = typing.Typed;
 pub const ButtonOptions = button.Options;
 /// A button's look: primary, normal, plain.
 pub const ButtonKind = button.Kind;
+/// How a toggle is made (`Ui.toggleWith`).
+pub const ToggleOptions = toggle.Options;
+/// One choice of a segmented control.
+pub const Choice = segmented.Choice;
+/// How a segmented control is made.
+pub const SegmentedOptions = segmented.Options;
 
 test {
     std.testing.refAllDecls(@This());
@@ -93,4 +114,9 @@ test {
     _ = @import("docs_test.zig");
     _ = @import("motion_test.zig");
     _ = @import("typing_test.zig");
+    _ = @import("layout.zig");
+    _ = @import("layout_compat.zig");
+    _ = @import("flex_test.zig");
+    _ = @import("controls_test.zig");
+    _ = @import("slider.zig");
 }

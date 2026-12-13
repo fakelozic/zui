@@ -192,7 +192,20 @@ pub const SurfaceState = struct {
     }
 };
 
-const Pool = struct { id: u32 = 0, memory: []align(std.heap.page_size_min) u8 = &.{}, buffers: u32 = 0, destroyed: bool = false };
+const Pool = struct {
+    id: u32 = 0,
+    memory: []align(std.heap.page_size_min) u8 = &.{},
+    buffers: u32 = 0,
+    destroyed: bool = false,
+
+    // The protocol id can be reused while buffers still refer to this mapping by slot.
+    fn freeIfUnused(pool: *Pool) void {
+        if (pool.destroyed and pool.buffers == 0) {
+            os.sys.unmap(pool.memory);
+            pool.* = .{};
+        }
+    }
+};
 const Buffer = struct { id: u32 = 0, pool: usize = 0, offset: usize = 0, width: i32 = 0, height: i32 = 0, stride: i32 = 0, format: u32 = 0, busy: bool = false, destroyed: bool = false };
 const Region = struct { id: u32 = 0, count: i32 = 0, bounds: [4]i32 = .{ 0, 0, 0, 0 }, first: [4]i32 = .{ 0, 0, 0, 0 } };
 
@@ -659,7 +672,7 @@ pub const Compositor = struct {
         }
         if (m.is(p.wl_shm_pool)) {
             const pool = for (&comp.pools, 0..) |*pool, i| {
-                if (pool.id == m.id) break .{ pool, i };
+                if (pool.id == m.id and !pool.destroyed) break .{ pool, i };
             } else return false;
             if (eq(name, "create_buffer")) {
                 for (&comp.buffers) |*b| if (b.id == 0 or b.destroyed) {
@@ -667,11 +680,19 @@ pub const Compositor = struct {
                     pool[0].buffers += 1;
                     break;
                 };
-            } else if (eq(name, "destroy")) pool[0].destroyed = true;
+            } else if (eq(name, "destroy")) {
+                pool[0].destroyed = true;
+                pool[0].freeIfUnused();
+            }
             return false;
         }
         if (m.is(p.wl_buffer) and eq(name, "destroy")) {
-            if (comp.bufferOf(m.id)) |b| b.destroyed = true;
+            if (comp.bufferOf(m.id)) |b| {
+                b.destroyed = true;
+                const pool = &comp.pools[b.pool];
+                pool.buffers -= 1;
+                pool.freeIfUnused();
+            }
             return false;
         }
         if (m.is(p.wl_surface)) return comp.surfaceRequest(m, name, args);

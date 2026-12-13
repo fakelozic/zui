@@ -215,6 +215,50 @@ pub const Harness = struct {
         h.release(c[0], c[1]);
     }
 
+    /// A key held down repeats once, as the platform's key repeat sends it.
+    pub fn repeat(h: *Harness, k: event.Key, mods: event.Mods) void {
+        _ = h.send(.{ .key = .{ .key = k, .down = true, .repeat = true, .mods = mods } });
+    }
+
+    /// The toggle labelled `label` in the frame on screen.
+    pub fn toggle(h: *Harness, label: []const u8) Error!ui_mod.Node {
+        return h.ui.find(.toggle, label) orelse error.NotFound;
+    }
+
+    /// The segmented control labelled `label` in the frame on screen.
+    pub fn segmented(h: *Harness, label: []const u8) Error!ui_mod.Node {
+        return h.ui.find(.segmented, label) orelse error.NotFound;
+    }
+
+    /// The choice labelled `label` of the segmented control labelled `group`, in the frame on screen.
+    pub fn choice(h: *Harness, group: []const u8, label: []const u8) Error!ui_mod.Node {
+        return h.ui.findChoice(group, label) orelse error.NotFound;
+    }
+
+    /// The picked choice of the segmented control labelled `group`; `error.NotFound` when none is.
+    pub fn picked(h: *Harness, group: []const u8) Error!ui_mod.Node {
+        return h.ui.selectedChoice(group) orelse error.NotFound;
+    }
+
+    /// Moves to `n`, presses and releases at the centre of the part of it that shows, as a person
+    /// would click it (`Node.target`).
+    pub fn clickNode(h: *Harness, n: ui_mod.Node) void {
+        const c = n.target();
+        h.move(c[0], c[1]);
+        h.press(c[0], c[1]);
+        h.release(c[0], c[1]);
+    }
+
+    /// Clicks the toggle labelled `label`.
+    pub fn clickToggle(h: *Harness, label: []const u8) Error!void {
+        h.clickNode(try h.toggle(label));
+    }
+
+    /// Clicks the choice labelled `label` of the segmented control labelled `group`.
+    pub fn clickChoice(h: *Harness, group: []const u8, label: []const u8) Error!void {
+        h.clickNode(try h.choice(group, label));
+    }
+
     /// The handle `key` in the frame on screen.
     pub fn handle(h: *Harness, key_name: []const u8) Error!ui_mod.Node {
         return h.ui.find(.handle, key_name) orelse error.NotFound;
