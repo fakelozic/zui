@@ -62,6 +62,26 @@ test "a click on the button activates it once" {
     try testing.expectEqual(@as(u32, 2), s.count);
 }
 
+test "a resized harness builds at the new size and draws it whole" {
+    var h: Harness = undefined;
+    try start(&h, .{ .size = .{ 200, 120 } });
+    defer h.deinit();
+    var s: Counter = .{};
+    _ = try h.settle(counterView, &s);
+    try h.resize(.{ 320, 180 });
+    try testing.expect(h.ui.needsFrame());
+    _ = try h.frame(counterView, &s);
+    try testing.expectEqual(@as(usize, 320), h.width);
+    try testing.expectEqual(@as(usize, 180), h.height);
+    try testing.expectEqual(@as(u32, 320), h.ui.info.size[0]);
+    // Every pixel was drawn again: the frame equals a whole redraw (the harness checks this
+    // after each frame), and the button still answers at its place in the new size.
+    try h.expectFullRedraw();
+    try h.click("Add one");
+    _ = try h.settle(counterView, &s);
+    try testing.expectEqual(@as(u32, 1), s.count);
+}
+
 test "two clicks before a frame activate twice, one per frame" {
     var h: Harness = undefined;
     try start(&h, .{});

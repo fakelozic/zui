@@ -119,6 +119,21 @@ pub const Harness = struct {
         h.* = undefined;
     }
 
+    /// Gives the window a new logical size, as a compositor does when the window is resized or
+    /// resizes itself (`Toplevel.resizeTo`): the next frame is built at it and drawn whole.
+    pub fn resize(h: *Harness, size: [2]u32) !void {
+        if (std.meta.eql(size, h.size)) return;
+        const buffer = h.scale.bufferSize(size[0], size[1]);
+        const pixels = try h.gpa.alloc(u32, @as(usize, buffer[0]) * buffer[1]);
+        @memset(pixels, 0);
+        h.gpa.free(h.pixels);
+        h.pixels = pixels;
+        h.width = buffer[0];
+        h.height = buffer[1];
+        h.size = size;
+        h.ui.invalidate();
+    }
+
     /// The buffer as a canvas.
     pub fn canvas(h: *Harness) draw.Canvas {
         return .init(h.pixels, h.width, h.height, h.format, h.scale);

@@ -21,6 +21,9 @@ Every change an app might notice, newest first. Breaking changes say how to migr
   window in the Dot look went from 1.8 to 0.75 ms at 1× and from 6.2 to 3.3 ms at 2×.
 - After `resizeTo`, a configure that Mutter or KWin sent before seeing the new size no longer
   sets the old size back.
+- `testing.Harness.resize` gives a headless window a new size, as a compositor does. Use it to
+  test an app that resizes its own window; the next frame is built at the new size and drawn
+  whole.
 - [Toggles and segmented controls](docs/concepts/controls.md) work in both layouts.
   Use `Ui.toggle` or `Ui.toggleWith` for a boolean and `Ui.segmented` for a choice.
   The app owns each value. See `examples/controls` for keyboard and pointer input.
