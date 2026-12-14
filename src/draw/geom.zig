@@ -115,6 +115,20 @@ pub const Rect = struct {
         return .{ .x0 = toInt(x0), .y0 = toInt(y0), .x1 = toInt(x1), .y1 = toInt(y1) };
     }
 
+    /// Where a box drawn at `r` shows, in logical pixels: `snap`'s edges divided back by the
+    /// scale. Centre a label on this, not on `r`. A 48 px circle at x = 219.5 shows from 220
+    /// to 268, so text centred on 243.5 sits half a pixel left of the circle's middle.
+    pub fn snapped(r: Rect, s: Scale) Rect {
+        const d = r.snap(s);
+        const f = s.factor();
+        return .{
+            .x = @as(f32, @floatFromInt(d.x0)) / f,
+            .y = @as(f32, @floatFromInt(d.y0)) / f,
+            .w = @as(f32, @floatFromInt(d.width())) / f,
+            .h = @as(f32, @floatFromInt(d.height())) / f,
+        };
+    }
+
     /// Every device pixel the box touches, grown by `pad` device pixels (lull's `cover`). Use it
     /// for damage and paint bounds: it errs on the side of too big.
     pub fn cover(r: Rect, s: Scale, pad: i32) DeviceRect {
@@ -218,6 +232,20 @@ test "snapping puts box edges on whole device pixels at fractional scales" {
     const hair = (Rect{ .x = 5.2, .y = 5.2, .w = 0.2, .h = 0.2 }).snap(.one);
     try std.testing.expectEqual(@as(u32, 1), hair.width());
     try std.testing.expectEqual(@as(u32, 1), hair.height());
+}
+
+test "snapped gives where the box shows, so what is centred on it sits in the middle" {
+    const r: Rect = .{ .x = 219.5, .y = 158.5, .w = 48, .h = 48 };
+    // At 1× the circle shows from 220 to 268: its middle is 244, not 243.5.
+    try std.testing.expectEqual(Rect{ .x = 220, .y = 159, .w = 48, .h = 48 }, r.snapped(.one));
+    // At 2× the half pixel is a whole device pixel: nothing moves.
+    try std.testing.expectEqual(r, r.snapped(.whole(2)));
+    // At 1.25× its edges are on device pixels 274 and 334: back in logical pixels.
+    const q = r.snapped(.{ .per120 = 150 });
+    try std.testing.expectEqual(DeviceRect{ .x0 = 274, .y0 = 198, .x1 = 334, .y1 = 258 }, r.snap(.{ .per120 = 150 }));
+    try std.testing.expectApproxEqAbs(@as(f32, 274.0 / 1.25), q.x, 1e-4);
+    try std.testing.expectApproxEqAbs(@as(f32, 60.0 / 1.25), q.w, 1e-4);
+    try std.testing.expect((Rect{}).snapped(.one).isEmpty());
 }
 
 test "a 1 px border is one sharp device pixel at 1.25× and 1.5×, two at 2×" {

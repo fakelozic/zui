@@ -21,6 +21,9 @@ Every change an app might notice, newest first. Breaking changes say how to migr
   window in the Dot look went from 1.8 to 0.75 ms at 1× and from 6.2 to 3.3 ms at 2×.
 - After `resizeTo`, a configure that Mutter or KWin sent before seeing the new size no longer
   sets the old size back.
+- `Rect.snapped` gives where a box drawn at a rectangle shows, its edges on whole device
+  pixels, in logical pixels. Centre labels on it: a 48 px circle at x = 219.5 shows from 220,
+  and text centred on the unsnapped middle sat half a pixel off at 1×.
 - `testing.Harness.resize` gives a headless window a new size, as a compositor does. Use it to
   test an app that resizes its own window; the next frame is built at the new size and drawn
   whole.
