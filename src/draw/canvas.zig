@@ -237,6 +237,8 @@ pub const Canvas = struct {
         if (fill.a == 0 and edge.a == 0) return;
         // Pixels at least this far inside are solid fill: no edge, no border.
         const solid = 0.5 + bw;
+        // A quarter at a time, mirrored; the paths below are for small clips of big boxes.
+        if (c.boxQuarters(outer, area, shape, bw, fill, edge, solid)) return;
         const cache = if (shape.r > 0) c.tryCache() else null;
         defer if (cache) |owned| owned.busy.unlock();
         const corner = if (cache) |owned| Corner.get(owned, shape, outer) else null;
@@ -245,8 +247,7 @@ pub const Canvas = struct {
             const py = @as(f32, @floatFromInt(y)) + 0.5;
             const iy: i32 = @intCast(y);
             const cy = @min(iy - outer.y0, outer.y1 - 1 - iy);
-            var x0: usize = @intCast(area.x0);
-            const x_end: usize = @intCast(area.x1);
+            var x0: usize, const x_end = shape.coverSpan(py, @intCast(area.x0), @intCast(area.x1));
             const span0, const span1 = shape.solidSpan(py, solid, x0, x_end);
             // On the top and bottom edges, between the corners, every pixel is as far from the
             // edge as the next: one colour, worked out once and blended a span at a time (the
@@ -272,6 +273,162 @@ pub const Canvas = struct {
                 c.blendAt(x0, y, boxColor(fill, edge, bw, d, cover));
             }
         }
+    }
+
+    /// `box` a quarter at a time. A snapped box is symmetric to the bit: pixel x and pixel
+    /// `x0 + x1 - 1 - x` have the same `|px - cx|` (both sides are whole or half numbers, exact in
+    /// f32), so the same `distance`, and so have rows y and `y0 + y1 - 1 - y`. Each row of the top
+    /// half is walked once, from where its cover starts to where its solid or flat middle starts;
+    /// each distance worked out there is drawn up to four times. No span searches: the walk itself
+    /// finds the ends. Returns false (and draws nothing) when the clip is so small against the
+    /// box that walking the box's own edges would cost more than the old way.
+    fn boxQuarters(c: *Canvas, outer: DeviceRect, area: DeviceRect, s: Shape, bw: f32, fill: Premul, edge: Premul, solid: f32) bool {
+        // The mirror is exact while `px` and `|px - cx|` are: whole and half numbers well under 2^23.
+        const limit = 1 << 22;
+        if (@max(@abs(outer.x0), @abs(outer.x1), @abs(outer.y0), @abs(outer.y1)) > limit) return false;
+        // XRGB under a clear fill: the solid run here can end a pixel off from `solidSpan`'s. A
+        // solid pixel is left alone and one blended alone gets the alpha byte XRGB doesn't show,
+        // so only that byte would differ; the old path keeps it byte for byte.
+        if (fill.a == 0 and c.format == .xrgb8888) return false;
+        const n: i32 = @intCast(outer.width());
+        const m: i32 = @intCast(outer.height());
+        if (2 * @as(i64, area.width()) + 64 < n or 2 * @as(i64, area.height()) + 64 < m) return false;
+        const left = outer.x0;
+        const top = outer.y0;
+        const xm = left + @divFloor(n + 1, 2); // the left half, with the middle column when n is odd
+        const ym = top + @divFloor(m + 1, 2);
+        const mirror_x = outer.x0 + outer.x1 - 1;
+        const mirror_y = outer.y0 + outer.y1 - 1;
+        // Out here: ReleaseSafe fills an `undefined` array with 0xaa wherever it is declared, and per
+        // row that was a tenth of a circle's time.
+        var buf: [64]Edge = undefined;
+        var t = top;
+        // Only the rows of the top half that are, or mirror, a row of the area.
+        const last_t = @min(ym, @max(area.y1, mirror_y + 1 - area.y0));
+        t = @max(top, @min(area.y0, mirror_y + 1 - area.y1));
+        while (t < last_t) : (t += 1) {
+            const rows: [2]?usize = .{
+                if (t >= area.y0 and t < area.y1) @intCast(t) else null,
+                if (mirror_y - t != t and mirror_y - t >= area.y0 and mirror_y - t < area.y1) @intCast(mirror_y - t) else null,
+            };
+            if (rows[0] == null and rows[1] == null) continue;
+            const py = @as(f32, @floatFromInt(t)) + 0.5;
+            const qy = @abs(py - s.cy) - (s.hh - s.r);
+            const corner_row = qy > 0 and s.r > 0;
+            // On corner rows the solid run is taken only where `solidSpan` would take it, with
+            // its margin: there the run inside the curve is one run (see `solidSpan`).
+            var deep = solid;
+            var solid_ok = true;
+            if (corner_row) {
+                deep = solid + (1 + s.r) / 65536;
+                solid_ok = deep <= s.r / 2 and qy < s.r - deep;
+            }
+            // `distance` takes its straight branch, and gives the same value, from the first
+            // column with `qx <= flat_q` to its mirror.
+            const flat_q = @min(qy, 0);
+            var x = left;
+            if (s.e == 2 and corner_row) {
+                // A circle's cover starts near where `coverSpan` estimates; pixels further out
+                // than an uncovered one are uncovered (`coverSpan`).
+                const outer_r = s.r + 0.5;
+                const reach = s.hw - s.r + @sqrt(@max(outer_r * outer_r - qy * qy, 0));
+                const est = @ceil(s.cx - reach - 0.5);
+                x = if (est <= @as(f32, @floatFromInt(left))) left else if (est >= @as(f32, @floatFromInt(xm))) xm else @intFromFloat(est);
+                while (x > left and coverage(s.distance(@as(f32, @floatFromInt(x - 1)) + 0.5, py)) > 0) x -= 1;
+            }
+            var count: usize = 0;
+            var mid = xm;
+            var mid_d: ?f32 = null; // null: solid fill
+            while (x < xm) : (x += 1) {
+                const px = @as(f32, @floatFromInt(x)) + 0.5;
+                const qx = @abs(px - s.cx) - (s.hw - s.r);
+                const d = s.distance(px, py);
+                if (solid_ok and d <= -deep) {
+                    mid = x;
+                    break;
+                }
+                if (qx <= flat_q) {
+                    mid = x;
+                    mid_d = d;
+                    break;
+                }
+                const cover = coverage(d);
+                if (cover <= 0) continue;
+                buf[count] = .{ .x = x, .color = boxColor(fill, edge, bw, d, cover) };
+                count += 1;
+                if (count == buf.len) {
+                    c.edgesAt(rows, area, mirror_x, buf[0..count]);
+                    count = 0;
+                }
+            }
+            c.edgesAt(rows, area, mirror_x, buf[0..count]);
+            // The middle, from `mid` to its mirror.
+            const lo = @max(mid, area.x0);
+            const hi = @min(mirror_x + 1 - mid, area.x1);
+            if (lo < hi) for (rows) |maybe| if (maybe) |y| {
+                if (mid_d) |d| {
+                    const cover = coverage(d);
+                    if (cover > 0) overSpan(c.format, c.row(y)[@intCast(lo)..@intCast(hi)], boxColor(fill, edge, bw, d, cover));
+                } else c.blendSpan(y, @intCast(lo), @intCast(hi), fill);
+            };
+        }
+        return true;
+    }
+
+    const Edge = struct { x: i32, color: Premul };
+
+    /// Blends each edge pixel at its column and the mirrored one, on both rows. `edges` run left
+    /// to right in the left half, so the clip is checked for the run, not for each pixel.
+    fn edgesAt(c: *Canvas, rows: [2]?usize, area: DeviceRect, mirror_x: i32, edges: []const Edge) void {
+        if (edges.len == 0) return;
+        const first = edges[0].x;
+        const last = edges[edges.len - 1].x;
+        const in_clip = first >= area.x0 and mirror_x - first < area.x1 and mirror_x - last > last;
+        if (in_clip and rows[0] != null and rows[1] != null) {
+            // The usual case: all four mirrored pixels drawn, one 4-lane blend for the four.
+            const up = c.row(rows[0].?);
+            const down = c.row(rows[1].?);
+            for (edges) |e| {
+                const a: usize = @intCast(e.x);
+                const b: usize = @intCast(mirror_x - e.x);
+                const p = e.color.pixel();
+                if (e.color.a == 255) {
+                    up[a] = p;
+                    up[b] = p;
+                    down[a] = p;
+                    down[b] = p;
+                    continue;
+                }
+                const out = overQuad(c.format, .{ up[a], up[b], down[a], down[b] }, @bitCast(@as(Quad, @splat(p))));
+                up[a] = out[0];
+                up[b] = out[1];
+                down[a] = out[2];
+                down[b] = out[3];
+            }
+            return;
+        }
+        for (rows) |maybe| if (maybe) |y| {
+            const line = c.row(y);
+            if (in_clip) {
+                for (edges) |e| {
+                    const a: usize = @intCast(e.x);
+                    const b: usize = @intCast(mirror_x - e.x);
+                    if (e.color.a == 255) {
+                        line[a] = e.color.pixel();
+                        line[b] = e.color.pixel();
+                    } else {
+                        line[a] = over(c.format, line[a], e.color);
+                        line[b] = over(c.format, line[b], e.color);
+                    }
+                }
+                continue;
+            }
+            for (edges) |e| {
+                if (e.x >= area.x0 and e.x < area.x1) c.blendAt(@intCast(e.x), y, e.color);
+                const mx = mirror_x - e.x;
+                if (mx != e.x and mx >= area.x0 and mx < area.x1) c.blendAt(@intCast(mx), y, e.color);
+            }
+        };
     }
 
     /// A circle of `radius` logical pixels around (`cx`, `cy`).
@@ -424,6 +581,21 @@ pub const Canvas = struct {
             var next_step = span0;
             while (x < area.x1) {
                 if (x == next_step and x < span1) {
+                    if (!runs and x == span0) {
+                        // `at` only grows (or only falls) along a row, and each channel only
+                        // grows (or only falls) between two stops, so when both ends of the
+                        // span give one colour between the same stops, so does every pixel
+                        // between them: a vertical gradient's rows are one colour each.
+                        const k0 = line.at(@as(f32, @floatFromInt(span0)) + 0.5, py);
+                        const k1 = line.at(@as(f32, @floatFromInt(span1 - 1)) + 0.5, py);
+                        const colour = colorAt(stops, k0);
+                        if (segmentOf(stops, k0) == segmentOf(stops, k1) and colorAt(stops, k1).pixel() == colour.pixel()) {
+                            c.blendSpan(y, span0, span1, colour);
+                            x = span1;
+                            next_step = span1;
+                            continue;
+                        }
+                    }
                     if (runs) {
                         if (line.dx < 0) bands.fill(c, line, y, py, x, span1, true) else bands.fill(c, line, y, py, x, span1, false);
                         x = span1;
@@ -523,6 +695,61 @@ pub const Canvas = struct {
     /// (distance to the nearest segment, as lull and tape draw their icons). `closed` joins each
     /// contour's last point to its first.
     pub fn stroke(c: *Canvas, rect: Rect, view: [2]f32, points: []const [2]f32, ends: []const u32, closed: bool, width: f32, color: Color) void {
+        const p = color.premultiplied();
+        if (p.a == 0 or !(view[0] > 0 and view[1] > 0) or !(width > 0)) return;
+        const half = width * c.scale.factor() / 2;
+        const full = rect.cover(c.scale, geom.toInt(@ceil(half)) + 1);
+        const area = c.bounds(full);
+        if (area.isEmpty()) return;
+        const m = mapping(c, rect, view, .{});
+        // The segments in device pixels, once per call rather than once per pixel: the same
+        // floats `segmentDistance` worked out from the mapped ends, in the same order.
+        var buf: [max_stroke_segments]StrokeSegment = undefined;
+        const segs = strokeSegments(m, points, ends, closed, &buf) orelse return strokePlain(c, rect, view, points, ends, closed, width, color);
+        // A segment whose box is farther than this from a pixel centre can't reach it: its
+        // distance is at least the gap along either axis, and the stroke covers nothing past
+        // half + 0.5. The extra pixel is room for rounding in `segmentDistance`.
+        const reach = half + 1.5;
+        var near: [max_stroke_segments]u8 = undefined;
+        for (@intCast(area.y0)..@intCast(area.y1)) |y| {
+            const py = @as(f32, @floatFromInt(y)) + 0.5;
+            // The segments this row can reach, in their order, and the columns they span.
+            var n: usize = 0;
+            var lo: f32 = std.math.inf(f32);
+            var hi: f32 = -std.math.inf(f32);
+            for (segs, 0..) |sg, i| {
+                // NaN ends compare false and are kept, as the plain loop keeps them.
+                if (sg.y0 - py > reach or py - sg.y1 > reach) continue;
+                near[n] = @intCast(i);
+                n += 1;
+                lo = @min(lo, sg.x0);
+                hi = @max(hi, sg.x1);
+                if (!(sg.x0 == sg.x0 and sg.x1 == sg.x1)) {
+                    lo = -std.math.inf(f32);
+                    hi = std.math.inf(f32);
+                }
+            }
+            if (n == 0) continue;
+            // Columns whose centres lie within `reach` of [lo, hi].
+            const first: usize = @intFromFloat(std.math.clamp(@floor(lo - reach - 0.5), @as(f32, @floatFromInt(area.x0)), @as(f32, @floatFromInt(area.x1))));
+            const last: usize = @intFromFloat(std.math.clamp(@ceil(hi + reach + 0.5), @as(f32, @floatFromInt(area.x0)), @as(f32, @floatFromInt(area.x1))));
+            for (first..last) |x| {
+                const px = @as(f32, @floatFromInt(x)) + 0.5;
+                var nearest: f32 = std.math.inf(f32);
+                for (near[0..n]) |i| {
+                    const sg = &segs[i];
+                    if (sg.x0 - px > reach or px - sg.x1 > reach) continue;
+                    nearest = @min(nearest, sg.distance(px, py));
+                }
+                const cover = std.math.clamp(half + 0.5 - nearest, 0, 1);
+                if (cover > 0) c.blendAt(x, y, p.scale(color_mod.byte(cover)));
+            }
+        }
+    }
+
+    /// `stroke` as it was: every segment for every pixel. For paths with more segments than
+    /// `stroke` keeps on the stack, and the reference its tests compare with.
+    fn strokePlain(c: *Canvas, rect: Rect, view: [2]f32, points: []const [2]f32, ends: []const u32, closed: bool, width: f32, color: Color) void {
         const p = color.premultiplied();
         if (p.a == 0 or !(view[0] > 0 and view[1] > 0) or !(width > 0)) return;
         const half = width * c.scale.factor() / 2;
@@ -659,7 +886,10 @@ fn fillWords(line: []u32, pixel: u32) void {
     const batch: Words = @splat(pixel);
     var i: usize = 0;
     while (i + 4 * lanes <= line.len) : (i += 4 * lanes) {
-        inline for (0..4) |j| line[i + j * lanes ..][0..lanes].* = batch;
+        // One bounds check for the four stores: in ReleaseSafe each slice of `line` checks its
+        // own, which cost more than the stores themselves (2.2× fillWords' instructions).
+        const chunk = line[i..][0 .. 4 * lanes];
+        inline for (0..4) |j| chunk[j * lanes ..][0..lanes].* = batch;
     }
     while (i + lanes <= line.len) : (i += lanes) line[i..][0..lanes].* = batch;
     if (i < line.len) line[line.len - lanes ..][0..lanes].* = batch;
@@ -690,6 +920,22 @@ fn overWords(format: Format, d: Words, s: Bytes) Words {
     const keep = @as(Wide, @splat(255)) - @as(Wide, @shuffle(u8, s, undefined, alpha_to_pixel));
     const out: Words = @bitCast(s +| mul255Bytes(@bitCast(d), keep));
     return if (format == .xrgb8888) out | @as(Words, @splat(0xff000000)) else out;
+}
+
+/// `overWords` on 4 pixels: the four mirrored copies of one edge pixel of a box.
+const Quad = @Vector(4, u32);
+fn overQuad(format: Format, d: Quad, s: @Vector(16, u8)) Quad {
+    const to_pixel: @Vector(16, i32) = comptime blk: {
+        var m: @Vector(16, i32) = undefined;
+        for (0..16) |b| m[b] = @intCast(b / 4 * 4 + 3);
+        break :blk m;
+    };
+    const W16 = @Vector(16, u16);
+    const keep = @as(W16, @splat(255)) - @as(W16, @shuffle(u8, s, undefined, to_pixel));
+    const t = @as(W16, @as(@Vector(16, u8), @bitCast(d))) * keep + @as(W16, @splat(128));
+    const scaled: @Vector(16, u8) = @truncate((t + (t >> @splat(8))) >> @splat(8));
+    const out: Quad = @bitCast(s +| scaled);
+    return if (format == .xrgb8888) out | @as(Quad, @splat(0xff000000)) else out;
 }
 
 /// `color.byte` on every lane: 0 for NaN and below, 255 from 1 up, rounded between.
@@ -847,18 +1093,96 @@ pub const Shape = struct {
     }
 
     /// The pixels of the row whose centre is at `py` that lie at least `depth` device pixels inside
-    /// the edge, as [start, end) within [`x0`, `x_end`); empty (both `x_end`) on rows near the top
-    /// or bottom edge or in the corners. A depth of 0.5 is "fully covered". Every pixel in it has
+    /// the edge, as [start, end) within [`x0`, `x_end`); empty (both `x_end`) on rows within
+    /// `depth` of the top or bottom edge. A depth of 0.5 is "fully covered". Every pixel in it has
     /// `distance <= -depth`, so callers can skip the distance there (tested pixel by pixel).
     pub fn solidSpan(s: *const Shape, py: f32, depth: f32, x0: usize, x_end: usize) [2]usize {
         const none: [2]usize = .{ x_end, x_end };
+        const first: f32 = @floatFromInt(x0);
+        const last: f32 = @floatFromInt(x_end);
         // Rows clear of the top and bottom edges and of the corners: the straight middle.
-        if (!(@abs(py - s.cy) - s.hh <= -@max(s.r, depth))) return none;
-        const reach = s.hw - depth;
-        if (!(reach > 0)) return none;
-        const lo = std.math.clamp(@ceil(s.cx - reach - 0.5), @as(f32, @floatFromInt(x0)), @as(f32, @floatFromInt(x_end)));
-        const hi = std.math.clamp(@floor(s.cx + reach - 0.5) + 1, lo, @as(f32, @floatFromInt(x_end)));
-        return .{ @intFromFloat(lo), @intFromFloat(hi) };
+        if (@abs(py - s.cy) - s.hh <= -@max(s.r, depth)) {
+            const reach = s.hw - depth;
+            if (!(reach > 0)) return none;
+            const lo = std.math.clamp(@ceil(s.cx - reach - 0.5), first, last);
+            const hi = std.math.clamp(@floor(s.cx + reach - 0.5) + 1, lo, last);
+            return .{ @intFromFloat(lo), @intFromFloat(hi) };
+        }
+        // Rows through the corners. A circle is nothing but corners: before 2026-12-14 every
+        // pixel of one worked out its own distance (a calculator's 35 round keys took 6 of its
+        // 7.5 ms). The run inside the corner curve drawn `depth` further in is solid. Its ends
+        // are estimated from that curve, then checked with `distance` itself, a little deeper
+        // than asked (`margin`); a failed end gives up pixels rather than take one that fails.
+        //
+        // Why two checked ends hold for every pixel between them: along a row, `distance` is
+        // flat between the corners and, in each corner, has no bump above -r/2. It may dip
+        // below the flat value first (high exponents), then grows to the edge. So above -r/2,
+        // "at least `depth` in" is one run, as long as `depth` is at most r/2 and the flat
+        // middle passes too. Below -r/2 the corner estimate does have bumps: up to 0.09 r for
+        // exponents under 2, and its f32 underflow deep inside corners of exponent 20. All
+        // checked against the f64 formula and this f32 code (zui-stress/tally-2026-12-14-a/
+        // probes, 2026-12-14): bumps above -r/2 and f32 errors stayed under 4e-7 r, which
+        // `margin` covers many times over.
+        const margin = (1 + s.r) / 65536;
+        const deep = depth + margin;
+        const qy = @abs(py - s.cy) - (s.hh - s.r);
+        const inset = s.r - deep;
+        if (!(deep <= s.r / 2 and qy > 0 and qy < inset)) return none;
+        const v = qy / inset;
+        const u = if (s.e == 2) @sqrt(@max(1 - v * v, 0)) else std.math.pow(f32, @max(1 - powE(v, s.e), 0), 1 / s.e);
+        const reach = s.hw - s.r + inset * u;
+        var lo: usize = @intFromFloat(std.math.clamp(@ceil(s.cx - reach - 0.5), first, last));
+        var hi: usize = @intFromFloat(std.math.clamp(@floor(s.cx + reach - 0.5) + 1, @as(f32, @floatFromInt(lo)), last));
+        // The inset curve is exact for circles and within a pixel or two otherwise: step in
+        // from a failed end in growing strides, then out again while the next pixel passes.
+        var stride: usize = 1;
+        while (lo < hi and !s.inside(lo, py, deep)) : (stride *= 2) lo = @min(lo + stride, hi);
+        stride = 1;
+        while (hi > lo and !s.inside(hi - 1, py, deep)) : (stride *= 2) hi = hi - @min(stride, hi - lo);
+        if (!(hi > lo)) return none;
+        for (0..2) |_| {
+            if (lo > x0 and s.inside(lo - 1, py, deep)) lo -= 1;
+            if (hi < x_end and s.inside(hi, py, deep)) hi += 1;
+        }
+        return .{ lo, hi };
+    }
+
+    /// Whether pixel column `x` on the row at `py` is at least `depth` inside, as `distance` says.
+    fn inside(s: *const Shape, x: usize, py: f32, depth: f32) bool {
+        return s.distance(@as(f32, @floatFromInt(x)) + 0.5, py) <= -depth;
+    }
+
+    /// The pixels of the row whose centre is at `py` that the shape may cover, as [start, end)
+    /// within [`x0`, `x_end`): every pixel outside it has a `coverage` of 0 (tested pixel by
+    /// pixel). Only a circle's corner rows are cut down; on other rows it is all of [`x0`, `x_end`).
+    pub fn coverSpan(s: *const Shape, py: f32, x0: usize, x_end: usize) [2]usize {
+        const qy = @abs(py - s.cy) - (s.hh - s.r);
+        if (s.e != 2 or !(qy > 0) or x_end <= x0) return .{ x0, x_end };
+        // Before 2026-12-14 a round key also worked out the distance of every pixel in the fifth
+        // of its square outside the circle: most of the distances a calculator's 35 round keys
+        // worked out. On these rows `distance` is sqrt(qx² + qy²) - r, or qy - r between the
+        // corners, which is never more. Each step rounds monotonically, so it never falls as a
+        // pixel moves away from the centre: past one uncovered pixel, every pixel further out on
+        // that side is uncovered too.
+        const outer = s.r + 0.5;
+        const reach = s.hw - s.r + @sqrt(@max(outer * outer - qy * qy, 0));
+        const first: f32 = @floatFromInt(x0);
+        const last: f32 = @floatFromInt(x_end);
+        // The estimates sit left and right of the centre, so the uncovered pixel found next to
+        // each end lies on its own side.
+        var lo: usize = @intFromFloat(std.math.clamp(@ceil(s.cx - reach - 0.5), first, last));
+        var hi: usize = @intFromFloat(std.math.clamp(@floor(s.cx + reach - 0.5) + 1, first, last));
+        while (lo > x0 and s.covers(lo - 1, py)) lo -= 1;
+        while (hi < x_end and s.covers(hi, py)) hi += 1;
+        // Then in past any uncovered pixels, each checked.
+        while (lo < hi and !s.covers(lo, py)) lo += 1;
+        while (hi > lo and !s.covers(hi - 1, py)) hi -= 1;
+        return .{ lo, hi };
+    }
+
+    /// Whether pixel column `x` on the row at `py` has any coverage, as `distance` says.
+    fn covers(s: *const Shape, x: usize, py: f32) bool {
+        return coverage(s.distance(@as(f32, @floatFromInt(x)) + 0.5, py)) > 0;
     }
 
     /// On a row past the straight sides (into the top or bottom corner band, or beyond the box),
@@ -1306,6 +1630,14 @@ const centres: Floats = blk: {
     break :blk v;
 };
 
+/// Which part of the stops `k` falls in, as `colorAt` picks it (`Segment`); NaN gives 0, as
+/// `colorAt` gives the first stop's colour.
+fn segmentOf(stops: []const Stop, k: f32) u8 {
+    if (stops.len == 0 or !(k > stops[0].at)) return 0;
+    for (stops[1..], 1..) |b, i| if (k <= b.at) return @intCast(i);
+    return Segment.after;
+}
+
 /// The premultiplied colour at `k` along the gradient, interpolated premultiplied.
 fn colorAt(stops: []const Stop, k: f32) Premul {
     if (stops.len == 0) return .zero;
@@ -1378,6 +1710,72 @@ fn mapping(c: *const Canvas, rect: Rect, view: [2]f32, origin: DeviceRect) Mappi
         .ox = rect.x * s - @as(f32, @floatFromInt(origin.x0)),
         .oy = rect.y * s - @as(f32, @floatFromInt(origin.y0)),
     };
+}
+
+/// The most segments `stroke` keeps on the stack; longer paths take `strokePlain`.
+const max_stroke_segments = 64;
+
+/// One segment of a stroke in device pixels, with what `segmentDistance` works out from its
+/// ends alone, and its bounding box.
+const StrokeSegment = struct {
+    a: [2]f32,
+    dx: f32,
+    dy: f32,
+    len2: f32,
+    x0: f32,
+    x1: f32,
+    y0: f32,
+    y1: f32,
+
+    fn of(a: [2]f32, b: [2]f32) StrokeSegment {
+        const dx = b[0] - a[0];
+        const dy = b[1] - a[1];
+        return .{ .a = a, .dx = dx, .dy = dy, .len2 = dx * dx + dy * dy, .x0 = @min(a[0], b[0]), .x1 = @max(a[0], b[0]), .y0 = @min(a[1], b[1]), .y1 = @max(a[1], b[1]) };
+    }
+
+    /// `segmentDistance` from (`px`, `py`), the same operations in the same order.
+    fn distance(s: *const StrokeSegment, px: f32, py: f32) f32 {
+        const t = if (s.len2 > 0) std.math.clamp(((px - s.a[0]) * s.dx + (py - s.a[1]) * s.dy) / s.len2, 0, 1) else 0;
+        const qx = s.a[0] + s.dx * t - px;
+        const qy = s.a[1] + s.dy * t - py;
+        return @sqrt(qx * qx + qy * qy);
+    }
+};
+
+/// The segments `strokePlain` measures, in its order, or null if there are more than `out` holds.
+fn strokeSegments(m: Mapping, points: []const [2]f32, ends: []const u32, closed: bool, out: []StrokeSegment) ?[]StrokeSegment {
+    var n: usize = 0;
+    var start: usize = 0;
+    for (ends) |end_raw| {
+        const end = @min(end_raw, points.len);
+        if (end <= start) continue;
+        const contour = points[start..end];
+        const count = if (contour.len == 1) 1 else contour.len - 1 + @intFromBool(closed and contour.len > 2);
+        if (n + count > out.len) return null;
+        for (contour) |point| if (farOff(m.apply(point))) return null;
+        if (contour.len == 1) {
+            out[n] = .of(m.apply(contour[0]), m.apply(contour[0]));
+            n += 1;
+        }
+        for (contour[0..contour.len -| 1], contour[@min(1, contour.len)..]) |a, b| {
+            out[n] = .of(m.apply(a), m.apply(b));
+            n += 1;
+        }
+        if (closed and contour.len > 2) {
+            out[n] = .of(m.apply(contour[contour.len - 1]), m.apply(contour[0]));
+            n += 1;
+        }
+        start = end;
+    }
+    return out[0..n];
+}
+
+/// A mapped point too far out for culling: `segmentDistance` finds the near end as `a + (b - a)`,
+/// which past about 2^25 lands more than the cull's pixel of room away (a review measured 4 px
+/// at 1e8). Strokes with one go the plain way. NaN is not far: the cull keeps NaN segments.
+fn farOff(p: [2]f32) bool {
+    const limit = 1 << 22;
+    return @abs(p[0]) > limit or @abs(p[1]) > limit;
 }
 
 fn segmentDistance(p: [2]f32, a: [2]f32, b: [2]f32) f32 {
@@ -1730,6 +2128,60 @@ test "a stroke is solid on its line and empty away from it" {
     try testing.expectEqual(@as(u32, 0xff000000), px[5 * 20 + 10]);
 }
 
+test "a stroke gives the plain stroke's pixels: random icons, scales, clips and NaN points" {
+    var rng: std.Random.DefaultPrng = .init(41);
+    const r = rng.random();
+    const w = 97;
+    const h = 83;
+    var a: [w * h]u32 = undefined;
+    var b: [w * h]u32 = undefined;
+    var pts: [80][2]f32 = undefined;
+    var ends: [6]u32 = undefined;
+    for (0..3000) |round| {
+        const n_pts = 1 + r.uintLessThan(usize, if (round % 10 == 0) 80 else 16);
+        for (pts[0..n_pts]) |*pt| pt.* = .{ r.float(f32) * 30 - 3, r.float(f32) * 30 - 3 };
+        if (round % 97 == 0) pts[r.uintLessThan(usize, n_pts)][r.uintLessThan(usize, 2)] = std.math.nan(f32);
+        if (round % 89 == 0) pts[r.uintLessThan(usize, n_pts)] = pts[0];
+        const n_ends = 1 + r.uintLessThan(usize, ends.len);
+        for (ends[0..n_ends]) |*e| e.* = r.uintLessThan(u32, @intCast(n_pts + 2));
+        std.mem.sort(u32, ends[0..n_ends], {}, std.sort.asc(u32));
+        const scale: Scale = .{ .per120 = 90 + r.uintLessThan(u32, 300) };
+        const rect: Rect = .{ .x = r.float(f32) * 20 - 5, .y = r.float(f32) * 20 - 5, .w = 5 + r.float(f32) * 40, .h = 5 + r.float(f32) * 40 };
+        const view = [2]f32{ 24, 24 };
+        const width = 0.3 + r.float(f32) * 4;
+        const closed = r.boolean();
+        const color = Color.hexAlpha(r.int(u24), 0.2 + 0.8 * r.float(f32));
+        const format: Format = if (r.boolean()) .argb8888 else .xrgb8888;
+        for (&a, &b) |*x, *y| {
+            x.* = r.int(u32) | 0xff000000;
+            y.* = x.*;
+        }
+        var ca = testCanvas(&a, w, h, format, scale);
+        var cb = testCanvas(&b, w, h, format, scale);
+        if (r.boolean()) {
+            const clip = DeviceRect.sized(r.intRangeLessThan(i32, 0, 50), r.intRangeLessThan(i32, 0, 40), r.intRangeLessThan(i32, 0, 60), r.intRangeLessThan(i32, 0, 50));
+            ca.clip = clip;
+            cb.clip = clip;
+        }
+        ca.stroke(rect, view, pts[0..n_pts], ends[0..n_ends], closed, width, color);
+        cb.strokePlain(rect, view, pts[0..n_pts], ends[0..n_ends], closed, width, color);
+        try testing.expectEqualSlices(u32, &b, &a);
+    }
+    // An end far off the canvas: culled, 1e8 came out 6 px short (a review, 2026-12-14).
+    for ([_][2][2]f32{ .{ .{ 40.5, 1e8 }, .{ 40.5, 20 } }, .{ .{ 1e8, 40.5 }, .{ 20, 40.5 } }, .{ .{ 2e7, 2e7 }, .{ 30.7, 33.2 } } }) |seg| {
+        for (&a, &b) |*x, *y| {
+            x.* = r.int(u32) | 0xff000000;
+            y.* = x.*;
+        }
+        var ca = testCanvas(&a, w, h, .argb8888, .one);
+        var cb = testCanvas(&b, w, h, .argb8888, .one);
+        const rect: Rect = .{ .x = 0, .y = 0, .w = 64, .h = 64 };
+        ca.stroke(rect, .{ 64, 64 }, &seg, &.{2}, false, 2, .white);
+        cb.strokePlain(rect, .{ 64, 64 }, &seg, &.{2}, false, 2, .white);
+        try testing.expectEqualSlices(u32, &b, &a);
+    }
+}
+
 test "an image copies at its own size and scales smoothly otherwise" {
     var src: [4 * 4]u32 = @splat(0xff00ff00);
     src[0] = 0xffff0000;
@@ -1968,6 +2420,41 @@ test "a box's spans paint what painting each pixel alone paints" {
     }
 }
 
+test "big circles and round-ended boxes paint what painting each pixel alone paints" {
+    // Their rows are all corner: the solid runs inside the curves (2026-12-14) carry most pixels.
+    var prng: std.Random.DefaultPrng = .init(2026_12_14);
+    const r = prng.random();
+    const w = 220;
+    const h = 170;
+    const a = try testing.allocator.alloc(u32, w * h);
+    defer testing.allocator.free(a);
+    const b = try testing.allocator.alloc(u32, w * h);
+    defer testing.allocator.free(b);
+    const exponents = [_]f32{ circle_exponent, 3, 4, g2_exponent, 7.5, 20, 1, 1.3 };
+    const scales = [_]u32{ 120, 150, 180, 240 };
+    for (0..400) |_| {
+        const scale: Scale = .{ .per120 = scales[r.uintLessThan(usize, scales.len)] };
+        const side = 4 + r.float(f32) * 80;
+        const long = if (r.boolean()) side else side * (1 + r.float(f32) * 0.6);
+        const rect: Rect = .{ .x = r.float(f32) * 6 - 2, .y = r.float(f32) * 6 - 2, .w = long, .h = side };
+        const style: BoxStyle = .{
+            .radius = if (r.uintLessThan(u8, 4) == 0) side * r.float(f32) / 2 else side / 2,
+            .exponent = exponents[r.uintLessThan(usize, exponents.len)],
+            .fill = Color.hex(0x3060ff).withAlpha(if (r.boolean()) 1 else 0.7),
+            .border = .{ .width = if (r.boolean()) 0 else r.float(f32) * 3, .color = .white },
+        };
+        for (a, b) |*x, *y| {
+            x.* = r.int(u32) | 0xff000000;
+            y.* = x.*;
+        }
+        var ca: Canvas = .init(a, w, h, .argb8888, scale);
+        var cb: Canvas = .init(b, w, h, .argb8888, scale);
+        boxPlain(&ca, rect, style);
+        cb.box(rect, style);
+        try testing.expectEqualSlices(u32, a, b);
+    }
+}
+
 test "every pixel of a flat span is between the corners, as distance sees it" {
     var prng: std.Random.DefaultPrng = .init(171211);
     const r = prng.random();
@@ -2092,6 +2579,64 @@ test "every pixel of a solid span is fully inside its shape" {
     }
 }
 
+test "a corner row's solid run passes pixel by pixel at every exponent and depth" {
+    // The cases the run's reasoning is weakest at: exponents under 2 and at 20 (whose estimate
+    // has bumps deep inside), depths up to the radius, big radii and clips cutting a run.
+    var prng: std.Random.DefaultPrng = .init(2026_12_14_2);
+    const r = prng.random();
+    const exponents = [_]f32{ 1, 1.15, 1.4, 1.9, circle_exponent, 3, g2_exponent, 11, 20 };
+    var taken: usize = 0;
+    for (0..1500) |_| {
+        const side = r.intRangeLessThan(i32, 4, 300);
+        const long = side + r.intRangeLessThan(i32, 0, 40);
+        const left = r.intRangeLessThan(i32, -20, 20);
+        const shape: Shape = .init(.{ .x0 = left, .y0 = 0, .x1 = left + long, .y1 = side }, @as(f32, @floatFromInt(side)) * (0.25 + r.float(f32) / 4), exponents[r.uintLessThan(usize, exponents.len)]);
+        const deepest = [_]f32{ 0.1, 0.55, 1 };
+        const depth = 0.5 + r.float(f32) * shape.r * deepest[r.uintLessThan(usize, deepest.len)];
+        const x0 = r.uintLessThan(usize, 30);
+        const x_end: usize = @intCast(@max(left + long + 2 - r.intRangeLessThan(i32, 0, 30), 1));
+        var y: i32 = 0;
+        while (y < side) : (y += 1) {
+            const py = @as(f32, @floatFromInt(y)) + 0.5;
+            const lo, const hi = shape.solidSpan(py, depth, x0, @max(x_end, x0));
+            try testing.expect(lo >= x0 and lo <= hi);
+            taken += hi - lo;
+            for (lo..hi) |x| try testing.expect(shape.distance(@as(f32, @floatFromInt(x)) + 0.5, py) <= -depth);
+        }
+    }
+    try testing.expect(taken > 0);
+}
+
+test "a circle row's covered run holds every pixel with any coverage" {
+    // Whole and half pixel edges, radii up to half the side and past it, clips cutting the run
+    // or missing the box: outside the run, every pixel's own coverage must be 0.
+    var prng: std.Random.DefaultPrng = .init(2026_12_14_3);
+    const r = prng.random();
+    var cut: usize = 0;
+    for (0..3000) |_| {
+        const side = r.intRangeLessThan(i32, 1, 400);
+        const long = side + if (r.boolean()) 0 else r.intRangeLessThan(i32, 0, 60);
+        const left = r.intRangeLessThan(i32, -30, 30);
+        const radius = if (r.uintLessThan(u8, 3) == 0) r.float(f32) * @as(f32, @floatFromInt(side)) else @as(f32, @floatFromInt(side)) / 2;
+        const shape: Shape = .init(.{ .x0 = left, .y0 = 0, .x1 = left + long, .y1 = side }, radius, circle_exponent);
+        const x0 = r.uintLessThan(usize, 40);
+        const x_end = x0 + r.uintLessThan(usize, @intCast(long + 40));
+        var y: i32 = 0;
+        while (y < side) : (y += 1) {
+            const py = @as(f32, @floatFromInt(y)) + 0.5;
+            const lo, const hi = shape.coverSpan(py, x0, x_end);
+            try testing.expect(x0 <= lo and lo <= hi and hi <= x_end);
+            cut += (lo - x0) + (x_end - hi);
+            for (x0..lo) |x| try testing.expectEqual(0, coverage(shape.distance(@as(f32, @floatFromInt(x)) + 0.5, py)));
+            for (hi..x_end) |x| try testing.expectEqual(0, coverage(shape.distance(@as(f32, @floatFromInt(x)) + 0.5, py)));
+        }
+    }
+    try testing.expect(cut > 0);
+    // Not a circle: nothing is cut.
+    const g2: Shape = .init(.{ .x0 = 0, .y0 = 0, .x1 = 40, .y1 = 40 }, 20, g2_exponent);
+    try testing.expectEqual([2]usize{ 0, 40 }, g2.coverSpan(0.5, 0, 40));
+}
+
 test "a pixel a whole pixel clear of a box's rectangle has none of the box, whatever its corners" {
     // The case that found the overflow: exponent 20, 47 pixels from a 4.5 pixel corner.
     const found: Shape = .init(.{ .x0 = 29, .y0 = 7, .x1 = 38, .y1 = 77 }, 4.5, 20);
@@ -2114,6 +2659,53 @@ test "a pixel a whole pixel clear of a box's rectangle has none of the box, what
             if (@abs(px - shape.cx) < shape.hw + 1 and @abs(py - shape.cy) < shape.hh + 1) continue;
             try testing.expectEqual(@as(f32, 0), coverage(shape.distance(px, py)));
         };
+    }
+}
+
+test "a gradient's one-colour rows paint what painting each pixel alone paints" {
+    // Nearly vertical gradients over wide rows, as a list's fade at its edge: each row is one
+    // colour, or two where a rounding step falls inside it.
+    var prng: std.Random.DefaultPrng = .init(2026_12_14);
+    const r = prng.random();
+    const w = 400;
+    const h = 90;
+    var a: [w * h]u32 = undefined;
+    var b: [w * h]u32 = undefined;
+    for (0..400) |round| {
+        const base: f32 = if (r.boolean()) 180 else 0;
+        const angle = base + switch (r.uintLessThan(u8, 4)) {
+            0 => 0,
+            1 => (r.float(f32) - 0.5) * 0.02,
+            2 => (r.float(f32) - 0.5) * 2,
+            else => (r.float(f32) - 0.5) * 1e-4,
+        };
+        var g: Gradient = .{ .rect = .{ .x = r.float(f32) * 6, .y = r.float(f32) * 6 - 3, .w = 300 + r.float(f32) * 90, .h = 20 + r.float(f32) * 70 }, .angle = angle, .radius = if (round % 3 == 0) r.float(f32) * 12 else 0 };
+        g.stop_count = r.intRangeAtMost(u8, 2, max_stops);
+        var at: f32 = r.float(f32) * 0.2 - 0.05;
+        for (g.stops[0..g.stop_count]) |*stop| {
+            stop.* = .{ .at = at, .color = Color.hexAlpha(r.int(u24), if (r.boolean()) 1 else r.float(f32)) };
+            at += if (r.uintLessThan(u8, 6) == 0) 0 else r.float(f32) * 0.6;
+        }
+        const scale: Scale = .{ .per120 = 120 + r.uintLessThan(u32, 3) * 60 };
+        for ([_]Format{ .argb8888, .xrgb8888 }) |format| {
+            var c = Canvas.init(&a, w, h, format, scale);
+            if (r.boolean()) c.clip = DeviceRect.sized(r.intRangeLessThan(i32, 0, 40), r.intRangeLessThan(i32, 0, 20), r.intRangeLessThan(i32, 100, 360), r.intRangeLessThan(i32, 10, 70));
+            var fast = c;
+            fast.pixels = &b;
+            for (&a) |*px| px.* = r.int(u32) | if (format == .xrgb8888) @as(u32, 0xff000000) else 0;
+            // Premultiplied on ARGB: no channel above alpha.
+            if (format == .argb8888) for (&a) |*px| {
+                const al = px.* >> 24;
+                const rr = @min((px.* >> 16) & 0xff, al);
+                const gg = @min((px.* >> 8) & 0xff, al);
+                const bb = @min(px.* & 0xff, al);
+                px.* = al << 24 | rr << 16 | gg << 8 | bb;
+            };
+            b = a;
+            gradientPlain(&c, g);
+            fast.gradient(g);
+            try testing.expectEqualSlices(u32, &a, &b);
+        }
     }
 }
 

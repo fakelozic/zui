@@ -416,6 +416,218 @@ test "a resize proposal is clamped to the minimum and maximum, and damages every
     try h.finish();
 }
 
+test "a floating window picks its own new size; maximized, only the size it floats at next" {
+    var h: Harness = .{};
+    try h.start();
+    defer h.finish() catch {};
+    var t: Toplevel = undefined;
+    try t.init(&h.display, .{ .size = .{ 400, 300 }, .min_size = .{ 200, 150 } });
+    defer t.deinit();
+    _ = try h.pump(&t);
+    const id = t.surface.id;
+    _ = try drawFrame(&t, 0xff111111);
+    try h.sync();
+    try h.send(Compositor.sendFrames, .{id});
+    _ = try h.pump(&t);
+
+    // Within the limits, drawn whole, and the compositor gets a buffer of the new size.
+    try testing.expect(t.resizeTo(.{ 600, 100 }));
+    try testing.expectEqual([2]u32{ 600, 150 }, t.size());
+    try testing.expect(t.wantsFrame());
+    const f = try drawFrame(&t, 0xff222222);
+    try testing.expectEqual(@as(u64, 600 * 150), f.redraw.area());
+    try h.sync();
+    try testing.expectEqual([2]i32{ 600, 150 }, h.comp.bufferSize(id).?);
+    try testing.expect(!t.resizeTo(.{ 600, 150 }));
+    // A configure sent before the compositor saw the new size still proposes the old one: the
+    // picked size stays. One that leaves the size to the window keeps it too, and the old size
+    // still doesn't count after it.
+    try h.send(Compositor.configureToplevel, .{ id, 400, 300 });
+    _ = try h.pump(&t);
+    try testing.expectEqual([2]u32{ 600, 150 }, t.size());
+    try h.send(Compositor.configureToplevel, .{ id, 0, 0 });
+    _ = try h.pump(&t);
+    try testing.expectEqual([2]u32{ 600, 150 }, t.size());
+    try h.send(Compositor.configureToplevel, .{ id, 400, 300 });
+    _ = try h.pump(&t);
+    try testing.expectEqual([2]u32{ 600, 150 }, t.size());
+    // A size the window never had is the compositor's own: the pick is over, and after that
+    // its proposals count again, the old size too.
+    try h.send(Compositor.configureToplevel, .{ id, 450, 300 });
+    _ = try h.pump(&t);
+    try testing.expectEqual([2]u32{ 450, 300 }, t.size());
+    try testing.expect(t.picked == null);
+    try h.send(Compositor.configureToplevel, .{ id, 400, 300 });
+    _ = try h.pump(&t);
+    try testing.expectEqual([2]u32{ 400, 300 }, t.size());
+    try testing.expect(t.resizeTo(.{ 600, 150 }));
+
+    // Maximized, the compositor's size stands; the picked one is where it floats next.
+    h.comp.states = .{ p.xdg_toplevel.State.maximized, 0, 0, 0 };
+    h.comp.state_count = 1;
+    try h.send(Compositor.configureToplevel, .{ id, 1000, 700 });
+    _ = try h.pump(&t);
+    try testing.expect(!t.resizeTo(.{ 500, 400 }));
+    try testing.expectEqual([2]u32{ 1000, 700 }, t.size());
+    h.comp.state_count = 0;
+    try h.send(Compositor.configureToplevel, .{ id, 0, 0 });
+    _ = try h.pump(&t);
+    try testing.expectEqual([2]u32{ 500, 400 }, t.windowSize());
+    try h.finish();
+}
+
+/// A window that floats at `start` with minimum `least`, its first frame drawn and shown.
+fn floatingWindow(h: *Harness, t: *Toplevel, start: [2]u32, least: [2]u32) !u32 {
+    try t.init(&h.display, .{ .size = start, .min_size = least });
+    _ = try h.pump(t);
+    const id = t.surface.id;
+    _ = try drawFrame(t, 0xff111111);
+    try h.sync();
+    try h.send(Compositor.sendFrames, .{id});
+    _ = try h.pump(t);
+    return id;
+}
+
+test "a quick switch there and back keeps the app's size against late configures of either" {
+    // A calculator: narrow with a smaller minimum, wide with a bigger one, and back before the
+    // compositor has seen the narrow size again.
+    const narrow: [2]u32 = .{ 480, 460 };
+    const wide: [2]u32 = .{ 720, 460 };
+    var h: Harness = .{};
+    try h.start();
+    defer h.finish() catch {};
+    var t: Toplevel = undefined;
+    const id = try floatingWindow(&h, &t, narrow, .{ 400, 400 });
+    defer t.deinit();
+
+    try t.setMinSize(.{ 560, 400 });
+    try testing.expect(t.resizeTo(wide));
+    _ = try drawFrame(&t, 0xff222222);
+    try h.sync();
+    try testing.expectEqual([2]i32{ 720, 460 }, h.comp.bufferSize(id).?);
+    try h.send(Compositor.sendFrames, .{id});
+    _ = try h.pump(&t);
+    try t.setMinSize(.{ 400, 400 });
+    try testing.expect(t.resizeTo(narrow));
+
+    // Configures sent while the compositor saw the wide buffer, then the very first size.
+    try h.send(Compositor.configureToplevel, .{ id, 720, 460 });
+    _ = try h.pump(&t);
+    try testing.expectEqual(narrow, t.windowSize());
+    _ = try drawFrame(&t, 0xff333333);
+    try h.sync();
+    try testing.expectEqual([2]i32{ 480, 460 }, h.comp.bufferSize(id).?);
+    for ([_][2]i32{ .{ 720, 460 }, .{ 480, 460 }, .{ 0, 0 }, .{ 720, 0 } }) |late| {
+        try h.send(Compositor.configureToplevel, .{ id, late[0], late[1] });
+        _ = try h.pump(&t);
+        try testing.expectEqual(narrow, t.windowSize());
+    }
+    // A size it never had ends the pick.
+    try h.send(Compositor.configureToplevel, .{ id, 600, 500 });
+    _ = try h.pump(&t);
+    try testing.expectEqual([2]u32{ 600, 500 }, t.windowSize());
+    try testing.expect(t.picked == null);
+    try h.finish();
+}
+
+test "a configure that leaves the size to the window doesn't end the app's pick" {
+    var h: Harness = .{};
+    try h.start();
+    defer h.finish() catch {};
+    var t: Toplevel = undefined;
+    const id = try floatingWindow(&h, &t, .{ 480, 460 }, .{ 400, 400 });
+    defer t.deinit();
+    try t.setMinSize(.{ 560, 400 });
+    try testing.expect(t.resizeTo(.{ 720, 460 }));
+    try h.send(Compositor.configureToplevel, .{ id, 0, 0 });
+    _ = try h.pump(&t);
+    try testing.expectEqual([2]u32{ 720, 460 }, t.windowSize());
+    // The old size, which the new minimum would widen to 560, still doesn't count.
+    try h.send(Compositor.configureToplevel, .{ id, 480, 460 });
+    _ = try h.pump(&t);
+    try testing.expectEqual([2]u32{ 720, 460 }, t.windowSize());
+    try h.finish();
+}
+
+test "a size picked while maximized wins over the restore's proposal, and outlasts a late one" {
+    var h: Harness = .{};
+    try h.start();
+    defer h.finish() catch {};
+    var t: Toplevel = undefined;
+    const id = try floatingWindow(&h, &t, .{ 480, 460 }, .{ 400, 400 });
+    defer t.deinit();
+    h.comp.states = .{ p.xdg_toplevel.State.maximized, 0, 0, 0 };
+    h.comp.state_count = 1;
+    try h.send(Compositor.configureToplevel, .{ id, 1280, 800 });
+    _ = try h.pump(&t);
+    try t.setMinSize(.{ 560, 400 });
+    try testing.expect(!t.resizeTo(.{ 720, 460 }));
+    try testing.expectEqual([2]u32{ 1280, 800 }, t.windowSize());
+    // Still maximized (a focus configure): the compositor's size, and the pick waits.
+    try h.send(Compositor.configureToplevel, .{ id, 1280, 800 });
+    _ = try h.pump(&t);
+    try testing.expectEqual([2]u32{ 1280, 800 }, t.windowSize());
+    try testing.expect(t.picked.?.waiting);
+    // Restored with the size it floated at before: the app's size instead.
+    h.comp.state_count = 0;
+    try h.send(Compositor.configureToplevel, .{ id, 480, 460 });
+    _ = try h.pump(&t);
+    try testing.expectEqual([2]u32{ 720, 460 }, t.windowSize());
+    _ = try drawFrame(&t, 0xff222222);
+    try h.sync();
+    try testing.expectEqual([2]i32{ 720, 460 }, h.comp.bufferSize(id).?);
+    // That proposal came again late: still the app's size.
+    try h.send(Compositor.configureToplevel, .{ id, 480, 460 });
+    _ = try h.pump(&t);
+    try testing.expectEqual([2]u32{ 720, 460 }, t.windowSize());
+    try h.finish();
+}
+
+test "a resize by hand ends the app's pick, and the oldest of many earlier sizes is let go" {
+    var h: Harness = .{};
+    try h.start();
+    defer h.finish() catch {};
+    var t: Toplevel = undefined;
+    const id = try floatingWindow(&h, &t, .{ 400, 300 }, .{ 100, 100 });
+    defer t.deinit();
+    try testing.expect(t.resizeTo(.{ 500, 300 }));
+    h.comp.states = .{ p.xdg_toplevel.State.resizing, 0, 0, 0 };
+    h.comp.state_count = 1;
+    try h.send(Compositor.configureToplevel, .{ id, 400, 300 });
+    _ = try h.pump(&t);
+    try testing.expectEqual([2]u32{ 400, 300 }, t.windowSize());
+    try testing.expect(t.picked == null);
+    h.comp.state_count = 0;
+    try h.send(Compositor.configureToplevel, .{ id, 400, 300 });
+    _ = try h.pump(&t);
+
+    // A run of resizes (zooming in step by step) remembers the last `max_earlier` sizes.
+    var w: u32 = 400;
+    for (0..Toplevel.Picked.max_earlier + 1) |_| {
+        w += 10;
+        try testing.expect(t.resizeTo(.{ w, 300 }));
+    }
+    try h.send(Compositor.configureToplevel, .{ id, 410, 300 });
+    _ = try h.pump(&t);
+    try testing.expectEqual([2]u32{ w, 300 }, t.windowSize());
+    try h.send(Compositor.configureToplevel, .{ id, 400, 300 });
+    _ = try h.pump(&t);
+    try testing.expectEqual([2]u32{ 400, 300 }, t.windowSize());
+    try h.finish();
+}
+
+test "a picked size outlasts earlier ones until a second after it is first shown" {
+    var pk: Toplevel.Picked = .{ .size = .{ 720, 460 } };
+    try testing.expect(pk.fresh(5));
+    pk.shown = 1000;
+    try testing.expect(pk.fresh(1000 + Toplevel.Picked.grace_ns - 1));
+    try testing.expect(!pk.fresh(1000 + Toplevel.Picked.grace_ns));
+    // A time before it was shown counts as within it.
+    try testing.expect(pk.fresh(10));
+    try testing.expect(pk.stale(.{ 720, 460 }) and pk.stale(.{ 0, 0 }) and pk.stale(.{ 0, 460 }));
+    try testing.expect(!pk.stale(.{ 480, 460 }));
+}
+
 test "states, bounds, close and decorations come through" {
     var h: Harness = .{};
     h.comp.decoration_mode = p.zxdg_toplevel_decoration_v1.Mode.client_side;

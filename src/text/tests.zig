@@ -282,3 +282,22 @@ test "fuzz: TrueType parser (zig build test --fuzz)" {
     const zero_offset = [_]u8{0} ++ std.mem.toBytes(@as(u64, 20)) ++ std.mem.toBytes(@as(u64, 0));
     try std.testing.fuzz({}, fuzzOne, .{ .corpus = &.{&zero_offset} });
 }
+
+test "text: ink boxes a symbol by what shows, below the middle of the line box" {
+    const fonts = try testFonts();
+    const style: layout.Style = .{ .size = 100 };
+    const face = fonts.get(0);
+    // "=" sits on the maths axis: its ink is above the baseline and its middle lower than the
+    // middle of the line box (ascender to descender) that labels are usually centred by.
+    const eq = layout.ink(&fonts, style, "=").?;
+    try testing.expect(eq.left > 0 and eq.right <= layout.measure(&fonts, style, "="));
+    try testing.expect(eq.top < eq.bottom and eq.bottom < 0);
+    const line_middle = face.ascent(100) - face.lineHeight(100) / 2;
+    try testing.expect(-(eq.top + eq.bottom) / 2 < line_middle - 5);
+    // "H" fills the cap height from the baseline; two of them reach twice as far.
+    const h = layout.ink(&fonts, style, "H").?;
+    try testing.expectApproxEqAbs(@as(f32, 0), h.bottom, 0.01);
+    const hh = layout.ink(&fonts, style, "HH").?;
+    try testing.expect(hh.right > h.right + 50);
+    try testing.expectEqual(@as(?layout.Ink, null), layout.ink(&fonts, style, "  "));
+}

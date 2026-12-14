@@ -10,6 +10,7 @@ const color_mod = @import("color.zig");
 const geom = @import("geom.zig");
 const canvas_mod = @import("canvas.zig");
 const list_mod = @import("list.zig");
+const dither = @import("dither.zig");
 
 const Color = color_mod.Color;
 const DeviceRect = geom.DeviceRect;
@@ -75,7 +76,7 @@ fn canBand(c: *const Canvas, l: *const List) bool {
         .box => |b| if (b.shadow) |sh| {
             if (!c.shadowCached(b.rect, b.style, sh)) return false;
         },
-        .gradient, .clip_push, .clip_pop, .blur_region => {},
+        .gradient, .dither, .clip_push, .clip_pop, .blur_region => {},
         .text, .path, .image => return false,
     };
     return true;
@@ -131,6 +132,11 @@ fn draw(c: *Canvas, l: *const List, cmd: *const list_mod.Command, opts: Options)
             const ends = l.endsOf(p);
             if (!p.style.fill.isClear()) c.path(p.rect, p.view, pts, ends, p.style.fill);
             if (!p.style.stroke.isClear()) c.stroke(p.rect, p.view, pts, ends, p.style.closed, p.style.stroke_width, p.style.stroke);
+        },
+        .dither => |*d| switch (d.effect) {
+            .burst => |b| dither.burst(c, d.rect, b.radius, b.exponent, b.light),
+            .glow => |g| dither.glow(c, d.glowArea(c.scale), l.nearOf(d), g.light),
+            .wipe => |w| dither.wipe(c, d.rect, w),
         },
         .clip_push, .clip_pop, .blur_region => {},
     }
@@ -273,4 +279,52 @@ test "an opaque background replaces the clear only when it covers the whole dirt
             try testing.expectEqualSlices(u32, &b, &a);
         }
     }
+}
+
+test "dithered light replays the same in dirty pieces as whole, and a new t is new damage" {
+    const t = std.testing;
+    const w = 300;
+    const h = 220;
+    const scale: geom.Scale = .{ .per120 = 315 };
+    var list = List.init(t.allocator);
+    defer list.deinit();
+    const key: geom.Rect = .{ .x = 10.3, .y = 7.6, .w = 60, .h = 50 };
+    try list.box(key, .{ .radius = 15, .exponent = 4, .fill = .hex(0x1c1c1c) }, null);
+    try list.dithered(key, .{ .burst = .{ .radius = 15, .exponent = 4, .light = .{ .from = .{ 20, 15 }, .t = 0.2, .color = .white } } });
+    // A glow's mask: a ramp, as a blurred stroke would give.
+    const gw = 60;
+    const gh = 40;
+    var near: [gw * gh]u8 = undefined;
+    for (&near, 0..) |*n, i| n.* = @intCast((i % gw) * 4);
+    try list.glow(.{ .x = 5, .y = 60, .w = 30, .h = 20 }, .{ .t = 0.1, .color = .hex(0xff8000) }, gw, gh, &near);
+    try list.dithered(.{ .x = 0, .y = 0, .w = 114, .h = 83 }, .{ .wipe = .{ .t = 0.5, .under = .hex(0x050505), .edge = .hex(0xff8000), .round = true, .dot = 4 } });
+
+    const whole = try t.allocator.alloc(u32, w * h);
+    defer t.allocator.free(whole);
+    const pieces = try t.allocator.alloc(u32, w * h);
+    defer t.allocator.free(pieces);
+    var a = Canvas.init(whole, w, h, .xrgb8888, scale);
+    replayAll(&a, &list, .{ .background = .hex(0x050505) });
+    var b = Canvas.init(pieces, w, h, .xrgb8888, scale);
+    @memset(pieces, 0xff0000ff);
+    // Odd-sized pieces that cut through dots, covering the buffer.
+    var y: i32 = 0;
+    while (y < h) : (y += 37) {
+        var x: i32 = 0;
+        while (x < w) : (x += 29) replay(&b, &list, &.{DeviceRect.sized(x, y, 29, 37)}, .{ .background = .hex(0x050505) });
+    }
+    try t.expectEqualSlices(u32, whole, pieces);
+    var lit: usize = 0;
+    for (whole) |p| lit += @intFromBool(p != 0xff050505 and p != 0xff1c1c1c);
+    try t.expect(lit > 100);
+
+    // The damage tracker sees the next step of an animation.
+    var h0: std.hash.Wyhash = .init(0);
+    list_mod.hashCommand(&list, &list.commands.items[2], &h0);
+    var g2 = list.commands.items[2];
+    g2.dither.effect.glow.light.t = 0.2;
+    var h1: std.hash.Wyhash = .init(0);
+    list_mod.hashCommand(&list, &g2, &h1);
+    try t.expect(h0.final() != h1.final());
+    try t.expect(!list_mod.paintBounds(&list.commands.items[2], scale).isEmpty());
 }

@@ -730,6 +730,28 @@ test "mix goes between any values made of floats, with exact ends" {
     try testing.expectEqual(m.Sample{ .value = 150, .velocity = 400, .next = .frame }, s);
 }
 
+test "rubber follows inside the ends, and past one gives less and less, never past reach" {
+    try testing.expectEqual(@as(f64, 30), m.rubber(30, 0, 100, 50));
+    try testing.expectEqual(@as(f64, 100), m.rubber(100, 0, 100, 50));
+    // At first 0.55 of the drag, then less: each step past the end moves it less than the last.
+    try testing.expectApproxEqAbs(@as(f64, 0.55 * 0.01), m.rubber(100.01, 0, 100, 50) - 100, 1e-5);
+    var last: f64 = 0;
+    var gain = std.math.inf(f64);
+    for (1..200) |i| {
+        const over = m.rubber(-@as(f64, @floatFromInt(i)) * 10, 0, 100, 50);
+        try testing.expect(over < last and over > -50);
+        try testing.expect(last - over < gain);
+        gain = last - over;
+        last = over;
+    }
+    // The same both ways; no reach is a plain cut; ends that meet still pull.
+    try testing.expectApproxEqAbs(m.rubber(130, 0, 100, 50) - 100, -m.rubber(-30, 0, 100, 50), 1e-12);
+    try testing.expectEqual(@as(f64, 100), m.rubber(150, 0, 100, 0));
+    try testing.expect(m.rubber(20, 0, 0, 50) > 0);
+    // unrubber gives back the drag.
+    for ([_]f64{ -400, -30, 0, 55, 100, 101, 180 }) |v| try testing.expectApproxEqRel(v, m.unrubber(m.rubber(v, 0, 100, 50), 0, 100, 50), 1e-9);
+}
+
 fn expectPoint(want: [2]f32, got: [2]f32) !void {
     for (want, got) |w, g| try testing.expectApproxEqAbs(w, g, 1e-4);
 }

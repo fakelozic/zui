@@ -516,6 +516,12 @@ pub const Ui = struct {
         ui.needs = true;
     }
 
+    /// Builds again next frame because the app's state changed outside the UI's own input (a
+    /// back gesture, a timer, a file read). Only what then looks different is redrawn.
+    pub fn refresh(ui: *Ui) void {
+        ui.needs = true;
+    }
+
     /// The label of the widget whose id was taken twice in the last frame (`error.DuplicateId`).
     pub fn duplicate(ui: *const Ui) []const u8 {
         return ui.duplicate_buf[0..ui.duplicate_len];

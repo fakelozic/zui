@@ -7,7 +7,7 @@
 //! - `Timeline`, `Part`, `Keyframes`: motion whose course is known: one after the other, together,
 //!   overlapping, staggered (timeline.zig).
 //! - `Clock`: a timeline's own time: pause, seek, rate (clock.zig).
-//! - `mix`, `unmix`, `Sample.map`: many properties from one sample. `Transform`, `Pose`: 2D
+//! - `mix`, `unmix`, `Sample.map`: many properties from one sample. `rubber`, `unrubber`: a drag past an end. `Transform`, `Pose`: 2D
 //!   transforms.
 //! - `Grip`: how fast a drag was going when it was let go.
 //!
@@ -78,6 +78,10 @@ pub const mix = map.mix;
 pub const unmix = map.unmix;
 /// A number cut to 0 to 1.
 pub const unit = map.unit;
+/// A dragged number held between two ends by a rubber band.
+pub const rubber = map.rubber;
+/// The drag a rubber band turned into a number.
+pub const unrubber = map.unrubber;
 /// A 2D affine transform.
 pub const Transform = transform.Transform;
 /// A transform by its parts.

@@ -151,6 +151,18 @@ pub fn build(b: *std.Build) void {
         .{ .name = "ui", .module = ui },
     });
 
+    // ── android: zui.android, the Android adapter ──────────────────────────────────────────────
+    // A NativeActivity library behind the small Kotlin host in src/android/kotlin/. Its NDK calls
+    // are declared by hand and resolved by the app's link (libandroid, libnativewindow, liblog);
+    // its tests here cover the parts that need no device (touches, the copy, sizes).
+    const android = ctx.layer("android", &.{
+        .{ .name = "os", .module = os },
+        .{ .name = "draw", .module = draw },
+        .{ .name = "text", .module = text },
+        .{ .name = "ui", .module = ui },
+    });
+    // An app's build takes the Kotlin host from the dependency: `zui_dep.path("src/android/kotlin")`.
+
     // ── zui: the one module apps import ──────────────────────────────────────────────────────────
     const zui = b.addModule("zui", .{
         .root_source_file = b.path("src/zui.zig"),
@@ -170,6 +182,7 @@ pub fn build(b: *std.Build) void {
             .{ .name = "motion", .module = motion },
             .{ .name = "ui", .module = ui },
             .{ .name = "run", .module = run_layer },
+            .{ .name = "android", .module = android },
         },
     });
     ctx.addTests("zui", zui);

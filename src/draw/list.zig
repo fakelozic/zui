@@ -1,7 +1,7 @@
 //! The draw list: what a frame draws, as plain data.
 //!
 //! `zui.ui` doesn't draw pixels; it fills a `List` with commands (boxes, gradients, text runs, images,
-//! icon paths, clip push and pop, and the blur-region shape). The CPU canvas replays it
+//! icon paths, dithered light, clip push and pop, and the blur-region shape). The CPU canvas replays it
 //! (replay.zig), the damage tracker compares it with the last frame's (damage.zig), and the GPU
 //! painter of phase 7 will read the same list (PLAN.md §4.5).
 //!
@@ -16,6 +16,7 @@ const std = @import("std");
 const color_mod = @import("color.zig");
 const geom = @import("geom.zig");
 const canvas = @import("canvas.zig");
+const dither = @import("dither.zig");
 
 const Color = color_mod.Color;
 const Rect = geom.Rect;
@@ -96,6 +97,35 @@ pub const BlurRegion = struct {
     exponent: f32 = canvas.g2_exponent,
 };
 
+/// Light drawn as dots in the Bayer order, over what is drawn before it (dither.zig): a press's
+/// burst, the glow round a label, or a clearing wipe. Each is a function of its `t`, so an app
+/// animates it by adding it again each frame with the next `t`.
+pub const Dither = struct {
+    /// Where it is, logical pixels: the burst's box, the wipe's rectangle, or the glow's area (its
+    /// top-left corner snapped to a device pixel).
+    rect: Rect,
+    effect: Effect,
+
+    /// Which light.
+    pub const Effect = union(enum) {
+        /// A press inside the box `rect` with corners `radius` and `exponent` (as a box's).
+        burst: struct { radius: f32 = 0, exponent: f32 = canvas.g2_exponent, light: dither.Burst },
+        /// Dots round a label: `near` is `w` × `h` bytes, one per device pixel from `rect`'s
+        /// top-left corner (`dither.blurAlpha` makes them). At another scale it draws nothing.
+        glow: struct { light: dither.Glow, w: u32, h: u32, near: Span = .{} },
+        /// A clearing sweep down `rect`.
+        wipe: dither.Wipe,
+    };
+
+    /// The device pixels of a glow's `near`.
+    pub fn glowArea(d: *const Dither, scale: Scale) DeviceRect {
+        const g = d.effect.glow;
+        const x0 = geom.toInt(@round(scale.px(d.rect.x)));
+        const y0 = geom.toInt(@round(scale.px(d.rect.y)));
+        return .{ .x0 = x0, .y0 = y0, .x1 = x0 + @as(i32, @intCast(g.w)), .y1 = y0 + @as(i32, @intCast(g.h)) };
+    }
+};
+
 /// One drawing command.
 pub const Command = union(enum) {
     box: Box,
@@ -103,6 +133,7 @@ pub const Command = union(enum) {
     text: Text,
     image: Image,
     path: Path,
+    dither: Dither,
     /// Clips what follows to this rectangle (snapped to device pixels), within any outer clip.
     clip_push: Rect,
     /// Ends the last `clip_push`.
@@ -211,6 +242,20 @@ pub const List = struct {
         } });
     }
 
+    /// Dithered light: a burst or a wipe (`glow` stores a label's mask too).
+    pub fn dithered(l: *List, rect: Rect, effect: Dither.Effect) error{OutOfMemory}!void {
+        try l.add(.{ .dither = .{ .rect = rect, .effect = effect } });
+    }
+
+    /// The glow round a label whose blurred coverage `near` (`w` × `h` device pixels, from
+    /// `rect`'s top-left corner) was made at the scale the list is drawn at. `near` is copied.
+    pub fn glow(l: *List, rect: Rect, light: dither.Glow, w: u32, h: u32, near: []const u8) error{OutOfMemory}!void {
+        const start: u32 = @intCast(l.bytes.items.len);
+        const n = @min(near.len, @as(usize, w) * h);
+        try l.bytes.appendSlice(l.gpa, near[0..n]);
+        try l.add(.{ .dither = .{ .rect = rect, .effect = .{ .glow = .{ .light = light, .w = w, .h = h, .near = .{ .start = start, .len = @intCast(n) } } } } });
+    }
+
     /// Clips what follows to `rect` until `popClip`.
     pub fn pushClip(l: *List, rect: Rect) error{OutOfMemory}!void {
         try l.add(.{ .clip_push = rect });
@@ -224,6 +269,11 @@ pub const List = struct {
     /// The shape the compositor should blur behind.
     pub fn blurRegion(l: *List, region: BlurRegion) error{OutOfMemory}!void {
         try l.add(.{ .blur_region = region });
+    }
+
+    /// A glow's mask.
+    pub fn nearOf(l: *const List, d: *const Dither) []const u8 {
+        return Span.of(u8, l.bytes.items, d.effect.glow.near);
     }
 
     /// A text command's bytes.
@@ -332,6 +382,10 @@ pub fn paintBounds(cmd: *const Command, scale: Scale) DeviceRect {
         .text => |t| t.bounds.cover(scale, 1),
         .image => |i| i.rect.snap(scale),
         .path => |p| p.rect.cover(scale, geom.toInt(@ceil(scale.px(@max(p.style.stroke_width, 0)) / 2)) + 1),
+        .dither => |*d| switch (d.effect) {
+            .glow => d.glowArea(scale),
+            else => d.rect.snap(scale),
+        },
         .clip_push, .clip_pop, .blur_region => .{},
     };
 }
@@ -349,6 +403,10 @@ pub fn hashCommand(l: *const List, cmd: *const Command, h: *std.hash.Wyhash) voi
             hashValue(h, p.*);
             for (l.pointsOf(p)) |pt| hashValue(h, pt);
             for (l.endsOf(p)) |e| hashValue(h, e);
+        },
+        .dither => |*d| {
+            hashValue(h, d.*);
+            if (d.effect == .glow) h.update(l.nearOf(d));
         },
         inline else => |payload| hashValue(h, payload),
     }

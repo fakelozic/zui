@@ -49,6 +49,10 @@ pub const GlyphCache = cache.GlyphCache;
 pub const Renderer = render.Renderer;
 /// How wide a string is.
 pub const measure = layout.measure;
+/// See `layout.ink`.
+pub const ink = layout.ink;
+/// See `layout.Ink`.
+pub const Ink = layout.Ink;
 /// Cuts a string to fit, for a following "…".
 pub const fit = layout.fit;
 /// Breaks a string into lines.

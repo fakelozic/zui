@@ -343,6 +343,56 @@ pub fn measure(fonts: *const Fonts, style: Style, words: []const u8) f32 {
     return pen.x;
 }
 
+/// Where the glyphs of a line put ink, in logical pixels: `left` and `right` from the run's
+/// start, `top` and `bottom` from the baseline, down positive (so `top` is below 0 for ink above
+/// the baseline).
+pub const Ink = struct { left: f32, top: f32, right: f32, bottom: f32 };
+
+/// The box round the ink of `words` laid out in `style`, or null when nothing would be drawn (only
+/// spaces). A curve counts its control points, so a round letter's box can be a hair larger than
+/// its ink. For centring a symbol by what shows: "=" and "+" sit on the maths axis, well below the
+/// middle of the line box that `lineHeight` gives.
+pub fn ink(fonts: *const Fonts, style: Style, words: []const u8) ?Ink {
+    const Box = struct {
+        found: ?Ink = null,
+        per_unit: f32,
+        x: f32 = 0,
+
+        fn add(b: *@This(), fx: f32, fy: f32) void {
+            const x = b.x + fx * b.per_unit;
+            const y = -fy * b.per_unit;
+            if (b.found) |*i| {
+                i.left = @min(i.left, x);
+                i.right = @max(i.right, x);
+                i.top = @min(i.top, y);
+                i.bottom = @max(i.bottom, y);
+            } else b.found = .{ .left = x, .top = y, .right = x, .bottom = y };
+        }
+        /// Starts a contour.
+        pub fn moveTo(b: *@This(), x: f32, y: f32) void {
+            b.add(x, y);
+        }
+        /// A straight edge.
+        pub fn lineTo(b: *@This(), x: f32, y: f32) void {
+            b.add(x, y);
+        }
+        /// A curve: its control point and end both count.
+        pub fn quadTo(b: *@This(), cx: f32, cy: f32, x: f32, y: f32) void {
+            b.add(cx, cy);
+            b.add(x, y);
+        }
+        /// Ends a contour.
+        pub fn close(_: *@This()) void {}
+    };
+    var pen: Pen = .init(fonts, style, words);
+    var box: Box = .{ .per_unit = pen.per_unit };
+    while (pen.next()) |p| {
+        box.x = p.x;
+        pen.face.font.outline(p.glyph, &box, .identity) catch continue;
+    }
+    return box.found;
+}
+
 /// Text cut to fit. Draw `text`, then "…" when `dots`, as one run so the join is kerned.
 /// `width` is how wide `text` alone is, exactly what `measure` gives for it; `total` is how wide
 /// the whole is with the "…" (what `measure` gives for `text` ++ "…"), so drawing needn't

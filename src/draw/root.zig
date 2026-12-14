@@ -8,6 +8,8 @@
 //!   or premultiplied ARGB8888 (canvas.zig, replay.zig).
 //! - `Raster`: the coverage rasteriser shared with `zui.text` (raster.zig, from font-rs).
 //! - `png`, `golden`: a PNG encoder and decoder, and the golden-image test helper.
+//! - `dither`: light drawn as dots in a 4×4 Bayer order: a press's burst, a glow round a label's
+//!   strokes, a clearing wipe (dither.zig).
 //!
 //! docs/concepts/pixels.md and docs/concepts/drawing.md explain the ideas.
 
@@ -31,6 +33,8 @@ pub const replay_mod = @import("replay.zig");
 pub const png = @import("png.zig");
 /// Golden-image comparison for tests.
 pub const golden = @import("golden.zig");
+/// Ordered-dither light: a press's burst, a glow round a label, a clearing wipe.
+pub const dither = @import("dither.zig");
 
 /// A colour with straight alpha.
 pub const Color = color.Color;

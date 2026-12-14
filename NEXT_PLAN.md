@@ -178,10 +178,16 @@ beside M2. M3 and M4 both change `src/run/root.zig`, so they don't run together.
 ### M2 · Settings page and accessible styling
 
 - **Workflow.** `examples/settings`: a resizable page of sections and rows (title, note, a control
-  on the right) using all four controls, modelled on a RyOS Settings page. RyOS isn't edited.
+  on the right) using all four controls.
 - **Build.** A row helper that is composition only, with no new layout engine. Theme roles so an app
   restyles every control without forking it. A short recipe for a fully custom look through
   `custom` and `feel`.
+  A window without a title bar: G2 corners cut by the app, blur cut to them, resize from the
+  edges and a zoom for the whole window. It replaces `chrome.zig`, copied in Buzz, Glance and
+  Tally today.
+  The desktop's own fonts in `text.system`: KDE's `font=` and `fixed=` from `kdeglobals`, found
+  with `fc-match` and mapped, else fontconfig's `sans-serif` and `monospace`. It replaces
+  `desktop_fonts.zig`, copied in Buzz, Glance and Tally today.
 - **Accessible design.** A visible focus ring on every control. Extend the existing contrast tests
   (labels 4.5:1, focus ring 3:1) to every control part at 3:1 in both default themes, and fix what
   fails; the dark accent against the background is the suspect. Reduced motion everywhere. Queries
@@ -241,7 +247,7 @@ release. One owner; it touches no milestone's files.
 
 ### M5 · Text editing
 
-- **Workflow.** A search field (the RyOS launcher) and a password field (lock).
+- **Workflow.** A search field and a password field.
 - **Build.** A single-line field on `textTarget`, `typed` and `inputText`, with Compose. Caret and
   selection by grapheme, drag to select, bounded undo, password masking, focus returned where it
   was. Clipboard through `wl_data_device`; `Seat` already keeps the serial it needs.
@@ -278,8 +284,24 @@ release. One owner; it touches no milestone's files.
 
 ### After M6
 
-Take the next milestone from an app that is blocked, in this order: images and icons (Tape rows,
-the dock); popups, menus and dialogs (`xdg_popup`); a zui release for Lull and Tape.
+Take each from an app that is blocked, in this order. Each follows M1's pattern: harness tests,
+goldens in both themes, an eval, docs, and the §2 gates.
+
+1. **Images and icons.** Image sizing that keeps the aspect ratio and clips. Built-in path icons.
+   Icon and round button variants on the existing button behaviour, each with an accessible label.
+   No desktop icon theme needed. M4's list rows gain thumbnails (Tape).
+2. **Navigation and collections.** Sidebar navigation and tabs (one Tab stop, arrows move), a card
+   grid with selection, a progress bar, a badge and a key chip. `examples/gallery` shows every
+   widget in both themes, with goldens.
+3. **Popups.** Menus, dropdowns, tooltips and dialogs through `xdg_popup`, and toasts. Focus returns
+   where it was. Tested on the scripted compositor.
+4. **Desktop**, each only when an app needs it: the KDE theme, icon themes and `.desktop` files, a
+   notifications client, MPRIS and dbusmenu. The portal's colour scheme is already in
+   `src/dbus/portal.zig`.
+5. **A zui release for Lull and Tape.**
+6. **Toward 1.0.** An API review across every app that uses zui, a written stability promise,
+   tagged releases, migration notes for each breaking change, a full pass over the docs, and each
+   supported platform checked from a clean public package.
 
 ---
 
@@ -336,8 +358,9 @@ starting point, and a broken answer that fails with its reason.
 ## 6. Boundaries
 
 - **Downstream.** Lull and Tape pin zui 0.1.0 (`012bb93`); Still and Tempo share `33e0f25` in
-  zroid-tools. A pin moves only after a milestone that app needs has passed its gates, in that
-  app's repo, with its own tests. RyOS is a reference for M2 only and isn't edited.
+  zroid-tools. Buzz (files), Glance (pictures) and Tally (calculator) are in RyOS's repo under
+  `apps/`, pinned to `037b6e0`. A pin moves only after a milestone that app needs has passed its gates,
+  in that app's repo, with its own tests.
 - **Publishing.** Commit, push, tag and install only when the user asks. zui goes first; an app is
   pushed only after its pin is verified. App tests run offline with generated fixtures.
 - **API.** Public changes go through `api-check`. Changes to error sets or errno reporting wait for
@@ -351,8 +374,8 @@ starting point, and a broken answer that fails with its reason.
 |---|---|
 | GPU tier, HarfBuzz, font fallback, emoji, RTL | A physical measurement, after profiling, shows the CPU path missing §2, or an app ships text that needs them. Opt-in either way |
 | AT-SPI export | M2's semantic data is complete; then a separate spike |
-| Popups, menus, dialogs, tooltips, toasts | An app workflow is blocked on one |
-| Images and icons | Tape rows or the dock are the next downstream move |
+| Popups, menus, dropdowns, dialogs, tooltips, toasts | An app workflow is blocked on one |
+| Images and icons | Tape rows are the next downstream move |
 | Kinetic scrolling | M4's wheel and touchpad gates pass and an app asks for it |
 | `MFD_NOEXEC_SEAL`, with a fallback on EINVAL for 6.0–6.2 | A target system sets `vm.memfd_noexec=2` |
 | D-Bus additions, process split (PLAN phases 5–6) | A migrating app needs them |

@@ -25,6 +25,7 @@
 //! `move`, `resize` and `showMenu`.
 
 const std = @import("std");
+const os = @import("os");
 const wl = @import("wl");
 const surface_mod = @import("surface.zig");
 const display_mod = @import("display.zig");
@@ -169,6 +170,8 @@ pub const Toplevel = struct {
     /// The window's size when it last floated, for a configure that leaves the size to us
     /// after a maximize or full screen (GTK4 keeps the same).
     floating_size: ?[2]u32 = null,
+    /// The size the app picked with `resizeTo`, while a configure on its way could still undo it.
+    picked: ?Picked = null,
     /// The window geometry last sent, or null while none ever was (the compositor then uses the
     /// surface's bounds).
     geometry_last: ?[4]i32 = null,
@@ -179,6 +182,64 @@ pub const Toplevel = struct {
     pending_states: States = .{},
     /// The compositor asked to close it (it stays open until the app destroys it).
     close_asked: bool = false,
+
+    /// A size the app picked (`resizeTo`), and the sizes a configure already on its way may still
+    /// propose instead. Mutter and KWin send one when the window becomes active (2026-12-14), with
+    /// the size they last saw: taking it would undo the app's choice before it is ever drawn.
+    ///
+    /// While the window floats, a proposal of `size`, of a size in `earlier`, or of none (0, ours
+    /// to pick) keeps `size`, until `grace_ns` after a frame at `size` was first shown. Any other
+    /// proposal, an interactive resize, or another state ends the pick. A pick made while the
+    /// window doesn't float (`waiting`) wins over the first floating proposal after it, whatever
+    /// that is: the compositor proposes the size the window floated at before.
+    pub const Picked = struct {
+        /// The size the app picked, within the minimum and maximum.
+        size: [2]u32,
+        /// Every size the window had since the pick started, oldest first (Basic, then Science,
+        /// then Basic again leaves both earlier sizes here). Past `max_earlier` the oldest goes.
+        earlier: [max_earlier][2]u32 = @splat(.{ 0, 0 }),
+        /// How many of `earlier` are in use.
+        earlier_count: usize = 0,
+        /// Picked while the window didn't float: the first floating configure takes `size`.
+        waiting: bool = false,
+        /// When a frame at `size` was first presented (monotonic ns).
+        shown: ?u64 = null,
+
+        /// How long after it is first shown the picked size outlasts proposals of an earlier one.
+        pub const grace_ns: u64 = std.time.ns_per_s;
+        /// How many earlier sizes are kept: each step of a quick run of resizes is one.
+        pub const max_earlier = 8;
+
+        /// Adds `s` to `earlier`, once.
+        fn remember(pk: *Picked, s: [2]u32) void {
+            for (pk.earlier[0..pk.earlier_count]) |e| if (std.meta.eql(e, s)) return;
+            if (pk.earlier_count == max_earlier) {
+                std.mem.copyForwards([2]u32, pk.earlier[0 .. max_earlier - 1], pk.earlier[1..]);
+                pk.earlier_count -= 1;
+            }
+            pk.earlier[pk.earlier_count] = s;
+            pk.earlier_count += 1;
+        }
+
+        /// Whether a floating configure's proposal `asked` may have been sent before the
+        /// compositor saw `size`: it is `size` or an earlier size, a side of 0 matching any.
+        pub fn stale(pk: *const Picked, asked: [2]u32) bool {
+            if (fits(asked, pk.size)) return true;
+            for (pk.earlier[0..pk.earlier_count]) |e| if (fits(asked, e)) return true;
+            return false;
+        }
+
+        fn fits(asked: [2]u32, s: [2]u32) bool {
+            return (asked[0] == 0 or asked[0] == s[0]) and (asked[1] == 0 or asked[1] == s[1]);
+        }
+
+        /// Whether the grace has not run out at `now` (monotonic ns): `size` not yet shown, or
+        /// shown less than `grace_ns` ago.
+        pub fn fresh(pk: *const Picked, now: u64) bool {
+            const at = pk.shown orelse return true;
+            return now -| at < grace_ns;
+        }
+    };
 
     /// Makes the window and commits it without a buffer; the compositor answers with the first
     /// configure. Nothing shows until the first `present`.
@@ -269,7 +330,8 @@ pub const Toplevel = struct {
                 .configure => |e| {
                     try p.xdg_surface.ack_configure(c, t.xdg_surface, e.serial);
                     const before = t.windowRect();
-                    t.window = t.pick(t.pending_size, t.pending_states);
+                    const asked = t.askedSize(t.pending_size, t.pending_states);
+                    t.window = t.pick(asked, t.pending_states);
                     t.states = t.pending_states;
                     if (t.states.floating()) t.floating_size = t.window;
                     const s = &t.surface;
@@ -318,6 +380,30 @@ pub const Toplevel = struct {
     /// The window size to use for a proposal: 0 on an axis leaves it to us (the size it had when
     /// it last floated if it floats again, else the current size, or the starting one), and the
     /// result stays within the minimum and maximum.
+    /// The size a configure proposes, `asked`, after the app's own pick (`Picked`) has its say;
+    /// ends the pick when its time is over.
+    fn askedSize(t: *Toplevel, asked: [2]u32, states: States) [2]u32 {
+        const pk = if (t.picked) |*pk| pk else return asked;
+        if (!states.floating()) {
+            // The compositor's size stands. A pick made while floating is over; one made while
+            // not floating waits for the window to float.
+            if (!pk.waiting) t.picked = null;
+            return asked;
+        }
+        if (states.resizing) {
+            t.picked = null;
+            return asked;
+        }
+        if (pk.waiting) {
+            pk.waiting = false;
+            if (asked[0] > 0 and asked[1] > 0) pk.remember(asked);
+            return pk.size;
+        }
+        if (pk.fresh(os.sys.monoNs()) and pk.stale(asked)) return pk.size;
+        t.picked = null;
+        return asked;
+    }
+
     fn pick(t: *const Toplevel, asked: [2]u32, states: States) [2]u32 {
         // A window that has never floated (it started maximized) floats at its starting size,
         // as GTK4 does, not at the maximized one.
@@ -394,6 +480,9 @@ pub const Toplevel = struct {
     pub fn present(t: *Toplevel, f: *const Frame) Error!void {
         try t.sendGeometry();
         try t.surface.present(f);
+        if (t.picked) |*pk| if (pk.shown == null and std.meta.eql(pk.size, t.window)) {
+            pk.shown = os.sys.monoNs();
+        };
     }
 
     fn sendGeometry(t: *Toplevel) Error!void {
@@ -441,6 +530,47 @@ pub const Toplevel = struct {
         t.max_size = max;
         const m = max orelse [2]u32{ 0, 0 };
         try p.xdg_toplevel.set_max_size(&t.surface.display.conn, t.toplevel, @intCast(m[0]), @intCast(m[1]));
+    }
+
+    /// Changes the window's logical size on the app's own account, without the margin (a
+    /// calculator showing more keys): while it floats, the next frame is drawn whole at `wanted`,
+    /// within the minimum and maximum, and the compositor takes the size from that commit, as it
+    /// takes GTK4's from `gtk_window_set_default_size` on a window already shown (xdg-shell lets
+    /// a floating window pick its size: a configure's is a hint). A configure still on its way
+    /// with an earlier size doesn't undo it (`Picked`). Maximized, full screen or tiled, the
+    /// compositor's size stands, and `wanted` is the size the window floats at next, whatever
+    /// the compositor proposes then. Before the first configure it is the starting size. True
+    /// when the window changes size now.
+    pub fn resizeTo(t: *Toplevel, wanted: [2]u32) bool {
+        var want = wanted;
+        for (0..2) |i| {
+            if (t.max_size) |most| if (most[i] > 0) {
+                want[i] = @min(want[i], most[i]);
+            };
+            if (t.min_size) |least| want[i] = @max(want[i], least[i]);
+            want[i] = std.math.clamp(want[i], 1, surface_mod.max_side);
+        }
+        const floats = t.states.floating();
+        // The size the window floats at now, or would float at next.
+        const was = if (floats) t.window else t.floating_size orelse t.default_size;
+        t.floating_size = want;
+        if (t.window[0] == 0) {
+            t.default_size = want;
+            return false;
+        }
+        if (floats and std.meta.eql(want, t.window)) return false;
+        if (t.picked == null) t.picked = .{ .size = want };
+        const pk = &t.picked.?;
+        pk.remember(was);
+        pk.size = want;
+        pk.waiting = !floats;
+        pk.shown = null;
+        if (!floats) return false;
+        t.window = want;
+        const outer = t.surfaceSize();
+        t.surface.resize(outer[0], outer[1]);
+        t.surface.damage_all = true;
+        return true;
     }
 
     /// Asks to maximize (true) or restore (false). The answer is a configure.

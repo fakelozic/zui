@@ -5,6 +5,22 @@ Every change an app might notice, newest first. Breaking changes say how to migr
 
 ## 0.2.0-dev (unreleased)
 
+- `zui.android` runs a zui app as an Android app (Android 12+). `exportActivity` builds the
+  library behind `ZuiActivity`, a NativeActivity with a small Kotlin host in
+  `src/android/kotlin/`. It draws on the CPU, presents through SurfaceControl on Android 16+,
+  aims each frame at Android's frame timelines, and passes touches, insets, the back gesture and
+  haptics. A new finger releases the one before it, so rolled taps all count.
+- `draw.dither` adds ordered-dither light effects: a press burst, a glow around a label and a
+  clearing wipe.
+- `text.ink` gives the box a string's glyph outlines cover, to centre symbols by what shows.
+- `motion.rubber` and `motion.unrubber` let a drag go past an end against growing resistance.
+- `Ui.refresh` builds again next frame after app state changes outside the UI's own input.
+- Round shapes draw about 3× faster: `Canvas.box` works out one quarter and mirrors it. Strokes
+  work out each segment once, not per pixel; one-colour gradient rows fill as one span; the
+  press burst draws by rows. Pixels are unchanged. A full redraw of a 1600×1000 calculator
+  window in the Dot look went from 1.8 to 0.75 ms at 1× and from 6.2 to 3.3 ms at 2×.
+- After `resizeTo`, a configure that Mutter or KWin sent before seeing the new size no longer
+  sets the old size back.
 - [Toggles and segmented controls](docs/concepts/controls.md) work in both layouts.
   Use `Ui.toggle` or `Ui.toggleWith` for a boolean and `Ui.segmented` for a choice.
   The app owns each value. See `examples/controls` for keyboard and pointer input.
