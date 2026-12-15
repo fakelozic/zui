@@ -1774,22 +1774,15 @@ fn feels(role: Role) bool {
 
 /// The part of `rect` inside `clip` (device pixels at `scale`), in logical pixels.
 fn shownPart(rect: draw.Rect, clip: draw.DeviceRect, scale: draw.Scale) draw.Rect {
-    const f = scale.factor();
-    const c: draw.Rect = .fromCorners(
-        @as(f32, @floatFromInt(clip.x0)) / f,
-        @as(f32, @floatFromInt(clip.y0)) / f,
-        @as(f32, @floatFromInt(clip.x1)) / f,
-        @as(f32, @floatFromInt(clip.y1)) / f,
-    );
+    const c: draw.Rect = .fromCorners(scale.fromDevice(clip.x0), scale.fromDevice(clip.y0), scale.fromDevice(clip.x1), scale.fromDevice(clip.y1));
     return rect.intersect(c);
 }
 
 /// Whether the device pixel under the logical point (x, y) at `scale` is inside `clip`: the
 /// pixels a clip lets through are exactly the ones its snapped device rectangle covers.
 fn visible(clip: draw.DeviceRect, scale: draw.Scale, x: f32, y: f32) bool {
-    const f = scale.factor();
-    const px = draw.geom.toInt(@floor(x * f));
-    const py = draw.geom.toInt(@floor(y * f));
+    const px = draw.geom.toInt(@floatCast(@floor(scale.device(x))));
+    const py = draw.geom.toInt(@floatCast(@floor(scale.device(y))));
     return px >= clip.x0 and px < clip.x1 and py >= clip.y0 and py < clip.y1;
 }
 

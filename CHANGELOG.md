@@ -5,6 +5,12 @@ Every change an app might notice, newest first. Breaking changes say how to migr
 
 ## 0.2.0-dev (unreleased)
 
+- Snapping is exact at every scale the fractional-scale protocol can send. At 7/6 (140/120,
+  1.1666666 as a float) and 47 other scales between 0.5× and 4×, a window's snapped box came out
+  one device pixel short of its buffer at some sizes (603×405 at 7/6), leaving an uncut last row
+  or column and the outline a pixel in. `Scale.device` works on the 120ths in 64 bits;
+  `Scale.snap`, `line`, `Rect.snap`, `snapped`, `cover`, text baselines and the UI's clip checks
+  all go through it. `Scale.fromDevice` turns whole device pixels back into logical ones.
 - `zui.android` runs a zui app as an Android app (Android 12+). `exportActivity` builds the
   library behind `ZuiActivity`, a NativeActivity with a small Kotlin host in
   `src/android/kotlin/`. It draws on the CPU, presents through SurfaceControl on Android 16+,

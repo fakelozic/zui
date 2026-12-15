@@ -23,9 +23,24 @@ pub const Scale = struct {
         return .{ .per120 = n * 120 };
     }
 
-    /// The scale as a factor: 1.5 for 180.
+    /// The scale as a factor: 1.5 for 180. Most n/120 aren't exact in a float (140, 7/6, is
+    /// 1.1666666, a little under), so whatever rounds to whole device pixels uses `device`.
     pub fn factor(s: Scale) f32 {
         return @as(f32, @floatFromInt(s.per120)) / 120.0;
+    }
+
+    /// A logical coordinate in device pixels, exactly enough to round: `logical × per120` is
+    /// exact in an f64 (24 + 9 bits), and one division by 120 never moves it across a whole or
+    /// half pixel. So `@round` of it is the protocol's `(n × per120 + 60) / 120` for a whole
+    /// `n` (`bufferSize`), and `@floor` and `@ceil` are exact too. Every snapping helper here
+    /// goes through it, so they agree with each other and with the buffer at every scale.
+    pub fn device(s: Scale, logical: f32) f64 {
+        return @as(f64, logical) * @as(f64, @floatFromInt(s.per120)) / 120.0;
+    }
+
+    /// Whole device pixels back in logical pixels (the inverse of `device`, for `snapped`).
+    pub fn fromDevice(s: Scale, device_px: i32) f32 {
+        return @floatCast(@as(f64, @floatFromInt(device_px)) * 120.0 / @as(f64, @floatFromInt(s.per120)));
     }
 
     /// A logical length in device pixels, not snapped.
@@ -33,16 +48,16 @@ pub const Scale = struct {
         return logical * s.factor();
     }
 
-    /// A logical coordinate on the nearest device pixel edge.
-    pub fn snap(s: Scale, logical: f32) f32 {
-        return @round(logical * s.factor());
+    /// A logical coordinate on the nearest device pixel edge (a half rounds away from zero).
+    pub fn snap(s: Scale, at: f32) f32 {
+        return @floatCast(@round(s.device(at)));
     }
 
     /// A line or border width in whole device pixels: 0 stays 0, anything thicker is at least 1, so
     /// a 1 px border is one sharp device pixel at 1.25× rather than a grey blur over two.
-    pub fn line(s: Scale, logical: f32) f32 {
-        if (!(logical > 0)) return 0;
-        return @max(1, @round(logical * s.factor()));
+    pub fn line(s: Scale, width: f32) f32 {
+        if (!(width > 0)) return 0;
+        return @max(1, s.snap(width));
     }
 
     /// The buffer size for a logical size, rounded as the fractional-scale protocol says (lull's
@@ -105,13 +120,14 @@ pub const Rect = struct {
 
     /// The box in device pixels with its edges on whole pixels (tape's `snap`): a box at x = 10.5 would
     /// otherwise have soft, two-pixel edges. Never thinner than one pixel unless it is empty.
+    /// Its edges are `Scale.snap`'s, so a window's box at (0, 0) is exactly its buffer
+    /// (`Scale.bufferSize`) at every scale.
     pub fn snap(r: Rect, s: Scale) DeviceRect {
         if (r.isEmpty()) return .{};
-        const f = s.factor();
-        const x0 = @round(r.x * f);
-        const y0 = @round(r.y * f);
-        const x1 = @max(@round((r.x + r.w) * f), x0 + 1);
-        const y1 = @max(@round((r.y + r.h) * f), y0 + 1);
+        const x0 = s.snap(r.x);
+        const y0 = s.snap(r.y);
+        const x1 = @max(s.snap(r.x + r.w), x0 + 1);
+        const y1 = @max(s.snap(r.y + r.h), y0 + 1);
         return .{ .x0 = toInt(x0), .y0 = toInt(y0), .x1 = toInt(x1), .y1 = toInt(y1) };
     }
 
@@ -120,12 +136,11 @@ pub const Rect = struct {
     /// to 268, so text centred on 243.5 sits half a pixel left of the circle's middle.
     pub fn snapped(r: Rect, s: Scale) Rect {
         const d = r.snap(s);
-        const f = s.factor();
         return .{
-            .x = @as(f32, @floatFromInt(d.x0)) / f,
-            .y = @as(f32, @floatFromInt(d.y0)) / f,
-            .w = @as(f32, @floatFromInt(d.width())) / f,
-            .h = @as(f32, @floatFromInt(d.height())) / f,
+            .x = s.fromDevice(d.x0),
+            .y = s.fromDevice(d.y0),
+            .w = s.fromDevice(@intCast(d.width())),
+            .h = s.fromDevice(@intCast(d.height())),
         };
     }
 
@@ -133,12 +148,11 @@ pub const Rect = struct {
     /// for damage and paint bounds: it errs on the side of too big.
     pub fn cover(r: Rect, s: Scale, pad: i32) DeviceRect {
         if (r.isEmpty()) return .{};
-        const f = s.factor();
         return .{
-            .x0 = toInt(@floor(r.x * f)) -| pad,
-            .y0 = toInt(@floor(r.y * f)) -| pad,
-            .x1 = toInt(@ceil((r.x + r.w) * f)) +| pad,
-            .y1 = toInt(@ceil((r.y + r.h) * f)) +| pad,
+            .x0 = toInt(@floatCast(@floor(s.device(r.x)))) -| pad,
+            .y0 = toInt(@floatCast(@floor(s.device(r.y)))) -| pad,
+            .x1 = toInt(@floatCast(@ceil(s.device(r.x + r.w)))) +| pad,
+            .y1 = toInt(@floatCast(@ceil(s.device(r.y + r.h)))) +| pad,
         };
     }
 };
@@ -260,6 +274,54 @@ test "cover errs outward and buffer sizes round as the protocol says" {
     const c = (Rect{ .x = 0.4, .y = 0.4, .w = 1, .h = 1 }).cover(.{ .per120 = 180 }, 0);
     try std.testing.expectEqual(DeviceRect{ .x0 = 0, .y0 = 0, .x1 = 3, .y1 = 3 }, c);
     try std.testing.expectEqual([2]u32{ 135, 53 }, (Scale{ .per120 = 150 }).bufferSize(108, 42));
+}
+
+test "a window's snapped box is its buffer at every scale the protocol can send" {
+    // fractional-scale-v1 sends n/120. 140 (7/6) is 1.1666666 as an f32, just under 7/6, and
+    // rounding with it made a 603 px window's box 703 device pixels where its buffer is 704.
+    // From 60 (half size, `surface.Options.min_scale`) to 4×; below 60 a 1 px window has no buffer.
+    var per120: u32 = 60;
+    while (per120 <= 480) : (per120 += 1) {
+        const s: Scale = .{ .per120 = per120 };
+        var size: u32 = 1;
+        while (size <= 1200 or size == 4096 or size == 7681) : (size = if (size == 1200) 4096 else if (size == 4096) 7681 else size + 1) {
+            errdefer std.debug.print("at {d}/120, {d} px\n", .{ per120, size });
+            const n: f32 = @floatFromInt(size);
+            const want = s.bufferSize(size, size)[0];
+            const box = (Rect{ .w = n, .h = n }).snap(s);
+            try std.testing.expectEqual(DeviceRect{ .x1 = @intCast(want), .y1 = @intCast(want) }, box);
+            // The other helpers agree: `snap` puts the far edge there too, a line that long is
+            // that many pixels, and `cover` holds the box and reaches past it only by what
+            // rounding up instead of to the nearest adds: never a whole pixel when the edge is one.
+            try std.testing.expectEqual(@as(f32, @floatFromInt(want)), s.snap(n));
+            try std.testing.expectEqual(@as(f32, @floatFromInt(@max(want, 1))), s.line(n));
+            const cover = (Rect{ .w = n, .h = n }).cover(s, 0);
+            const exact = size * per120 % 120 == 0;
+            try std.testing.expect(cover.x0 == 0 and cover.x1 >= box.x1 and cover.x1 <= box.x1 + @intFromBool(!exact));
+            // And a box placed anywhere inside ends where the buffer does.
+            if (size >= 2) {
+                const inner = (Rect{ .x = n / 3, .y = n / 4, .w = n - n / 3, .h = n - n / 4 }).snap(s);
+                try std.testing.expectEqual(@as(i32, @intCast(want)), inner.x1);
+                try std.testing.expectEqual(@as(i32, @intCast(want)), inner.y1);
+            }
+        }
+    }
+}
+
+test "a size that ends half way through a device pixel gets that pixel" {
+    // fractional-scale-v1: "For toplevel surfaces, the size is rounded halfway away from zero."
+    // 427 at 1.5× is 640.5 device rows: the buffer has 641, the viewport shows it at exactly 427
+    // logical rows, and the window's box fills the last one. KWin 6.8 puts a region's edges on
+    // the device the same way (a half up, measured), so a blur region that reaches the window's
+    // bottom (427) covers that row too.
+    const s: Scale = .{ .per120 = 180 };
+    try std.testing.expectEqual([2]u32{ 960, 641 }, s.bufferSize(640, 427));
+    try std.testing.expectEqual(DeviceRect{ .x1 = 960, .y1 = 641 }, (Rect{ .w = 640, .h = 427 }).snap(s));
+    try std.testing.expectEqual(@as(f32, 641), s.snap(427));
+    // At 2.5× too: 427 is 1067.5.
+    const s25: Scale = .{ .per120 = 300 };
+    try std.testing.expectEqual([2]u32{ 1600, 1068 }, s25.bufferSize(640, 427));
+    try std.testing.expectEqual(DeviceRect{ .x1 = 1600, .y1 = 1068 }, (Rect{ .w = 640, .h = 427 }).snap(s25));
 }
 
 test "device rectangles join, meet and treat empties as nothing" {

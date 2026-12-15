@@ -129,7 +129,7 @@ pub const Renderer = struct {
         const s = canvas.scale.factor();
         const px_size = run.size * s;
         // The baseline on a whole device pixel: text stays sharp at 1.25× and 1.5×.
-        const baseline: i32 = draw.geom.toInt(@round(run.baseline * s));
+        const baseline: i32 = draw.geom.toInt(canvas.scale.snap(run.baseline));
         const face = r.fonts.get(run.face);
         var pen: layout.Pen = .init(r.fonts, style, words);
         while (pen.next()) |p| {
