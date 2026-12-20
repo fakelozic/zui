@@ -391,3 +391,6 @@ starting point, and a broken answer that fails with its reason.
 - The A142's refresh rate and graphics memory accounting.
 - Whether Tempo's painter can replay a `draw.List` (decides M6 step 3).
 - `hello`'s RSS on the cleaned tree against the 3 MB goal. Measure before M2 adds an example.
+- How long a hidden window takes to show its first new frame when it comes back (restore,
+  Alt+Tab, another workspace), and whether memory pushed out while idle slows it. Ideas and how to
+  measure: [surfaces, coming back to a hidden window](docs/concepts/surfaces.md#coming-back-to-a-hidden-window-and-what-to-look-into).

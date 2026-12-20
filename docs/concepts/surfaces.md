@@ -388,6 +388,45 @@ Ghostty study, close to a 144 Hz refresh, so keep the delay at some seconds (5 i
 it off for windows that are shown and hidden often. Not yet measured: a real desktop's task-bar
 previews and Alt+Tab, fractional scale, and windows full of text.
 
+### Coming back to a hidden window, and what to look into
+
+What happens today when a hidden window is shown again (switching back from another app, restoring
+it, another workspace):
+
+- **The compositor shows it at once.** It still holds the last buffer the window committed, so it
+  can show the window before the app does anything. The app draws nothing to appear.
+- **The first new frame comes quickly.** `zui.run` builds no frames while the window is suspended
+  (`r.window.states.suspended` in `update`), and a surface's frames wait for callbacks, which stop
+  while nobody can see it. The configure that shows the window again is answered at once, so stale
+  content (an animation's last frame, a clock's old second) shows only until that commit.
+- **Nothing is reloaded.** Fonts, the glyph cache, both buffers (unless `reclaim_hidden_ns` gave
+  one back) and the app's state stay in memory. A changed frame copies only its damage.
+- **Focus is not visibility.** A window beside the focused one is still seen and keeps animating.
+  Pause on `suspended` or the unseen rule (`window.visible()`), never on losing `activated`.
+- **Apps outside `zui.run` do this themselves.** lull's window handles `suspended` in its own loop
+  (`setVisible`) because it predates `zui.run`. An app moved onto `zui.run` gets it for free
+  (see [porting](../porting.md)).
+
+Ideas noted on 2026-12-20, none measured or built yet:
+
+1. **Measure show-to-first-frame on a real KWin desktop.** Minimise and restore, Alt+Tab, switch
+   workspace. Record the time from the configure that shows the window to its next present, with
+   `reclaim_hidden_ns` off and on, at 1× and a fractional scale, for a window full of text. This
+   says whether anything below is worth doing. It fits M3 step 2 in
+   [NEXT_PLAN.md](../../NEXT_PLAN.md).
+2. **Memory pushed out while idle.** Under memory pressure, Linux may move an idle app's pages to
+   swap (Fedora compresses them into zram). The first frame back then waits for the glyph cache,
+   the fonts and the buffers to come back. Measure under pressure first (a memory-limited cgroup
+   and a hog). Only if it shows, weigh a fix: touching the hot memory when the window is shown
+   again, or locking a small hot set (`mlock`), against the memory it holds.
+3. **One stale frame.** If the measurement in 1 shows the old picture long enough to see (for a
+   clock or a progress ring), look at drawing the fresh frame sooner after the window is shown.
+   Drawing it ahead of time while hidden is no fix: frames drawn while hidden are wasted work,
+   which is what the unseen rule saves.
+4. **A ready-made rule for every app.** Check that each app on zui (lull, tape, Folio, tally)
+   rests when hidden and comes back without a full reload. Where one does it by hand, move it onto
+   `zui.run` or a surface helper, so a new app can't get it wrong.
+
 ## Glass and blur
 
 <!-- snippet: src/surface/docs_test.zig#glass -->

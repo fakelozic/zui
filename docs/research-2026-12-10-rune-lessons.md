@@ -1,5 +1,9 @@
 # Architectural & Performance Lessons from `anomalyco/rune`
 
+> Historical study. The [current plan](../NEXT_PLAN.md) targets Linux and Android with CPU
+> rendering by default. Its milestone numbers supersede the ones below. See also the
+> [19 December follow-up](research-2026-12-19-rune-interaction.md) for the interaction tests.
+
 **Date:** 2026-12-10
 **Source studied:** `github.com/anomalyco/rune` @ `feb0797` (MIT license; shallow clone inspected for architecture, shaders, benchmarks, and mobile/desktop platform notes).
 **Companion doc:** [research-2026-12-10-cross-platform.md](research-2026-12-10-cross-platform.md)

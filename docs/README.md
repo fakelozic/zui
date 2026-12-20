@@ -78,3 +78,21 @@ One short page per big decision: the context, what was decided, and what follows
 - [Research, 2026-12-09: the widget core](research-2026-12-09-widget-core.md): how Clay, Dear ImGui,
   egui, dvui, GTK4, Slint, Flutter and others do layout, input, damage, frame memory, focus,
   animation, scrolling, test harnesses and theme tokens, with zui's phase 3a choices.
+- [Rune, 2026-12-10](research-2026-12-10-rune-lessons.md) covers GPU rendering and profiling.
+  Its platform and milestone proposals predate the [current plan](../NEXT_PLAN.md).
+- [Rune follow-up, 2026-12-19](research-2026-12-19-rune-interaction.md) covers scroll anchoring,
+  cancelled presses, motion audits, frame delivery, pointer handling and password fields.
+- [Research, 2026-12-19: runara](research-2026-12-19-runara-lessons.md): what zui can take from
+  runara's damage history, editor text layout, text caches and GPU batching, and what to avoid.
+- [Five UI libraries, 2026-12-19](research-2026-12-19-ui-libraries.md) gives one experiment each
+  from Kirigami, Masonry, Gio, Parley and LVGL for the current Linux and Android plan.
+- [Gio deep dive, 2026-12-19](research-2026-12-19-gio.md) traces list layout, nested scrolling,
+  focus, touch and caret deadlines, with a 10,000-row headless probe.
+- [LVGL deep dive, 2026-12-19](research-2026-12-19-lvgl.md) tests damage merging, opaque coverage,
+  partial flushes and idle refresh, and examines buffer and thumbnail lifetimes.
+- [Chromium and Skia, 2026-12-19](research-2026-12-19-chromium-skia.md) checks Skia's blend
+  rounding and kernels against zui's, cc damage, occlusion and buffer catch-up, scroll latching and
+  views text editing, with a rounding, speed and copy-forward probe.
+- [Helium's independent Chromium and Skia study, 2026-12-19](research-2026-12-19-chromium-skia-helium.md)
+  covers mask rounding, baseline CPU builds, glyph eviction, Wayland feedback and text editing.
+  Section 2.1 explains how the two studies counted rounding differences.
