@@ -389,6 +389,127 @@ test "something dragged over the window is turned down, and the clipboard stays"
     try testing.expect(b.clip.has(.text) and !b.clip.has(.uris));
 }
 
+const Event = root.clipboard.DragEvent;
+const Action = p.wl_data_device_manager.DndAction;
+
+/// The compositor does this, and the clipboard says that of our drag.
+fn says(b: *Bench, want: ?Event, comptime what: anytype, args: anytype) !void {
+    try b.send(what, args);
+    try testing.expectEqualDeep(want, b.clip.takeDrag());
+    try testing.expectEqual(null, b.clip.takeDrag());
+}
+
+test "dragging out: what is offered, over ourselves and away, and another app reads it after" {
+    var b: Bench = undefined;
+    try b.init(.{});
+    defer b.deinit();
+    const s = try b.h.surface();
+    const icon = try b.h.surface();
+    try b.clip.copy(.{ .text = "copied" }, 1);
+    try b.clip.drag(.{ .text = "/a", .files = "copy\nfile:///a", .uris = "file:///a\r\n", .transfer = "key" }, .{ .origin = s, .serial = 9, .icon = icon, .move = true });
+    try b.pump();
+    const d = &b.h.comp.drag;
+    try testing.expectEqualDeep(Compositor.Drag{ .source = b.h.comp.data_source, .origin = s, .icon = icon, .serial = 9, .actions = Action.copy | Action.move, .count = 1 }, d.*);
+    // Nothing that is the clipboard's alone, and the clipboard as it was.
+    const mimes = "text/uri-list\ntext/plain;charset=utf-8\nUTF8_STRING\ntext/plain\nTEXT\nSTRING\napplication/vnd.portal.filetransfer\napplication/vnd.portal.files\n";
+    try testing.expectEqualStrings(mimes, b.h.comp.sourceMimes());
+    try testing.expect(b.clip.dragging() and b.clip.has(.text) and !b.clip.has(.uris));
+
+    try says(&b, .{ .over = .{ .surface = s, .x = 5, .y = 7 } }, Compositor.dragEnter, .{ s, 5, 7 });
+    try testing.expect(!b.h.comp.offer_accepted);
+    try b.clip.acceptDrag(true);
+    try says(&b, .{ .action = .move }, Compositor.dragSource, .{p.wl_data_source.Event{ .action = .{ .dnd_action = Action.move } }});
+    try testing.expect(d.accepted);
+    try says(&b, .{ .over = .{ .surface = s, .x = 6, .y = -2 } }, Compositor.dragEvent, .{p.wl_data_device.Event{ .motion = .{ .time = 1, .x = .fromInt(6), .y = .fromInt(-2) } }});
+    try b.clip.acceptDrag(false);
+    try says(&b, .{ .action = .copy }, Compositor.dragSource, .{p.wl_data_source.Event{ .action = .{ .dnd_action = Action.copy } }});
+    try testing.expect(!d.accepted);
+    try says(&b, .out, Compositor.dragEvent, .{p.wl_data_device.Event{ .leave = .{} }});
+    try testing.expectEqual(1, b.h.comp.offers_destroyed);
+
+    try says(&b, .ended, Compositor.dragSource, .{p.wl_data_source.Event{ .dnd_drop_performed = .{} }});
+    try testing.expect(!b.clip.dragging());
+    for ([_][]const u8{ "text/uri-list", "application/vnd.portal.filetransfer", "x-special/gnome-copied-files" }, [_][]const u8{ "file:///a\r\n", "key", "" }) |mime, want| {
+        const fd = try b.reader(mime, null);
+        defer sys.close(fd);
+        const got = try readAll(fd);
+        defer gpa.free(got);
+        try testing.expectEqualStrings(want, got);
+    }
+    try says(&b, null, Compositor.dragSource, .{p.wl_data_source.Event{ .dnd_finished = .{} }});
+    try testing.expectEqual(1, b.h.comp.sources_destroyed);
+    try testing.expect(b.clip.has(.text));
+}
+
+test "dragging out: dropped on ourselves, refused, given up, and replaced" {
+    var b: Bench = undefined;
+    try b.init(.{});
+    defer b.deinit();
+    const s = try b.h.surface();
+    const performed: p.wl_data_source.Event = .{ .dnd_drop_performed = .{} };
+    const drop: p.wl_data_device.Event = .{ .drop = .{} };
+    // A compositor may say either first.
+    for ([_]bool{ true, false }) |before| {
+        try b.clip.drag(.{ .uris = "file:///a\r\n" }, .{ .origin = s, .serial = 1 });
+        try b.pump();
+        try testing.expectEqual(Action.copy, b.h.comp.drag.actions);
+        try says(&b, .{ .over = .{ .surface = s, .x = 1, .y = 1 } }, Compositor.dragEnter, .{ s, 1, 1 });
+        try b.clip.acceptDrag(true);
+        if (before) try says(&b, null, Compositor.dragSource, .{performed});
+        try says(&b, .dropped, Compositor.dragEvent, .{drop});
+        try testing.expect(!b.clip.dragging());
+    }
+    try testing.expectEqual(2, b.h.comp.sources_destroyed);
+    // Refused or given up over ourselves: it is over, and the leave after it says nothing.
+    try b.clip.drag(.{ .uris = "file:///a\r\n" }, .{ .origin = s, .serial = 1 });
+    try b.pump();
+    try says(&b, .{ .over = .{ .surface = s, .x = 1, .y = 1 } }, Compositor.dragEnter, .{ s, 1, 1 });
+    try says(&b, .ended, Compositor.dragSource, .{p.wl_data_source.Event{ .cancelled = .{} }});
+    try says(&b, null, Compositor.dragEvent, .{p.wl_data_device.Event{ .leave = .{} }});
+    // By the app.
+    try b.clip.drag(.{ .uris = "file:///a\r\n" }, .{ .origin = s, .serial = 1 });
+    b.clip.endDrag();
+    b.clip.endDrag();
+    try b.pump();
+    try testing.expect(!b.clip.dragging());
+    try testing.expectEqual(4, b.h.comp.sources_destroyed);
+    // One that another app has yet to read goes when the next begins.
+    try b.clip.drag(.{ .uris = "file:///a\r\n" }, .{ .origin = s, .serial = 1 });
+    try b.pump();
+    try says(&b, .ended, Compositor.dragSource, .{performed});
+    try b.clip.drag(.{ .uris = "file:///b\r\n" }, .{ .origin = s, .serial = 1 });
+    try b.pump();
+    try testing.expectEqual(5, b.h.comp.sources_destroyed);
+    // What another app drags over the window meanwhile isn't possible, and after it is refused.
+    b.clip.endDrag();
+    try says(&b, null, Compositor.dragOver, .{ s, &[_][]const u8{"text/uri-list"}, true });
+}
+
+test "dragging out needs version 3, and leaves nothing behind without memory" {
+    var old: Bench = undefined;
+    try old.init(.{ .data_version = 2 });
+    try testing.expectError(error.Unsupported, old.clip.drag(.{ .text = "a" }, .{ .origin = 1, .serial = 1 }));
+    old.deinit();
+    var b: Bench = undefined;
+    try b.init(.{});
+    defer b.deinit();
+    const s = try b.h.surface();
+    var i: usize = 0;
+    while (true) : (i += 1) {
+        var failing: testing.FailingAllocator = .init(gpa, .{ .fail_index = i });
+        b.clip.gpa = failing.allocator();
+        defer b.clip.gpa = gpa;
+        b.clip.drag(.{ .text = "a", .uris = "file:///a\r\n" }, .{ .origin = s, .serial = 1 }) catch |err| {
+            try testing.expectEqual(error.OutOfMemory, err);
+            try testing.expect(!b.clip.dragging());
+            continue;
+        };
+        break;
+    }
+    try testing.expectEqual(4, i);
+    try b.pump();
+}
+
 test "without a clipboard, or a seat, it is empty and copying says so" {
     for ([_]Compositor{ .{ .data_version = 0 }, .{ .no_seat = true } }) |comp| {
         var b: Bench = undefined;

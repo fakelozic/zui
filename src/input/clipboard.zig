@@ -16,8 +16,12 @@
 //! and most file managers with the first word of `x-special/gnome-copied-files`. `Content.cut`
 //! writes both, and `Kind.kde_cut` reads KDE's.
 //!
-//! **Not here:** dragging things in and out of a window, which uses the same protocol objects (a
-//! drag over the window is turned down), images, and the primary selection (middle-click paste).
+//! **Dragging out.** `Clipboard.drag` hands what the pointer holds to the compositor, which carries
+//! it over every window, this app's own too, and tells the app about it through `takeDrag`. What
+//! another app drags over the window is turned down.
+//!
+//! **Not here:** taking what other apps drag in, images, and the primary selection (middle-click
+//! paste).
 //!
 //! From ryos's tally (the paste that doesn't wait) and buzz (files). New here: sending without
 //! waiting, KDE's cut, and a pipe closed early by the other app, which used to end the program
@@ -35,7 +39,7 @@ const linux = std.os.linux;
 pub const patience_ns: u64 = 2 * std.time.ns_per_s;
 
 /// The kinds of data known here.
-pub const Kind = enum(u2) {
+pub const Kind = enum(u3) {
     /// "copy" or "cut" on the first line, then a file address on each: GNOME and most file
     /// managers.
     files,
@@ -45,6 +49,9 @@ pub const Kind = enum(u2) {
     text,
     /// KDE's mark beside `uris`: "1" when the files were cut, "0" or absent when copied.
     kde_cut,
+    /// A key of the desktop's file transfer (org.freedesktop.portal.FileTransfer): the only way an
+    /// app in a sandbox (Flatpak) gets to open files it was given.
+    transfer,
 
     /// The kind a MIME type is, or null for one not known here.
     pub fn of(mime: []const u8) ?Kind {
@@ -59,6 +66,7 @@ const names = [_][]const []const u8{
     &.{"text/uri-list"},
     &.{ "text/plain;charset=utf-8", "UTF8_STRING", "text/plain", "TEXT", "STRING" },
     &.{"application/x-kde-cutselection"},
+    &.{ "application/vnd.portal.filetransfer", "application/vnd.portal.files" },
 };
 const kinds = names.len;
 /// A kind an offer doesn't have.
@@ -74,10 +82,45 @@ pub const Content = struct {
     uris: ?[]const u8 = null,
     /// The files were cut, not copied: marked for KDE too (`files` says it in its first word).
     cut: bool = false,
+    /// The same files for an app in a sandbox, as `Kind.transfer` says.
+    transfer: ?[]const u8 = null,
 
     fn all(c: Content) [kinds]?[]const u8 {
-        return .{ c.files, c.uris, c.text, if (c.uris == null) null else if (c.cut) "1" else "0" };
+        return .{ c.files, c.uris, c.text, if (c.uris == null) null else if (c.cut) "1" else "0", c.transfer };
     }
+};
+
+/// How something is dragged.
+pub const DragOptions = struct {
+    /// The `wl_surface` it is dragged from.
+    origin: u32,
+    /// The serial of the button press that holds it (`Button.serial`). Not `Seat.lastSerial`: a key
+    /// may have been pressed since, and the compositor ignores a drag that isn't a held button's.
+    serial: u32,
+    /// A `wl_surface` with no role yet, which then follows the pointer, its corner at the pointer's
+    /// tip; 0: none. Draw into it after `Clipboard.drag`, and keep it until `DragEvent.ended` or
+    /// `dropped`.
+    icon: u32 = 0,
+    /// Another app may move it, not only copy it.
+    move: bool = false,
+};
+
+/// What dropping would do, as the compositor has it from the keys held and what both sides allow.
+pub const DragAction = enum { none, copy, move };
+
+/// What becomes of a drag of ours. While it goes on, the pointer's own events don't come.
+pub const DragEvent = union(enum) {
+    /// It is over a surface of this app, there. Answer with `Clipboard.acceptDrag`.
+    over: struct { surface: u32, x: f64, y: f64 },
+    /// It left the app's surfaces.
+    out,
+    /// What dropping would do changed.
+    action: DragAction,
+    /// Dropped on this app, where it was last `over`. The drag is over.
+    dropped,
+    /// The drag is over: dropped on another app, or on nothing, or given up. Another app may still
+    /// be reading it.
+    ended,
 };
 
 /// Bytes on the clipboard: what the app copied may be replaced while another app still reads it.
@@ -105,6 +148,18 @@ const Offer = struct { id: u32 = 0, has: [kinds]u8 = @splat(absent) };
 /// What we offer.
 const Own = struct { source: u32 = 0, data: [kinds]?*Blob = @splat(null) };
 
+/// What we drag.
+const Drag = struct {
+    own: Own = .{},
+    /// The button still holds it.
+    held: bool = false,
+    /// Our surface it is over, and the enter's serial.
+    over: u32 = 0,
+    serial: u32 = 0,
+    /// What was last answered there.
+    accepted: ?bool = null,
+};
+
 /// One app reading what we copied.
 const Send = struct {
     fd: sys.fd_t = -1,
@@ -128,6 +183,8 @@ pub const Clipboard = struct {
     selection: u32 = 0,
     dragged: u32 = 0,
     own: Own = .{},
+    out: Drag = .{},
+    drag_event: ?DragEvent = null,
     sends: [max_sends]Send = @splat(.{}),
     /// Readable when an app that is reading what we copied can take more: put it in the loop once,
     /// and call `step`. It stays the same until `deinit`, and is never ready while nothing is sent.
@@ -155,6 +212,7 @@ pub const Clipboard = struct {
     pub fn deinit(c: *Clipboard) void {
         for (&c.sends) |*s| if (s.fd >= 0) c.stop(s);
         c.forgetOwn();
+        c.forget(&c.out.own);
         for (&c.offers) |o| if (o.id != 0) p.wl_data_offer.destroy(c.conn, o.id) catch {};
         if (c.device != 0 and c.conn.version(c.device) >= 2) p.wl_data_device.release(c.conn, c.device) catch {};
         if (c.fd >= 0) sys.close(c.fd);
@@ -175,11 +233,33 @@ pub const Clipboard = struct {
             else => {},
         };
         if (c.own.source != 0 and m.id == c.own.source) switch (try m.decode(p.wl_data_source)) {
-            .send => |e| c.give(@backingInt(e.fd), e.mime_type, sys.monoNs()),
+            .send => |e| c.give(&c.own, @backingInt(e.fd), e.mime_type, sys.monoNs()),
             // Another app copied something.
             .cancelled => c.forgetOwn(),
             else => {},
         };
+        if (c.out.own.source != 0 and m.id == c.out.own.source) switch (try m.decode(p.wl_data_source)) {
+            .send => |e| c.give(&c.out.own, @backingInt(e.fd), e.mime_type, sys.monoNs()),
+            .action => |e| if (c.out.held) {
+                const A = p.wl_data_device_manager.DndAction;
+                c.drag_event = .{ .action = if (e.dnd_action & A.move != 0) .move else if (e.dnd_action & A.copy != 0) .copy else .none };
+            },
+            // Over ourselves the `drop` says it, before this or after. Another app may only now
+            // begin to read, so the source stays.
+            .dnd_drop_performed => if (c.out.over == 0) c.endHold(),
+            .dnd_finished, .cancelled => {
+                c.endHold();
+                c.forget(&c.out.own);
+            },
+            else => {},
+        };
+    }
+
+    fn endHold(c: *Clipboard) void {
+        if (!c.out.held) return;
+        c.out.held = false;
+        c.out.over = 0;
+        c.drag_event = .ended;
     }
 
     fn onDevice(c: *Clipboard, event: p.wl_data_device.Event) wl.Error!void {
@@ -195,13 +275,36 @@ pub const Clipboard = struct {
                 if (c.selection != e.id) try c.drop(c.selection);
                 c.selection = e.id;
             },
-            // Something dragged over the window. Never accepted, so the compositor shows that it
-            // can't be dropped here; its offer goes when it leaves.
-            .enter => |e| c.dragged = e.id,
-            .motion => {},
-            .leave, .drop => {
+            // What another app drags over the window is never accepted, so the compositor shows
+            // that it can't be dropped here; its offer goes when it leaves.
+            .enter => |e| {
+                if (c.dragged != e.id) try c.drop(c.dragged);
+                c.dragged = e.id;
+                if (!c.out.held) return;
+                c.out.over = e.surface;
+                c.out.serial = e.serial;
+                c.out.accepted = null;
+                const A = p.wl_data_device_manager.DndAction;
+                if (e.id != 0) try p.wl_data_offer.set_actions(c.conn, e.id, A.copy | A.move, A.move);
+                c.drag_event = .{ .over = .{ .surface = e.surface, .x = e.x.toFloat(), .y = e.y.toFloat() } };
+            },
+            .motion => |e| if (c.out.over != 0) {
+                c.drag_event = .{ .over = .{ .surface = c.out.over, .x = e.x.toFloat(), .y = e.y.toFloat() } };
+            },
+            .leave => {
                 try c.drop(c.dragged);
                 c.dragged = 0;
+                if (c.out.over != 0) c.drag_event = .out;
+                c.out.over = 0;
+            },
+            .drop => {
+                try c.drop(c.dragged);
+                c.dragged = 0;
+                if (c.out.over == 0) return;
+                c.out.over = 0;
+                c.out.held = false;
+                c.forget(&c.out.own);
+                c.drag_event = .dropped;
             },
         }
     }
@@ -219,9 +322,25 @@ pub const Clipboard = struct {
     }
 
     fn forgetOwn(c: *Clipboard) void {
-        if (c.own.source != 0) p.wl_data_source.destroy(c.conn, c.own.source) catch {};
-        for (c.own.data) |d| if (d) |b| b.drop(c.gpa);
-        c.own = .{};
+        c.forget(&c.own);
+    }
+
+    fn forget(c: *Clipboard, own: *Own) void {
+        if (own.source != 0) p.wl_data_source.destroy(c.conn, own.source) catch {};
+        for (own.data) |d| if (d) |b| b.drop(c.gpa);
+        own.* = .{};
+    }
+
+    /// A source of `data`, offered in every form there is.
+    fn make(c: *Clipboard, data: [kinds]?[]const u8) CopyError!Own {
+        var new: Own = .{};
+        errdefer c.forget(&new);
+        for (data, &new.data) |from, *to| if (from) |bytes| {
+            to.* = try .make(c.gpa, bytes);
+        };
+        new.source = try p.wl_data_device_manager.create_data_source(c.conn, c.manager);
+        for (new.data, names) |d, list| if (d != null) for (list) |n| try p.wl_data_source.offer(c.conn, new.source, n);
+        return new;
     }
 
     // ── copying ──────────────────────────────────────────────────────────────────────────────
@@ -235,16 +354,8 @@ pub const Clipboard = struct {
     /// clipboard is as it was. `Unsupported`: the compositor has no clipboard.
     pub fn copy(c: *Clipboard, content: Content, serial: u32) CopyError!void {
         if (c.device == 0) return error.Unsupported;
-        var new: Own = .{};
-        errdefer {
-            if (new.source != 0) p.wl_data_source.destroy(c.conn, new.source) catch {};
-            for (new.data) |d| if (d) |b| b.drop(c.gpa);
-        }
-        for (content.all(), &new.data) |from, *to| if (from) |bytes| {
-            to.* = try .make(c.gpa, bytes);
-        };
-        new.source = try p.wl_data_device_manager.create_data_source(c.conn, c.manager);
-        for (new.data, names) |d, list| if (d != null) for (list) |n| try p.wl_data_source.offer(c.conn, new.source, n);
+        var new = try c.make(content.all());
+        errdefer c.forget(&new);
         try p.wl_data_device.set_selection(c.conn, c.device, new.source, serial);
         c.forgetOwn();
         c.own = new;
@@ -257,9 +368,65 @@ pub const Clipboard = struct {
         c.forgetOwn();
     }
 
-    /// An app asks for what we copied. Most of the time the pipe takes it all at once.
-    fn give(c: *Clipboard, fd: sys.fd_t, mime: []const u8, now: u64) void {
-        const blob = (if (Kind.of(mime)) |k| c.own.data[@backingInt(k)] else null) orelse return sys.close(fd);
+    // ── dragging ─────────────────────────────────────────────────────────────────────────────
+
+    /// Drags `content` with the pointer, whose button is down: the compositor takes the pointer
+    /// over, and what happens comes through `takeDrag`. `Content.files` and `cut` are the
+    /// clipboard's alone and stay out. A drag before it that another app still reads is cut short
+    /// only where that app hasn't asked for it yet.
+    ///
+    /// The compositor says nothing if it ignores the drag, as when the button came up meanwhile:
+    /// until the pointer leaves or the first `takeDrag`, the pointer's events may still come, and a
+    /// release among them means it was ignored (`endDrag`). `Unsupported`: there is no clipboard, or
+    /// one older than version 3, which can't say how a drag ends.
+    pub fn drag(c: *Clipboard, content: Content, o: DragOptions) CopyError!void {
+        if (c.device == 0 or c.conn.version(c.manager) < 3) return error.Unsupported;
+        var data = content.all();
+        data[@backingInt(Kind.files)] = null;
+        data[@backingInt(Kind.kde_cut)] = null;
+        var new = try c.make(data);
+        errdefer c.forget(&new);
+        const A = p.wl_data_device_manager.DndAction;
+        try p.wl_data_source.set_actions(c.conn, new.source, if (o.move) A.copy | A.move else A.copy);
+        try p.wl_data_device.start_drag(c.conn, c.device, new.source, o.origin, o.icon, o.serial);
+        c.forget(&c.out.own);
+        c.out = .{ .own = new, .held = true };
+        c.drag_event = null;
+    }
+
+    /// Whether something of ours is being dragged now.
+    pub fn dragging(c: *const Clipboard) bool {
+        return c.out.held;
+    }
+
+    /// What the last message said of our drag, given once: ask after every `handle`.
+    pub fn takeDrag(c: *Clipboard) ?DragEvent {
+        defer c.drag_event = null;
+        return c.drag_event;
+    }
+
+    /// Whether our own surface would take the drag where it is now. The cursor shows it, and letting
+    /// go where it isn't taken gives `ended`, not `dropped`. Not taken until this says so.
+    pub fn acceptDrag(c: *Clipboard, yes: bool) wl.Error!void {
+        if (c.out.over == 0 or c.dragged == 0 or c.out.accepted == yes) return;
+        const mime = for (c.out.own.data, names) |d, list| {
+            if (d != null) break list[0];
+        } else return;
+        try p.wl_data_offer.accept(c.conn, c.dragged, c.out.serial, if (yes) mime else null);
+        c.out.accepted = yes;
+    }
+
+    /// Gives our drag up, if there is one. No event comes of it.
+    pub fn endDrag(c: *Clipboard) void {
+        if (!c.out.held) return;
+        c.forget(&c.out.own);
+        c.out = .{};
+        c.drag_event = null;
+    }
+
+    /// An app asks for what we copied or drag. Most of the time the pipe takes it all at once.
+    fn give(c: *Clipboard, own: *const Own, fd: sys.fd_t, mime: []const u8, now: u64) void {
+        const blob = (if (Kind.of(mime)) |k| own.data[@backingInt(k)] else null) orelse return sys.close(fd);
         // Before anything is written: an app gets all of it or nothing, never the first part.
         const s = for (&c.sends) |*s| {
             if (s.fd < 0) break s;

@@ -454,6 +454,50 @@ const Clip = struct {
   `Clipboard.init` does.
 - What the app copied goes when it exits, unless a clipboard manager kept it (Plasma's does).
 
+## Dragging files and text into other apps
+
+`Clipboard.drag` hands what the pointer holds to the compositor, which carries it over every
+window. Only the compositor knows which window is under the pointer: with another app's window on
+top of yours, your own pointer events look as if it were over yours. So start it as soon as the
+person drags, also for drags that may end in your own window.
+
+<!-- snippet: src/input/docs_test.zig#drag -->
+```zig
+/// Drags `uris` out of `window`, held by the button press `serial` (`Button.serial`).
+fn dragOut(clipboard: *input.Clipboard, window: u32, serial: u32, uris: []const u8) !void {
+    try clipboard.drag(.{ .uris = uris }, .{ .origin = window, .serial = serial, .move = true });
+}
+
+/// After every `clipboard.handle(m)`. Returns where it was dropped in this app's own window.
+fn dragSays(clipboard: *input.Clipboard, last: *[2]f64) !?[2]f64 {
+    switch (clipboard.takeDrag() orelse return null) {
+        .over => |o| { // over one of our own surfaces
+            last.* = .{ o.x, o.y };
+            try clipboard.acceptDrag(o.x < 100); // only the left side takes it here
+        },
+        .dropped => return last.*,
+        .out, .action, .ended => {},
+    }
+    return null;
+}
+```
+
+- **The serial is the button press's** (`Button.serial`), not `seat.lastSerial()`: Ctrl pressed
+  meanwhile would be the last one, and the compositor ignores a drag that no held button began.
+- **The pointer leaves your window** while the drag goes on, with its button still down
+  (`Frame.cancelled`), and the keyboard may too. That is not the end of the drag.
+- **`action`** says whether dropping would copy or move, from the keys the person holds. Your own
+  `Mods` may be old by then.
+- **Nothing moves by itself.** With `.move = true` another app may move the files; it does that
+  itself, and you never delete them.
+- **A picture beside the pointer:** a `surface.Surface` with no role, given as `icon`. After `drag`,
+  give it a size with `configure` and draw it once (`frame_callbacks = false`).
+- **Apps in a sandbox** (Flatpak) can't open the paths in `uris`. Ask
+  `org.freedesktop.portal.FileTransfer` for a key and give it as `transfer`; the files go to it with
+  `dbus.Conn.sendFiles`. Buzz, ryos's file manager, does it in `share.zig`.
+- It needs `wl_data_device_manager` 3 (every current desktop); `drag` fails with `Unsupported`
+  below that.
+
 ## Testing
 
 `input.testing.Compositor` is a scripted compositor that offers a seat with a pointer and a
@@ -467,7 +511,7 @@ that every pointer frame has one owner.
 
 ## What isn't there yet
 
-- **Drag and drop**, pictures on the clipboard, and the **primary selection** (middle-click paste).
+- **Taking what other apps drag in**, pictures on the clipboard, and the **primary selection** (middle-click paste).
 - **Input methods** (`text-input-v3`, and preedit: the accent shown while a sequence goes on).
   Commits are the place their text will come from.
 - **More than one seat.**

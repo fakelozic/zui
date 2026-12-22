@@ -53,6 +53,9 @@ pub const FakeBus = struct {
     serial: u32 = 0,
     /// False until the client's BEGIN came.
     begun: bool = false,
+    /// Whether it lets open files go with messages, when the client asks (`Conn.files`). It doesn't
+    /// read them itself.
+    takes_files: bool = false,
     /// Room for names that came off the wire: the receive buffer moves on, so they are copied.
     names: [8][256]u8 = undefined,
     names_used: usize = 0,
@@ -101,7 +104,12 @@ pub const FakeBus = struct {
         try std.testing.expectEqualStrings(w.buffered(), line);
         try f.writeAll("OK 0123456789abcdef0123456789abcdef\r\n");
         try f.settle(c);
-        const begin = try f.readLine();
+        var begin = try f.readLine();
+        if (std.mem.eql(u8, begin, "NEGOTIATE_UNIX_FD")) {
+            try f.writeAll(if (f.takes_files) "AGREE_UNIX_FD\r\n" else "ERROR\r\n");
+            try f.settle(c);
+            begin = try f.readLine();
+        }
         try std.testing.expectEqualStrings("BEGIN", begin);
         f.begun = true;
         const hello = try f.receive();

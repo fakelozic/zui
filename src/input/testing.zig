@@ -70,6 +70,24 @@ pub const Move = struct {
 /// The scripted compositor. Set its fields, `start` it, use the connection; after the test close
 /// the connection, then `join`.
 pub const Compositor = struct {
+    /// A drag the client started (`wl_data_device.start_drag`).
+    pub const Drag = struct {
+        /// Its `wl_data_source`.
+        source: u32 = 0,
+        /// The surface it began on.
+        origin: u32 = 0,
+        /// The surface that follows the pointer, or 0.
+        icon: u32 = 0,
+        /// The button press's serial.
+        serial: u32 = 0,
+        /// What the source allows (`wl_data_device_manager.DndAction` bits).
+        actions: u32 = 0,
+        /// What the client last answered while it was over its own surface.
+        accepted: bool = false,
+        /// How many it has started.
+        count: u32 = 0,
+    };
+
     /// The fake underneath.
     fake: Fake = .{},
     /// The `wl_seat` version offered.
@@ -82,6 +100,8 @@ pub const Compositor = struct {
     shape_version: u32 = 2,
     /// The `wl_data_device_manager` version offered (the clipboard); 0 offers none.
     data_version: u32 = 3,
+    /// The last drag the client started.
+    drag: Drag = .{},
     /// Offer no seat at all.
     no_seat: bool = false,
     /// The keymap sent with each new keyboard; null sends `no_keymap` with an empty file.
@@ -354,6 +374,24 @@ pub const Compositor = struct {
         if (dropped) try comp.fake.post(p.wl_data_device, dev, .{ .drop = .{} }) else try comp.fake.post(p.wl_data_device, dev, .{ .leave = .{} });
     }
 
+    /// The drag the client started comes over its `surface`, as real compositors offer an app its
+    /// own drag too.
+    pub fn dragEnter(comp: *Compositor, surface: u32, x: i32, y: i32) anyerror!void {
+        const id = try comp.offerData(&.{"text/uri-list"});
+        try comp.fake.post(p.wl_data_device, comp.data_device, .{ .enter = .{ .serial = comp.fake.nextSerial(), .surface = surface, .x = .fromInt(x), .y = .fromInt(y), .id = id } });
+    }
+
+    /// One more event of the drag over the client's surface: `motion`, `leave` or `drop`.
+    pub fn dragEvent(comp: *Compositor, e: p.wl_data_device.Event) anyerror!void {
+        try comp.fake.post(p.wl_data_device, comp.data_device, e);
+    }
+
+    /// Tells the client's drag something: `action`, `dnd_drop_performed`, `dnd_finished` or
+    /// `cancelled`.
+    pub fn dragSource(comp: *Compositor, e: p.wl_data_source.Event) anyerror!void {
+        try comp.fake.post(p.wl_data_source, comp.drag.source, e);
+    }
+
     fn offerData(comp: *Compositor, mimes: []const []const u8) !u32 {
         if (comp.data_device == 0) return error.NoDataDevice;
         const id = try comp.fake.conn.create(&p.wl_data_offer.interface, comp.fake.conn.version(comp.data_device));
@@ -490,6 +528,8 @@ pub const Compositor = struct {
                     return false;
                 };
                 comp.source_mimes_len += line.len;
+            } else if (eq(name, "set_actions")) {
+                comp.drag.actions = args[0].uint;
             } else if (eq(name, "destroy")) {
                 comp.sources_destroyed += 1;
                 if (comp.selected == m.id) comp.selected = 0;
@@ -502,6 +542,8 @@ pub const Compositor = struct {
                 comp.selected_serial = args[1].uint;
                 // The replaced source is told, as real compositors do.
                 if (was != 0 and was != comp.selected) try comp.fake.post(p.wl_data_source, was, .{ .cancelled = .{} });
+            } else if (eq(name, "start_drag")) {
+                comp.drag = .{ .source = args[0].object, .origin = args[1].object, .icon = args[2].object, .serial = args[3].uint, .actions = comp.drag.actions, .count = comp.drag.count + 1 };
             } else if (eq(name, "release")) comp.data_device_released = true;
         } else if (m.is(p.wl_data_offer)) {
             const args = try m.args(&buf);
@@ -514,6 +556,7 @@ pub const Compositor = struct {
                 return true;
             } else if (eq(name, "accept")) {
                 comp.offer_accepted = comp.offer_accepted or args[1].string != null;
+                comp.drag.accepted = args[1].string != null;
             } else if (eq(name, "destroy")) comp.offers_destroyed += 1;
         }
         return false;

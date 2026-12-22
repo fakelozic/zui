@@ -498,3 +498,71 @@ test "a private dbus-daemon: sign-in, Hello, a name, a call to ourselves through
     try testing.expectEqual(wire.Kind.failure, failed.kind);
     try testing.expectEqualStrings("org.freedesktop.DBus.Error.UnknownMethod", failed.error_name);
 }
+
+/// Reads what the client sent, and the files that came with it.
+fn receiveFiles(fd: sys.fd_t, buf: []u8, files: *[Conn.most_files]sys.fd_t) !struct { usize, usize } {
+    var iov = [_]std.posix.iovec{.{ .base = buf.ptr, .len = buf.len }};
+    var control: [256]u8 align(@alignOf(linux.cmsghdr)) = undefined;
+    var msg: linux.msghdr = .{ .name = null, .namelen = 0, .iov = &iov, .iovlen = 1, .control = &control, .controllen = control.len, .flags = 0 };
+    const n = try sys.check(linux.recvmsg(fd, &msg, linux.MSG.CMSG_CLOEXEC));
+    if (msg.controllen == 0) return .{ n, 0 };
+    const header = std.mem.bytesToValue(linux.cmsghdr, control[0..@sizeOf(linux.cmsghdr)]);
+    const count = (header.len - @sizeOf(linux.cmsghdr)) / 4;
+    @memcpy(std.mem.sliceAsBytes(files[0..count]), control[@sizeOf(linux.cmsghdr)..][0 .. count * 4]);
+    return .{ n, count };
+}
+
+test "open files go with a message, once the bus agreed to take them" {
+    for ([_]bool{ true, false }) |agrees| {
+        fake = .{};
+        const pair = try sys.socketPair();
+        fake.fd = pair[1];
+        fake.takes_files = agrees;
+        var c: Conn = .init(mem.buffers());
+        c.files = .ask;
+        try c.adopt(pair[0]);
+        defer fake.stop(&c);
+        try testing.expect(!sendOne(&c, &.{0}));
+        try fake.handshake(&c);
+        try testing.expectEqual(if (agrees) Conn.Files.yes else .no, c.files);
+        if (!agrees) {
+            try testing.expect(!sendOne(&c, &.{0}));
+            continue;
+        }
+        var ends: [2]sys.fd_t = undefined;
+        _ = try sys.check(linux.pipe2(&ends, .{ .CLOEXEC = true }));
+        defer sys.close(ends[0]);
+        // More than one message takes: nothing goes.
+        try testing.expect(!sendOne(&c, &@as([Conn.most_files + 1]sys.fd_t, @splat(ends[1]))));
+        try testing.expect(sendOne(&c, &.{ ends[1], ends[1] }));
+        sys.close(ends[1]);
+        var buf: [1024]u8 align(8) = undefined;
+        var files: [Conn.most_files]sys.fd_t = undefined;
+        const n, const count = try receiveFiles(fake.fd, &buf, &files);
+        try testing.expectEqual(2, count);
+        const m = try wire.parse(buf[0..n]);
+        try testing.expect(m.is("org.example.I", "Take"));
+        var r = m.body();
+        const end = try r.arrayEnd(4);
+        try testing.expectEqual(0, try r.uint32());
+        try testing.expectEqual(1, try r.uint32());
+        try testing.expectEqual(end, r.pos);
+        // They are the same pipe, and ours.
+        try sys.writeAll(files[1], "x");
+        for (files[0..count]) |fd| sys.close(fd);
+        var got: [2]u8 = undefined;
+        try testing.expectEqual(1, try sys.read(ends[0], &got));
+        // The connection goes on as before.
+        _ = c.call("org.example.Peer", "/x", "org.example.I", "Next", "", .{}).?;
+        try testing.expect((try fake.receive()).is("org.example.I", "Next"));
+    }
+}
+
+fn sendOne(c: *Conn, files: []const sys.fd_t) bool {
+    var w = c.writer();
+    wire.begin(&w, .call, 0, c.nextSerial(), .{ .destination = "org.example.Peer", .path = "/x", .interface = "org.example.I", .member = "Take", .signature = "ah", .files = @intCast(files.len) });
+    const a = w.beginArray(4);
+    for (0..files.len) |i| w.uint32(@intCast(i));
+    w.endArray(a);
+    return c.sendFiles(&w, files);
+}

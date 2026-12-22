@@ -403,3 +403,57 @@ test "the docs' example: copy, paste our own, paste another app's in two pieces"
     try testing.expectEqualStrings("ours and theirs", app.text.items);
     try testing.expect(app.pasting == null and loop.fds == 1);
 }
+
+// snippet: drag
+/// Drags `uris` out of `window`, held by the button press `serial` (`Button.serial`).
+fn dragOut(clipboard: *input.Clipboard, window: u32, serial: u32, uris: []const u8) !void {
+    try clipboard.drag(.{ .uris = uris }, .{ .origin = window, .serial = serial, .move = true });
+}
+
+/// After every `clipboard.handle(m)`. Returns where it was dropped in this app's own window.
+fn dragSays(clipboard: *input.Clipboard, last: *[2]f64) !?[2]f64 {
+    switch (clipboard.takeDrag() orelse return null) {
+        .over => |o| { // over one of our own surfaces
+            last.* = .{ o.x, o.y };
+            try clipboard.acceptDrag(o.x < 100); // only the left side takes it here
+        },
+        .dropped => return last.*,
+        .out, .action, .ended => {},
+    }
+    return null;
+}
+// end-snippet
+
+test "docs/concepts/input.md: something is dragged out, and back in" {
+    var h: input.testing.Harness = .{};
+    try h.start(.{ .xkb = false });
+    defer h.finish() catch |err| std.debug.panic("{t}", .{err});
+    var clipboard: input.Clipboard = try .init(testing.allocator, &h.conn, &h.globals, h.seat.id);
+    defer clipboard.deinit();
+    const window = try h.surface();
+    try dragOut(&clipboard, window, 3, "file:///a\r\n");
+    var last: [2]f64 = .{ 0, 0 };
+    const Comp = input.testing.Compositor;
+    const says = struct {
+        fn says(b: *input.testing.Harness, c: *input.Clipboard, l: *[2]f64) !?[2]f64 {
+            var out: ?[2]f64 = null;
+            for (0..2) |_| {
+                try b.comp.sync(&b.conn);
+                while (try b.conn.next()) |m| {
+                    try c.handle(m);
+                    if (try dragSays(c, l)) |at| out = at;
+                }
+            }
+            return out;
+        }
+    }.says;
+    try testing.expectEqual(null, try says(&h, &clipboard, &last));
+    try h.send(Comp.dragEnter, .{ window, 120, 8 });
+    try testing.expectEqual(null, try says(&h, &clipboard, &last));
+    try testing.expect(!h.comp.drag.accepted);
+    try h.send(Comp.dragEvent, .{p.wl_data_device.Event{ .motion = .{ .time = 1, .x = .fromInt(20), .y = .fromInt(8) } }});
+    try testing.expectEqual(null, try says(&h, &clipboard, &last));
+    try testing.expect(h.comp.drag.accepted);
+    try h.send(Comp.dragEvent, .{p.wl_data_device.Event{ .drop = .{} }});
+    try testing.expectEqual([2]f64{ 20, 8 }, (try says(&h, &clipboard, &last)).?);
+}

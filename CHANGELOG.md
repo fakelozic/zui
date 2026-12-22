@@ -5,6 +5,13 @@ Every change an app might notice, newest first. Breaking changes say how to migr
 
 ## 0.2.0-dev (unreleased)
 
+- [`Clipboard.drag`](docs/concepts/input.md#dragging-files-and-text-into-other-apps) drags files and
+  text into other apps: the compositor carries them, and `takeDrag` says where they are over the
+  app's own windows and how it ended. `Content.transfer` is for apps in a sandbox.
+- `dbus.Conn.sendFiles` sends open files with a message, on a connection that asked for it
+  (`Conn.files`).
+- **Migration** — `input.clipboard.Kind` has a new value, `transfer`: a `switch` over all of them
+  needs it.
 - [`input.Clipboard`](docs/concepts/input.md#the-clipboard) copies and pastes text and files, and
   never holds up a frame: a paste is a `Reading` the loop carries on with, and what another app
   reads from us goes out as fast as it takes it. It marks and reads cut files as KDE and GNOME

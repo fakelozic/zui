@@ -96,6 +96,10 @@ what each call was for:
 - `expectFromBus` is for calls to the bus itself. Their answers count only if the bus sent
   them, since any program could send a reply-shaped message.
 
+**Open files** go with a message through `conn.sendFiles(&w, files)`: set `conn.files = .ask` before
+connecting, say how many in the header (`wire.Fields.files`), and write each `h` value as its place
+in the list. They stay yours to close. Files that come *in* are not taken yet.
+
 Signals reach you only if you ask: `bus.addMatch(&conn, .{ .interface = ..., .member = ... })`
 writes the rule, quoted as the spec says. `bus.nameOwnerChanged(&m)` reads the bus's
 `NameOwnerChanged`, and only when the bus itself sent it.

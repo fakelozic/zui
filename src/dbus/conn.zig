@@ -176,8 +176,26 @@ pub const Conn = struct {
     auth_len: usize = 0,
     /// The serial of `Hello`, until its answer comes.
     hello_serial: u32 = 0,
+    /// Whether open files may go with messages (`sendFiles`). Set it to `.ask` before `connect`;
+    /// once signed in it is `.yes` or `.no`.
+    files: Files = .no,
     name: [256]u8 = undefined,
     name_len: usize = 0,
+
+    /// See `files`.
+    pub const Files = enum {
+        /// They can't.
+        no,
+        /// The bus is to be asked.
+        ask,
+        /// It was asked, and hasn't answered.
+        asked,
+        /// They can.
+        yes,
+    };
+
+    /// The most open files one message takes: what dbus-daemon allows by default.
+    pub const most_files = 16;
 
     /// Where a connection is.
     pub const State = enum {
@@ -240,6 +258,7 @@ pub const Conn = struct {
         c.fd = fd;
         c.state = .authenticating;
         c.serial = 0;
+        if (c.files != .no) c.files = .ask;
         c.in_start = 0;
         c.in_end = 0;
         c.discard = 0;
@@ -334,6 +353,37 @@ pub const Conn = struct {
         return true;
     }
 
+    /// Sends a finished message with open files, which stay the caller's: the other side gets its
+    /// own. The header must say how many (`wire.Fields.files`). They can't wait in the buffer, so
+    /// it is false, and nothing is sent, when anything else still waits, the socket is full, the
+    /// bus doesn't take files or there are more than `most_files`.
+    pub fn sendFiles(c: *Conn, w: *wire.Writer, files: []const sys.fd_t) bool {
+        if (files.len == 0) return c.send(w);
+        if (w.overflow or c.state != .ready or c.files != .yes or files.len > most_files) return false;
+        wire.finish(w);
+        c.flush() catch return false;
+        if (w.overflow or c.auth_len > 0 or c.out_len > 0 or w.len > c.out.len) return false;
+        const head = comptime std.mem.alignForward(usize, @sizeOf(linux.cmsghdr), @sizeOf(usize));
+        const data = std.mem.sliceAsBytes(files);
+        var control: [head + most_files * @sizeOf(sys.fd_t)]u8 align(@alignOf(linux.cmsghdr)) = @splat(0);
+        const header: linux.cmsghdr = .{ .len = head + data.len, .level = linux.SOL.SOCKET, .type = linux.SCM.RIGHTS };
+        @memcpy(control[0..@sizeOf(linux.cmsghdr)], std.mem.asBytes(&header));
+        @memcpy(control[head..][0..data.len], data);
+        var iov = [_]std.posix.iovec_const{.{ .base = w.buf.ptr, .len = w.len }};
+        const msg: linux.msghdr_const = .{ .name = null, .namelen = 0, .iov = &iov, .iovlen = 1, .control = &control, .controllen = std.mem.alignForward(usize, head + data.len, @sizeOf(usize)), .flags = 0 };
+        const sent = while (true) {
+            break sys.check(linux.sendmsg(c.fd, &msg, linux.MSG.NOSIGNAL | linux.MSG.DONTWAIT)) catch |err| switch (err) {
+                error.Interrupted => continue,
+                else => return false,
+            };
+        };
+        // The files went with the first byte; the rest is bytes like any others.
+        const rest = w.buf[sent..w.len];
+        @memcpy(c.out[0..rest.len], rest);
+        c.out_len = rest.len;
+        return true;
+    }
+
     /// True while bytes wait to be written: poll for `POLL.OUT` too.
     pub fn wantsWrite(c: *const Conn) bool {
         if (c.state == .closed) return false;
@@ -395,10 +445,23 @@ pub const Conn = struct {
             if (waiting.len > 512) return error.Refused;
             return;
         };
-        // "OK <server guid>". Anything else (REJECTED, ERROR, DATA) means EXTERNAL didn't work,
-        // and it is the only mechanism zui offers.
-        if (!std.mem.startsWith(u8, waiting[0..end], "OK ")) return error.Refused;
+        const line = waiting[0..end];
         c.in_start += end + 2;
+        if (c.files == .asked) {
+            // "AGREE_UNIX_FD", or an ERROR from a bus that can't: it goes on without.
+            c.files = if (std.mem.eql(u8, line, "AGREE_UNIX_FD")) .yes else .no;
+        } else {
+            // "OK <server guid>". Anything else (REJECTED, ERROR, DATA) means EXTERNAL didn't
+            // work, and it is the only mechanism zui offers.
+            if (!std.mem.startsWith(u8, line, "OK ")) return error.Refused;
+            if (c.files == .ask) {
+                const ask_line = "NEGOTIATE_UNIX_FD\r\n";
+                @memcpy(c.auth[c.auth_len..][0..ask_line.len], ask_line);
+                c.auth_len += ask_line.len;
+                c.files = .asked;
+                return c.flush();
+            }
+        }
         const begin_line = "BEGIN\r\n";
         @memcpy(c.auth[c.auth_len..][0..begin_line.len], begin_line);
         c.auth_len += begin_line.len;

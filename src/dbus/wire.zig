@@ -231,6 +231,8 @@ pub const Fields = struct {
     sender: ?[]const u8 = null,
     /// The body's signature. Empty or null: no body.
     signature: ?[]const u8 = null,
+    /// How many open files go with it (`Conn.sendFiles`); the body's `h` values count into them.
+    files: u32 = 0,
 };
 
 /// Writes a header. The body follows, then `finish`.
@@ -268,6 +270,12 @@ pub fn begin(w: *Writer, kind: Kind, flags: u8, serial: u32, fields: Fields) voi
         w.variant("g");
         w.signature(sig);
     };
+    if (fields.files > 0) {
+        w.beginStruct();
+        w.byte(9);
+        w.variant("u");
+        w.uint32(fields.files);
+    }
     w.endArray(a);
     w.pad(8);
 }
