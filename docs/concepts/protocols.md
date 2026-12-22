@@ -127,8 +127,8 @@ that the socket is quiet but `dispatch` still finds it.
 - **Destroy every server-created object you don't keep.** A clipboard offer (`wl_data_offer`)
   arrives with every copy in any app. Each one you leave alive holds one of the 512 server slots,
   and the 513th ends the connection with `error.TooManyObjects` (libwayland would only leak
-  memory). `zui.input` doesn't bind `wl_data_device` yet (the clipboard is planned), so an app
-  that binds its own must destroy the offers itself.
+  memory). `input.Clipboard` destroys the ones it replaces; an app that binds its own
+  `wl_data_device` must do it itself.
 - Up to 510 client objects and 512 server objects at once; `error.TooManyObjects` after that.
 - A message that breaks the protocol ends the connection with `error.BadMessage`, as libwayland's
   does: a message larger than 4,096 bytes, an opcode its interface doesn't have, a message whose

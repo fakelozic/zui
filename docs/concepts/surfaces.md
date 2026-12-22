@@ -16,6 +16,7 @@ around it runs is on its own page: [The loop](loop.md).
 - **`Toplevel`** is a window (`xdg_toplevel`). It owns a `Surface`.
 - **`LayerSurface`** is a panel, wallpaper or overlay (`wlr-layer-shell`). **`layer.Set`** puts
   one on every output, and **`Catcher`** is an invisible one that only takes input.
+- **`Chrome`** is the frame of a window without a title bar: round corners, blur, resizing edges.
 - **`Lock`** is the session lock, with a **`LockSurface`** on every output.
 - **`shm.Pool`** is a few buffers in one shared-memory pool, with release tracking and buffer
   age.
@@ -199,7 +200,8 @@ Other things the window does:
 - **Decorations.** zui asks for a server-side title bar (`xdg-decoration`). The compositor has
   the last word: read `window.decorations` after the first configure. Without the protocol
   (Mutter) it is `.client`, and the app draws its own frame: a `margin` for its shadow, then
-  `move`, `resize` and `showMenu`. See [Compositors](../compositors.md). A geometry sent once
+  `move`, `resize` and `showMenu`. Or no title bar at all, on any compositor: `Chrome`
+  ([below](#a-window-without-a-title-bar)). See [Compositors](../compositors.md). A geometry sent once
   stays with the compositor until it is sent again, so once a window has had a margin, zui
   sends the whole surface as its geometry while it has none.
 - **States.** `window.states` has maximized, full screen, resizing, activated, tiled and
@@ -451,6 +453,72 @@ try app.window.setBlur(&.{.{ 0, 0, 320, 200 }});
   takes none, so every click goes to what is below. **`setOpaqueRegion`** lets the compositor
   skip what is behind. Both apply at the next commit.
 
+## A window without a title bar
+
+`Chrome` is what a window needs when the app draws all of it: round corners cut from what the app
+painted, blur and the opaque region kept behind that shape, a faint outline, and edges that
+resize. Give the window no title bar and a see-through format:
+
+<!-- snippet: src/surface/docs_test.zig#chrome-start -->
+```zig
+try app.window.init(&display, .{
+    .size = .{ 320, 200 },
+    .decorations = .client, // no title bar from the compositor
+    .surface = .{ .format = .argb8888 }, // the corners are see-through
+});
+defer app.window.deinit();
+```
+
+<!-- snippet: src/surface/docs_test.zig#chrome -->
+```zig
+/// A window without a title bar: round corners, blur behind them, resized from its edges.
+const Frameless = struct {
+    window: surface.Toplevel = undefined,
+    chrome: surface.Chrome = .{},
+
+    /// A press at (`x`, `y`) of the window. True when it began a resize: the edges come before
+    /// anything inside the window. `input.Shape.forEdge(edge)` is the cursor over an edge.
+    fn pressed(app: *Frameless, seat: u32, serial: u32, x: f32, y: f32) !bool {
+        const edge = app.chrome.edgeAt(&app.window, x, y);
+        if (edge == 0) return false;
+        try app.window.resize(seat, serial, edge);
+        return true;
+    }
+
+    fn paint(app: *Frameless) !void {
+        // Sends nothing until the size, scale or state changes; then all of it is drawn again.
+        if (try app.chrome.blur(&app.window)) app.window.surface.damageAll();
+        if (!app.window.wantsFrame()) return;
+        const frame = (try app.window.begin()) orelse return;
+        const redraw = frame.redraw.items();
+        var canvas = frame.canvas();
+        for (redraw) |dirty| {
+            canvas.clip = dirty;
+            canvas.clear(dirty, .hexAlpha(0x20242c, 0.8));
+        }
+        // Last: cuts the corners and draws the outline, inside what was painted.
+        app.chrome.finish(&app.window, frame.pixels, frame.width, frame.height, frame.scale, redraw);
+        try app.window.present(&frame);
+    }
+};
+```
+
+- **The look** is five fields of `Chrome`: `radius` (10), `exponent` (2^1.25: a little squarer than
+  a circle), `outline`, and how far the resizing grips reach (`side`, `corner`). Set them before
+  the first frame.
+- **Square when it should be.** Maximized, tiled or full screen the window meets the screen's
+  edges, so nothing is cut and nothing resizes.
+- **The blur follows the drawn curve.** Wayland regions are whole logical pixels and the curve
+  isn't, so each row ends where the fewest device pixels go wrong at the current scale.
+- **`markOpaque(window, solid)`** tells the compositor what is opaque, for an app that sometimes
+  paints every pixel opaque. It leaves the cut corners out: a compositor may skip what lies under
+  an opaque region, and would show black there.
+- **Its own shape inside.** `draw.corner.band` measures the band between the window's corner and a
+  round box in it, and `clearance` how near a point comes to the edge: for a test that nothing
+  the app draws is cut.
+- It has no shadow and doesn't work with a `margin`. Moving the window is the app's: call
+  `window.move` for a press on whatever should drag it.
+
 ## Layer surfaces: panels and overlays
 
 A layer surface is not a window. It sits on one output, in one of four layers (`background`,
@@ -667,6 +735,8 @@ Two settings keep tests short and honest:
 - `Toplevel`: lull's window (min and max size, decorations, activation, the suspended state),
   tape's window (the configure applied on `xdg_surface.configure`, the minimum size, the window
   geometry, KWin's blur offset), ryos Settings (a size of 0 keeps the current one).
+- `Chrome`: ryos's buzz, glance and tally, which had one file three times; the corner table is
+  tally's.
 - `shm.Pool`: ryos's `shm.zig`, lull's window and glass buffers; buffer age is new.
 - `LayerSurface`, `Set` and `Catcher`: lull's glass (`timer/glass.zig`) and ryos's shell
   (`shell.zig`). `src/surface/layer.zig` lists every fix kept from each.

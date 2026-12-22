@@ -3,7 +3,7 @@
 //! `zig build docsnip`.
 //!
 //! `display` here is a stand-in with the two fields the seat takes from `surface.Display`
-//! (`conn`, `globals`), and `Loop` one with `surface.Loop.wakeAt`'s signature: the input layer
+//! (`conn`, `globals`), and `Loop` one with what they use of `surface.Loop`: the input layer
 //! sits below `surface` and can't import it.
 
 const std = @import("std");
@@ -70,12 +70,69 @@ const App = struct {
 };
 // end-snippet
 
-/// `surface.Loop`'s `wakeAt`, for the example.
+// snippet: clipboard
+/// Copy and paste. Nothing here waits for the other app.
+const Clip = struct {
+    gpa: std.mem.Allocator,
+    clipboard: input.Clipboard,
+    /// A paste on its way from another app, and its place in the loop.
+    pasting: ?input.clipboard.Reading = null,
+    slot: ?usize = null,
+    text: std.ArrayList(u8) = .empty,
+
+    fn copy(app: *Clip, text: []const u8, seat: *const input.Seat) !void {
+        try app.clipboard.copy(.{ .text = text }, seat.lastSerial());
+    }
+
+    fn paste(app: *Clip) !void {
+        app.drop(); // a new paste replaces one still on its way
+        switch (try app.clipboard.paste(.text, 1 << 20)) { // 1 MB at most
+            .none => {},
+            .now => |s| { // what this app copied itself
+                defer app.gpa.free(s);
+                try app.text.appendSlice(app.gpa, s);
+            },
+            .reading => |r| app.pasting = r,
+        }
+    }
+
+    fn drop(app: *Clip) void {
+        if (app.pasting) |*r| r.deinit();
+        app.pasting = null;
+    }
+
+    /// On every update.
+    fn step(app: *Clip, loop: anytype, now: u64) !void {
+        app.clipboard.step(now); // carries on with what other apps are reading
+        loop.wakeAt(app.clipboard.deadline());
+        if (app.slot) |i| loop.remove(i);
+        app.slot = null;
+        const r = if (app.pasting) |*r| r else return;
+        const whole = r.step(now) catch return app.drop(); // too long, or the other app hangs
+        if (whole) {
+            try app.text.appendSlice(app.gpa, r.got.items);
+            return app.drop();
+        }
+        app.slot = try loop.add(r.fd, std.os.linux.POLL.IN);
+        loop.wakeAt(r.until);
+    }
+};
+// end-snippet
+
+/// What the examples use of `surface.Loop`.
 const Loop = struct {
     deadline: ?u64 = null,
+    fds: usize = 0,
     pub fn wakeAt(loop: *Loop, t: ?u64) void {
         const at = t orelse return;
         loop.deadline = if (loop.deadline) |d| @min(d, at) else at;
+    }
+    pub fn add(loop: *Loop, _: os.sys.fd_t, _: i16) error{TooMany}!usize {
+        loop.fds += 1;
+        return loop.fds - 1;
+    }
+    pub fn remove(loop: *Loop, _: usize) void {
+        loop.fds -= 1;
     }
 };
 
@@ -299,4 +356,50 @@ test "the docs' text field: a dead key, a letter, Backspace, then the repeat of 
     }
     display.conn.deinit();
     try comp.join();
+}
+
+test "the docs' example: copy, paste our own, paste another app's in two pieces" {
+    const gpa = testing.allocator;
+    var h: input.testing.Harness = .{};
+    try h.start(.{ .xkb = false });
+    defer h.finish() catch {};
+    var app: Clip = .{ .gpa = gpa, .clipboard = undefined };
+    const display = &h; // `conn` and `globals`, as `surface.Display` has them
+    const seat = &h.seat;
+    // snippet: clipboard-start
+    app.clipboard = try .init(gpa, &display.conn, &display.globals, seat.id);
+    defer app.clipboard.deinit();
+    // end-snippet
+    defer app.drop();
+    defer app.text.deinit(gpa);
+    var loop: Loop = .{};
+    // snippet: clipboard-loop
+    _ = try loop.add(app.clipboard.fd, std.os.linux.POLL.IN); // once
+    // end-snippet
+    try app.copy("ours ", &h.seat);
+    try app.paste();
+    try testing.expectEqualStrings("ours ", app.text.items);
+    // Another app copies: what we had is gone, and its text comes through a pipe.
+    try app.clipboard.clear(h.seat.lastSerial());
+    try h.send(input.testing.Compositor.offerSelection, .{&[_][]const u8{"text/plain;charset=utf-8"}});
+    const pump = struct {
+        fn run(a: *Clip, b: *input.testing.Harness) !void {
+            for (0..2) |_| {
+                try b.comp.sync(&b.conn);
+                while (try b.conn.next()) |m| try a.clipboard.handle(m);
+            }
+        }
+    }.run;
+    try pump(&app, &h);
+    try app.paste();
+    try pump(&app, &h);
+    const other = h.comp.takeAsked().?;
+    try os.sys.writeAll(other, "and ");
+    try app.step(&loop, os.sys.monoNs());
+    try testing.expect(app.pasting != null and loop.deadline != null and loop.fds == 2);
+    try os.sys.writeAll(other, "theirs");
+    os.sys.close(other);
+    try app.step(&loop, os.sys.monoNs());
+    try testing.expectEqualStrings("ours and theirs", app.text.items);
+    try testing.expect(app.pasting == null and loop.fds == 1);
 }

@@ -2,6 +2,7 @@
 //! (`zig build docsnip` copies it).
 
 const std = @import("std");
+const os = @import("os");
 const text = @import("root.zig");
 
 // snippet: axes
@@ -22,4 +23,20 @@ test "docs: a font at its heaviest, whichever kind it is" {
     const static = try addHeaviest(&fonts, @embedFile("inter_bold"));
     try std.testing.expectEqual(@as(u16, 900), fonts.get(variable).font.weight);
     try std.testing.expectEqual(@as(u16, 700), fonts.get(static).font.weight);
+}
+
+// snippet: desktop
+/// The desktop's text font at two weights, and its monospace font.
+fn desktopFonts(fonts: *text.Fonts, environ: os.Environ) !text.desktop.Loaded {
+    return text.desktop.load(fonts, environ, &.{
+        .{ .kind = .sans }, // face 0, at the desktop's weight
+        .{ .kind = .sans, .weight = 700 }, // face 1
+        .{ .kind = .mono }, // face 2
+    }, text.desktop.limit_ns);
+}
+// end-snippet
+
+comptime {
+    // Compiled, never run: it would ask this machine's fontconfig.
+    _ = &desktopFonts;
 }

@@ -1,0 +1,30 @@
+#!/usr/bin/env bash
+# Which zui each app is built on: scripts/pins DIR...
+#
+# Looks in every DIR for projects whose build.zig.zon fetches zui, prints the commit each is
+# pinned to, and exits 1 when they aren't all the same. Fetched packages, build caches and git
+# worktrees elsewhere aren't looked at. Move a project with:
+#
+#   zig fetch --save=zui "git+https://github.com/fakelozic/zui#COMMIT"
+set -u
+if [ $# -eq 0 ]; then
+    echo "usage: $0 DIR..." >&2
+    exit 2
+fi
+found=$(find "$@" \( -name zig-pkg -o -name .zig-cache -o -name .git \) -prune -o -name build.zig.zon -print | sort -u |
+    while read -r zon; do
+        # Comments may name another version or a path; only the dependency's own line counts.
+        pin=$(sed 's|^ *//.*||' "$zon" | grep -oE '/zui(\.git)?(\?[^#"]*)?#[0-9a-f]+' | sed 's/.*#//' | head -1)
+        [ -n "$pin" ] && printf '%s  %s\n' "${pin:0:7}" "$(dirname "$zon")"
+    done)
+if [ -z "$found" ]; then
+    echo "no project here fetches zui" >&2
+    exit 2
+fi
+echo "$found"
+versions=$(echo "$found" | cut -d' ' -f1 | sort -u | wc -l)
+if [ "$versions" -gt 1 ]; then
+    echo "$versions different versions of zui" >&2
+    exit 1
+fi
+echo "all on the same zui"

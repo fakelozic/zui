@@ -635,9 +635,6 @@ pub const CatcherOptions = struct {
     region: ?[]const [4]i32 = &.{},
 };
 
-/// The most rectangles a catcher's region keeps.
-pub const max_catch_rects = 16;
-
 /// An invisible surface over a whole output that only takes input, where `setRegion` says. It
 /// draws one see-through pixel, stretched over the output by a viewport. Make it in place with
 /// `init` and don't move it.

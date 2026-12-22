@@ -323,7 +323,7 @@ You asked whether going to **assembly or another language** makes `zui` faster. 
 
 To avoid rewriting code later, **six surgical foundational updates** should land *before* (or at the very start of) Phase 3a:
 
-1. **Generalize `draw.Scale` ([src/draw/geom.zig](../src/draw/geom.zig:15)):**
+1. **Generalize `draw.Scale` ([src/draw/geom.zig](../src/draw/geom.zig)):**
    Replace `per120: u32` (Wayland-only) with a general rational or `f32` scale factor (e.g. `Scale { factor: f32 = 1.0 }` with `Scale.fromPer120(u32)` for Wayland and `Scale.fromDpi(f32)` for Android/Windows/Apple), plus add `Insets { left, top, right, bottom: f32 }` to `geom.zig`.
 2. **Add `rgba8888` / `rgbx8888` destination formats + SIMD fast-paths to `draw.Canvas`:**
    Allows direct zero-copy rendering into Android `ANativeWindow` (`RGBA_8888`), fixes the 18.3 ms gradient hotspot via span + SIMD, and keeps Wayland `xrgb8888`/`argb8888` untouched.

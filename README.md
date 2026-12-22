@@ -10,15 +10,14 @@ A small Zig UI library for Wayland desktop apps, built from code that already sh
 
 **[0.2.0-dev](CHANGELOG.md)** · Latest tag [v0.1.0](https://github.com/fakelozic/zui/tree/v0.1.0) · Read `zui.version` to check which version your app uses.
 
-**Status: phases 0–2 built** (`os`, `wl`, `draw`, `text`, `surface`, `input`, `dbus`), with docs and 876 tests.
+**Status: phases 0–2 built** (`os`, `wl`, `draw`, `text`, `surface`, `input`, `dbus`), with docs and more than 900 tests.
 Phase 3a includes buttons, [toggles and segmented controls](docs/concepts/controls.md).
 [`zui.motion`](docs/concepts/motion.md) moves things the same way at any frame rate (`examples/motion`). See [Getting started](docs/getting-started.md), the [plan](PLAN.md) and what comes next
 ([NEXT_PLAN.md](NEXT_PLAN.md)).
 
-**Platforms:** Linux 6.0 or newer on Wayland today, KDE Plasma (KWin) first. Android is next. The phase 0–2 layers have passed
-tests on a 64-bit ARM phone (`scripts/android-tests.sh`). The new `ui` and `run` tests cross-compile
-for Android and await a device run. Still, a camera app, uses zui's text and threads there.
-The Android window and GPU layer is in design. Windows comes once everything
+**Platforms:** Linux 6.0 or newer on Wayland today, KDE Plasma (KWin) first. Android is next: `zui.android` runs a zui
+app as an Android app (Android 12+), drawn on the CPU, and the phase 0–2 layers have passed their tests on a 64-bit
+ARM phone (`scripts/android-tests.sh`). The GPU layer is in design. Windows comes once everything
 works and is stable ([research](docs/research-2026-12-09-android.md)). Tempo and the other apps in
 [zroid-tools](https://github.com/fakelozic/zroid-tools) try out what that layer will need on real phones.
 
@@ -30,7 +29,7 @@ zui is an early preview. The API will change before 1.0. The
 
 ```sh
 git clone https://github.com/fakelozic/zui && cd zui
-zig build test               # 876 tests, no screen needed
+zig build test               # every test, no screen needed
 zig build && ./zig-out/bin/hello   # a themed window with text
 ./zig-out/bin/counter        # PLAN.md's first app: a count and a button
 ./zig-out/bin/typography     # one variable font, any weight and optical size
@@ -73,7 +72,7 @@ Two features are opt-in in `zui.run`.
   stays its own until zui has a GPU layer.
 - [still](https://github.com/fakelozic/zroid-tools/tree/main/apps/still): a fast, no-processing camera for Android.
   Its text comes from zui's font reader and rasteriser, baked per size so it stays sharp, and its threads hand work
-  over with `zui.os.sync`. Its camera, GPU drawing and Android glue are its own until zui has an Android layer.
+  over with `zui.os.sync`. Its camera, GPU drawing and Android glue are its own.
 - [Tempo](https://github.com/fakelozic/zroid-tools/tree/main/apps/tempo) is a focus timer and task list for Android.
   It uses zui to read fonts and rasterise text and icons into a shared GPU atlas.
 
@@ -118,9 +117,9 @@ tier is phase 7 of the plan:
 | CPU (default, built) | small apps, overlays | software canvas into `wl_shm`, damage-only redraws, own Wayland wire client | lull |
 | GPU (optional, planned) | video and large lists | EGL with GLES 3, one SDF shader, glyph atlas, on libwayland | tape |
 
-Built: `os`, `wl`, `surface` (toplevel, layer-shell, blur), `input`, `draw`, `text`, `dbus` (so far the wire, the
-portal's theme, the tray and its menu), `motion`, a `ui` layer (widgets, layout, focus, theme) and `zui.run`, the
-one-call way to start an app. Planned: `gpu`, HarfBuzz in `text`, `desktop` (KDE theme), the rest of `dbus` (MPRIS,
+Built: `os`, `wl`, `surface` (toplevel, layer-shell, blur, a window's own frame), `input` (with the clipboard), `draw`, `text`, `dbus` (so far the wire, the
+portal's theme, the tray and its menu), `motion`, a `ui` layer (widgets, layout, focus, theme), `zui.run`, the
+one-call way to start an app, and `android`. Planned: `gpu`, HarfBuzz in `text`, `desktop` (KDE theme), the rest of `dbus` (MPRIS,
 notifications) and `split` (a host process with a window child). PLAN.md §4 has the design.
 
 ## Rules and plan

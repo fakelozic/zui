@@ -3,7 +3,7 @@
 `zui.input` turns the compositor's seat into events an app can use: pointer frames, keys,
 modifiers and focus. It reads keys by their position on the keyboard, and by the person's
 layout when libxkbcommon is installed. It repeats held keys on the app's own loop and sets the
-cursor's shape. The code is in `src/input/`.
+cursor's shape. It also has the clipboard. The code is in `src/input/`.
 
 ## The seat
 
@@ -364,6 +364,96 @@ shown again by drawing a cursor image, so it would stay hidden. The compositor t
 whatever it showed last, often the arrow, sometimes the resize arrow of the window border just
 crossed. Cursor images from an xcursor theme for such compositors are not drawn yet (below).
 
+`input.Shape.forEdge(edge)` is the arrow for a window edge that resizes, from
+[`surface.Chrome.edgeAt`](surfaces.md#a-window-without-a-title-bar).
+
+## The clipboard
+
+`input.Clipboard` copies and pastes text and files. On Wayland the bytes go straight from one
+app to the other through a pipe, when they are pasted, so each app can keep the other waiting:
+one that hangs would freeze yours. zui never waits, in either direction.
+
+<!-- snippet: src/input/docs_test.zig#clipboard-start -->
+```zig
+app.clipboard = try .init(gpa, &display.conn, &display.globals, seat.id);
+defer app.clipboard.deinit();
+```
+
+Pass every Wayland message to `clipboard.handle(m)`, and put its `fd` in the loop once: it wakes
+the loop when an app that is reading what you copied can take more.
+
+<!-- snippet: src/input/docs_test.zig#clipboard-loop -->
+```zig
+_ = try loop.add(app.clipboard.fd, std.os.linux.POLL.IN); // once
+```
+
+<!-- snippet: src/input/docs_test.zig#clipboard -->
+```zig
+/// Copy and paste. Nothing here waits for the other app.
+const Clip = struct {
+    gpa: std.mem.Allocator,
+    clipboard: input.Clipboard,
+    /// A paste on its way from another app, and its place in the loop.
+    pasting: ?input.clipboard.Reading = null,
+    slot: ?usize = null,
+    text: std.ArrayList(u8) = .empty,
+
+    fn copy(app: *Clip, text: []const u8, seat: *const input.Seat) !void {
+        try app.clipboard.copy(.{ .text = text }, seat.lastSerial());
+    }
+
+    fn paste(app: *Clip) !void {
+        app.drop(); // a new paste replaces one still on its way
+        switch (try app.clipboard.paste(.text, 1 << 20)) { // 1 MB at most
+            .none => {},
+            .now => |s| { // what this app copied itself
+                defer app.gpa.free(s);
+                try app.text.appendSlice(app.gpa, s);
+            },
+            .reading => |r| app.pasting = r,
+        }
+    }
+
+    fn drop(app: *Clip) void {
+        if (app.pasting) |*r| r.deinit();
+        app.pasting = null;
+    }
+
+    /// On every update.
+    fn step(app: *Clip, loop: anytype, now: u64) !void {
+        app.clipboard.step(now); // carries on with what other apps are reading
+        loop.wakeAt(app.clipboard.deadline());
+        if (app.slot) |i| loop.remove(i);
+        app.slot = null;
+        const r = if (app.pasting) |*r| r else return;
+        const whole = r.step(now) catch return app.drop(); // too long, or the other app hangs
+        if (whole) {
+            try app.text.appendSlice(app.gpa, r.got.items);
+            return app.drop();
+        }
+        app.slot = try loop.add(r.fd, std.os.linux.POLL.IN);
+        loop.wakeAt(r.until);
+    }
+};
+```
+
+- **Give up after 2 s of silence** (`patience_ns`), in either direction. A slow app that keeps
+  sending is not given up on. A paste past the most bytes you allow fails: it is whole or nothing.
+- **A copy needs a serial**: `seat.lastSerial()`, from the key or click that asked for it. A
+  compositor may ignore a copy without one.
+- **Files.** `Content` takes the same files in each form: `files` (GNOME's
+  `x-special/gnome-copied-files`: "copy" or "cut", then an address on each line), `uris`
+  (`text/uri-list`) and `text`. `cut` marks them for KDE too.
+- **Read a cut from both.** Dolphin offers `text/uri-list` and `application/x-kde-cutselection`
+  only, so a file manager that looks for GNOME's mark alone pastes Dolphin's cut as a copy. Ask
+  for `.uris`, then `.kde_cut` ("1" is a cut); copy when the mark can't be read.
+- **`has(kind)`** says what is there without reading it. A window sees another app's clipboard
+  only while it has the keyboard.
+- **SIGPIPE.** An app that stops reading closes the pipe, and writing to it would end your
+  program: Zig's start-up doesn't turn that signal off when `main` takes `std.process.Init.Minimal`.
+  `Clipboard.init` does.
+- What the app copied goes when it exits, unless a clipboard manager kept it (Plasma's does).
+
 ## Testing
 
 `input.testing.Compositor` is a scripted compositor that offers a seat with a pointer and a
@@ -377,7 +467,7 @@ that every pointer frame has one owner.
 
 ## What isn't there yet
 
-- **Clipboard and drag and drop** (`wl_data_device`): planned.
+- **Drag and drop**, pictures on the clipboard, and the **primary selection** (middle-click paste).
 - **Input methods** (`text-input-v3`, and preedit: the accent shown while a sequence goes on).
   Commits are the place their text will come from.
 - **More than one seat.**

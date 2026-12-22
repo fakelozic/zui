@@ -107,7 +107,7 @@ yet, or a command keeps no log) have none unless `main` calls `os.log.setApp("ta
    own after it never sees a call. See [D-Bus](concepts/dbus.md#a-tray-icon). (v0.0.1 said to
    route calls to `server.handle` first, then to the app's objects; that never reached them.)
 4. **Then text.** `text.system` finds the system's fonts (fontconfig's names, without
-   fontconfig). Make a `Fonts`, a `GlyphCache` and a `Renderer`. `drawText` paints one line
+   fontconfig), and `text.desktop` the ones the person chose for their desktop. Make a `Fonts`, a `GlyphCache` and a `Renderer`. `drawText` paints one line
    straight into a canvas, with the same fit and "…" as a draw list.
 5. **Then the windows.** The shape of a zui app is a struct with `handle(m)` (every Wayland
    message) and `update(loop)` (everything else), run by `Loop`:

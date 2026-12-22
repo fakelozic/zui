@@ -5,6 +5,22 @@ Every change an app might notice, newest first. Breaking changes say how to migr
 
 ## 0.2.0-dev (unreleased)
 
+- [`input.Clipboard`](docs/concepts/input.md#the-clipboard) copies and pastes text and files, and
+  never holds up a frame: a paste is a `Reading` the loop carries on with, and what another app
+  reads from us goes out as fast as it takes it. It marks and reads cut files as KDE and GNOME
+  do. `input.testing.Compositor` scripts the other app.
+- [`surface.Chrome`](docs/concepts/surfaces.md#a-window-without-a-title-bar) is the frame of a
+  window without a title bar: round corners, blur and opaque regions that follow them, an
+  outline, and edges that resize. `input.Shape.forEdge` gives the cursor over an edge, and
+  `draw.corner` measures how a round box sits in the window's corner.
+- [`text.desktop.load`](docs/concepts/text.md#the-desktops-own-fonts) takes the fonts the person
+  chose for their desktop (KDE's settings, else fontconfig's), within a time limit.
+  `text.system.mono` lists the usual monospace files.
+- `scripts/pins DIR...` lists the zui commit each app is pinned to, and fails when they differ.
+- **Migration** — Three public names that nothing used are gone: `surface.layer.max_catch_rects`
+  (never enforced), `draw.List.capacityBytes` and `os.signals.defaultChildSignal`. A program
+  that waits for its children and may be started with SIGCHLD ignored sets that signal back to
+  its default itself.
 - Snapping is exact at every scale the fractional-scale protocol can send. At 7/6 (140/120,
   1.1666666 as a float) and 47 other scales between 0.5× and 4×, a window's snapped box came out
   one device pixel short of its buffer at some sizes (603×405 at 7/6), leaving an uncut last row

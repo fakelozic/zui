@@ -33,6 +33,37 @@ fonts (Inter, Noto Sans, DejaVu Sans) that parses, read-only and private, and gi
 the log. A font file must be a plain file of at most 16 MB. Keep the mapping as long as the
 fonts use it; an app that falls back to an embedded face when none is found never fails here.
 
+### The desktop's own fonts
+
+An app that should look like the rest of the desktop takes the fonts the person chose.
+`text.desktop.load` adds one face for each role, in order:
+
+<!-- snippet: src/text/docs_test.zig#desktop -->
+```zig
+/// The desktop's text font at two weights, and its monospace font.
+fn desktopFonts(fonts: *text.Fonts, environ: os.Environ) !text.desktop.Loaded {
+    return text.desktop.load(fonts, environ, &.{
+        .{ .kind = .sans }, // face 0, at the desktop's weight
+        .{ .kind = .sans, .weight = 700 }, // face 1
+        .{ .kind = .mono }, // face 2
+    }, text.desktop.limit_ns);
+}
+```
+
+- **On KDE** it reads `font=` and `fixed=` from `kdeglobals`: the distribution's, then the
+  person's, as KDE does. With neither it takes Plasma's own defaults, Noto Sans and Hack.
+  Elsewhere it asks for `sans-serif` and `monospace`.
+- `fc-match` finds the files, one run for each role, all at once: about 10 ms in all. **They share
+  a time limit** (1 s), so a hung fontconfig can't keep the window from opening; what doesn't
+  answer in time gets a common font instead, and `Loaded.unsure` says so.
+- A late `fc-match` is left running, as it may be rebuilding fontconfig's cache. Call
+  `loaded.late.reap()` now and then to collect it.
+- `display` asks for the family's cut for big sizes ("Inter Display"), and `families` names fonts
+  of the app's own to try first. `loaded.family(i)` says which one it became.
+- Tests and pictures should use an embedded font: these differ on every machine.
+
+### The fonts zui ships
+
 zui ships Inter Medium, Inter Bold and Inter Variable (SIL Open Font License, see
 `THIRD_PARTY.md`) as `zui.ui.fonts.inter_medium`, `inter_bold` and `inter_variable`. A program
 holds only the ones it names.

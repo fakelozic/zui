@@ -1967,6 +1967,53 @@ test "blur is skipped without the effect, and null before any blur makes nothing
     try h.finish();
 }
 
+// ---- The window frame ----
+
+test "the frame sends its regions once, and again only when the size, state, scale or opaqueness changes" {
+    var h: Harness = .{};
+    try h.start();
+    defer h.finish() catch {};
+    var t: Toplevel = undefined;
+    try t.init(&h.display, .{ .decorations = .client, .surface = .{ .format = .argb8888 }, .size = .{ 300, 200 } });
+    defer t.deinit();
+    _ = try h.pump(&t);
+    var chrome: root.Chrome = .{};
+    const Seen = struct {
+        /// How many requests one round of `blur` and `markOpaque` queued, and what `blur` said.
+        fn round(c: *root.Chrome, w: *Toplevel, solid: bool) !struct { bool, usize } {
+            const before = w.surface.display.conn.out_len;
+            const redraw = try c.blur(w);
+            try c.markOpaque(w, solid);
+            return .{ redraw, w.surface.display.conn.out_len - before };
+        }
+    };
+    const first = try Seen.round(&chrome, &t, true);
+    try testing.expect(first[0] and first[1] > 0);
+    for (0..3) |_| {
+        const again = try Seen.round(&chrome, &t, true);
+        try testing.expect(!again[0] and again[1] == 0);
+    }
+    try t.surface.commit(false);
+    try h.sync();
+    // Floating: the corners are cut out, so it takes more than one rectangle.
+    try testing.expect(h.comp.surface(t.surface.id).?.blur_rects > 1);
+    // Drawn see-through: only the opaque region goes, and the window needn't be drawn again.
+    const clear = try Seen.round(&chrome, &t, false);
+    try testing.expect(!clear[0] and clear[1] > 0);
+    try testing.expectEqual(@as(usize, 0), (try Seen.round(&chrome, &t, false))[1]);
+    // Maximized: the whole window, in one rectangle, and it is drawn again.
+    try h.send(setStates, .{@as([]const u32, &.{p.xdg_toplevel.State.maximized})});
+    try h.send(Compositor.configureToplevel, .{ t.surface.id, 0, 0 });
+    _ = try h.pump(&t);
+    const max = try Seen.round(&chrome, &t, false);
+    try testing.expect(max[0] and max[1] > 0);
+    try testing.expect(!(try Seen.round(&chrome, &t, false))[0]);
+    try t.surface.commit(false);
+    try h.sync();
+    try testing.expectEqual(@as(i32, 1), h.comp.surface(t.surface.id).?.blur_rects);
+    try h.finish();
+}
+
 // ---- Loop ----
 
 test "an idle loop sleeps with no timeout until a source wakes it" {

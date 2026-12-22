@@ -24,8 +24,8 @@ and `ui` while keeping its own loop.
  zui.text       TrueType, rasteriser, glyph cache, measure, wrap         (phase 2: done)
  zui.surface    toplevel, layer, lock, blur, shm buffers, scale, Loop    (phase 2: done;
                 popups in phase 4)
- zui.input      seat, pointer, keyboard, key repeat, cursor shapes       (phase 2: done;
-                clipboard in phase 4)
+ zui.input      seat, pointer, keyboard, key repeat, cursor shapes,      (phase 2: done)
+                clipboard
  zui.wl         own wire client, one scanner, protocol XMLs              (phase 1: done)
  zui.desktop    theme sources, icon themes, .desktop files, images       (phase 5)
  zui.dbus       wire, connection, tray, menus, MPRIS, notifications      (phase 5; wire,
@@ -41,12 +41,13 @@ and `ui` while keeping its own loop.
 | `dbus` | `src/dbus/root.zig` | `os` | the D-Bus wire format and connection, the bus helpers, the portal's theme, the tray item with its menu, a fake bus for tests |
 | `wl` | `src/wl/root.zig` | `os` | the Wayland wire client, interface descriptors, zui's generated protocols, `Globals`, a fake compositor for tests |
 | `draw` | `src/draw/root.zig` | (none) | colours, geometry, the draw list, damage, the CPU canvas, PNG and goldens |
-| `text` | `src/text/root.zig` | `os`, `draw` | fonts (static and variable), system fonts mapped from disk (`text.system`, the only use of `os`), the glyph cache, measure, wrap, the "…" cut |
-| `surface` | `src/surface/root.zig` | `os`, `wl`, `draw` | `Display` and outputs, `Surface`, `Toplevel`, layer surfaces and the catcher, `Lock`, shm buffers, `Loop`, a scripted compositor for tests |
-| `input` | `src/input/root.zig` | `os`, `wl` | `Seat`, pointer frames, keyboard (positional and xkb), key repeat, cursor shapes, a scripted seat for tests |
+| `text` | `src/text/root.zig` | `os`, `draw` | fonts (static and variable), system fonts mapped from disk (`text.system`), the desktop's own fonts (`text.desktop`; the two are the only use of `os`), the glyph cache, measure, wrap, the "…" cut |
+| `surface` | `src/surface/root.zig` | `os`, `wl`, `draw` | `Display` and outputs, `Surface`, `Toplevel`, `Chrome` (the frame of a window without a title bar), layer surfaces and the catcher, `Lock`, shm buffers, `Loop`, a scripted compositor for tests |
+| `input` | `src/input/root.zig` | `os`, `wl` | `Seat`, pointer frames, keyboard (positional and xkb), key repeat, cursor shapes, the clipboard, a scripted seat for tests |
 | `motion` | `src/motion/root.zig` | (none) | `Track` (springs, flings, tweens), `Part`, `Timeline`, `Keyframes`, `Clock`, `mix`, `Transform` and `Pose`, `Grip`. Pure functions of state and time: no clock, no memory, no drawing |
 | `ui` | `src/ui/root.zig` | `draw`, `text`, `motion` | `Ui` (frames, input, focus, ids and scopes, layout, damage), the button (and its behaviour alone, `feel.zig`, for apps with their own renderer), the theme, fades, motion in a view (`Ui.animate` and the rest), drags, the embedded Inter fonts, the headless test harness with `Replay`. No window or platform code, so it ports as it is |
 | `run` | `src/run/root.zig` | `os`, `wl`, `draw`, `text`, `surface`, `input`, `motion`, `ui` | `zui.run`: the Wayland adapter that feeds a `Ui` from the seat and presents its frames |
+| `android` | `src/android/root.zig` | `os`, `draw`, `text`, `ui` | `zui.android`: a zui app as an Android app, behind a small Kotlin activity (`src/android/kotlin/`) |
 | `zui` | `src/zui.zig` | all of the above | re-exports each layer: `zui.os`, `zui.wl`, ..., `zui.ui`, `zui.Ui`, `zui.run` |
 
 Tools that run at build time live in `tools/`: `doccheck.zig`, `docsnip.zig` and `apidoc.zig` (see

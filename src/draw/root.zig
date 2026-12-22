@@ -33,6 +33,8 @@ pub const replay_mod = @import("replay.zig");
 pub const png = @import("png.zig");
 /// Golden-image comparison for tests.
 pub const golden = @import("golden.zig");
+/// How a round box sits in a round window's corner: the band between them, the clearance.
+pub const corner = @import("corner.zig");
 /// Ordered-dither light: a press's burst, a glow round a label, a clearing wipe.
 pub const dither = @import("dither.zig");
 

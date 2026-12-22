@@ -14,6 +14,7 @@
 //! - Key repeat: `Seat.deadline()` for the loop's `wakeAt`, `Seat.repeat(now)` for the repeats
 //!   due.
 //! - `Shape`: cursor shapes by name (`wp_cursor_shape_v1`).
+//! - `Clipboard`: copying and pasting text and files (`wl_data_device`), never waiting.
 //! - `testing.Compositor`: a scripted seat compositor for tests.
 //!
 //! **Where it sits.** Below `surface` (PLAN.md §4.1), importing only `os` and `wl`: it takes a
@@ -23,8 +24,8 @@
 //! round, so the dependency must point this way. `draw` isn't needed: positions stay plain
 //! `f32` logical pixels.
 //!
-//! Not here yet: clipboard (phase 4), input methods (`text-input-v3`), cursor images for compositors without cursor shapes, more than one seat, touch,
-//! tablets. See docs/concepts/input.md.
+//! Not here yet: dragging things in and out, input methods (`text-input-v3`), cursor images for
+//! compositors without cursor shapes, more than one seat, touch, tablets. See docs/concepts/input.md.
 
 const std = @import("std");
 
@@ -46,6 +47,8 @@ pub const typing = @import("typing.zig");
 pub const repeat = @import("repeat.zig");
 /// Cursor shapes.
 pub const cursor = @import("cursor.zig");
+/// Copying and pasting.
+pub const clipboard = @import("clipboard.zig");
 /// The events the seat hands out.
 pub const event = @import("event.zig");
 /// The seat.
@@ -87,6 +90,8 @@ pub const Shortcut = keys.Shortcut;
 pub const Keysym = keys.Keysym;
 /// A cursor shape.
 pub const Shape = cursor.Shape;
+/// The clipboard, through one seat.
+pub const Clipboard = clipboard.Clipboard;
 
 test {
     std.testing.refAllDecls(@This());
@@ -107,8 +112,11 @@ test {
     std.testing.refAllDecls(typing.Typing);
     std.testing.refAllDecls(repeat.Repeat);
     std.testing.refAllDecls(testing.Compositor);
+    std.testing.refAllDecls(Clipboard);
+    std.testing.refAllDecls(clipboard.Reading);
     _ = @import("tests.zig");
     _ = @import("typing_tests.zig");
+    _ = @import("clipboard_tests.zig");
     _ = @import("fuzz.zig");
     _ = @import("docs_test.zig");
 }

@@ -5,12 +5,13 @@ build on. It grows into a full guide as phase 3a's widgets land.
 
 ## What it runs on
 
-- **Linux 6.0 or newer** (the kernel Android phones run today), on a Wayland compositor, KDE Plasma (KWin) first. Tested on headless KWin 6.8 and Mutter 51; not yet
-  on Hyprland or in a real desktop session (see [Compositors](compositors.md)). Older kernels aren't supported, and the code doesn't keep
+- **Linux 6.0 or newer** (the kernel Android phones run today), on a Wayland compositor, KDE Plasma (KWin) first. Tested on headless KWin 6.8 and Mutter 51, not yet
+  on Hyprland (see [Compositors](compositors.md)). Older kernels aren't supported, and the code doesn't keep
   fallbacks for them.
 - **Zig 0.17.1.** At run time, glibc (for `dlopen`) and libxkbcommon if the app uses xkb keys.
 - **Android** is next. The layers below the window (`os`, `draw`, `text`, and the rest) build for 64-bit ARM
-  Android and pass their tests on a phone (`scripts/android-tests.sh`), but there is no Android window yet.
+  Android and pass their tests on a phone (`scripts/android-tests.sh`). `zui.android` runs a zui app as an
+  Android app; its guide is the comment at the top of `src/android/root.zig`.
   **Windows** comes once everything works and is stable.
 
 ## What works today
@@ -86,7 +87,7 @@ windows have none yet.
 |---|---|
 | 3a | The rest of the widgets, the portal's theme: a window with working controls in about 40 lines (`zui.run`, the button and [flexible layout](concepts/layout.md) are here) |
 | 3b | The settings kit: rows, sidebars, card grids, lists |
-| 4 | Text fields, popups, menus, dialogs, the clipboard |
+| 4 | Text fields, popups, menus, dialogs |
 
 PLAN.md §6 lists every phase.
 

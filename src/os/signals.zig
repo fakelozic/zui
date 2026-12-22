@@ -55,14 +55,6 @@ pub fn ignorePipe() void {
     _ = linux.sigaction(.PIPE, &ignore, null);
 }
 
-/// Puts SIGCHLD back to its default. A parent can hand a program SIGCHLD set to "ignore", which
-/// survives `execve`; the kernel then reaps children itself and every wait fails with ECHILD.
-/// Call it before the first `spawn` (lesson from rite, 2026-12-06).
-pub fn defaultChildSignal() void {
-    const default: linux.Sigaction = .{ .handler = .{ .handler = linux.SIG.DFL }, .mask = linux.sigemptyset(), .flags = 0 };
-    _ = linux.sigaction(.CHLD, &default, null);
-}
-
 test "a blocked stop signal is read from the descriptor, once" {
     // Block in this thread only for the test, then restore the old mask.
     var old: linux.sigset_t = undefined;

@@ -26,7 +26,7 @@ Then do M1 step 1.
 | os | `src/os/` | Raw syscalls, `spawn`, `signals`, `load` | `os.sys.fstat` is raw `statx` |
 | wl | `src/wl/` | Own wire client from `protocols/*.xml` | `wl/sys.zig` stays separate (§6) |
 | surface | `src/surface/` | `Display`, `Toplevel`, `LayerSurface`, lock, `shm`, `Loop` | Frame callbacks only; no `wp_presentation`, no `xdg_popup`. `pace_resize`, `reclaim_hidden_ns` opt-in, unmeasured on a compositing KWin |
-| input | `src/input/` | `Seat`, pointer frames with `Scroll`, xkb by `dlopen`, Compose, repeat | Touch is a capability bit only. No clipboard |
+| input | `src/input/` | `Seat`, pointer frames with `Scroll`, xkb by `dlopen`, Compose, repeat | Clipboard: text and files. Touch is a capability bit only. No drag and drop |
 | draw, text | `src/draw/`, `src/text/` | CPU `Canvas`, damage, `replay`, goldens; TrueType, variable fonts, graphemes | No shaping, fallback, emoji or RTL ([text.md](docs/concepts/text.md)) |
 | motion | `src/motion/` | Time-pure `Track`, springs, timelines, `Grip` | — |
 | ui | `src/ui/` | `Ui`; `button`, `toggle`, `segmented`, `flex`, `custom`, `handle`, `textTarget`; queries `find`, `focused`, `held`; `testing.Harness` | `Event` has no scroll or touch id. No scroll region. Segmented has no Up/Down |
@@ -183,11 +183,11 @@ beside M2. M3 and M4 both change `src/run/root.zig`, so they don't run together.
   restyles every control without forking it. A short recipe for a fully custom look through
   `custom` and `feel`.
   A window without a title bar: G2 corners cut by the app, blur cut to them, resize from the
-  edges and a zoom for the whole window. It replaces `chrome.zig`, copied in Buzz, Glance and
-  Tally today.
+  edges and a zoom for the whole window. **Done 2026-12-22 but for the zoom:** `surface.Chrome`
+  replaces `chrome.zig`, copied in Buzz, Glance and Tally until then.
   The desktop's own fonts in `text.system`: KDE's `font=` and `fixed=` from `kdeglobals`, found
-  with `fc-match` and mapped, else fontconfig's `sans-serif` and `monospace`. It replaces
-  `desktop_fonts.zig`, copied in Buzz, Glance and Tally today.
+  with `fc-match` and mapped, else fontconfig's `sans-serif` and `monospace`. **Done 2026-12-22:**
+  `text.desktop`, which replaces `desktop_fonts.zig`, copied in Buzz, Glance and Tally until then.
 - **Accessible design.** A visible focus ring on every control. Extend the existing contrast tests
   (labels 4.5:1, focus ring 3:1) to every control part at 3:1 in both default themes, and fix what
   fails; the dark accent against the background is the suspect. Reduced motion everywhere. Queries
@@ -250,7 +250,10 @@ release. One owner; it touches no milestone's files.
 - **Workflow.** A search field and a password field.
 - **Build.** A single-line field on `textTarget`, `typed` and `inputText`, with Compose. Caret and
   selection by grapheme, drag to select, bounded undo, password masking, focus returned where it
-  was. Clipboard through `wl_data_device`; `Seat` already keeps the serial it needs.
+  was. The clipboard is there since 2026-12-22 (`input.Clipboard`); the field wires it up. Found
+  while porting Buzz: nothing says when the clipboard's contents change (Buzz compares
+  `Clipboard.selection` round each message), and `surface.testing.Compositor` has no seat or
+  clipboard, so a test of a window and a paste together needs a second compositor.
 - **Gates.** Replayed typing, selection and paste through the harness, with the 4096-byte cap
   tested. No allocations per keystroke. No caret wakeups while unfocused; focused wakeups counted.
   Copy and paste on the scripted compositor.
@@ -365,8 +368,7 @@ starting point, and a broken answer that fails with its reason.
   pushed only after its pin is verified. App tests run offline with generated fixtures.
 - **API.** Public changes go through `api-check`. Changes to error sets or errno reporting wait for
   a deliberate breaking release. That is why merging `wl/sys.zig` into `os.sys` was rejected: it
-  added `AlreadyExists` to `wl.Error` and `input.Error`. `max_catch_rects` and
-  `List.capacityBytes` wait for that release too.
+  added `AlreadyExists` to `wl.Error` and `input.Error`.
 
 **Deferred on purpose**, each with what brings it back:
 

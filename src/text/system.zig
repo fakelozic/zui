@@ -35,6 +35,22 @@ pub const sans = [_][*:0]const u8{
     "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
 };
 
+/// Where the common monospace faces live, best first: JetBrains Mono, Noto Sans Mono, Hack, then
+/// DejaVu Sans Mono. Regular weight.
+pub const mono = [_][*:0]const u8{
+    "/usr/share/fonts/jetbrains-mono-fonts/JetBrainsMono-Regular.ttf",
+    "/usr/share/fonts/TTF/JetBrainsMono-Regular.ttf",
+    "/usr/share/fonts/google-noto/NotoSansMono-Regular.ttf",
+    "/usr/share/fonts/noto/NotoSansMono-Regular.ttf",
+    "/usr/share/fonts/truetype/noto/NotoSansMono-Regular.ttf",
+    "/usr/share/fonts/source-foundry-hack-fonts/Hack-Regular.ttf",
+    "/usr/share/fonts/TTF/Hack-Regular.ttf",
+    "/usr/share/fonts/truetype/hack/Hack-Regular.ttf",
+    "/usr/share/fonts/dejavu-sans-mono-fonts/DejaVuSansMono.ttf",
+    "/usr/share/fonts/TTF/DejaVuSansMono.ttf",
+    "/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf",
+};
+
 /// A file mapped read-only. Keep it mapped while any face reads from it.
 pub const Mapped = struct {
     data: []const u8,
@@ -78,10 +94,10 @@ test "a missing, empty or non-font file is skipped; a font file is mapped and pa
     // /dev/null is not a plain file either; /etc/hostname-like small files fail the font check.
     try std.testing.expect(map("/dev/null") == null);
     try std.testing.expect(first(&.{ "/nonexistent/a.ttf", "/proc/self/status" }) == null);
-    // Whatever sans font this machine has (none on a bare CI box: then there is nothing to check).
-    if (first(&sans)) |found| {
+    // Whatever fonts this machine has (none on a bare CI box: then there is nothing to check).
+    for ([_][]const [*:0]const u8{ &sans, &mono }) |paths| if (first(paths)) |found| {
         defer found.mapped.unmap();
         const f = try font_mod.Font.init(found.mapped.data);
         try std.testing.expect(f.glyphIndex('a') != 0);
-    }
+    };
 }

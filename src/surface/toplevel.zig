@@ -22,7 +22,8 @@
 //! picks client-side, `decorations` is `.client` and the app must draw its own title bar and
 //! edges. TODO(phase 3a): tape's frame (shadow margin, squircle corners, resize grips, a title
 //! bar) belongs to `zui.ui`; this layer gives the pieces it needs: `margin` for the shadow,
-//! `move`, `resize` and `showMenu`.
+//! `move`, `resize` and `showMenu`. A window with no title bar at all has its frame already:
+//! `Chrome` (chrome.zig).
 
 const std = @import("std");
 const os = @import("os");

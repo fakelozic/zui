@@ -2,7 +2,8 @@
 //! harness that connects a `Seat` to it.
 //!
 //! It offers `wl_compositor` (so tests have real surface ids), `wl_seat` at a chosen version with
-//! chosen capabilities and a name, and `wp_cursor_shape_manager_v1` (or not). When the client
+//! chosen capabilities and a name, `wp_cursor_shape_manager_v1` (or not) and
+//! `wl_data_device_manager` (the clipboard, or not). When the client
 //! gets a keyboard it sends a keymap (an xkb text in a memfd, `no_keymap`, a short file, a
 //! write-only descriptor...) and `repeat_info`. Tests then post pointer and keyboard events in
 //! any order and grouping, and change the capabilities mid-session. It records what the client
@@ -79,6 +80,8 @@ pub const Compositor = struct {
     seat_name: []const u8 = "seat0",
     /// The cursor-shape manager's version offered; 0 offers none.
     shape_version: u32 = 2,
+    /// The `wl_data_device_manager` version offered (the clipboard); 0 offers none.
+    data_version: u32 = 3,
     /// Offer no seat at all.
     no_seat: bool = false,
     /// The keymap sent with each new keyboard; null sends `no_keymap` with an empty file.
@@ -129,12 +132,38 @@ pub const Compositor = struct {
     enter_count: usize = 0,
     /// Cursor requests with an older enter's serial: a real compositor ignores them.
     stale_cursor_serials: u32 = 0,
+    /// The client's data device (0: none), and whether it released it.
+    data_device: u32 = 0,
+    /// See `data_device`.
+    data_device_released: bool = false,
+    /// The client's data source made last, and the MIME types it offered, each ending in a line end.
+    data_source: u32 = 0,
+    /// See `data_source`.
+    source_mimes_buf: [512]u8 = undefined,
+    /// See `data_source`.
+    source_mimes_len: usize = 0,
+    /// Data sources the client destroyed.
+    sources_destroyed: u32 = 0,
+    /// The data source on the clipboard (0: none, or another app's), and the serial it came with.
+    selected: u32 = 0,
+    /// See `selected`.
+    selected_serial: u32 = 0,
+    /// The offers another app's clipboard was sent as that the client destroyed.
+    offers_destroyed: u32 = 0,
+    /// The client accepted a MIME type of something dragged over it.
+    offer_accepted: bool = false,
+    /// The MIME type the client last asked an offer for.
+    asked_mime_buf: [64]u8 = undefined,
+    /// See `asked_mime_buf`.
+    asked_mime_len: usize = 0,
+    /// The writing end the client gave with it, for the test to write into; -1 once taken.
+    asked_fd: os.sys.fd_t = -1,
     /// Problems seen with what the client did, as text (`problem(i)`); only the first 8 are kept.
     problems: [8][96]u8 = undefined,
     /// How many problems were seen (only the first 8 are kept).
     problem_count: usize = 0,
 
-    offers: [3]wl.testing.Offer = undefined,
+    offers: [4]wl.testing.Offer = undefined,
 
     /// Starts the fake on its thread and returns the client's end.
     pub fn start(comp: *Compositor) !wl.Conn {
@@ -149,6 +178,10 @@ pub const Compositor = struct {
             comp.offers[n] = .{ .interface = &p.wp_cursor_shape_manager_v1.interface, .version = comp.shape_version };
             n += 1;
         }
+        if (comp.data_version > 0) {
+            comp.offers[n] = .{ .interface = &p.wl_data_device_manager.interface, .version = comp.data_version };
+            n += 1;
+        }
         comp.fake = .{ .globals = comp.offers[0..n], .on_request = onRequest, .on_bind = onBind, .context = comp };
         return comp.fake.start();
     }
@@ -156,6 +189,7 @@ pub const Compositor = struct {
     /// Waits for the fake to stop (close the client's connection first); returns what stopped
     /// it, if that was an error.
     pub fn join(comp: *Compositor) !void {
+        defer if (comp.takeAsked()) |fd| os.sys.close(fd);
         try comp.fake.join();
     }
 
@@ -180,6 +214,24 @@ pub const Compositor = struct {
     /// Flushes the client and waits until the fake has handled all of it and sent its answers.
     pub fn sync(comp: *Compositor, client: *wl.Conn) !void {
         try comp.send(client, nothing, .{});
+    }
+
+    /// The MIME types the client's last data source offered, each ending in a line end.
+    pub fn sourceMimes(comp: *const Compositor) []const u8 {
+        return comp.source_mimes_buf[0..comp.source_mimes_len];
+    }
+
+    /// The MIME type the client last asked an offer for.
+    pub fn askedMime(comp: *const Compositor) []const u8 {
+        return comp.asked_mime_buf[0..comp.asked_mime_len];
+    }
+
+    /// The writing end the client gave when it asked an offer for its data, once. The caller
+    /// writes into it, as the other app would, and closes it.
+    pub fn takeAsked(comp: *Compositor) ?os.sys.fd_t {
+        if (comp.asked_fd < 0) return null;
+        defer comp.asked_fd = -1;
+        return comp.asked_fd;
     }
 
     /// The shapes set so far.
@@ -279,6 +331,43 @@ pub const Compositor = struct {
         try comp.postKeymap(comp.keyboard, spec);
     }
 
+    /// Another app's clipboard: a new offer with `mimes`, put on the client's clipboard. The
+    /// client's own source, if it was there, is told it was replaced.
+    pub fn offerSelection(comp: *Compositor, mimes: []const []const u8) anyerror!void {
+        const id = try comp.offerData(mimes);
+        try comp.fake.post(p.wl_data_device, comp.data_device, .{ .selection = .{ .id = id } });
+        if (comp.selected != 0) try comp.fake.post(p.wl_data_source, comp.selected, .{ .cancelled = .{} });
+        comp.selected = 0;
+    }
+
+    /// Empties the clipboard: an app cleared it, or quit.
+    pub fn clearSelection(comp: *Compositor) anyerror!void {
+        try comp.fake.post(p.wl_data_device, comp.data_device, .{ .selection = .{ .id = 0 } });
+    }
+
+    /// Drags something with `mimes` over `surface`, and away again or dropped.
+    pub fn dragOver(comp: *Compositor, surface: u32, mimes: []const []const u8, dropped: bool) anyerror!void {
+        const id = try comp.offerData(mimes);
+        const dev = comp.data_device;
+        try comp.fake.post(p.wl_data_device, dev, .{ .enter = .{ .serial = comp.fake.nextSerial(), .surface = surface, .x = .fromInt(5), .y = .fromInt(5), .id = id } });
+        try comp.fake.post(p.wl_data_device, dev, .{ .motion = .{ .time = 1, .x = .fromInt(6), .y = .fromInt(6) } });
+        if (dropped) try comp.fake.post(p.wl_data_device, dev, .{ .drop = .{} }) else try comp.fake.post(p.wl_data_device, dev, .{ .leave = .{} });
+    }
+
+    fn offerData(comp: *Compositor, mimes: []const []const u8) !u32 {
+        if (comp.data_device == 0) return error.NoDataDevice;
+        const id = try comp.fake.conn.create(&p.wl_data_offer.interface, comp.fake.conn.version(comp.data_device));
+        try comp.fake.post(p.wl_data_device, comp.data_device, .{ .data_offer = .{ .id = id } });
+        for (mimes) |m| try comp.fake.post(p.wl_data_offer, id, .{ .offer = .{ .mime_type = m } });
+        return id;
+    }
+
+    /// Another app asks for what the client copied, as `mime`, to be written into `fd` (which is
+    /// closed here once it is sent).
+    pub fn askSource(comp: *Compositor, mime: []const u8, fd: os.sys.fd_t) anyerror!void {
+        try comp.fake.post(p.wl_data_source, comp.data_source, .{ .send = .{ .mime_type = mime, .fd = @fromBackingInt(fd) } });
+    }
+
     /// Posts a message of raw words to object `id` with `opcode`, whatever its signature says:
     /// for the fuzz test's malformed messages. Only for opcodes that carry no descriptor.
     pub fn raw(comp: *Compositor, id: u32, opcode: u16, words: []const u32) anyerror!void {
@@ -375,6 +464,57 @@ pub const Compositor = struct {
                 comp.shape_devices_destroyed += 1;
                 if (comp.shape_device == m.id) comp.shape_device = 0;
             }
+        } else return comp.onData(m, name);
+        return false;
+    }
+
+    /// The clipboard's requests. True for one that carried a descriptor, which is taken here: the
+    /// fake would take it again.
+    fn onData(comp: *Compositor, m: wl.Message, name: []const u8) !bool {
+        var buf: [8]wl.Arg = undefined;
+        if (m.is(p.wl_data_device_manager)) {
+            const args = try m.args(&buf);
+            if (eq(name, "get_data_device")) {
+                comp.data_device = args[0].new_id;
+            } else if (eq(name, "create_data_source")) {
+                comp.data_source = args[0].new_id;
+                comp.source_mimes_len = 0;
+            }
+        } else if (m.is(p.wl_data_source)) {
+            const args = try m.args(&buf);
+            if (eq(name, "offer")) {
+                const mime = args[0].string orelse "";
+                const left = comp.source_mimes_buf[comp.source_mimes_len..];
+                const line = std.fmt.bufPrint(left, "{s}\n", .{mime}) catch {
+                    comp.note("too many MIME types", .{});
+                    return false;
+                };
+                comp.source_mimes_len += line.len;
+            } else if (eq(name, "destroy")) {
+                comp.sources_destroyed += 1;
+                if (comp.selected == m.id) comp.selected = 0;
+            }
+        } else if (m.is(p.wl_data_device)) {
+            const args = try m.args(&buf);
+            if (eq(name, "set_selection")) {
+                const was = comp.selected;
+                comp.selected = args[0].object;
+                comp.selected_serial = args[1].uint;
+                // The replaced source is told, as real compositors do.
+                if (was != 0 and was != comp.selected) try comp.fake.post(p.wl_data_source, was, .{ .cancelled = .{} });
+            } else if (eq(name, "release")) comp.data_device_released = true;
+        } else if (m.is(p.wl_data_offer)) {
+            const args = try m.args(&buf);
+            if (eq(name, "receive")) {
+                if (comp.takeAsked()) |fd| os.sys.close(fd);
+                const mime = args[0].string orelse "";
+                comp.asked_mime_len = @min(mime.len, comp.asked_mime_buf.len);
+                @memcpy(comp.asked_mime_buf[0..comp.asked_mime_len], mime[0..comp.asked_mime_len]);
+                comp.asked_fd = @backingInt(args[1].fd);
+                return true;
+            } else if (eq(name, "accept")) {
+                comp.offer_accepted = comp.offer_accepted or args[1].string != null;
+            } else if (eq(name, "destroy")) comp.offers_destroyed += 1;
         }
         return false;
     }

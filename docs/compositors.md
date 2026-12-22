@@ -136,11 +136,11 @@ desktop tests.
 
 - `xdg_popup` placement (flip and slide) differs most between compositors; it comes with popups
   in phase 4, and its cases will be listed here.
-- What zui's own code has run on: headless KWin 6.8.4 and headless Mutter 51.1, in the
-  sandbox only. There, the probe's window (both), layer bar and catcher (KWin) were configured
+- What zui has run on: a KDE Plasma desktop, through the apps built on it (lull, and ryos's file
+  manager, picture viewer and calculator), and headless KWin 6.8.4 and Mutter 51.1 in the
+  sandbox. In the sandbox, the probe's window (both), layer bar and catcher (KWin) were configured
   and drawn with no protocol error, and the window's frame callback came back on Mutter. It
-  has not run on Hyprland, nor in a real desktop session, and the session lock has not run
-  on any real compositor (neither sandboxed one offers it). Blur was asked for nowhere real.
-  The other points above come from the apps zui was taken from.
+  has not run on Hyprland, and the session lock has not run on any real compositor (neither
+  sandboxed one offers it). The other points above come from the apps zui was taken from.
 - KWin configured the probe's window at 240×150 when it asked for 240×120; Mutter kept
   240×120. Why is not known yet.

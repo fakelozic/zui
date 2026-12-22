@@ -70,6 +70,39 @@ const App = struct {
 };
 // end-snippet
 
+// snippet: chrome
+/// A window without a title bar: round corners, blur behind them, resized from its edges.
+const Frameless = struct {
+    window: surface.Toplevel = undefined,
+    chrome: surface.Chrome = .{},
+
+    /// A press at (`x`, `y`) of the window. True when it began a resize: the edges come before
+    /// anything inside the window. `input.Shape.forEdge(edge)` is the cursor over an edge.
+    fn pressed(app: *Frameless, seat: u32, serial: u32, x: f32, y: f32) !bool {
+        const edge = app.chrome.edgeAt(&app.window, x, y);
+        if (edge == 0) return false;
+        try app.window.resize(seat, serial, edge);
+        return true;
+    }
+
+    fn paint(app: *Frameless) !void {
+        // Sends nothing until the size, scale or state changes; then all of it is drawn again.
+        if (try app.chrome.blur(&app.window)) app.window.surface.damageAll();
+        if (!app.window.wantsFrame()) return;
+        const frame = (try app.window.begin()) orelse return;
+        const redraw = frame.redraw.items();
+        var canvas = frame.canvas();
+        for (redraw) |dirty| {
+            canvas.clip = dirty;
+            canvas.clear(dirty, .hexAlpha(0x20242c, 0.8));
+        }
+        // Last: cuts the corners and draws the outline, inside what was painted.
+        app.chrome.finish(&app.window, frame.pixels, frame.width, frame.height, frame.scale, redraw);
+        try app.window.present(&frame);
+    }
+};
+// end-snippet
+
 /// A scripted compositor and a display on it, for one example.
 fn startDisplay(comp: *surface.testing.Compositor, display: *surface.Display) !void {
     comp.watchdog_ns = watchdog_ns;
@@ -247,6 +280,40 @@ test "the docs' example: see-through glass with blur behind it" {
         // Premultiplied: 60% of the background colour, alpha 0.6.
         const px = comp.pixel(app.window.surface.id, 2, 2).?;
         try testing.expectEqual(@as(u32, 153), px >> 24);
+    }
+    try finish(&comp, &display);
+}
+
+test "the docs' example: a window without a title bar" {
+    var comp: surface.testing.Compositor = .{};
+    var display: surface.Display = undefined;
+    try startDisplay(&comp, &display);
+    var app: Frameless = .{};
+    {
+        errdefer {
+            display.deinit();
+            comp.join() catch {};
+        }
+        // snippet: chrome-start
+        try app.window.init(&display, .{
+            .size = .{ 320, 200 },
+            .decorations = .client, // no title bar from the compositor
+            .surface = .{ .format = .argb8888 }, // the corners are see-through
+        });
+        defer app.window.deinit();
+        // end-snippet
+        try comp.sync(&display.conn);
+        while (try display.next()) |m| {
+            _ = try display.handle(m);
+            _ = try app.window.handle(m);
+        }
+        try app.paint();
+        try comp.sync(&display.conn);
+        const id = app.window.surface.id;
+        try testing.expect(comp.surface(id).?.blur_rects > 1);
+        try testing.expectEqual(@as(?u32, 0), comp.pixel(id, 0, 0));
+        try testing.expect(comp.pixel(id, 160, 100).? >> 24 == 204);
+        try testing.expect(!try app.pressed(1, 1, 160, 100));
     }
     try finish(&comp, &display);
 }

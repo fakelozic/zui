@@ -20,6 +20,10 @@ pub const cache = @import("cache.zig");
 pub const render = @import("render.zig");
 /// Fonts from the system: a font file mapped read-only, shared with every program that maps it.
 pub const system = @import("system.zig");
+/// The desktop's own fonts: KDE's settings, found through fontconfig.
+pub const desktop = @import("desktop.zig");
+/// A font's family name from its own file.
+pub const name = @import("name.zig");
 
 /// A parsed TrueType font.
 pub const Font = font.Font;
@@ -80,6 +84,8 @@ pub fn graphemePrefix(words: []const u8, max_bytes: usize) []const u8 {
 test {
     std.testing.refAllDecls(@This());
     std.testing.refAllDecls(system);
+    std.testing.refAllDecls(desktop);
+    std.testing.refAllDecls(name);
     _ = @import("tests.zig");
     _ = @import("variable_tests.zig");
     _ = @import("docs_test.zig");

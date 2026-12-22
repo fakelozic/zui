@@ -295,12 +295,6 @@ pub const List = struct {
     pub fn groups(l: *const List) Groups {
         return .{ .list = l };
     }
-
-    /// How many bytes of memory the list holds (its high-water mark).
-    pub fn capacityBytes(l: *const List) usize {
-        return l.commands.capacity * @sizeOf(Command) + l.elements.capacity * @sizeOf(Element) +
-            l.bytes.capacity + l.points.capacity * @sizeOf([2]f32) + l.ends.capacity * @sizeOf(u32);
-    }
 };
 
 /// Walks a list's elements: each is a key and a range of commands.
