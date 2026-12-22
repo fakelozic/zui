@@ -13,7 +13,8 @@
 //! later: the window's insets and the system's gesture strips (edge-to-edge is enforced from
 //! target SDK 36, and the NDK has no insets call), the back gesture (from target SDK 36 a back key is never delivered to the app,
 //! and only an `OnBackInvokedCallback` hears it), haptics through the view, the status bar's
-//! icon colour, the display's density and dark theme, and whether animations are off. It tells
+//! icon colour, turning the screen, the clipboard, the display's density and dark theme, and
+//! whether animations are off. It tells
 //! the library through a few `native*` calls, and the library asks it for things through a pipe
 //! its main thread watches (`Host`): no JNI calls from native code at all.
 //!
@@ -63,6 +64,16 @@ pub const Haptic = enum(u8) {
     toggle_on = 21,
     /// A switch turned off (TOGGLE_OFF, Android 14+).
     toggle_off = 22,
+};
+
+/// Which way up the app is held (`Host.turn`): `ActivityInfo`'s SCREEN_ORIENTATION values.
+pub const Turn = enum(u8) {
+    /// Upright.
+    portrait = 1,
+    /// On its side, either way round, also with rotation locked (SENSOR_LANDSCAPE).
+    landscape = 6,
+    /// As the phone is held, if the person lets it turn (FULL_USER).
+    free = 13,
 };
 
 /// The parts of the window the system draws over, in logical pixels: the status bar and a
@@ -128,6 +139,7 @@ pub const Host = struct {
     back_on: bool = false,
     bars: ?u8 = null,
     keep_on: bool = false,
+    turned: ?Turn = null,
 
     /// Plays a haptic.
     pub fn feel(h: *Host, kind: Haptic) void {
@@ -158,7 +170,51 @@ pub const Host = struct {
         h.keep_on = on;
         h.glue.command(.keep_on, @intFromBool(on));
     }
+
+    /// Turns the app. The window gets its new size a moment later, so lay out by the size the
+    /// view is given, not by what was asked for. Until the first call it is as the manifest says.
+    /// The activity needs `orientation|screenSize` in its `configChanges`. Large screens and split
+    /// windows may not turn at all.
+    pub fn turn(h: *Host, way: Turn) void {
+        if (h.turned == way) return;
+        h.turned = way;
+        h.glue.command(.turn, @backingInt(way));
+    }
+
+    /// Puts `words` (UTF-8, at most `most_copied` bytes) on the clipboard. False: they are too long,
+    /// or there is no way to `ZuiActivity`. Android 13 and later show what was copied themselves.
+    pub fn copy(h: *Host, words: []const u8) bool {
+        var buf: [copy_room]u8 = undefined;
+        return h.glue.send(copyMessage(&buf, words) orelse return false);
+    }
 };
+
+/// The most bytes `Host.copy` takes: with its marks they go through the pipe in one write, whole or
+/// not at all (PIPE_BUF).
+pub const most_copied = 4000;
+const copy_piece = 255;
+const copy_room = most_copied + 2 * (most_copied / copy_piece + 2);
+comptime {
+    std.debug.assert(copy_room <= 4096);
+}
+
+/// `words` as `ZuiActivity` reads them: pieces of `copy` with their length and bytes, then `copied`.
+fn copyMessage(buf: *[copy_room]u8, words: []const u8) ?[]const u8 {
+    if (words.len > most_copied) return null;
+    var n: usize = 0;
+    var rest = words;
+    while (rest.len > 0) {
+        const piece = rest[0..@min(rest.len, copy_piece)];
+        buf[n] = @backingInt(Op.copy);
+        buf[n + 1] = @intCast(piece.len);
+        @memcpy(buf[n + 2 ..][0..piece.len], piece);
+        n += 2 + piece.len;
+        rest = rest[piece.len..];
+    }
+    buf[n] = @backingInt(Op.copied);
+    buf[n + 1] = 0;
+    return buf[0 .. n + 2];
+}
 
 var host_now: ?*Host = null;
 
@@ -174,6 +230,7 @@ pub fn exportActivity(comptime State: type, comptime state: *State, comptime opt
     @export(&A.onCreate, .{ .name = "ANativeActivity_onCreate" });
     @export(&nativeConfig, .{ .name = jni_prefix ++ "nativeConfig" });
     @export(&nativeInsets, .{ .name = jni_prefix ++ "nativeInsets" });
+    @export(&nativePanel, .{ .name = jni_prefix ++ "nativePanel" });
     @export(&nativeBack, .{ .name = jni_prefix ++ "nativeBack" });
     @export(&nativeCommands, .{ .name = jni_prefix ++ "nativeCommands" });
 }
@@ -197,7 +254,8 @@ const Event = union(enum) {
 };
 
 /// What the host asks `ZuiActivity` for, two bytes each through the pipe: the op and its value.
-const Op = enum(u8) { haptic = 1, back = 2, bars = 3, keep_on = 4 };
+/// After `copy` come as many bytes of text as its value says; `copied` ends the text.
+const Op = enum(u8) { haptic = 1, back = 2, bars = 3, keep_on = 4, turn = 5, copy = 6, copied = 7 };
 
 /// What the main thread learns from `ZuiActivity`, for the app thread.
 const Shared = struct {
@@ -207,6 +265,8 @@ const Shared = struct {
     /// Left, top, right, bottom, in pixels, of the bars and then of the system's gesture
     /// strips; null until the first insets arrive.
     insets: ?[8]i32 = null,
+    /// Which way the panel lies (`nativePanel`).
+    quarter: present.Quarter = .none,
 };
 
 /// The two threads' meeting point.
@@ -244,8 +304,13 @@ pub const Glue = struct {
 
     /// Never blocks: if `ZuiActivity` has fallen 32 KiB of commands behind, this one is dropped.
     fn command(g: *Glue, op: Op, value: u8) void {
-        if (g.commands[1] < 0) return;
-        _ = os.sys.write(g.commands[1], &[_]u8{ @backingInt(op), value }) catch {};
+        _ = g.send(&.{ @backingInt(op), value });
+    }
+
+    /// `bytes` whole or not at all: at most PIPE_BUF (4096) of them.
+    fn send(g: *Glue, bytes: []const u8) bool {
+        if (g.commands[1] < 0) return false;
+        return (os.sys.write(g.commands[1], bytes) catch return false) == bytes.len;
     }
 };
 
@@ -371,6 +436,15 @@ fn nativeInsets(env: JniEnv, this: JObject, left: i32, top: i32, right: i32, bot
     const g = current orelse return;
     g.update("insets", @as(?[8]i32, .{ left, top, right, bottom, g_left, g_top, g_right, g_bottom }));
     g.post(.config, false);
+}
+
+/// The turn the display makes to show this window (`AttachedSurfaceControl.getBufferTransformHint`).
+fn nativePanel(env: JniEnv, this: JObject, hint: i32) callconv(.c) void {
+    _ = env;
+    _ = this;
+    const g = current orelse return;
+    // Read at the next present; a frame in between is right all the same, only slower to show.
+    g.update("quarter", present.Quarter.fromHint(hint));
 }
 
 fn nativeBack(env: JniEnv, this: JObject) callconv(.c) void {
@@ -766,6 +840,7 @@ fn Runner(comptime State: type, comptime state: *State, comptime options: Option
             const t2 = os.sys.monoNs();
             r.cost_ns = t2 - t0;
             const copied_before = r.window.copied;
+            r.window.quarter = r.glue.read().quarter;
             if (dirty.len > 0 or r.present_pending) switch (r.window.present(r.gpa, dirty, r.vsync_id)) {
                 .shown => {
                     r.present_pending = false;
@@ -869,6 +944,27 @@ test "the logical size covers the window" {
     try std.testing.expect(s.bufferSize(logicalOf(1080, s), 1)[0] >= 1080);
     try std.testing.expectEqual(@as(u32, 360), logicalOf(1080, scaleOf(3)));
     try std.testing.expectEqual(@as(u32, 120), scaleOf(0).per120);
+}
+
+test "text for the clipboard goes in pieces, read back whole" {
+    var words: [most_copied + 1]u8 = undefined;
+    for (&words, 0..) |*b, i| b.* = @truncate(i *% 7);
+    var buf: [copy_room]u8 = undefined;
+    for ([_]usize{ 0, 1, 254, 255, 256, 510, 511, most_copied }) |len| {
+        const m = copyMessage(&buf, words[0..len]).?;
+        var got: [most_copied]u8 = undefined;
+        var n: usize = 0;
+        var i: usize = 0;
+        while (m[i] == @backingInt(Op.copy)) {
+            const piece = m[i + 1];
+            @memcpy(got[n..][0..piece], m[i + 2 ..][0..piece]);
+            n += piece;
+            i += 2 + @as(usize, piece);
+        }
+        try std.testing.expectEqualSlices(u8, &.{ @backingInt(Op.copied), 0 }, m[i..]);
+        try std.testing.expectEqualSlices(u8, words[0..len], got[0..n]);
+    }
+    try std.testing.expect(copyMessage(&buf, &words) == null);
 }
 
 test {

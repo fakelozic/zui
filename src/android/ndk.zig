@@ -261,6 +261,10 @@ pub extern fn AHardwareBuffer_unlock(buffer: *AHardwareBuffer, fence: ?*i32) c_i
 
 /// `ASurfaceTransactionTransparency`.
 pub const transparency_opaque: i8 = 2;
+/// `ANATIVEWINDOW_TRANSFORM_ROTATE_90`: shown a quarter turn clockwise.
+pub const transform_rotate_90: i32 = 4;
+/// `ANATIVEWINDOW_TRANSFORM_ROTATE_270`: shown a quarter turn anticlockwise.
+pub const transform_rotate_270: i32 = 7;
 
 /// API 29.
 pub extern fn ASurfaceControl_createFromWindow(parent: *ANativeWindow, debug_name: [*:0]const u8) ?*ASurfaceControl;
@@ -276,6 +280,8 @@ pub extern fn ASurfaceTransaction_apply(t: *ASurfaceTransaction) void;
 pub extern fn ASurfaceTransaction_reparent(t: *ASurfaceTransaction, sc: *ASurfaceControl, parent: ?*ASurfaceControl) void;
 /// API 29.
 pub extern fn ASurfaceTransaction_setDamageRegion(t: *ASurfaceTransaction, sc: *ASurfaceControl, rects: ?[*]const ARect, count: u32) void;
+/// API 31. How the buffer is turned to show it: 0, `transform_rotate_90` or `transform_rotate_270`.
+pub extern fn ASurfaceTransaction_setBufferTransform(t: *ASurfaceTransaction, sc: *ASurfaceControl, transform: i32) void;
 /// API 29.
 pub extern fn ASurfaceTransaction_setBufferTransparency(t: *ASurfaceTransaction, sc: *ASurfaceControl, transparency: i8) void;
 

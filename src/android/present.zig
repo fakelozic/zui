@@ -14,6 +14,11 @@
 //!   phone (Android 17, 2026-12-14) the lock took 3.4 ms a frame for a press that changed 85,000
 //!   pixels, against 0.14 ms for our own copy.
 //!
+//! With the phone on its side the layer's buffers are laid out along the panel, not the way they
+//! are seen (`Quarter`): the display then has nothing to turn. Left to turn a whole 2412 x 1084
+//! frame itself, it held each buffer so long that 5 to 19 of 100 frames came late; ready turned, 1
+//! to 4 of 130 (Android 17, 120 Hz, 2026-12-22). The lock has no such choice.
+//!
 //! Both buffers are RGBX (the formats every device must support for the CPU are RGBA and RGBX;
 //! the NDK has no BGRA), so the copy swaps red and blue on the way.
 
@@ -34,6 +39,80 @@ pub fn copySwizzled(dst: []u32, dst_stride: usize, src: []const u32, src_stride:
     var y: usize = @intCast(area.y0);
     while (y < @as(usize, @intCast(area.y1))) : (y += 1) {
         swizzleRow(dst[y * dst_stride + x0 ..][0..w], src[y * src_stride + x0 ..][0..w]);
+    }
+}
+
+/// How far the screen is turned from the way it is built (`Surface.ROTATION_*`), for the quarter
+/// turns. The display reads its rows along the panel, so on its side a frame laid out the way it
+/// is seen has to be turned by the display hardware on every frame, and that holds on to the
+/// buffers longer. A buffer that is laid out along the panel already is scanned out as it is.
+pub const Quarter = enum {
+    none,
+    /// `ROTATION_90`: the phone turned anticlockwise.
+    left,
+    /// `ROTATION_270`: the phone turned clockwise.
+    right,
+
+    /// From Android's hint for the window (`SurfaceControl.BUFFER_TRANSFORM_*`), which is the turn
+    /// the display will make: 90 at `ROTATION_90`, so the buffer is turned the other way. Upside
+    /// down needs no turn: the rows still run along the panel.
+    pub fn fromHint(hint: i32) Quarter {
+        return switch (hint) {
+            ndk.transform_rotate_90 => .left,
+            ndk.transform_rotate_270 => .right,
+            else => .none,
+        };
+    }
+
+    /// Where `area` of a `w` x `h` frame lies in a buffer laid out along the panel.
+    fn place(q: Quarter, area: DeviceRect, w: u32, h: u32) DeviceRect {
+        const fw: i32 = @intCast(w);
+        const fh: i32 = @intCast(h);
+        return switch (q) {
+            .none => area,
+            .left => .{ .x0 = fh - area.y1, .y0 = area.x0, .x1 = fh - area.y0, .y1 = area.x1 },
+            .right => .{ .x0 = area.y0, .y0 = fw - area.x1, .x1 = area.y1, .y1 = fw - area.x0 },
+        };
+    }
+
+    /// What turns such a buffer back to how it is seen.
+    fn transform(q: Quarter) i32 {
+        return switch (q) {
+            .none => 0,
+            .left => ndk.transform_rotate_270,
+            .right => ndk.transform_rotate_90,
+        };
+    }
+};
+
+/// `copySwizzled` into a buffer laid out along the panel: `area` is of the `w` x `h` frame `src`
+/// (its rows `w` pixels apart), and lands at `q.place(area)` in `dst`.
+pub fn copyTurned(q: Quarter, dst: []u32, dst_stride: usize, src: []const u32, w: u32, h: u32, area: DeviceRect) void {
+    if (q == .none) return copySwizzled(dst, dst_stride, src, w, area);
+    if (area.isEmpty()) return;
+    const to = q.place(area, w, h);
+    const n: usize = @intCast(to.x1 - to.x0);
+    var y: i32 = to.y0;
+    while (y < to.y1) : (y += 1) {
+        const row = dst[@as(usize, @intCast(y)) * dst_stride + @as(usize, @intCast(to.x0)) ..][0..n];
+        // A row of the buffer is a column of the frame, read upwards or downwards.
+        switch (q) {
+            .none => unreachable,
+            .left => {
+                var from = @as(usize, @intCast(area.y1 - 1)) * w + @as(usize, @intCast(y));
+                for (row, 0..) |*d, i| {
+                    d.* = swizzle(src[from]);
+                    if (i + 1 < n) from -= w;
+                }
+            },
+            .right => {
+                var from = @as(usize, @intCast(area.y0)) * w + (w - 1 - @as(usize, @intCast(y)));
+                for (row) |*d| {
+                    d.* = swizzle(src[from]);
+                    from += w;
+                }
+            },
+        }
     }
 }
 
@@ -108,20 +187,23 @@ const Buffer = struct {
 /// written.
 const Ring = struct {
     buffers: [3]Buffer,
+    /// The frame's size; the buffers' own is the other way round with a quarter turn.
     width: u32,
     height: u32,
+    quarter: Quarter,
 
-    fn create(gpa: std.mem.Allocator, w: u32, h: u32) !*Ring {
+    fn create(gpa: std.mem.Allocator, w: u32, h: u32, quarter: Quarter) !*Ring {
         const ring = try gpa.create(Ring);
         errdefer gpa.destroy(ring);
         ring.width = w;
         ring.height = h;
+        ring.quarter = quarter;
         var made: usize = 0;
         errdefer for (ring.buffers[0..made]) |b| ndk.AHardwareBuffer_release(b.hb);
         for (&ring.buffers) |*b| {
             const desc: ndk.AHardwareBuffer_Desc = .{
-                .width = w,
-                .height = h,
+                .width = if (quarter == .none) w else h,
+                .height = if (quarter == .none) h else w,
                 .layers = 1,
                 .format = @intCast(ndk.format_rgbx_8888),
                 .usage = ndk.hardware_buffer_usage_cpu_write_often | ndk.hardware_buffer_usage_gpu_sampled_image | ndk.hardware_buffer_usage_composer_overlay,
@@ -206,6 +288,8 @@ pub const Window = struct {
     width: u32 = 0,
     height: u32 = 0,
     layer: ?Layer = null,
+    /// How the screen is turned, for the layer (`Quarter`).
+    quarter: Quarter = .none,
     /// Use the lock even where the layer would work (to compare them).
     force_lock: bool = false,
     /// Frames put on screen, and pixels copied for them (to measure).
@@ -317,12 +401,13 @@ pub const Window = struct {
 
     fn presentLayer(win: *Window, gpa: std.mem.Allocator, l: *Layer, changed: []const DeviceRect, vsync_id: ?i64) Result {
         l.reap(gpa);
-        if (l.ring) |r| if (r.width != win.width or r.height != win.height) {
+        const quarter = win.quarter;
+        if (l.ring) |r| if (r.width != win.width or r.height != win.height or r.quarter != quarter) {
             l.retire(gpa, r);
             l.ring = null;
         };
         const ring = l.ring orelse blk: {
-            const r = Ring.create(gpa, win.width, win.height) catch |e| {
+            const r = Ring.create(gpa, win.width, win.height, quarter) catch |e| {
                 std.log.err("zui: no buffers ({t})", .{e});
                 return .failed;
             };
@@ -344,14 +429,14 @@ pub const Window = struct {
         if (stale.len == 0) return .shown;
         waitFence(b.fence.swap(-1, .acq_rel));
 
-        const bounds = b.stale.bounds();
+        const bounds = quarter.place(b.stale.bounds(), win.width, win.height);
         const rect: ndk.ARect = .{ .left = bounds.x0, .top = bounds.y0, .right = bounds.x1, .bottom = bounds.y1 };
         var addr: ?*anyopaque = null;
         if (ndk.AHardwareBuffer_lock(b.hb, ndk.hardware_buffer_usage_cpu_write_often, -1, &rect, &addr) != 0) return .failed;
-        const dst = @as([*]u32, @ptrCast(@alignCast(addr.?)))[0 .. @as(usize, b.stride) * win.height];
+        const dst = @as([*]u32, @ptrCast(@alignCast(addr.?)))[0 .. @as(usize, b.stride) * (if (quarter == .none) win.height else win.width)];
         var rects: [draw.Region.capacity + 1]ndk.ARect = undefined;
         for (stale, 0..) |r, i| {
-            copySwizzled(dst, b.stride, win.back, win.width, r);
+            copyTurned(quarter, dst, b.stride, win.back, win.width, win.height, r);
             win.copied += r.area();
             rects[i] = .{ .left = r.x0, .top = r.y0, .right = r.x1, .bottom = r.y1 };
         }
@@ -367,7 +452,8 @@ pub const Window = struct {
         // Queued before it is handed over: the release can come as soon as `apply`.
         b.queued.store(true, .release);
         l.api.set_buffer(t, l.sc, b.hb, ready, b, Buffer.onRelease);
-        ndk.ASurfaceTransaction_setDamageRegion(t, l.sc, &rects, @intCast(stale.len));
+        ndk.ASurfaceTransaction_setBufferTransform(t, l.sc, quarter.transform());
+        if (quarter == .none) ndk.ASurfaceTransaction_setDamageRegion(t, l.sc, &rects, @intCast(stale.len));
         if (vsync_id) |id| if (l.api.set_frame_timeline) |f| f(t, id);
         ndk.ASurfaceTransaction_apply(t);
         b.stale.clear();
@@ -421,4 +507,43 @@ test "copySwizzled touches only the area" {
         const inside = x >= 2 and x < 9 and y >= 1 and y < 4;
         try std.testing.expectEqual(if (inside) @as(u32, 0xff0000ff) else 7, dst[y * 16 + x]);
     };
+}
+
+test "copyTurned lays a frame along the panel" {
+    // A 5 x 3 frame whose pixels say where they are, turned both ways: a quarter turn back gives
+    // the frame again, whole or a part at a time.
+    const w = 5;
+    const h = 3;
+    var src: [w * h]u32 = undefined;
+    for (0..h) |y| for (0..w) |x| {
+        src[y * w + x] = @intCast(0xff000000 | x << 8 | y);
+    };
+    const stride = 4;
+    for ([_]Quarter{ .left, .right }) |q| for ([_]DeviceRect{ .whole(w, h), .{ .x0 = 1, .y0 = 1, .x1 = 4, .y1 = 3 }, .{ .x0 = 2, .y0 = 0, .x1 = 3, .y1 = 1 } }) |area| {
+        var dst: [stride * w]u32 = @splat(7);
+        copyTurned(q, &dst, stride, &src, w, h, area);
+        var written: usize = 0;
+        for (dst) |d| written += @intFromBool(d != 7);
+        try std.testing.expectEqual(@as(usize, @intCast(area.area())), written);
+        for (@intCast(area.y0)..@intCast(area.y1)) |y| for (@intCast(area.x0)..@intCast(area.x1)) |x| {
+            // `left` is shown a quarter turn anticlockwise: the frame's top is the buffer's right.
+            const bx = if (q == .left) h - 1 - y else y;
+            const by = if (q == .left) x else w - 1 - x;
+            try std.testing.expectEqual(swizzle(src[y * w + x]), dst[by * stride + bx]);
+        };
+    };
+    // The same as the plain copy when there is no turn.
+    var plain: [w * h]u32 = @splat(7);
+    var none: [w * h]u32 = @splat(7);
+    copySwizzled(&plain, w, &src, w, .whole(w, h));
+    copyTurned(.none, &none, w, &src, w, h, .whole(w, h));
+    try std.testing.expectEqualSlices(u32, &plain, &none);
+}
+
+test "Quarter follows Android's hint" {
+    try std.testing.expectEqual(Quarter.none, Quarter.fromHint(0));
+    try std.testing.expectEqual(Quarter.left, Quarter.fromHint(4));
+    try std.testing.expectEqual(Quarter.right, Quarter.fromHint(7));
+    // Upside down (3), or something newer than this list.
+    try std.testing.expectEqual(Quarter.none, Quarter.fromHint(3));
 }

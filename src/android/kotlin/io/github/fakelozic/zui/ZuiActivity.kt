@@ -7,15 +7,19 @@
 //   - back: from target SDK 36 the back key never reaches the app; an OnBackInvokedCallback is
 //     registered only while the app asks for back, so the system's predictive back plays otherwise;
 //   - haptics through the view (no permission; the person's touch-feedback setting applies);
-//   - the bars' icon colour, keeping the screen on;
+//   - the bars' icon colour, keeping the screen on, turning it, and the clipboard;
+//   - which way the panel lies, so frames can be laid out along it (present.zig);
 //   - the density, the dark theme and whether animations are off, again on every change.
 // The library asks for things through a pipe the main looper watches: two bytes each, an op and
-// a value (root.zig's `Op`). Nothing here holds a reference the library could outlive.
+// a value (root.zig's `Op`), and for the clipboard the text's bytes. Nothing here holds a
+// reference the library could outlive.
 
 package io.github.fakelozic.zui
 
 import android.animation.ValueAnimator
 import android.app.NativeActivity
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.pm.PackageManager
 import android.content.res.Configuration
 import android.os.Build
@@ -30,10 +34,16 @@ import android.view.WindowInsetsController
 import android.view.WindowManager
 import android.window.OnBackInvokedCallback
 import android.window.OnBackInvokedDispatcher
+import java.io.ByteArrayOutputStream
 import java.io.FileDescriptor
 
 open class ZuiActivity : NativeActivity() {
     private var commands: ParcelFileDescriptor? = null
+    // A read may end anywhere: the op whose value hasn't come yet, and how much of a piece of text
+    // is still to come.
+    private var op = 0
+    private var piece = 0
+    private val copying = ByteArrayOutputStream()
     private var backHeld = false
     private val back = OnBackInvokedCallback { nativeBack() }
 
@@ -58,6 +68,15 @@ open class ZuiActivity : NativeActivity() {
                 pfd.fileDescriptor,
                 MessageQueue.OnFileDescriptorEventListener.EVENT_INPUT or MessageQueue.OnFileDescriptorEventListener.EVENT_ERROR,
             ) { f, events -> onCommands(f, events) }
+        }
+    }
+
+    override fun onAttachedToWindow() {
+        super.onAttachedToWindow()
+        // Android 12L on; before 16 the frames go another way anyway (present.zig).
+        if (Build.VERSION.SDK_INT >= 32) window.rootSurfaceControl?.let {
+            nativePanel(it.bufferTransformHint)
+            it.addOnBufferTransformHintChangedListener { hint -> nativePanel(hint) }
         }
     }
 
@@ -100,24 +119,47 @@ open class ZuiActivity : NativeActivity() {
         // The library closed its end: stop watching.
         if (n <= 0) return 0
         var i = 0
-        while (i + 1 < n) {
-            val value = buf[i + 1].toInt() and 0xff
-            when (buf[i].toInt()) {
-                OP_HAPTIC -> window.decorView.performHapticFeedback(value)
-                OP_BACK -> holdBack(value != 0)
-                OP_BARS -> {
-                    val light = WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS or WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS
-                    window.insetsController?.setSystemBarsAppearance(if (value != 0) light else 0, light)
-                }
-                OP_KEEP_ON -> if (value != 0) {
-                    window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        while (i < n) {
+            if (piece > 0) {
+                val len = minOf(piece, n - i)
+                copying.write(buf, i, len)
+                piece -= len
+                i += len
+            } else {
+                val byte = buf[i++].toInt() and 0xff
+                if (op == 0) {
+                    op = byte
                 } else {
-                    window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                    val asked = op
+                    op = 0
+                    onCommand(asked, byte)
                 }
             }
-            i += 2
         }
         return MessageQueue.OnFileDescriptorEventListener.EVENT_INPUT or MessageQueue.OnFileDescriptorEventListener.EVENT_ERROR
+    }
+
+    private fun onCommand(asked: Int, value: Int) {
+        when (asked) {
+            OP_HAPTIC -> window.decorView.performHapticFeedback(value)
+            OP_BACK -> holdBack(value != 0)
+            OP_BARS -> {
+                val light = WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS or WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS
+                window.insetsController?.setSystemBarsAppearance(if (value != 0) light else 0, light)
+            }
+            OP_KEEP_ON -> if (value != 0) {
+                window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+            } else {
+                window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+            }
+            OP_TURN -> requestedOrientation = value
+            OP_COPY -> piece = value
+            OP_COPIED -> {
+                val words = String(copying.toByteArray(), Charsets.UTF_8)
+                copying.reset()
+                getSystemService(ClipboardManager::class.java)?.setPrimaryClip(ClipData.newPlainText(null, words))
+            }
+        }
     }
 
     private fun holdBack(on: Boolean) {
@@ -135,6 +177,7 @@ open class ZuiActivity : NativeActivity() {
         left: Int, top: Int, right: Int, bottom: Int,
         gestureLeft: Int, gestureTop: Int, gestureRight: Int, gestureBottom: Int,
     )
+    private external fun nativePanel(hint: Int)
     private external fun nativeBack()
     private external fun nativeCommands(): Int
 
@@ -143,5 +186,8 @@ open class ZuiActivity : NativeActivity() {
         const val OP_BACK = 2
         const val OP_BARS = 3
         const val OP_KEEP_ON = 4
+        const val OP_TURN = 5
+        const val OP_COPY = 6
+        const val OP_COPIED = 7
     }
 }
