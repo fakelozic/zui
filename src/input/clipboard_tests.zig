@@ -1,7 +1,7 @@
 //! The clipboard against the scripted compositor: pasting another app's text and files in pieces,
 //! slow, too long, from an app that dies or hangs; copying, to several readers at once, to one
-//! that is slow, one that stops and one that closes early; replacing, clearing, KDE's cut; a drag
-//! over the window; and a compositor with no clipboard.
+//! that is slow, one that stops and one that closes early; replacing, clearing, KDE's cut; drags out
+//! of the window and into it; and a compositor with no clipboard.
 
 const std = @import("std");
 const os = @import("os");
@@ -508,6 +508,194 @@ test "dragging out needs version 3, and leaves nothing behind without memory" {
     }
     try testing.expectEqual(4, i);
     try b.pump();
+}
+
+const Incoming = root.clipboard.Incoming;
+const list = &[_][]const u8{ "text/uri-list", "text/plain" };
+
+/// The compositor does this, and the clipboard says that of what another app drags in.
+fn hears(b: *Bench, want: []const Incoming, comptime what: anytype, args: anytype) !void {
+    try b.h.send(what, args);
+    try tells(b, want);
+}
+fn tells(b: *Bench, want: []const Incoming) !void {
+    var n: usize = 0;
+    for (0..2) |_| {
+        try b.h.comp.sync(&b.h.conn);
+        while (try b.h.conn.next()) |m| {
+            try b.clip.handle(m);
+            try testing.expectEqual(null, b.clip.takeDrag());
+            const e = b.clip.takeIncoming() orelse continue;
+            try testing.expect(n < want.len);
+            try testing.expectEqualDeep(want[n], e);
+            n += 1;
+        }
+    }
+    try testing.expectEqual(want.len, n);
+    try testing.expectEqual(0, b.h.comp.problem_count);
+}
+
+test "dragging in: read while it is over, taken as the keys say, and the other app told" {
+    var b: Bench = undefined;
+    try b.init(.{});
+    defer b.deinit();
+    const s = try b.h.surface();
+    const in = &b.h.comp.incoming;
+    try b.send(Compositor.offerSelection, .{&[_][]const u8{"text/plain"}});
+    try hears(&b, &.{.{ .over = .{ .surface = s, .x = 5, .y = 7 } }}, Compositor.dragIn, .{ s, 5, 7, list, Action.copy | Action.move });
+    try testing.expect(b.clip.incomingHas(.uris) and !b.clip.incomingHas(.files));
+    try testing.expectEqual(null, try b.clip.readIncoming(.files, 100));
+    // The clipboard is another thing.
+    try testing.expect(b.clip.has(.text) and !b.clip.has(.uris));
+
+    var reading = (try b.clip.readIncoming(.uris, 100)).?;
+    defer reading.deinit();
+    try tells(&b, &.{});
+    try testing.expectEqualStrings("text/uri-list", b.h.comp.askedMime());
+    const theirs = b.h.comp.takeAsked().?;
+    try testing.expect(!try reading.step(1));
+    try sys.writeAll(theirs, "file:///a\r\n");
+    sys.close(theirs);
+    try testing.expect(try reading.step(2));
+    try testing.expectEqualStrings("file:///a\r\n", reading.got.items);
+    // Reading isn't taking.
+    try testing.expect(!in.accepted and in.takes == 0);
+
+    try b.clip.acceptIncoming(.{ .kind = .uris, .move = true });
+    try b.clip.acceptIncoming(.{ .kind = .uris, .move = true });
+    try tells(&b, &.{.{ .action = .move }});
+    try testing.expectEqual(1, in.answers);
+    try testing.expect(in.accepted and in.takes == Action.copy | Action.move and in.prefers == Action.move);
+    try hears(&b, &.{.{ .action = .copy }}, Compositor.dragInKeys, .{Action.copy});
+    try hears(&b, &.{.{ .action = .move }}, Compositor.dragInKeys, .{0});
+    try hears(&b, &.{.{ .over = .{ .surface = s, .x = 6, .y = -2 } }}, Compositor.dragEvent, .{p.wl_data_device.Event{ .motion = .{ .time = 1, .x = .fromInt(6), .y = .fromInt(-2) } }});
+    // Refused here, then taken again, as a copy alone.
+    try b.clip.acceptIncoming(null);
+    try tells(&b, &.{.{ .action = .none }});
+    try testing.expect(!in.accepted);
+    try b.clip.acceptIncoming(.{ .kind = .uris });
+    try tells(&b, &.{.{ .action = .copy }});
+
+    // Nothing is finished before it is dropped.
+    try b.clip.finishIncoming(true);
+    try hears(&b, &.{.dropped}, Compositor.dragInLetGo, .{});
+    // Too late to say otherwise, but it can still be read.
+    try b.clip.acceptIncoming(null);
+    var again = (try b.clip.readIncoming(.text, 100)).?;
+    again.deinit();
+    // Some compositors say that it left as well.
+    try hears(&b, &.{}, Compositor.dragEvent, .{p.wl_data_device.Event{ .leave = .{} }});
+    try testing.expectEqual(.dropped, in.state);
+    try b.clip.finishIncoming(true);
+    try b.clip.finishIncoming(true);
+    try tells(&b, &.{});
+    try testing.expectEqual(.finished, in.state);
+    try testing.expectEqual(1, b.h.comp.offers_destroyed);
+    try testing.expect(!b.clip.incomingHas(.uris) and b.clip.has(.text));
+}
+
+test "dragging in: not taken, left, not wanted after all, and what the other app doesn't allow" {
+    var b: Bench = undefined;
+    try b.init(.{});
+    defer b.deinit();
+    const s = try b.h.surface();
+    const in = &b.h.comp.incoming;
+    const over: Incoming = .{ .over = .{ .surface = s, .x = 1, .y = 1 } };
+    const both = Action.copy | Action.move;
+    // Never answered.
+    try hears(&b, &.{over}, Compositor.dragIn, .{ s, 1, 1, list, both });
+    try hears(&b, &.{.out}, Compositor.dragInLetGo, .{});
+    try testing.expect(!b.clip.incomingHas(.uris));
+    // A compositor that drops what was refused: it is not ours.
+    try hears(&b, &.{over}, Compositor.dragIn, .{ s, 1, 1, list, both });
+    try b.clip.acceptIncoming(.{ .kind = .uris });
+    try tells(&b, &.{.{ .action = .copy }});
+    try b.clip.acceptIncoming(null);
+    try hears(&b, &.{ .{ .action = .none }, .out }, Compositor.dragEvent, .{p.wl_data_device.Event{ .drop = .{} }});
+    // The same, dropped before it hears the refusal.
+    try hears(&b, &.{over}, Compositor.dragIn, .{ s, 1, 1, list, both });
+    try b.clip.acceptIncoming(.{ .kind = .uris });
+    try tells(&b, &.{.{ .action = .copy }});
+    try b.clip.acceptIncoming(null);
+    try b.h.comp.fake.call(struct {
+        fn drop(_: *wl.testing.Fake, context: ?*anyopaque) anyerror!void {
+            const comp: *Compositor = @ptrCast(@alignCast(context.?));
+            try comp.dragEvent(.{ .drop = .{} });
+        }
+    }.drop, &b.h.comp);
+    while (try b.h.conn.next()) |m| {
+        try b.clip.handle(m);
+        try testing.expectEqualDeep(Incoming.out, b.clip.takeIncoming().?);
+    }
+    try b.pump();
+    // It leaves, and the answer given there doesn't hold for the next.
+    try hears(&b, &.{over}, Compositor.dragIn, .{ s, 1, 1, list, both });
+    try b.clip.acceptIncoming(.{ .kind = .uris });
+    try tells(&b, &.{.{ .action = .copy }});
+    try hears(&b, &.{.out}, Compositor.dragEvent, .{p.wl_data_device.Event{ .leave = .{} }});
+    try b.clip.acceptIncoming(.{ .kind = .uris });
+    try hears(&b, &.{over}, Compositor.dragIn, .{ s, 1, 1, list, both });
+    try testing.expect(!in.accepted);
+    try b.clip.acceptIncoming(.{ .kind = .uris });
+    try tells(&b, &.{.{ .action = .copy }});
+    // Dropped, and then not wanted: the other app hears that nothing came of it.
+    try hears(&b, &.{.dropped}, Compositor.dragInLetGo, .{});
+    try b.clip.finishIncoming(false);
+    try tells(&b, &.{});
+    try testing.expectEqual(.cancelled, in.state);
+    // It may only be copied, whatever is asked; or not at all.
+    try hears(&b, &.{over}, Compositor.dragIn, .{ s, 1, 1, list, Action.copy });
+    try b.clip.acceptIncoming(.{ .kind = .uris, .move = true });
+    try tells(&b, &.{.{ .action = .copy }});
+    try b.clip.acceptIncoming(.{ .kind = .uris, .copy = false, .move = true });
+    try tells(&b, &.{.{ .action = .none }});
+    try hears(&b, &.{.out}, Compositor.dragEvent, .{p.wl_data_device.Event{ .drop = .{} }});
+    // A kind it doesn't have is turned down.
+    try hears(&b, &.{over}, Compositor.dragIn, .{ s, 1, 1, &[_][]const u8{"text/plain"}, Action.copy });
+    try b.clip.acceptIncoming(.{ .kind = .text });
+    try tells(&b, &.{.{ .action = .copy }});
+    try b.clip.acceptIncoming(.{ .kind = .uris });
+    try tells(&b, &.{.{ .action = .none }});
+    try testing.expect(!in.accepted);
+    // Another comes before the end of one that was dropped: that one is let go.
+    try b.clip.acceptIncoming(.{ .kind = .text });
+    try tells(&b, &.{.{ .action = .copy }});
+    try hears(&b, &.{.dropped}, Compositor.dragInLetGo, .{});
+    const gone = b.h.comp.offers_destroyed;
+    try hears(&b, &.{over}, Compositor.dragIn, .{ s, 1, 1, list, both });
+    try testing.expectEqual(gone + 1, b.h.comp.offers_destroyed);
+    try b.clip.finishIncoming(true);
+    try tells(&b, &.{});
+    try testing.expectEqual(.over, in.state);
+    // The next one is another app's own affair, and has nothing to offer.
+    try b.clip.acceptIncoming(.{ .kind = .uris });
+    try tells(&b, &.{.{ .action = .copy }});
+    try hears(&b, &.{.dropped}, Compositor.dragInLetGo, .{});
+    try hears(&b, &.{}, Compositor.dragEvent, .{p.wl_data_device.Event{ .enter = .{ .serial = 1, .surface = s, .x = .fromInt(1), .y = .fromInt(1), .id = 0 } }});
+    try b.clip.finishIncoming(true);
+    try tells(&b, &.{});
+    try testing.expectEqual(.cancelled, in.state);
+}
+
+test "dragging in: not before version 3, and never mixed up with a drag of ours" {
+    var old: Bench = undefined;
+    try old.init(.{ .data_version = 2 });
+    const s = try old.h.surface();
+    try hears(&old, &.{}, Compositor.dragOver, .{ s, list, true });
+    try testing.expectEqual(1, old.h.comp.offers_destroyed);
+    old.deinit();
+    var b: Bench = undefined;
+    try b.init(.{});
+    defer b.deinit();
+    const own = try b.h.surface();
+    try b.clip.drag(.{ .uris = "file:///a\r\n" }, .{ .origin = own, .serial = 1 });
+    try b.pump();
+    try says(&b, .{ .over = .{ .surface = own, .x = 1, .y = 1 } }, Compositor.dragEnter, .{ own, 1, 1 });
+    try testing.expectEqual(null, b.clip.takeIncoming());
+    try testing.expect(!b.clip.incomingHas(.uris));
+    try b.clip.acceptIncoming(.{ .kind = .uris });
+    try b.pump();
+    try testing.expect(!b.h.comp.drag.accepted);
 }
 
 test "without a clipboard, or a seat, it is empty and copying says so" {

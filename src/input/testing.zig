@@ -88,6 +88,29 @@ pub const Compositor = struct {
         count: u32 = 0,
     };
 
+    /// What another app drags over the client (`dragIn`), and what the client says of it.
+    pub const DragIn = struct {
+        /// Its `wl_data_offer`.
+        offer: u32 = 0,
+        /// What the other app allows (`wl_data_device_manager.DndAction` bits).
+        allows: u32 = 0,
+        /// What the person's keys ask for, or 0 (`dragInKeys`).
+        keys: u32 = 0,
+        /// The client accepted a MIME type of it.
+        accepted: bool = false,
+        /// How often it said whether it does.
+        answers: u32 = 0,
+        /// What the client allows, and prefers.
+        takes: u32 = 0,
+        /// See `takes`.
+        prefers: u32 = 0,
+        /// What would be done, as both sides were told.
+        action: u32 = 0,
+        /// Where it stands. The other app hears `finished`, or `cancelled` where the client let go
+        /// of it without.
+        state: enum { none, over, dropped, finished, cancelled } = .none,
+    };
+
     /// The fake underneath.
     fake: Fake = .{},
     /// The `wl_seat` version offered.
@@ -102,6 +125,8 @@ pub const Compositor = struct {
     data_version: u32 = 3,
     /// The last drag the client started.
     drag: Drag = .{},
+    /// What another app dragged over the client last.
+    incoming: DragIn = .{},
     /// Offer no seat at all.
     no_seat: bool = false,
     /// The keymap sent with each new keyboard; null sends `no_keymap` with an empty file.
@@ -392,6 +417,60 @@ pub const Compositor = struct {
         try comp.fake.post(p.wl_data_source, comp.drag.source, e);
     }
 
+    /// Another app drags something with `mimes` over the client's `surface`, and allows `actions`.
+    pub fn dragIn(comp: *Compositor, surface: u32, x: i32, y: i32, mimes: []const []const u8, actions: u32) anyerror!void {
+        const id = try comp.offerData(mimes);
+        comp.incoming = .{ .offer = id, .allows = actions, .state = .over };
+        try comp.fake.post(p.wl_data_offer, id, .{ .source_actions = .{ .source_actions = actions } });
+        try comp.fake.post(p.wl_data_device, comp.data_device, .{ .enter = .{ .serial = comp.fake.nextSerial(), .surface = surface, .x = .fromInt(x), .y = .fromInt(y), .id = id } });
+    }
+
+    /// The person holds the keys that ask for `action` (a `DndAction`), or 0: none.
+    pub fn dragInKeys(comp: *Compositor, action: u32) anyerror!void {
+        comp.incoming.keys = action;
+        try comp.settleAction();
+    }
+
+    /// The person lets go of what is dragged over the client. As real compositors do, it is dropped
+    /// only where the client takes it, and leaves otherwise.
+    pub fn dragInLetGo(comp: *Compositor) anyerror!void {
+        const in = &comp.incoming;
+        if (in.state != .over) return error.NothingDragged;
+        const taken = in.accepted and in.action != 0;
+        in.state = if (taken) .dropped else .cancelled;
+        try comp.fake.post(p.wl_data_device, comp.data_device, if (taken) .{ .drop = .{} } else .{ .leave = .{} });
+    }
+
+    fn settleAction(comp: *Compositor) !void {
+        const in = &comp.incoming;
+        const both = in.allows & in.takes;
+        const does = if (both & in.keys != 0) in.keys else if (both & in.prefers != 0) in.prefers else both & (~both +% 1);
+        if (does == in.action) return;
+        in.action = does;
+        try comp.fake.post(p.wl_data_offer, in.offer, .{ .action = .{ .dnd_action = does } });
+    }
+
+    /// The client's requests about what is dragged in, and what a compositor would end it for.
+    fn onIncoming(comp: *Compositor, name: []const u8, args: []const wl.Arg) !void {
+        const in = &comp.incoming;
+        if (in.state == .finished and !eq(name, "destroy")) comp.note("wl_data_offer.{s} after finish", .{name});
+        if (eq(name, "accept")) {
+            in.accepted = args[1].string != null;
+            in.answers += 1;
+        } else if (eq(name, "set_actions")) {
+            if (in.state != .over) comp.note("wl_data_offer.set_actions after the drop", .{});
+            in.takes = args[0].uint;
+            in.prefers = args[1].uint;
+            try comp.settleAction();
+        } else if (eq(name, "finish")) {
+            if (in.state != .dropped or !in.accepted or in.action == 0) comp.note("wl_data_offer.finish of nothing dropped", .{});
+            in.state = .finished;
+        } else if (eq(name, "destroy")) {
+            if (in.state == .dropped) in.state = .cancelled;
+            in.offer = 0;
+        }
+    }
+
     fn offerData(comp: *Compositor, mimes: []const []const u8) !u32 {
         if (comp.data_device == 0) return error.NoDataDevice;
         const id = try comp.fake.conn.create(&p.wl_data_offer.interface, comp.fake.conn.version(comp.data_device));
@@ -547,6 +626,7 @@ pub const Compositor = struct {
             } else if (eq(name, "release")) comp.data_device_released = true;
         } else if (m.is(p.wl_data_offer)) {
             const args = try m.args(&buf);
+            if (m.id == comp.incoming.offer) try comp.onIncoming(name, args);
             if (eq(name, "receive")) {
                 if (comp.takeAsked()) |fd| os.sys.close(fd);
                 const mime = args[0].string orelse "";

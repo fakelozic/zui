@@ -5,6 +5,10 @@ Every change an app might notice, newest first. Breaking changes say how to migr
 
 ## 0.2.0-dev (unreleased)
 
+- [`Clipboard.takeIncoming`](docs/concepts/input.md#files-and-text-dragged-in) takes files and text
+  that other apps drag in: `readIncoming` reads them while they are over the window,
+  `acceptIncoming` says whether they are taken there, and `finishIncoming` ends it. An app that
+  doesn't ask still turns everything down. `input.testing.Compositor.dragIn` scripts it.
 - [`Clipboard.drag`](docs/concepts/input.md#dragging-files-and-text-into-other-apps) drags files and
   text into other apps: the compositor carries them, and `takeDrag` says where they are over the
   app's own windows and how it ended. `Content.transfer` is for apps in a sandbox.

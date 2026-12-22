@@ -457,3 +457,77 @@ test "docs/concepts/input.md: something is dragged out, and back in" {
     try h.send(Comp.dragEvent, .{p.wl_data_device.Event{ .drop = .{} }});
     try testing.expectEqual([2]f64{ 20, 8 }, (try says(&h, &clipboard, &last)).?);
 }
+
+// snippet: drag-in
+/// What is dragged over the window, from the first `over` until it leaves or is dropped.
+const Guest = struct {
+    /// The files' addresses, on their way or all there. Its `fd` goes into the loop.
+    files: ?input.clipboard.Reading = null,
+    whole: bool = false,
+    /// Whether letting go would copy or move.
+    does: input.clipboard.DragAction = .none,
+
+    /// After every `clipboard.handle(m)`. True: they were dropped here, for `does` to be done.
+    fn hear(g: *Guest, clipboard: *input.Clipboard) !bool {
+        switch (clipboard.takeIncoming() orelse return false) {
+            .over => |o| {
+                if (g.files == null) g.files = try clipboard.readIncoming(.uris, 1 << 20);
+                // Only the left side takes them, once it is known what they are.
+                const ok = g.whole and o.x < 100;
+                try clipboard.acceptIncoming(if (ok) .{ .kind = .uris, .move = true } else null);
+            },
+            .action => |a| g.does = a,
+            .out => g.end(),
+            .dropped => return true,
+        }
+        return false;
+    }
+
+    fn end(g: *Guest) void {
+        if (g.files) |*f| f.deinit();
+        g.* = .{};
+    }
+};
+// end-snippet
+
+test "docs/concepts/input.md: files another app drags in" {
+    var h: input.testing.Harness = .{};
+    try h.start(.{ .xkb = false });
+    defer h.finish() catch |err| std.debug.panic("{t}", .{err});
+    var clipboard: input.Clipboard = try .init(testing.allocator, &h.conn, &h.globals, h.seat.id);
+    defer clipboard.deinit();
+    const window = try h.surface();
+    var guest: Guest = .{};
+    defer guest.end();
+    const Comp = input.testing.Compositor;
+    const hears = struct {
+        fn hears(b: *input.testing.Harness, c: *input.Clipboard, g: *Guest) !bool {
+            var dropped = false;
+            for (0..2) |_| {
+                try b.comp.sync(&b.conn);
+                while (try b.conn.next()) |m| {
+                    try c.handle(m);
+                    if (try g.hear(c)) dropped = true;
+                }
+            }
+            return dropped;
+        }
+    }.hears;
+    const A = p.wl_data_device_manager.DndAction;
+    try h.send(Comp.dragIn, .{ window, 50, 8, &[_][]const u8{"text/uri-list"}, A.copy | A.move });
+    try testing.expect(!try hears(&h, &clipboard, &guest));
+    try testing.expect(!h.comp.incoming.accepted);
+    const fd = h.comp.takeAsked().?;
+    try os.sys.writeAll(fd, "file:///a\r\n");
+    os.sys.close(fd);
+    guest.whole = try guest.files.?.step(os.sys.monoNs());
+    try h.send(Comp.dragEvent, .{p.wl_data_device.Event{ .motion = .{ .time = 1, .x = .fromInt(20), .y = .fromInt(8) } }});
+    try testing.expect(!try hears(&h, &clipboard, &guest));
+    try h.send(Comp.dragInLetGo, .{});
+    try testing.expect(try hears(&h, &clipboard, &guest));
+    try testing.expectEqual(.move, guest.does);
+    try testing.expectEqualStrings("file:///a\r\n", guest.files.?.got.items);
+    try clipboard.finishIncoming(true);
+    try testing.expect(!try hears(&h, &clipboard, &guest));
+    try testing.expectEqual(.finished, h.comp.incoming.state);
+}

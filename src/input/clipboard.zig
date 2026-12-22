@@ -17,11 +17,13 @@
 //! writes both, and `Kind.kde_cut` reads KDE's.
 //!
 //! **Dragging out.** `Clipboard.drag` hands what the pointer holds to the compositor, which carries
-//! it over every window, this app's own too, and tells the app about it through `takeDrag`. What
-//! another app drags over the window is turned down.
+//! it over every window, this app's own too, and tells the app about it through `takeDrag`.
 //!
-//! **Not here:** taking what other apps drag in, images, and the primary selection (middle-click
-//! paste).
+//! **Dragging in.** What another app (or another window of this one, started by itself) drags over
+//! the window comes through `takeIncoming`. It is turned down until `acceptIncoming` says
+//! otherwise, so an app that doesn't ask need not do anything.
+//!
+//! **Not here:** images, and the primary selection (middle-click paste).
 //!
 //! From ryos's tally (the paste that doesn't wait) and buzz (files). New here: sending without
 //! waiting, KDE's cut, and a pipe closed early by the other app, which used to end the program
@@ -123,6 +125,31 @@ pub const DragEvent = union(enum) {
     ended,
 };
 
+/// What another app drags over this app's surfaces.
+pub const Incoming = union(enum) {
+    /// It is over this surface, there. Answer with `Clipboard.acceptIncoming`.
+    over: struct { surface: u32, x: f64, y: f64 },
+    /// It left, or was given up, or was let go where it isn't taken.
+    out,
+    /// What dropping would do changed: the keys held, and what both sides allow. `none` until it is
+    /// taken.
+    action: DragAction,
+    /// Let go where it was last `over`, for the last `action` to be done. Do it, then
+    /// `Clipboard.finishIncoming`.
+    dropped,
+};
+
+/// How something dragged in is taken.
+pub const Take = struct {
+    /// The kind that will be read: one it has (`Clipboard.incomingHas`).
+    kind: Kind,
+    /// It may be copied.
+    copy: bool = true,
+    /// It may be moved, which is then what happens unless the person's keys say otherwise. The app
+    /// it comes from may not allow it: `Incoming.action` has what will be done.
+    move: bool = false,
+};
+
 /// Bytes on the clipboard: what the app copied may be replaced while another app still reads it.
 const Blob = struct {
     users: u32 = 1,
@@ -160,6 +187,18 @@ const Drag = struct {
     accepted: ?bool = null,
 };
 
+/// What another app drags over us.
+const In = struct {
+    /// Our surface it is over (0: it isn't), and the enter's serial.
+    over: u32 = 0,
+    serial: u32 = 0,
+    /// What was last answered.
+    takes: ?Take = null,
+    action: DragAction = .none,
+    /// It was let go here; the offer stays until `finishIncoming`.
+    dropped: bool = false,
+};
+
 /// One app reading what we copied.
 const Send = struct {
     fd: sys.fd_t = -1,
@@ -185,6 +224,8 @@ pub const Clipboard = struct {
     own: Own = .{},
     out: Drag = .{},
     drag_event: ?DragEvent = null,
+    in: In = .{},
+    in_event: ?Incoming = null,
     sends: [max_sends]Send = @splat(.{}),
     /// Readable when an app that is reading what we copied can take more: put it in the loop once,
     /// and call `step`. It stays the same until `deinit`, and is never ready while nothing is sent.
@@ -230,6 +271,10 @@ pub const Clipboard = struct {
                     o.has[i] = @intCast(at);
                 };
             },
+            .action => |e| if (c.in.over != 0 and m.id == c.dragged) {
+                c.in.action = actionOf(e.dnd_action);
+                c.in_event = .{ .action = c.in.action };
+            },
             else => {},
         };
         if (c.own.source != 0 and m.id == c.own.source) switch (try m.decode(p.wl_data_source)) {
@@ -241,8 +286,7 @@ pub const Clipboard = struct {
         if (c.out.own.source != 0 and m.id == c.out.own.source) switch (try m.decode(p.wl_data_source)) {
             .send => |e| c.give(&c.out.own, @backingInt(e.fd), e.mime_type, sys.monoNs()),
             .action => |e| if (c.out.held) {
-                const A = p.wl_data_device_manager.DndAction;
-                c.drag_event = .{ .action = if (e.dnd_action & A.move != 0) .move else if (e.dnd_action & A.copy != 0) .copy else .none };
+                c.drag_event = .{ .action = actionOf(e.dnd_action) };
             },
             // Over ourselves the `drop` says it, before this or after. Another app may only now
             // begin to read, so the source stays.
@@ -253,6 +297,11 @@ pub const Clipboard = struct {
             },
             else => {},
         };
+    }
+
+    fn actionOf(bits: u32) DragAction {
+        const A = p.wl_data_device_manager.DndAction;
+        return if (bits & A.move != 0) .move else if (bits & A.copy != 0) .copy else .none;
     }
 
     fn endHold(c: *Clipboard) void {
@@ -275,12 +324,20 @@ pub const Clipboard = struct {
                 if (c.selection != e.id) try c.drop(c.selection);
                 c.selection = e.id;
             },
-            // What another app drags over the window is never accepted, so the compositor shows
-            // that it can't be dropped here; its offer goes when it leaves.
+            // What another app drags over the window isn't accepted until the app says so, and the
+            // compositor shows that it can't be dropped here; its offer goes when it leaves.
             .enter => |e| {
                 if (c.dragged != e.id) try c.drop(c.dragged);
                 c.dragged = e.id;
-                if (!c.out.held) return;
+                c.in = .{};
+                if (!c.out.held) {
+                    // Without an offer it is a drag inside the app it comes from. Before version 3
+                    // nobody says what became of it.
+                    if (e.id == 0 or c.conn.version(c.device) < 3) return;
+                    c.in = .{ .over = e.surface, .serial = e.serial };
+                    c.in_event = .{ .over = .{ .surface = e.surface, .x = e.x.toFloat(), .y = e.y.toFloat() } };
+                    return;
+                }
                 c.out.over = e.surface;
                 c.out.serial = e.serial;
                 c.out.accepted = null;
@@ -290,14 +347,29 @@ pub const Clipboard = struct {
             },
             .motion => |e| if (c.out.over != 0) {
                 c.drag_event = .{ .over = .{ .surface = c.out.over, .x = e.x.toFloat(), .y = e.y.toFloat() } };
+            } else if (c.in.over != 0) {
+                c.in_event = .{ .over = .{ .surface = c.in.over, .x = e.x.toFloat(), .y = e.y.toFloat() } };
             },
             .leave => {
+                // A compositor may say that it left after it was let go too.
+                if (c.in.dropped) return;
                 try c.drop(c.dragged);
                 c.dragged = 0;
+                if (c.in.over != 0) c.in_event = .out;
+                c.in = .{};
                 if (c.out.over != 0) c.drag_event = .out;
                 c.out.over = 0;
             },
             .drop => {
+                if (c.in.dropped) return;
+                if (c.in.over != 0 and c.in.takes != null and c.in.action != .none) {
+                    c.in.over = 0;
+                    c.in.dropped = true;
+                    c.in_event = .dropped;
+                    return;
+                }
+                if (c.in.over != 0) c.in_event = .out;
+                c.in = .{};
                 try c.drop(c.dragged);
                 c.dragged = 0;
                 if (c.out.over == 0) return;
@@ -424,6 +496,58 @@ pub const Clipboard = struct {
         c.drag_event = null;
     }
 
+    // ── what others drag in ──────────────────────────────────────────────────────────────────
+
+    /// What the last message said of what another app drags over us, given once: ask after every
+    /// `handle`. A drag of our own comes through `takeDrag` alone.
+    pub fn takeIncoming(c: *Clipboard) ?Incoming {
+        defer c.in_event = null;
+        return c.in_event;
+    }
+
+    /// Whether what is dragged in comes as `kind`.
+    pub fn incomingHas(c: *Clipboard, kind: Kind) bool {
+        if (c.in.over == 0 and !c.in.dropped) return false;
+        const o = c.offer(c.dragged) orelse return false;
+        return o.has[@backingInt(kind)] != absent;
+    }
+
+    /// Whether it would be taken where it is now, and how; null turns it down, as before the first
+    /// answer. The pointer shows it, and letting go where it isn't taken gives `out`, not `dropped`.
+    pub fn acceptIncoming(c: *Clipboard, how: ?Take) wl.Error!void {
+        if (c.in.over == 0 or std.meta.eql(c.in.takes, how)) return;
+        const o = c.offer(c.dragged) orelse return;
+        const mime = if (how) |h| mime: {
+            const i = @backingInt(h.kind);
+            if (o.has[i] == absent) return c.acceptIncoming(null);
+            break :mime names[i][o.has[i]];
+        } else null;
+        try p.wl_data_offer.accept(c.conn, o.id, c.in.serial, mime);
+        const A = p.wl_data_device_manager.DndAction;
+        const bits: u32 = if (how) |h| (if (h.copy) A.copy else 0) | (if (h.move) A.move else 0) else 0;
+        const best = if (bits & A.move != 0) A.move else bits;
+        try p.wl_data_offer.set_actions(c.conn, o.id, bits, best);
+        c.in.takes = how;
+    }
+
+    /// Reads what is dragged in, as `kind`; null: it doesn't come as that. It may be read while it
+    /// is still over the window, to see whether it can be taken, and until `finishIncoming`.
+    pub fn readIncoming(c: *Clipboard, kind: Kind, most: usize) PasteError!?Reading {
+        if (!c.incomingHas(kind)) return null;
+        return try c.ask(c.offer(c.dragged).?, kind, most);
+    }
+
+    /// Ends what was `dropped`. `done`: it was taken, and the app it comes from is told so; false:
+    /// nothing came of it. Without this that app may wait for ever.
+    pub fn finishIncoming(c: *Clipboard, done: bool) wl.Error!void {
+        if (!c.in.dropped) return;
+        c.in = .{};
+        const id = c.dragged;
+        c.dragged = 0;
+        if (done) try p.wl_data_offer.finish(c.conn, id);
+        try c.drop(id);
+    }
+
     /// An app asks for what we copied or drag. Most of the time the pipe takes it all at once.
     fn give(c: *Clipboard, own: *const Own, fd: sys.fd_t, mime: []const u8, now: u64) void {
         const blob = (if (Kind.of(mime)) |k| own.data[@backingInt(k)] else null) orelse return sys.close(fd);
@@ -514,6 +638,12 @@ pub const Clipboard = struct {
         if (c.own.source != 0) return if (c.own.data[i]) |b| .{ .now = try c.gpa.dupe(u8, b.bytes) } else .none;
         const o = c.offer(c.selection) orelse return .none;
         if (o.has[i] == absent) return .none;
+        return .{ .reading = try c.ask(o, kind, most) };
+    }
+
+    /// Asks another app for `kind`, which `o` has.
+    fn ask(c: *Clipboard, o: *const Offer, kind: Kind, most: usize) PasteError!Reading {
+        const i = @backingInt(kind);
         var ends: [2]sys.fd_t = undefined;
         _ = try sys.check(linux.pipe2(&ends, .{ .CLOEXEC = true }));
         errdefer sys.close(ends[0]);
@@ -524,7 +654,7 @@ pub const Clipboard = struct {
         };
         // The connection closes the writing end once it is sent, or if it can't be.
         try p.wl_data_offer.receive(c.conn, o.id, names[i][o.has[i]], @fromBackingInt(ends[1]));
-        return .{ .reading = .{ .gpa = c.gpa, .fd = ends[0], .most = most, .until = sys.monoNs() + patience_ns } };
+        return .{ .gpa = c.gpa, .fd = ends[0], .most = most, .until = sys.monoNs() + patience_ns };
     }
 };
 

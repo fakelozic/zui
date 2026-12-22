@@ -498,6 +498,57 @@ fn dragSays(clipboard: *input.Clipboard, last: *[2]f64) !?[2]f64 {
 - It needs `wl_data_device_manager` 3 (every current desktop); `drag` fails with `Unsupported`
   below that.
 
+## Files and text dragged in
+
+What another app drags over your window comes through `Clipboard.takeIncoming`. Another window of
+your own app is another app too when it is a process of its own. It is turned down until you say
+otherwise: an app that never asks needs no code for it.
+
+<!-- snippet: src/input/docs_test.zig#drag-in -->
+```zig
+/// What is dragged over the window, from the first `over` until it leaves or is dropped.
+const Guest = struct {
+    /// The files' addresses, on their way or all there. Its `fd` goes into the loop.
+    files: ?input.clipboard.Reading = null,
+    whole: bool = false,
+    /// Whether letting go would copy or move.
+    does: input.clipboard.DragAction = .none,
+
+    /// After every `clipboard.handle(m)`. True: they were dropped here, for `does` to be done.
+    fn hear(g: *Guest, clipboard: *input.Clipboard) !bool {
+        switch (clipboard.takeIncoming() orelse return false) {
+            .over => |o| {
+                if (g.files == null) g.files = try clipboard.readIncoming(.uris, 1 << 20);
+                // Only the left side takes them, once it is known what they are.
+                const ok = g.whole and o.x < 100;
+                try clipboard.acceptIncoming(if (ok) .{ .kind = .uris, .move = true } else null);
+            },
+            .action => |a| g.does = a,
+            .out => g.end(),
+            .dropped => return true,
+        }
+        return false;
+    }
+
+    fn end(g: *Guest) void {
+        if (g.files) |*f| f.deinit();
+        g.* = .{};
+    }
+};
+```
+
+- **Read it while it is over the window**, to see whether you can take it. `readIncoming` gives a
+  `Reading`, as a paste does, so a slow app holds up nothing. Take nothing before it is `whole`.
+- **Answer every `over`** with `acceptIncoming`: how it is taken there, or null. The pointer shows
+  it, and letting go where it isn't taken comes as `out`.
+- **`action` is what to do** when it is dropped: the keys held and what the other app allows have
+  been counted in. The other app may allow only a copy.
+- **With files, you do the moving.** The app they come from only lets go of them.
+- **After `dropped`, always `finishIncoming`**: true when you took it, false when nothing came of
+  it. The other app waits for one or the other. If your `Reading` isn't through, finish after it.
+- **Your own drags never come this way**: they are `takeDrag`'s, over your own windows too.
+- It needs `wl_data_device_manager` 3, as `drag` does; below that everything is turned down.
+
 ## Testing
 
 `input.testing.Compositor` is a scripted compositor that offers a seat with a pointer and a
@@ -511,7 +562,7 @@ that every pointer frame has one owner.
 
 ## What isn't there yet
 
-- **Taking what other apps drag in**, pictures on the clipboard, and the **primary selection** (middle-click paste).
+- **Pictures** on the clipboard, and the **primary selection** (middle-click paste).
 - **Input methods** (`text-input-v3`, and preedit: the accent shown while a sequence goes on).
   Commits are the place their text will come from.
 - **More than one seat.**
