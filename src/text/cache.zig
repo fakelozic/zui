@@ -172,14 +172,19 @@ pub const GlyphCache = struct {
         return @intCast((mixed *% 0x9E3779B97F4A7C15) >> @intCast(@as(u7, 64) - bits));
     }
 
-    /// The glyph `id` of `face` (numbered `face_id`) at `px_size` device pixels per em, its origin
-    /// `quarter` quarters of a pixel right of a whole pixel. Null if it can't be drawn (too big, or a
-    /// broken outline).
-    pub fn get(c: *GlyphCache, face_id: layout.FaceId, face: *const layout.Face, px_size: f32, id: u16, quarter: u2) ?Glyph {
+    fn keyOf(face_id: layout.FaceId, size_key: u64, id: u16, quarter: u2) u64 {
+        return (1 << 63) | (@as(u64, face_id) << 42) | (size_key << 18) | (@as(u64, id) << 2) | quarter;
+    }
+
+    /// Looks a glyph up and changes nothing: `get` for threads that share a cache nobody is adding
+    /// to. Null when it isn't there.
+    pub fn find(c: *const GlyphCache, face_id: layout.FaceId, face: *const layout.Face, px_size: f32, id: u16, quarter: u2) ?Glyph {
         if (!(px_size > 0) or px_size > 4096) return null;
         const size_key: u64 = @intFromFloat(@round(px_size * 16));
-        const key = (1 << 63) | (@as(u64, face_id) << 42) | (size_key << 18) | (@as(u64, id) << 2) | quarter;
-        const variation = face.variationKey();
+        return c.lookUp(keyOf(face_id, size_key, id, quarter), face.variationKey());
+    }
+
+    fn lookUp(c: *const GlyphCache, key: u64, variation: u32) ?Glyph {
         var slot = c.slotOf(key, variation);
         for (0..c.entries.len) |_| {
             const e = &c.entries[slot];
@@ -187,6 +192,19 @@ pub const GlyphCache = struct {
             if (e.key == key and e.variation == variation) return c.glyphOf(e.*);
             slot = (slot + 1) & (c.entries.len - 1);
         }
+        return null;
+    }
+
+    /// The glyph `id` of `face` (numbered `face_id`) at `px_size` device pixels per em, its origin
+    /// `quarter` quarters of a pixel right of a whole pixel. Null if it can't be drawn (too big, or a
+    /// broken outline).
+    pub fn get(c: *GlyphCache, face_id: layout.FaceId, face: *const layout.Face, px_size: f32, id: u16, quarter: u2) ?Glyph {
+        if (!(px_size > 0) or px_size > 4096) return null;
+        const size_key: u64 = @intFromFloat(@round(px_size * 16));
+        const key = keyOf(face_id, size_key, id, quarter);
+        const variation = face.variationKey();
+        if (c.lookUp(key, variation)) |g| return g;
+        var slot = c.slotOf(key, variation);
         // Drawn at the key's size, so every size in the step looks the same (ZUI-19).
         const e = c.raster(face, @as(f32, @floatFromInt(size_key)) / 16, id, quarter) orelse return null;
         const need = @as(usize, e.w) * e.h;
@@ -236,6 +254,9 @@ pub const GlyphCache = struct {
     /// pixels more than 10 levels (of 255) off went from 20% to 1% (2026-12-12).
     const varied_fineness = 48;
 
+    /// The least coverage that isn't rounded to none.
+    const inked = 0.5 / 255.0;
+
     /// Rasterises into a box sized from the font's height (lull), then keeps only the inked part.
     fn raster(c: *GlyphCache, face: *const layout.Face, px_size: f32, id: u16, quarter: u2) ?Entry {
         c.rasterised += 1;
@@ -261,12 +282,19 @@ pub const GlyphCache = struct {
         var x1: usize = 0;
         var y0 = box_h;
         var y1: usize = 0;
-        for (0..box_h) |y| for (0..box_w) |x| if (m[y * box_w + x] >= 0.5 / 255.0) {
-            x0 = @min(x0, x);
-            x1 = @max(x1, x + 1);
+        for (@min(r.top, r.bottom)..r.bottom) |y| {
+            const row = m[y * box_w ..][0..box_w];
+            const first = for (row, 0..) |v, x| {
+                if (v >= inked) break x;
+            } else continue;
+            x0 = @min(x0, first);
+            // Only what is right of the widest row so far can still widen the box.
+            var x = box_w;
+            while (x > @max(x1, first + 1) and row[x - 1] < inked) x -= 1;
+            x1 = @max(x1, x);
             y0 = @min(y0, y);
-            y1 = @max(y1, y + 1);
-        };
+            y1 = y + 1;
+        }
         if (x1 <= x0) {
             x0 = 0;
             x1 = 0;

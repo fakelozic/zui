@@ -53,6 +53,10 @@ fn desktopFonts(fonts: *text.Fonts, environ: os.Environ) !text.desktop.Loaded {
 - **On KDE** it reads `font=` and `fixed=` from `kdeglobals`: the distribution's, then the
   person's, as KDE does. With neither it takes Plasma's own defaults, Noto Sans and Hack.
   Elsewhere it asks for `sans-serif` and `monospace`.
+- **The answers are kept** in `zui/fonts` in the person's cache folder (`$XDG_CACHE_HOME`, or
+  `~/.cache`), for all their zui apps, so the next start takes about 0.2 ms. They are asked for
+  again when a font was installed or changed, when fontconfig's or the desktop's settings changed,
+  and once a day. Deleting the file is always safe. Without a home folder nothing is written.
 - `fc-match` finds the files, one run for each role, all at once: about 10 ms in all. **They share
   a time limit** (1 s), so a hung fontconfig can't keep the window from opening; what doesn't
   answer in time gets a common font instead, and `Loaded.unsure` says so.
@@ -164,22 +168,26 @@ both axes (`./zig-out/bin/typography`):
 ### What it costs
 
 `zig build bench-typography -Doptimize=ReleaseSafe` measures it with no window. On a Core
-i5-12400F, one thread, 2026-12-12 (medians):
+i5-12400F, one thread, 2026-12-22 (medians):
 
 | | Static Inter Medium | Inter Variable, between weights |
 |---|---|---|
-| measure a 63-character line at 15 px | 8.3 µs | 15.3 µs |
-| draw a new glyph at 15 px | 3.0 µs | 5.1 µs |
-| draw a new glyph at 108 px | 69.7 µs | 72.8 µs |
+| measure a 63-character line at 15 px | 0.7 µs | 0.7 µs |
+| draw a new glyph at 15 px | 1.9 µs | 4.0 µs |
+| draw a new glyph at 108 px | 34.6 µs | 38.4 µs |
 
 A glyph is drawn once per instance and size, then comes from the cache at the same price as any
 other. Frames of the whole specimen, from building the view to the last pixel in memory:
 
 | | 1000×548 | 1500×822 (1.5×) |
 |---|---|---|
-| nothing changed | 0.38 ms | 0.38 ms |
-| everything again, glyphs known | 0.84 ms | 1.15 ms |
-| both axes moving, every glyph of the word and paragraph new | 1.7 ms (p99 2.2) | 2.6 ms (p99 3.5) |
+| nothing changed | 0.03 ms | 0.03 ms |
+| everything again, glyphs known | 0.19 ms | 0.37 ms |
+| both axes moving, every glyph of the word and paragraph new | 0.83 ms (p99 1.2) | 1.3 ms (p99 1.9) |
+
+A line that was measured before is cheap: a character's glyph and advance and the kerning between
+two glyphs are remembered for every face, in fixed tables of 76 KB that all faces share. Before
+that, on 2026-12-12, the frame where nothing changed took 0.38 ms.
 
 None of these frames allocated anything after a short warm-up. The window used 6.0 MB of
 resident memory in a private headless KWin, 2.1 MB of it the pixel buffer. These times leave out

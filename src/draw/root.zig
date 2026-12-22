@@ -80,6 +80,8 @@ pub const Damage = damage.Damage;
 pub const BufferAge = damage.BufferAge;
 /// What draws text runs during a replay (provided by `zui.text`).
 pub const TextRenderer = replay_mod.TextRenderer;
+/// Threads that help with a large repaint.
+pub const Helpers = replay_mod.Helpers;
 /// Options for `replay`.
 pub const ReplayOptions = replay_mod.Options;
 /// Redraws dirty rectangles from a list.

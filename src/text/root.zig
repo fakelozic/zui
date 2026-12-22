@@ -85,6 +85,8 @@ test {
     std.testing.refAllDecls(@This());
     std.testing.refAllDecls(system);
     std.testing.refAllDecls(desktop);
+    _ = @import("kept.zig");
+    _ = @import("memo.zig");
     std.testing.refAllDecls(name);
     _ = @import("tests.zig");
     _ = @import("variable_tests.zig");

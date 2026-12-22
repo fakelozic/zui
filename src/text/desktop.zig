@@ -17,6 +17,10 @@
 //! would be late. Left alone, it writes the cache and the next start is quick. `Loaded.late` has
 //! it, to be collected with `Late.reap`.
 //!
+//! **Kept answers.** The next start doesn't ask again: the answers are kept in the person's cache
+//! folder, for every zui app, as long as nothing they came from has changed (kept.zig). Then a
+//! `load` takes 0.1 ms.
+//!
 //! From ryos's tally (roles, display cuts) and folio (the shared limit, families of the app's
 //! own); buzz and glance had the same file.
 //!
@@ -28,6 +32,7 @@ const font_mod = @import("font.zig");
 const layout = @import("layout.zig");
 const name = @import("name.zig");
 const system = @import("system.zig");
+const kept_mod = @import("kept.zig");
 
 const sys = os.sys;
 const spawn = os.spawn;
@@ -132,16 +137,35 @@ pub const Error = font_mod.Error || error{
 /// files stay mapped for the rest of the run, as `fonts` points into them. A role whose lookup
 /// finds nothing usable gets a common file from the usual folders. `limit` is usually `limit_ns`.
 pub fn load(fonts: *layout.Fonts, env: sys.Environ, roles: []const Role, limit: u64) Error!Loaded {
+    var kept: kept_mod.Kept = undefined;
+    kept.open(env, sys.wallNs());
+    return loadWith(&kept, fonts, env, roles, limit);
+}
+
+fn loadWith(kept: *const kept_mod.Kept, fonts: *layout.Fonts, env: sys.Environ, roles: []const Role, limit: u64) Error!Loaded {
     if (roles.len > most - fonts.count) return error.TooManyFaces;
     const deadline = sys.monoNs() + limit;
     const settings: Settings = .read(env);
     var asks: [most]Ask = undefined;
-    for (roles, asks[0..roles.len]) |r, *a| a.* = .start(env, r, &settings);
+    var questions: [most]u64 = undefined;
+    var known: [most]?Found = undefined;
+    for (roles, asks[0..roles.len], questions[0..roles.len], known[0..roles.len]) |r, *a, *q, *k| {
+        a.* = .{};
+        k.* = null;
+        var buf: [1024]u8 = undefined;
+        const pat = pattern(r, &settings, &buf) orelse continue;
+        q.* = kept.question(pat);
+        k.* = recall(kept, q.*);
+        if (k.* == null) a.* = .start(env, pat);
+    }
     var loaded: Loaded = .{};
     // Every one is finished before any error is returned: an answer left unread would leave its
     // pipe open and its process uncollected.
     var found: [most]?Found = undefined;
-    for (asks[0..roles.len], found[0..roles.len]) |a, *f| f.* = a.finish(deadline, &loaded);
+    var room: [2 * linux.PATH_MAX]u8 = undefined;
+    var paths: std.Io.Writer = .fixed(&room);
+    for (asks[0..roles.len], known[0..roles.len], found[0..roles.len]) |a, k, *f| f.* = k orelse a.finish(deadline, &loaded, &paths);
+    remember(kept, questions[0..roles.len], known[0..roles.len], found[0..roles.len]);
     for (roles, found[0..roles.len], 0..) |r, f, i| {
         errdefer for (found[i + 1 .. roles.len]) |rest| if (rest) |g| g.mapped.unmap();
         const got = f orelse fallback(r.kind) orelse return error.NoFont;
@@ -150,6 +174,31 @@ pub fn load(fonts: *layout.Fonts, env: sys.Environ, roles: []const Role, limit: 
         loaded.setName(i, got.family());
     }
     return loaded;
+}
+
+/// The font a kept answer names, if its file is still the one it was.
+fn recall(kept: *const kept_mod.Kept, question: u64) ?Found {
+    const a = kept.find(question) orelse return null;
+    const path = sys.Path.from(a.path) catch return null;
+    if (kept_mod.versionOf(path.z()) != a.version) return null;
+    return .of(mapFont(path.z()) orelse return null, a.family);
+}
+
+/// Keeps the answers that were asked for and came.
+fn remember(kept: *const kept_mod.Kept, questions: []const u64, known: []const ?Found, found: []const ?Found) void {
+    var fresh: [most]kept_mod.Answer = undefined;
+    var n: usize = 0;
+    next: for (questions, known, found) |q, k, *f| {
+        if (k != null or f.* == null) continue;
+        // Two roles may ask the same.
+        for (fresh[0..n]) |a| if (a.question == q) continue :next;
+        const got = &f.*.?;
+        const path = got.path orelse continue;
+        const version = kept_mod.versionOf(path) orelse continue;
+        fresh[n] = .{ .question = q, .path = path, .family = got.family(), .version = version };
+        n += 1;
+    }
+    if (n > 0) kept.add(fresh[0..n]);
 }
 
 /// A face from a mapped file: a variable font at the asked weight, a static one as it is.
@@ -342,6 +391,8 @@ fn writeName(w: *std.Io.Writer, family: []const u8) std.Io.Writer.Error!void {
 /// A font file, mapped, and its family's name.
 const Found = struct {
     mapped: system.Mapped,
+    /// Where it is, for one that was asked for and is to be kept.
+    path: ?[:0]const u8 = null,
     name_buf: [max_name]u8 = undefined,
     name_len: u8 = 0,
 
@@ -365,10 +416,8 @@ const Ask = struct {
     /// Readable once it has exited; -1 where pidfds are refused (a seccomp filter).
     exited: sys.fd_t = -1,
 
-    fn start(env: sys.Environ, r: Role, settings: *const Settings) Ask {
+    fn start(env: sys.Environ, pat: [:0]const u8) Ask {
         const program = spawn.onPath(env, "fc-match") orelse return .{};
-        var buf: [1024]u8 = undefined;
-        const pat = pattern(r, settings, &buf) orelse return .{};
         var fds: [2]sys.fd_t = undefined;
         _ = sys.check(linux.pipe2(&fds, .{ .CLOEXEC = true })) catch return .{};
         defer sys.close(fds[1]);
@@ -382,8 +431,9 @@ const Ask = struct {
     }
 
     /// The file, mapped and parsed, or null. One not done by `deadline` (its answer read and its
-    /// exit seen) is left running and put in `loaded.late`.
-    fn finish(a: Ask, deadline: u64, loaded: *Loaded) ?Found {
+    /// exit seen) is left running and put in `loaded.late`. Its path goes to `paths`; without room
+    /// there it isn't kept.
+    fn finish(a: Ask, deadline: u64, loaded: *Loaded, paths: *std.Io.Writer) ?Found {
         const pid = a.pid orelse return null;
         // The reading end, until there is nothing more to read.
         var out = a.out;
@@ -429,7 +479,10 @@ const Ask = struct {
         if (!std.mem.eql(u8, index, "0")) return null;
         const got, const file = std.mem.cutScalar(u8, rest, ':') orelse return null;
         const path = sys.Path.from(file) catch return null;
-        return .of(mapFont(path.z()) orelse return null, got);
+        var found: Found = .of(mapFont(path.z()) orelse return null, got);
+        const at = paths.end;
+        if (paths.print("{s}\x00", .{file})) found.path = paths.buffer[at .. paths.end - 1 :0] else |_| paths.end = at;
+        return found;
     }
 
     fn leave(pid: linux.pid_t, loaded: *Loaded) ?Found {
@@ -472,8 +525,8 @@ const Fake = struct {
     tmp: testing.TmpDir,
     dir_buf: [4096]u8 = undefined,
     dir_len: usize = 0,
-    vars: [5][4200]u8 = undefined,
-    block: [5:null]?[*:0]const u8 = @splat(null),
+    vars: [6][4200]u8 = undefined,
+    block: [6:null]?[*:0]const u8 = @splat(null),
     count: usize = 0,
 
     fn init(f: *Fake, body: []const u8) !void {
@@ -623,7 +676,8 @@ test "a pattern lists the role's families, the display cut, the desktop's and th
 
 test "this machine's desktop fonts load, or there are none to load" {
     var fonts: layout.Fonts = .{};
-    var loaded = load(&fonts, .of(testing.environ), &.{
+    // Nothing is kept: a test leaves the person's folders alone.
+    var loaded = loadWith(&.{}, &fonts, .of(testing.environ), &.{
         .{ .weight = 300, .display = true },
         .{ .weight = 600 },
         .{ .kind = .mono },
@@ -655,6 +709,66 @@ test "a quick fc-match is used: a face per role, nothing left running, no fd kep
     try testing.expectEqualSlices(u8, inter_medium, fonts.faces[0].font.data);
     try testing.expectEqualSlices(u8, inter_bold, fonts.faces[1].font.data);
     try testing.expectEqual(fds, try openFds());
+}
+
+test "the second start asks nothing, until a font, the settings or the question changes" {
+    var f: Fake = undefined;
+    try f.init("echo x >> \"$D/asked\"; answer \"$@\"");
+    defer f.deinit();
+    try f.setVar("XDG_CACHE_HOME", "/cache");
+    const roles = [_]Role{ .{ .families = &.{"Mine"} }, .{ .kind = .mono, .weight = 700 }, .{ .families = &.{"Mine"} } };
+    const Try = struct {
+        fn asks(fake: *Fake, want: []const Role) !usize {
+            fake.tmp.dir.deleteFile(testing.io, "asked") catch {};
+            var fonts: layout.Fonts = .{};
+            const loaded = try load(&fonts, fake.env(), want, limit_ns);
+            try testing.expectEqual(want.len, fonts.count);
+            try testing.expect(!loaded.unsure);
+            for (want, 0..) |r, i| {
+                try testing.expectEqualStrings(if (r.families.len > 0) r.families[0] else r.kind.generic(), loaded.family(i));
+                try testing.expectEqualSlices(u8, if (r.weight == 700) inter_bold else inter_medium, fonts.faces[i].font.data);
+            }
+            var buf: [64]u8 = undefined;
+            const got = fake.tmp.dir.readFile(testing.io, "asked", &buf) catch return 0;
+            return got.len / 2;
+        }
+    };
+    const fds = try openFds();
+    try testing.expectEqual(3, try Try.asks(&f, &roles));
+    try testing.expectEqual(0, try Try.asks(&f, &roles));
+    try testing.expectEqual(fds, try openFds());
+    // Only what isn't known yet is asked, and both are known afterwards.
+    try testing.expectEqual(1, try Try.asks(&f, &.{ roles[0], .{ .families = &.{"Other"} } }));
+    try testing.expectEqual(0, try Try.asks(&f, &.{ roles[0], .{ .families = &.{"Other"} }, roles[1] }));
+    // A font file written anew, the same size.
+    try f.tmp.dir.writeFile(testing.io, .{ .sub_path = "B.ttf", .data = inter_bold });
+    try testing.expectEqual(1, try Try.asks(&f, &roles));
+    try testing.expectEqual(0, try Try.asks(&f, &roles));
+    // Another font chosen on the desktop; and back.
+    try f.write("home", "[General]\nfixed=My Mono,10\n");
+    var fonts: layout.Fonts = .{};
+    const loaded = try load(&fonts, f.env(), &roles, limit_ns);
+    try testing.expectEqualStrings("My Mono", loaded.family(1));
+    // fontconfig wrote its cache: something was installed.
+    try f.tmp.dir.createDirPath(testing.io, "cache/fontconfig");
+    try f.write("home", "");
+    try testing.expectEqual(3, try Try.asks(&f, &roles));
+}
+
+test "an answer that was late or no use isn't kept" {
+    for ([_][]const u8{ "exec sleep 30", "exit 1", "printf '0:Some:%s' \"$D/fc-match\"" }) |body| {
+        var f: Fake = undefined;
+        try f.init(body);
+        defer f.deinit();
+        try f.setVar("XDG_CACHE_HOME", "/cache");
+        var fonts: layout.Fonts = .{};
+        var loaded = load(&fonts, f.env(), &.{.{}}, 50 * ms) catch |err| {
+            try testing.expectEqual(error.NoFont, err);
+            continue;
+        };
+        defer stopAll(&loaded.late);
+        try testing.expectError(error.FileNotFound, f.tmp.dir.access(testing.io, "cache/zui/fonts", .{}));
+    }
 }
 
 test "started with SIGCHLD ignored, the answers are still used" {
@@ -722,8 +836,9 @@ test "without a pidfd, the exit is still seen, and a hung one is still late" {
     try f.init("case \"$3\" in *bold) exec >&-; exec sleep 30;; *) answer \"$@\";; esac");
     defer f.deinit();
     const s: Settings = .{};
-    var quick = Ask.start(f.env(), .{}, &s);
-    var hung = Ask.start(f.env(), .{ .weight = 700 }, &s);
+    var pat: [2][64]u8 = undefined;
+    var quick = Ask.start(f.env(), pattern(.{}, &s, &pat[0]).?);
+    var hung = Ask.start(f.env(), pattern(.{ .weight = 700 }, &s, &pat[1]).?);
     for ([_]*Ask{ &quick, &hung }) |a| {
         try testing.expect(a.exited >= 0);
         sys.close(a.exited);
@@ -732,11 +847,12 @@ test "without a pidfd, the exit is still seen, and a hung one is still late" {
     var loaded: Loaded = .{};
     defer stopAll(&loaded.late);
     const deadline = sys.monoNs() + 300 * ms;
-    const found = quick.finish(deadline, &loaded) orelse return error.TestExpectedFound;
+    var paths: std.Io.Writer = .fixed(&.{});
+    const found = quick.finish(deadline, &loaded, &paths) orelse return error.TestExpectedFound;
     defer found.mapped.unmap();
     try testing.expect(sys.monoNs() < deadline);
     try testing.expectEqual(0, loaded.late.count);
-    try testing.expect(hung.finish(deadline, &loaded) == null);
+    try testing.expect(hung.finish(deadline, &loaded, &paths) == null);
     try testing.expect(sys.monoNs() >= deadline);
     try testing.expectEqual(1, loaded.late.count);
 }

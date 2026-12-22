@@ -22,6 +22,36 @@ const List = list_mod.List;
 pub const TextRenderer = struct {
     ctx: *anyopaque,
     drawRun: *const fn (ctx: *anyopaque, canvas: *Canvas, run: *const list_mod.Text, words: []const u8) void,
+    /// `drawRun` from what is already known, changing nothing: called from several threads at once.
+    /// False when something is missing; the run is then drawn again with `drawRun`. Without this, a
+    /// list with text is painted on one thread.
+    drawKnown: ?*const fn (ctx: *const anyopaque, canvas: *Canvas, run: *const list_mod.Text, words: []const u8) bool = null,
+};
+
+/// Threads that help with a large repaint: `.of(&crew)` for a `zui.os.Crew`.
+pub const Helpers = struct {
+    ctx: *anyopaque,
+    /// How many threads work at once, the caller's included: at most `max`.
+    workers: usize,
+    /// Does `work` for every part from 0 to `parts` and returns when all are done. `who` is a
+    /// worker's number, below `workers`; each does one part at a time.
+    each: *const fn (ctx: *anyopaque, parts: usize, job: *anyopaque, work: Work) void,
+
+    /// What a helper does for each part.
+    pub const Work = *const fn (job: *anyopaque, who: usize, part: usize) void;
+
+    /// The most there may be. A fourth saved a sixth more time for a third more processor time.
+    pub const max = 3;
+
+    /// From a pointer to anything with `workers()` and `each(parts, job, work)`.
+    pub fn of(crew: anytype) Helpers {
+        const Ptr = @TypeOf(crew);
+        return .{ .ctx = crew, .workers = crew.workers(), .each = struct {
+            fn each(ctx: *anyopaque, parts: usize, job: *anyopaque, work: Work) void {
+                @as(Ptr, @ptrCast(@alignCast(ctx))).each(parts, job, work);
+            }
+        }.each };
+    }
 };
 
 /// How a replay starts each dirty rectangle, and who draws text.
@@ -31,7 +61,20 @@ pub const Options = struct {
     background: Color = .transparent,
     /// Text runs are skipped without one.
     text: ?TextRenderer = null,
+    /// Repaints of `split_area` pixels and more are shared with these threads. The pixels are the
+    /// same with and without.
+    helpers: ?Helpers = null,
 };
+
+/// The smallest repaint that is worth waking other threads for, in device pixels. At 900 × 600 three
+/// threads took 0.94 ms instead of 2.0, for a third more processor time; at 2560 × 1440, 1.9 ms
+/// instead of 4.6, for a twelfth more (cards and text, a frame every few ms, ReleaseSafe, i5-12400F,
+/// 2026-12-22).
+pub const split_area = 512 * 1024;
+
+/// The most pixels in a strip: half a megabyte of them stays in a core's own cache until the strip
+/// is done.
+const strip_area = 128 * 1024;
 
 /// Can the first command overwrite every dirty pixel regardless of the previous frame?
 fn covers(cmd: *const list_mod.Command, area: DeviceRect, scale: geom.Scale) bool {
@@ -60,12 +103,65 @@ pub fn replay(c: *Canvas, l: *const List, dirty: []const DeviceRect, opts: Optio
     for (dirty) |raw| {
         const area = raw.meet(saved).meet(c.whole());
         if (area.isEmpty()) continue;
+        if (opts.helpers) |h| if (area.area() >= split_area and paintSplit(c, l, area, opts, h)) continue;
         // On a large redraw, finish each strip while its background is hot in cache.
         // Keep the normal single pass for small damage and cold or complex scenes.
         if (area.area() >= 4 * 1024 * 1024 and canBand(c, l)) {
             paintBands(c, l, area, opts);
         } else paintArea(c, l, area, opts);
     }
+}
+
+/// Path scratch for the helpers: untouched pages cost nothing. One repaint at a time has it.
+var strip_scratch: [Helpers.max - 1]canvas_mod.Scratch = @splat(.{});
+var strip_scratch_taken: std.atomic.Mutex = .unlocked;
+
+/// A repaint shared between threads: rows of the picture, each strip painted by whoever is free.
+const Strips = struct {
+    c: *const Canvas,
+    l: *const List,
+    area: DeviceRect,
+    opts: Options,
+    rows: u32,
+    missed: std.atomic.Value(bool) = .init(false),
+    corners: std.atomic.Value(u32) = .init(0),
+
+    fn work(ctx: *anyopaque, who: usize, part: usize) void {
+        const s: *Strips = @ptrCast(@alignCast(ctx));
+        if (s.missed.load(.monotonic)) return;
+        var c = s.c.*;
+        if (who > 0) c.scratch = &strip_scratch[who - 1];
+        c.split = .{ .missed = &s.missed, .corners = &s.corners, .clip = s.area };
+        var strip = s.area;
+        strip.y0 += @intCast(part * s.rows);
+        strip.y1 = @min(strip.y1, strip.y0 + @as(i32, @intCast(s.rows)));
+        paintArea(&c, s.l, strip, s.opts);
+    }
+};
+
+/// Paints `area` with the helpers. They only read the caches: when a glyph or a shadow isn't
+/// there yet, all of it is painted again on this thread, which remembers what was missing,
+/// so the next repaint has it. False when that is still to be done.
+fn paintSplit(c: *Canvas, l: *const List, area: DeviceRect, opts: Options, helpers: Helpers) bool {
+    const workers = helpers.workers;
+    std.debug.assert(workers <= Helpers.max);
+    if (workers < 2 or c.split != null) return false;
+    // At least a few strips each, so that nobody waits long for the one with the most in it.
+    const parts = @min(@max(workers * 4, area.area() / strip_area), area.height() / 32);
+    if (parts < 2) return false;
+    if (opts.text) |t| if (t.drawKnown == null) for (l.commands.items) |*cmd| if (cmd.* == .text) return false;
+    if (!strip_scratch_taken.tryLock()) return false;
+    defer strip_scratch_taken.unlock();
+    if (c.cache) |cache| {
+        if (!cache.busy.tryLock()) return false;
+        cache.shadows.draws += 1;
+    }
+    defer if (c.cache) |cache| cache.busy.unlock();
+    const rows = std.math.divCeil(u32, area.height(), @intCast(parts)) catch unreachable;
+    var strips: Strips = .{ .c = c, .l = l, .area = area, .opts = opts, .rows = rows };
+    helpers.each(helpers.ctx, std.math.divCeil(u32, area.height(), rows) catch unreachable, &strips, Strips.work);
+    if (c.cache) |cache| cache.addCorners(strips.corners.load(.monotonic));
+    return !strips.missed.load(.monotonic);
 }
 
 fn canBand(c: *const Canvas, l: *const List) bool {
@@ -94,6 +190,8 @@ fn paintBands(c: *Canvas, l: *const List, area: DeviceRect, opts: Options) void 
 
 fn paintArea(c: *Canvas, l: *const List, area: DeviceRect, opts: Options) void {
     c.clip = area;
+    // For a strip, the area it is part of.
+    const split_whole = if (c.split) |split| split.clip else area;
     if (l.commands.items.len == 0 or !covers(&l.commands.items[0], area, c.scale)) c.clear(area, opts.background);
     var clips: list_mod.ClipStack = .init(c.whole());
     for (l.commands.items) |*cmd| {
@@ -105,9 +203,14 @@ fn paintArea(c: *Canvas, l: *const List, area: DeviceRect, opts: Options) void {
             .blur_region => continue,
             else => {},
         }
-        const reach = list_mod.paintBounds(cmd, c.scale).meet(clips.top).meet(area);
+        const seen = list_mod.paintBounds(cmd, c.scale).meet(clips.top);
+        const reach = seen.meet(area);
         if (reach.isEmpty()) continue;
         c.clip = reach;
+        if (c.split) |*split| {
+            if (split.missed.load(.monotonic)) return;
+            split.clip = seen.meet(split_whole);
+        }
         draw(c, l, cmd, opts);
     }
 }
@@ -125,7 +228,11 @@ fn draw(c: *Canvas, l: *const List, cmd: *const list_mod.Command, opts: Options)
             c.box(b.rect, b.style);
         },
         .gradient => |g| c.gradient(g),
-        .text => |*t| if (opts.text) |r| r.drawRun(r.ctx, c, t, l.textOf(t)),
+        .text => |*t| if (opts.text) |r| {
+            if (c.split) |split| {
+                if (!r.drawKnown.?(r.ctx, c, t, l.textOf(t))) split.missed.store(true, .monotonic);
+            } else r.drawRun(r.ctx, c, t, l.textOf(t));
+        },
         .image => |i| c.image(i.rect, i.radius, i.exponent, i.image, i.opacity),
         .path => |*p| {
             const pts = l.pointsOf(p);

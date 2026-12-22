@@ -17,11 +17,8 @@
 const std = @import("std");
 const zui = @import("zui");
 
-/// std's per-thread signal stack (it lets a stack overflow still print a stack trace) is 256 KiB
-/// by default, in thread-local storage that glibc zero-fills, so all of it is resident from the
-/// start. 128 KiB still prints the whole trace in Debug and the same as 256 KiB in ReleaseSafe;
-/// 64 KiB loses the trace in Debug (knowledge-bank probe `zui-2026-12/sigstack-trace`).
-pub const std_options: std.Options = .{ .signal_stack_size = 1 << 17 };
+/// Less memory in every thread (see `zui.os.signal_stack_size`).
+pub const std_options: std.Options = .{ .signal_stack_size = zui.os.signal_stack_size };
 
 const draw = zui.draw;
 const text = zui.text;

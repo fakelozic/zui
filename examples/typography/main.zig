@@ -12,9 +12,8 @@ const zui = @import("zui");
 const draw = zui.draw;
 const text = zui.text;
 
-/// std's per-thread signal stack is 256 KiB of resident memory by default; 128 KiB still prints
-/// a whole stack trace (examples/hello says how this was measured).
-pub const std_options: std.Options = .{ .signal_stack_size = 1 << 17 };
+/// Less memory in every thread (see `zui.os.signal_stack_size`).
+pub const std_options: std.Options = .{ .signal_stack_size = zui.os.signal_stack_size };
 
 /// The whole family, in the program once: every face below is an instance of these bytes.
 const inter = zui.ui.fonts.inter_variable;

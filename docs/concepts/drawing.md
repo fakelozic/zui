@@ -109,7 +109,8 @@ keep it. A failed comparison saves the new picture in `.zig-cache/golden-actual/
 ## What the canvas doesn't do
 
 - No gamma-correct blending and no dithering: gradients may show bands on 8-bit screens.
-- It is single-threaded. Paths and glyphs share one scratch buffer.
+- A `Canvas` is drawn on by one thread at a time. `draw.replay` can share a large repaint between
+  threads ([below](#several-threads)).
 - A full redraw still paints the whole buffer. Accurate damage keeps small updates cheap.
 
 ## Speed
@@ -141,10 +142,12 @@ channel changes using the same rounding as the per-pixel version. It fills each 
 Short runs and more colourful gradients still use the vector path.
 
 By default canvases share a `draw.canvas.PaintCache`. It stores distances for whole-pixel G2
-radii up to 24 and up to four shadow masks. Only one copy of a repeated middle row or column
-is stored. The masks hold coverage, so a button can change colour without rebuilding the mask.
-The cache reserves about 570 KiB in static storage and allocates nothing per frame. A canvas
-draws directly if the cache is busy. Set `canvas.cache = null` to turn it off or point the
+radii up to 24 and up to 32 shadow masks; a new one takes the place of the one drawn longest ago.
+Only one copy of a repeated middle row or column is stored. The masks hold coverage, so a button
+can change colour without rebuilding the mask. The cache reserves about 4 MiB of address space in
+static storage and allocates nothing per frame. Only what is used costs memory: about 8 KiB for a
+card's shadow. It kept four masks before 2026-12-22, and at 4/3 scale, where equal cards start at
+nine different parts of a pixel, it made every one again on every frame. A canvas draws directly if the cache is busy. Set `canvas.cache = null` to turn it off or point the
 field at a private cache initialised with `.{}`.
 
 Small redraws reuse shadow masks that are already available. A small clip alone won't cause
@@ -156,6 +159,44 @@ background stays in the CPU cache while painting over it. Each strip keeps the s
 order and clip stack. This is limited to short lists of boxes, gradients and clips with warm
 shadow masks. A list with text, images or paths always takes the usual single pass, so a custom
 text renderer sees the same calls. The strips need no extra buffer.
+
+### Letters and pictures
+
+A letter is about one vector step wide and a bit. Its rows are blended in whole steps; the pixels
+past its right edge have a coverage of 0 and stay as they are. A picture that is scaled, faded or
+round has the pixels of its straight middle worked out four at a time, and the places each column
+reads from only once. Both give the bytes the pixel-by-pixel code gives, and the tests compare
+them. On 2026-12-22, one core of an i5-12400F: 200 lines of text went from 6.0 to 1.0 ms, a
+picture scaled to 625 × 469 pixels from 10.2 to 1.0, and one at its own size with round corners
+from 5.1 to 0.29.
+
+### Several threads
+
+A repaint of 524,288 pixels or more (900 × 600) can be shared: give `draw.replay` the option
+`.helpers = .of(&crew)`, where `crew` is a `zui.os.Crew` that lives as long as the window.
+`zui.run` does this by itself. The picture is cut into strips and up to three threads paint them,
+the calling one included. The pixels are the same with and without.
+
+- **Small updates don't use it**, and most are small: damage keeps a hover or a blinking caret to
+  a few thousand pixels. It is for the first frame of a big window, a resize, a new theme.
+- **The threads come and go.** The first large repaint starts them. They sleep between frames and
+  end after a second without work.
+- **While they work, nothing is remembered.** They look letters and shadows up and add none. When
+  one is missing, all of the area is painted again on the calling thread, which adds it.
+- A text renderer of your own is called from several threads only if it has `drawKnown`. Without
+  it, a list with text is painted on one thread.
+
+A frame every few milliseconds, as on a 144 Hz screen, cards and text (i5-12400F, ReleaseSafe,
+2026-12-22, medians; the slowest twentieth in brackets):
+
+| Window | One thread | Three threads | Processor time |
+|---|---:|---:|---:|
+| 900 × 600 | 2.0 ms (2.6) | 0.94 ms (1.2) | +38% |
+| 2560 × 1440 | 4.6 ms (6.5) | 1.9 ms (2.4) | +8% |
+
+These are slower than a benchmark that paints without a pause: between frames the core slows down
+and other programs use the memory. A fourth thread saved another sixth of the time at 1440p and
+cost a third more processor time, so three is the most.
 
 ### Frame times
 

@@ -538,6 +538,8 @@ pub const Surface = struct {
         s.damage.clear();
         s.damage_all = false;
         s.must_commit = false;
+        // What starting up needed isn't needed again: some 100 KB.
+        if (!s.shown) os.crew.releaseStack();
         s.shown = true;
     }
 

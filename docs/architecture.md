@@ -37,7 +37,7 @@ and `ui` while keeping its own loop.
 
 | Module | Root | Imports | What is in it |
 |---|---|---|---|
-| `os` | `src/os/root.zig` | (none; `build_options` for the fuzz rounds) | `sys` (system calls, `Path`, `Environ`, file versions, clocks, `poll`), `signals`, `spawn`, `private_file`, `sync` (`Mutex`, `Queue`), `why` (`Why`), `load` (`Library`), `log`, `fuzz` |
+| `os` | `src/os/root.zig` | (none; `build_options` for the fuzz rounds) | `sys` (system calls, `Path`, `Environ`, file versions, clocks, `poll`), `signals`, `spawn`, `private_file`, `sync` (`Mutex`, `Queue`), `crew` (`Crew`: helper threads for a large piece of work), `why` (`Why`), `load` (`Library`), `log`, `fuzz` |
 | `dbus` | `src/dbus/root.zig` | `os` | the D-Bus wire format and connection, the bus helpers, the portal's theme, the tray item with its menu, a fake bus for tests |
 | `wl` | `src/wl/root.zig` | `os` | the Wayland wire client, interface descriptors, zui's generated protocols, `Globals`, a fake compositor for tests |
 | `draw` | `src/draw/root.zig` | (none) | colours, geometry, the draw list, damage, the CPU canvas, PNG and goldens |
@@ -83,7 +83,8 @@ These come from PLAN.md §3 and the knowledge bank. Every change follows them.
 - **No global state an app can't see.** No global environment. The app starts the process-wide
   logger. Its stderr thread starts with it or on the first message, so a stuck stderr never blocks
   a thread that logs. The canvas defaults to shared path scratch and a shared paint cache.
-  Apps can supply their own storage for either and can disable the cache. Small private
+  Apps can supply their own storage for either and can disable the cache. `text` remembers what
+  fonts were asked in fixed tables that every face shares. Small private
   state also exists, and is documented where it lives: each `Library(...)` remembers its handle,
   `private_file` counts temporary names, `wl.Conn.open` remembers (atomically) that the inherited
   `WAYLAND_SOCKET` was claimed, and `sys.last` and `Why(K).last` are per thread.

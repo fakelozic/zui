@@ -185,6 +185,10 @@ xkb is used when the library loads and the keymap reads. Otherwise keys fall bac
 and `seat.keyboard.why()` says why in a few words: the library is missing, the keymap is broken,
 or `Options.xkb` is off.
 
+Reading the keymap takes about 0.6 ms. With `Options.keymap = .on_focus` it waits until a window of
+ours gets the keyboard, so the first picture comes sooner; `zui.run` does that. The first key press
+is still read right. Until then `keyMode()` says `.positional`.
+
 <!-- snippet: src/input/docs_test.zig#mode -->
 ```zig
 switch (app.seat.keyMode()) {

@@ -15,6 +15,7 @@ const builtin = @import("builtin");
 const font_mod = @import("font.zig");
 const variable = @import("variable.zig");
 const unicode = @import("unicode.zig");
+const memo = @import("memo.zig");
 
 const Font = font_mod.Font;
 const Kerning = font_mod.Kerning;
@@ -43,6 +44,8 @@ pub const Face = struct {
     kerning: ?Kerning,
     /// The widest advance of the digits 0 to 9, in font units: the tabular digit width.
     digit_advance: f32,
+    /// What its answers are remembered under (memo.zig). 0: they aren't.
+    serial: memo.Serial = 0,
 
     /// Reads a font from bytes that must outlive the face (`@embedFile` or a mapped file).
     pub fn init(data: []const u8) font_mod.Error!Face {
@@ -56,7 +59,7 @@ pub const Face = struct {
     }
 
     fn of(font: Font) Face {
-        return .{ .font = font, .kerning = Kerning.init(font.data), .digit_advance = widestDigit(&font) };
+        return .{ .font = font, .kerning = Kerning.init(font.data), .digit_advance = widestDigit(&font), .serial = memo.serial() };
     }
 
     fn widestDigit(font: *const Font) f32 {
@@ -74,8 +77,20 @@ pub const Face = struct {
     /// The kerning between two glyphs, in font units.
     pub fn kern(f: *const Face, left: u16, right: u16) f32 {
         const k = if (f.kerning) |*k| k else return 0;
-        if (f.font.variation) |*v| return k.pairVaried(left, right, v);
-        return @floatFromInt(k.pair(left, right));
+        if (memo.pair(f.serial, left, right)) |known| return known;
+        const found = if (f.font.variation) |*v| k.pairVaried(left, right, v) else @as(f32, @floatFromInt(k.pair(left, right)));
+        memo.putPair(f.serial, left, right, found);
+        return found;
+    }
+
+    /// The glyph for `code` and how far the pen moves after it, in font units: what
+    /// `font.glyphIndex` and `font.advance` give, remembered.
+    pub fn letter(f: *const Face, code: u21) memo.Letter {
+        if (memo.letter(f.serial, code)) |known| return known;
+        const glyph = f.font.glyphIndex(code);
+        const found: memo.Letter = .{ .glyph = glyph, .advance = f.font.advance(glyph) };
+        memo.putLetter(f.serial, code, found);
+        return found;
     }
 
     /// Font units to logical pixels at `size`.
@@ -138,8 +153,13 @@ pub const Fonts = struct {
         std.debug.assert(f.count > 0);
         // The kerning tables are where they were: only the instance changes.
         const font: Font = try .initVariable(face.font.data, settings);
+        // What is remembered of an instance goes with it. Asked for again each frame, it hasn't
+        // moved, and nothing is forgotten.
+        const same = std.meta.eql(face.font.variation, font.variation);
         face.font = font;
+        if (same) return;
         face.digit_advance = Face.widestDigit(&font);
+        face.serial = memo.serial();
     }
 
     /// A face by id. An id that was never added gives face 0.
@@ -246,15 +266,15 @@ pub const Pen = struct {
         var c = p.chars.next() orelse return null;
         if (builtin.is_test) placed_in_tests += 1;
         if (unicode.ignorable(c.code)) if (p.hidden(c)) |placed| return .{ .placed = placed, .kerning = 0, .advance = 0 };
-        const f = &p.face.font;
-        var id = f.glyphIndex(c.code);
+        var known = p.face.letter(c.code);
         // U+0300 to U+037F start with byte 0xcc or 0xcd.
         const at = p.chars.at;
-        if (at < p.chars.bytes.len and p.chars.bytes[at] & 0xfe == 0xcc) p.join(&c, &id);
+        if (at < p.chars.bytes.len and p.chars.bytes[at] & 0xfe == 0xcc) p.join(&c, &known);
         const tab = p.style.tabular and c.code >= '0' and c.code <= '9';
+        const id = known.glyph;
         const kerning = p.kern(id, tab);
         p.x += kerning;
-        const own = f.advance(id);
+        const own = known.advance;
         const wide = if (tab) p.face.digit_advance else own;
         const placed: Placed = .{ .glyph = id, .x = p.x + (wide - own) / 2 * p.per_unit, .char = c };
         const advance = wide * p.per_unit + p.style.spacing;
@@ -267,25 +287,24 @@ pub const Pen = struct {
     /// What stands for a character that is never drawn: a space where the pen is. Null for a
     /// Hangul filler the font has a blank for.
     fn hidden(p: *const Pen, c: Char) ?Placed {
-        const f = &p.face.font;
-        if (unicode.filler(c.code) and f.glyphIndex(c.code) != 0) return null;
-        const space = f.glyphIndex(' ');
+        if (unicode.filler(c.code) and p.face.letter(c.code).glyph != 0) return null;
+        const space = p.face.letter(' ').glyph;
         // A font without a space would draw its "missing" box. No font has a glyph 0xffff, as the
         // count is 16 bits, so that draws nothing.
         return .{ .glyph = if (space != 0) space else 0xffff, .x = p.x, .char = c };
     }
 
     /// Takes the marks after `c` into it, as many as one character of the font stands for.
-    fn join(p: *Pen, c: *Char, id: *u16) void {
+    fn join(p: *Pen, c: *Char, known: *memo.Letter) void {
         var whole = c.code;
         var taken = p.chars.at;
         while (p.chars.next()) |mark| {
             whole = unicode.compose(whole, mark.code) orelse break;
             // The font may lack "ẹ" and still have "ệ": look on.
-            const glyph = p.face.font.glyphIndex(whole);
-            if (glyph == 0) continue;
+            const letter = p.face.letter(whole);
+            if (letter.glyph == 0) continue;
             c.* = .{ .code = whole, .start = c.start, .end = mark.end };
-            id.* = glyph;
+            known.* = letter;
             taken = mark.end;
         }
         p.chars.at = taken;
@@ -405,7 +424,11 @@ pub const Fit = struct { text: []const u8, cut: bool, dots: bool, width: f32, to
 /// it, as it is drawn; if not even "…" fits, nothing does (zui review 2026-12-11, ZUI-18: v0.0.1
 /// measured the "…" on its own and still drew it in a width too small for it).
 pub fn fit(fonts: *const Fonts, style: Style, words: []const u8, max: f32) Fit {
+    // Most lines fit, and then only their width is asked for.
+    const whole = measure(fonts, style, words);
+    if (whole <= max) return .{ .text = words, .cut = false, .dots = false, .width = whole, .total = whole };
     const dots = measure(fonts, style, ellipsis);
+    if (!(dots <= max)) return .{ .text = words[0..0], .cut = true, .dots = false, .width = 0, .total = 0 };
     var dots_pen: Pen = .init(fonts, style, ellipsis);
     const dots_glyph = dots_pen.next().?.glyph;
     var pen: Pen = .init(fonts, style, words);
@@ -414,21 +437,16 @@ pub fn fit(fonts: *const Fonts, style: Style, words: []const u8, max: f32) Fit {
     // the text up to it, and the "…" after it moves by one pair more.
     var end_x: f32 = 0;
     var total = dots;
-    var fits_with_dots = dots <= max;
-    const dots_fit = fits_with_dots;
     var cluster_end = clusterEnd(words, 0);
     while (pen.next()) |p| {
-        if (!fits_with_dots or p.char.end < cluster_end) continue;
+        if (p.char.end < cluster_end) continue;
         cluster_end = clusterEnd(words, p.char.end);
         const with = pen.x + pen.kern(dots_glyph, false) + dots;
-        if (with <= max) {
-            end = p.char.end;
-            end_x = pen.x;
-            total = with;
-        } else fits_with_dots = false;
+        if (!(with <= max)) break;
+        end = p.char.end;
+        end_x = pen.x;
+        total = with;
     }
-    if (pen.x <= max) return .{ .text = words, .cut = false, .dots = false, .width = pen.x, .total = pen.x };
-    if (!dots_fit) return .{ .text = words[0..0], .cut = true, .dots = false, .width = 0, .total = 0 };
     return .{ .text = words[0..end], .cut = true, .dots = true, .width = end_x, .total = total };
 }
 

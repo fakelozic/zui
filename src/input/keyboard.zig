@@ -61,6 +61,12 @@ pub const Keyboard = struct {
     typing: ?typing_mod.Typing = null,
     why_buf: [192]u8 = undefined,
     why_len: u8 = 0,
+    /// Read a keymap only once a surface has focus (`Options.keymap`).
+    on_focus: bool = false,
+    /// The keymap that waits for focus.
+    waiting: ?Waiting = null,
+
+    const Waiting = struct { format: u32, fd: os.sys.fd_t, size: u32 };
 
     /// How keys are read now.
     pub fn mode(k: *const Keyboard) event.Mode {
@@ -105,9 +111,23 @@ pub const Keyboard = struct {
 
     /// Gives the keymap and the library's state back.
     pub fn deinit(k: *Keyboard) void {
+        k.dropWaiting();
         if (k.typing) |*t| t.stop();
         if (k.xkb) |*x| x.deinit();
         k.xkb = null;
+    }
+
+    fn dropWaiting(k: *Keyboard) void {
+        if (k.waiting) |w| os.sys.close(w.fd);
+        k.waiting = null;
+    }
+
+    /// Reads the keymap that waited for focus.
+    fn readWaiting(k: *Keyboard) void {
+        const w = k.waiting orelse return;
+        defer k.dropWaiting();
+        k.loadKeymap(w.format, w.fd, w.size);
+        k.setMods(k.mods.depressed, k.mods.latched, k.mods.locked, k.mods.group);
     }
 
     /// Text comes as commits from now on, with the sequences of `source`; null: in the key events
@@ -134,6 +154,7 @@ pub const Keyboard = struct {
     /// Returns the surface that had focus (0: none).
     pub fn lose(k: *Keyboard) u32 {
         const had = k.focus;
+        k.dropWaiting();
         k.resetFocus();
         if (k.xkb) |*x| {
             x.clear();
@@ -169,6 +190,12 @@ pub const Keyboard = struct {
         switch (e) {
             .keymap => |m| {
                 const fd: os.sys.fd_t = @backingInt(m.fd);
+                k.dropWaiting();
+                if (k.on_focus and k.focus == 0) {
+                    // No key can come before focus does.
+                    k.waiting = .{ .format = m.format, .fd = fd, .size = m.size };
+                    return null;
+                }
                 defer os.sys.close(fd);
                 // A held key's code may mean another key in the new map (tape).
                 k.repeat.stop();
@@ -180,6 +207,7 @@ pub const Keyboard = struct {
                 return .{ .keymap = k.mode() };
             },
             .enter => |m| {
+                k.readWaiting();
                 k.resetFocus();
                 k.focus = m.surface;
                 k.focus_serial = m.serial;

@@ -50,6 +50,26 @@ A thread's stack must be at least 512 KiB: Zig 0.17 keeps each thread's 256 KiB 
 its thread-local storage, which glibc takes from the thread's stack, and a smaller stack fails to
 start (lesson 2026-12-06). The logger's stderr thread uses 512 KiB.
 
+All of that signal stack is real memory, in every thread and the main one, and in a release build
+it buys one line of text when a stack runs out. `os.signal_stack_size` leaves it out there. Buzz,
+with five threads, went from 5.1 to 4.1 MB, mostly by this:
+
+```zig
+pub const std_options: std.Options = .{ .signal_stack_size = zui.os.signal_stack_size };
+```
+
+A stack keeps the memory that was ever written to it, even glibc's stacks of threads that ended.
+`os.crew.releaseStack()` gives the unused part back. A window's first picture does that for the
+thread that shows it, and an `os.Crew`'s helpers do. Call it last in threads of your own that go
+deep and end while the app runs on.
+
+`os.Crew` is a few helper threads for one large piece of work now and then, such as repainting a
+whole window. `crew.each(parts, ctx, work)` does the parts on the caller's thread and up to two
+others, and returns when all are done. They start at the first call that needs them, sleep in
+between, and end after a second without work, so an idle app has none. Each has a stack of 1 MiB,
+of which only the pages it touches cost memory. Don't move a crew once it has been used, and call
+`deinit` before its memory goes.
+
 ## Measuring
 
 Measure memory in the build mode you ship (ReleaseSafe), not Debug: Debug's safe allocator and

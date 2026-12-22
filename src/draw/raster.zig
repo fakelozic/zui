@@ -49,6 +49,10 @@ pub const Raster = struct {
     fineness: f32 = 3,
     pen: [2]f32 = .{ 0, 0 },
     start: [2]f32 = .{ 0, 0 },
+    /// The rows any edge has touched: the others have no coverage.
+    top: usize = std.math.maxInt(usize),
+    /// The row after the last touched one.
+    bottom: usize = 0,
 
     /// A raster over `acc`, cleared. Asserts `acc` is big enough.
     pub fn init(acc: []f32, width: usize, height: usize) Raster {
@@ -173,6 +177,10 @@ pub const Raster = struct {
         const y0: usize = if (p0[1] < 0) 0 else @intFromFloat(p0[1]);
         const y_end: usize = @min(r.height, @as(usize, @intFromFloat(@ceil(p1[1]))));
         const right: i64 = @intCast(r.width + 2);
+        if (y0 < y_end) {
+            r.top = @min(r.top, y0);
+            r.bottom = @max(r.bottom, y_end);
+        }
         var y = y0;
         while (y < y_end) : (y += 1) {
             const yf: f32 = @floatFromInt(y);
@@ -221,7 +229,7 @@ pub const Raster = struct {
     /// The coverage of each pixel, 0 to 1, raised into `mask` (`width * height`) where higher. Shapes
     /// drawn one after another into the same mask therefore join, not add.
     pub fn finish(r: *const Raster, mask: []f32) void {
-        for (0..r.height) |y| {
+        for (@min(r.top, r.bottom)..r.bottom) |y| {
             var sum: f32 = 0;
             const row = r.acc[y * (r.width + 2) ..][0 .. r.width + 2];
             for (0..r.width) |x| {

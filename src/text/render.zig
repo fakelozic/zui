@@ -67,12 +67,23 @@ pub const Renderer = struct {
 
     /// This renderer as what `draw.replay` takes.
     pub fn textRenderer(r: *Renderer) draw.TextRenderer {
-        return .{ .ctx = r, .drawRun = drawRunOpaque };
+        return .{ .ctx = r, .drawRun = drawRunOpaque, .drawKnown = drawKnownOpaque };
     }
 
     fn drawRunOpaque(ctx: *anyopaque, canvas: *draw.Canvas, run: *const draw.list.Text, words: []const u8) void {
         const r: *Renderer = @ptrCast(@alignCast(ctx));
         r.drawRun(canvas, run, words);
+    }
+
+    fn drawKnownOpaque(ctx: *const anyopaque, canvas: *draw.Canvas, run: *const draw.list.Text, words: []const u8) bool {
+        const r: *const Renderer = @ptrCast(@alignCast(ctx));
+        return r.drawKnown(canvas, run, words);
+    }
+
+    /// `drawRun` from the glyphs the cache already has, changing nothing, so that several threads
+    /// may do it at once. False, with part of the run drawn, when one is missing.
+    pub fn drawKnown(r: *const Renderer, canvas: *draw.Canvas, run: *const draw.list.Text, words: []const u8) bool {
+        return paint(r.fonts, @as(*const cache_mod.GlyphCache, r.cache), canvas, run, words) != null;
     }
 
     /// Draws one line of text straight onto `canvas`, within its clip, without a draw list: for an
@@ -123,20 +134,29 @@ pub const Renderer = struct {
 
     /// `drawRun`, returning how far the pen moved: what `layout.measure` gives for `words`.
     fn runWidth(r: *Renderer, canvas: *draw.Canvas, run: *const draw.list.Text, words: []const u8) f32 {
+        return paint(r.fonts, r.cache, canvas, run, words).?;
+    }
+
+    /// Draws a run and returns how far the pen moved. From a `*const GlyphCache` it only looks
+    /// glyphs up, and gives null at the first one that isn't there.
+    fn paint(fonts: *const layout.Fonts, cache: anytype, canvas: *draw.Canvas, run: *const draw.list.Text, words: []const u8) ?f32 {
         const style: layout.Style = .{ .face = run.face, .size = run.size, .spacing = run.spacing, .tabular = run.tabular };
         const color = run.color.premultiplied();
-        if (color.a == 0) return layout.measure(r.fonts, style, words);
+        if (color.a == 0) return layout.measure(fonts, style, words);
         const s = canvas.scale.factor();
         const px_size = run.size * s;
         // The baseline on a whole device pixel: text stays sharp at 1.25× and 1.5×.
         const baseline: i32 = draw.geom.toInt(canvas.scale.snap(run.baseline));
-        const face = r.fonts.get(run.face);
-        var pen: layout.Pen = .init(r.fonts, style, words);
+        const face = fonts.get(run.face);
+        var pen: layout.Pen = .init(fonts, style, words);
         while (pen.next()) |p| {
             const at = (run.x + p.x) * s;
             const whole = @floor(at);
             const quarter: u2 = @intFromFloat(std.math.clamp(@floor((at - whole) * 4), 0, 3));
-            const g = r.cache.get(run.face, face, px_size, p.glyph, quarter) orelse continue;
+            const g = if (@TypeOf(cache) == *const cache_mod.GlyphCache)
+                cache.find(run.face, face, px_size, p.glyph, quarter) orelse return null
+            else
+                cache.get(run.face, face, px_size, p.glyph, quarter) orelse continue;
             if (g.w == 0) continue;
             canvas.mask(draw.geom.toInt(whole) + g.left, baseline + g.top, g.w, g.h, g.coverage, g.w, color);
         }

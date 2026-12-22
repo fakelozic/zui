@@ -70,6 +70,15 @@ pub const Options = struct {
     /// `Seat.takeCommit` and no longer from `KeyEvent.text`. Null: neither, and nothing is loaded.
     /// Needs `xkb`.
     compose: ?compose.Source = null,
+    /// When a keymap is read. That takes about 0.6 ms, and it comes before the first picture.
+    keymap: enum {
+        /// As it comes. A `keymap` event says how keys are read now.
+        now,
+        /// When a surface of ours has the keyboard, which is after its first picture; at once if one
+        /// has it already. Until then `Seat.keyMode` says `positional`. There is no `keymap` event
+        /// for one that waited: the `focus` event that ends the wait comes after it is read.
+        on_focus,
+    } = .now,
     /// The newest `wl_seat` version to bind, 1 to `max_version`.
     max_version: u32 = max_version,
     /// The cursor shape set when the pointer enters a surface, until `setCursor` changes it.
@@ -127,6 +136,7 @@ pub const Seat = struct {
             }
         } else s.keyboard.useXkb(null, "xkb is off (Options.xkb)");
         s.keyboard.useCompose(options.compose);
+        s.keyboard.on_focus = options.keymap == .on_focus;
     }
 
     /// Lets the devices, the cursor device, the manager and the seat go (on a live connection),

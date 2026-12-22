@@ -301,3 +301,106 @@ test "text: ink boxes a symbol by what shows, below the middle of the line box" 
     try testing.expect(hh.right > h.right + 50);
     try testing.expectEqual(@as(?layout.Ink, null), layout.ink(&fonts, style, "  "));
 }
+
+fn neverDrawn(_: *anyopaque, _: *draw.Canvas, _: *const draw.list.Text, _: []const u8) void {
+    @panic("drawn on one thread");
+}
+
+test "helpers paint the same pixels as one thread: cold, warm, clipped, with too many shadows, and whatever their number" {
+    const t = testing;
+    const w = 1100;
+    const h = 700;
+    const os = @import("os");
+    var fonts: layout.Fonts = .{};
+    _ = try fonts.add(@embedFile("inter_medium"));
+    const varied = try fonts.addVariable(@embedFile("inter_variable"), &.{.wght(430)});
+    const want = try t.allocator.alloc(u32, w * h);
+    defer t.allocator.free(want);
+    const got = try t.allocator.alloc(u32, w * h);
+    defer t.allocator.free(got);
+    const picture = try t.allocator.alloc(u32, 90 * 70);
+    defer t.allocator.free(picture);
+    for (picture, 0..) |*p, i| p.* = 0xff000000 | @as(u32, @truncate(i *% 2654435761)) >> 8;
+    const paint_cache = try t.allocator.create(draw.canvas.PaintCache);
+    defer t.allocator.destroy(paint_cache);
+
+    var l: draw.List = .init(t.allocator);
+    defer l.deinit();
+    var crew: os.Crew = .{};
+    defer crew.deinit();
+    const real_cores = crew.workers();
+    // Each `workers` with few shadows and with more than the cache keeps.
+    for ([_]u8{ 1, 2, 3 }, 0..) |most, i_most| for ([_]usize{ 5, 60 }) |shadows| {
+        if (most == 1 and shadows == 60) continue;
+        const format: draw.Format = if (i_most % 2 == 0) .argb8888 else .xrgb8888;
+        crew.deinit();
+        crew.most = most;
+        // The number is what is tested, not the machine's.
+        crew.cores = @intCast(@max(real_cores, 3));
+        var prng: std.Random.DefaultPrng = .init(@as(u64, most) * 100 + shadows);
+        const rng = prng.random();
+        l.reset();
+        try l.box(.{ .w = w, .h = h }, .{ .fill = if (format == .argb8888) .hexAlpha(0x202630, 0.7) else .hex(0x202630) }, null);
+        var g: draw.canvas.Gradient = .{ .rect = .{ .x = 30, .y = 20, .w = 700, .h = 400 }, .radius = 13, .angle = 47, .stop_count = 2 };
+        g.stops[0] = .{ .at = 0, .color = .hex(0x2a3052) };
+        g.stops[1] = .{ .at = 1, .color = .hexAlpha(0xfa4161, 0.8) };
+        try l.gradient(g);
+        for (0..shadows) |i| {
+            const rect: draw.Rect = .{ .x = rng.float(f32) * 700, .y = rng.float(f32) * 480, .w = 30 + rng.float(f32) * 150, .h = 20 + rng.float(f32) * 100 };
+            if (i % 4 == 1) try l.pushClip(.{ .x = rect.x + 9, .y = rect.y - 5, .w = 60, .h = 70 });
+            try l.box(rect, .{ .radius = @floatFromInt(i % 14), .fill = .hexAlpha(0x447755, 0.5), .border = .{ .width = 1, .color = .white } }, .{ .dy = 2, .blur = 8 + rng.float(f32) * 9, .color = .hexAlpha(0x123456, 0.4) });
+            _ = try render.addText(&l, &fonts, .{ .face = if (i % 2 == 0) 0 else varied, .size = 12 + rng.float(f32) * 20 }, rect.x, rect.y, .white, "Hafen, Möwe and 12:07", null);
+            if (i % 3 == 0) try l.path(rect, .{ 24, 24 }, &.{&.{ .{ 2, 3 }, .{ 22, 6 }, .{ 9, 21 } }}, .{ .fill = .hexAlpha(0xffaa33, 0.6), .stroke = .black, .stroke_width = 1.5 });
+            if (i % 3 == 1) try l.image(.{ .rect = rect, .image = .{ .pixels = picture, .width = 90, .height = 70 }, .radius = 9, .opacity = 0.8 });
+            if (i % 5 == 2) try l.dithered(rect, .{ .burst = .{ .radius = 9, .exponent = 4, .light = .{ .from = .{ 20, 15 }, .t = 0.2, .color = .white } } });
+            if (i % 4 == 1) try l.popClip();
+        }
+        var plain_glyphs: cache_mod.GlyphCache = try .init(t.allocator, .{});
+        defer plain_glyphs.deinit();
+        var glyphs: cache_mod.GlyphCache = try .init(t.allocator, .{});
+        defer glyphs.deinit();
+        var plain: render.Renderer = .{ .fonts = &fonts, .cache = &plain_glyphs };
+        var shared: render.Renderer = .{ .fonts = &fonts, .cache = &glyphs };
+        paint_cache.* = .{};
+        var a: draw.Canvas = .init(want, w, h, format, .{ .per120 = 150 });
+        a.cache = null;
+        var b: draw.Canvas = .init(got, w, h, format, .{ .per120 = 150 });
+        b.cache = paint_cache;
+        const bg: draw.Color = .hexAlpha(0x334455, 0.5);
+        // All of it cold, then warm, then a large part of it.
+        for ([_]draw.DeviceRect{ a.whole(), a.whole(), .sized(13, 9, 1080, 681) }, 0..) |area, pass| {
+            @memset(want, 0x80123456);
+            @memset(got, 0x80123456);
+            draw.replay(&a, &l, &.{area}, .{ .background = bg, .text = plain.textRenderer() });
+            var words = shared.textRenderer();
+            // Once everything is known, the helpers do it all: nothing is drawn the usual way.
+            if (pass > 0 and most > 1 and shadows == 5) words.drawRun = neverDrawn;
+            draw.replay(&b, &l, &.{area}, .{ .background = bg, .text = words, .helpers = .of(&crew) });
+            try t.expect(std.mem.eql(u32, want, got));
+        }
+        try t.expectEqual(plain_glyphs.rasterised, glyphs.rasterised);
+        try t.expect(b.cache.?.busy.tryLock());
+        b.cache.?.busy.unlock();
+    };
+}
+
+test "drawKnown draws only what the cache has, and leaves it as it was" {
+    var fonts: layout.Fonts = .{};
+    _ = try fonts.add(@embedFile("inter_medium"));
+    var cache: cache_mod.GlyphCache = try .init(testing.allocator, .{});
+    defer cache.deinit();
+    var r: render.Renderer = .{ .fonts = &fonts, .cache = &cache };
+    var want: [120 * 30]u32 = @splat(0);
+    var got: [120 * 30]u32 = @splat(0);
+    var a: draw.Canvas = .init(&want, 120, 30, .argb8888, .one);
+    var b: draw.Canvas = .init(&got, 120, 30, .argb8888, .one);
+    const run: draw.list.Text = .{ .bounds = .{ .w = 120, .h = 30 }, .x = 4.3, .baseline = 20, .face = 0, .size = 15, .color = .white };
+    try testing.expect(!r.drawKnown(&b, &run, "Hafen"));
+    try testing.expectEqual(0, cache.count);
+    r.drawRun(&a, &run, "Hafen");
+    const n = cache.rasterised;
+    try testing.expect(r.drawKnown(&b, &run, "Hafen"));
+    try testing.expectEqualSlices(u32, &want, &got);
+    try testing.expect(!r.drawKnown(&b, &run, "Hafenx"));
+    try testing.expectEqual(n, cache.rasterised);
+}

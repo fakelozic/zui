@@ -1074,6 +1074,48 @@ test "a lost keyboard says so in why(), not an old keymap's error" {
     try testing.expectEqualStrings("no keymap yet (the keyboard went)", k.why());
 }
 
+test "a keymap that waits for focus is read just before it, and one with focus at once" {
+    const api = try root.testing.xkbOrSkip();
+    const before = try openFds();
+    var k: root.keyboard.Keyboard = .{ .id = 4, .version = 9, .on_focus = true };
+    k.useXkb(api, "no keymap yet");
+    const give = struct {
+        fn f(kb: *root.keyboard.Keyboard) !?root.Event {
+            const fd = try root.keymap.memfdWith(handmade_keymap);
+            return kb.take(.{ .keymap = .{ .format = 1, .fd = @fromBackingInt(fd), .size = handmade_keymap.len } }, 0);
+        }
+    }.f;
+    const enter: p.wl_keyboard.Event = .{ .enter = .{ .serial = 1, .surface = 7, .keys = .{ .bytes = "" } } };
+    // Two before any focus: the first is let go unread.
+    try testing.expect(try give(&k) == null);
+    try testing.expect(try give(&k) == null);
+    try testing.expectEqual(before + 1, try openFds());
+    try testing.expectEqual(root.Mode.positional, k.mode());
+    try testing.expect(k.take(enter, 0).?.focus.in);
+    try testing.expectEqual(root.Mode.xkb, k.mode());
+    try testing.expectEqual(before, try openFds());
+    // The same keys as from a keymap read at once.
+    var now = try xkbKeyboard(api, handmade_keymap, false);
+    defer now.deinit();
+    for ([_]Key{ .a, .z, .enter }) |key| {
+        const want = tap(&now, key);
+        const got = tap(&k, key);
+        try testing.expectEqual(want.sym, got.sym);
+        try testing.expectEqualStrings(want.text_buf[0..want.text_len], got.text_buf[0..got.text_len]);
+    }
+    // The person switches layouts while they are here.
+    try testing.expectEqual(root.Mode.xkb, (try give(&k)).?.keymap);
+    try testing.expectEqual(before, try openFds());
+    // One that never comes to be read isn't left open.
+    _ = k.take(.{ .leave = .{ .serial = 2, .surface = 7 } }, 0);
+    try testing.expect(try give(&k) == null);
+    _ = k.lose();
+    try testing.expectEqual(before, try openFds());
+    try testing.expect(try give(&k) == null);
+    k.deinit();
+    try testing.expectEqual(before, try openFds());
+}
+
 var real_is_active: ?*const fn (state: *root.xkb.State, index: u32, kind: c_int) callconv(.c) c_int = null;
 
 /// xkb_state_mod_index_is_active as libxkbcommon before 1.8.0 answers it: never for a virtual

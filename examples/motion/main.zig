@@ -13,9 +13,8 @@ const draw = zui.draw;
 const motion = zui.motion;
 const ms = motion.ms;
 
-/// std's per-thread signal stack is 256 KiB of resident memory by default; 128 KiB still prints
-/// a whole stack trace (examples/hello says how this was measured).
-pub const std_options: std.Options = .{ .signal_stack_size = 1 << 17 };
+/// Less memory in every thread (see `zui.os.signal_stack_size`).
+pub const std_options: std.Options = .{ .signal_stack_size = zui.os.signal_stack_size };
 
 /// The window's size to start with.
 pub const size: [2]u32 = .{ 560, 420 };

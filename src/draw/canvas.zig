@@ -119,6 +119,13 @@ pub const PaintCache = struct {
     busy: std.atomic.Mutex = .unlocked,
     shadows: ShadowTiles = .{},
     corners: [Corner.max_radius]Corner = @splat(.{}),
+
+    /// Works out the corners strips asked for (`Canvas.Split.corners`). With the lock held.
+    pub fn addCorners(cache: *PaintCache, wanted: u32) void {
+        for (&cache.corners, 0..) |*corner, i| {
+            if (wanted >> @intCast(i) & 1 != 0 and !corner.ready) corner.build(i + 1);
+        }
+    }
 };
 
 /// The default scratch, for the UI thread.
@@ -142,10 +149,32 @@ pub const Canvas = struct {
     /// Set to null to draw without caching or supply a private cache.
     /// A busy cache never stalls a frame. Path scratch remains per thread.
     cache: ?*PaintCache = &shared_cache,
+    /// Set by `draw.replay` on a canvas that paints one strip of a picture while other threads
+    /// paint the rest. Leave it null.
+    split: ?Split = null,
+
+    /// How a canvas shares its caches with other strips of the same picture: nobody changes them
+    /// meanwhile. Whoever splits holds the paint cache's lock, and paints it all again on its own
+    /// when something was missing.
+    pub const Split = struct {
+        /// Set when something wasn't in a cache that belongs there.
+        missed: *std.atomic.Value(bool),
+        /// Corners the cache lacked, a bit for each radius from 1. The strip did without: a box
+        /// painted whole doesn't need one, so painting it all again would never add it.
+        corners: *std.atomic.Value(u32),
+        /// What `clip` would be if the picture weren't split.
+        clip: DeviceRect,
+    };
 
     fn tryCache(c: *const Canvas) ?*PaintCache {
         const cache = c.cache orelse return null;
+        if (c.split != null) return cache;
         return if (cache.busy.tryLock()) cache else null;
+    }
+
+    /// Gives back what `tryCache` returned.
+    fn doneWith(c: *const Canvas, cache: *PaintCache) void {
+        if (c.split == null) cache.busy.unlock();
     }
 
     /// A canvas over `pixels` (`width * height`, tightly packed), clipped to the whole buffer.
@@ -240,8 +269,8 @@ pub const Canvas = struct {
         // A quarter at a time, mirrored; the paths below are for small clips of big boxes.
         if (c.boxQuarters(outer, area, shape, bw, fill, edge, solid)) return;
         const cache = if (shape.r > 0) c.tryCache() else null;
-        defer if (cache) |owned| owned.busy.unlock();
-        const corner = if (cache) |owned| Corner.get(owned, shape, outer) else null;
+        defer if (cache) |owned| c.doneWith(owned);
+        const corner = if (cache) |owned| Corner.get(owned, shape, outer, c.split) else null;
         const radius: i32 = if (corner != null) @intFromFloat(shape.r) else 0;
         for (@intCast(area.y0)..@intCast(area.y1)) |y| {
             const py = @as(f32, @floatFromInt(y)) + 0.5;
@@ -470,7 +499,7 @@ pub const Canvas = struct {
     pub fn shadowCached(c: *const Canvas, rect: Rect, style: BoxStyle, sh: Shadow) bool {
         if (rect.isEmpty()) return false;
         const cache = c.tryCache() orelse return false;
-        defer cache.busy.unlock();
+        defer c.doneWith(cache);
         const owner, const blur = c.shadowShapes(rect, style.radius, style.exponent, sh);
         const key = ShadowTiles.keyOf(c.shadowBounds(rect, sh), owner, blur) orelse return false;
         return cache.shadows.find(key) != null;
@@ -488,9 +517,11 @@ pub const Canvas = struct {
         const owner, const blurred = c.shadowShapes(rect, radius, exponent, sh);
         if (blurred.hw <= 0 or blurred.hh <= 0) return;
         if (c.tryCache()) |cache| {
-            defer cache.busy.unlock();
+            defer c.doneWith(cache);
             if (cache.shadows.paint(c, bounds_rect, area, owner, blurred, p)) return;
         }
+        // This strip will be painted again.
+        if (c.split) |split| if (split.missed.load(.monotonic)) return;
         // What depends only on the column (the full-width share across) is worked out once here,
         // and what depends only on the row once per row (`Blurred.row`): per pixel that leaves a
         // multiply on straight rows. Same arithmetic in the same order, so the same pixels; about
@@ -782,11 +813,33 @@ pub const Canvas = struct {
         const dest = DeviceRect.sized(x, y, @intCast(w), @intCast(h));
         const area = c.bounds(dest);
         if (area.isEmpty()) return;
+        if (area.x0 == dest.x0 and area.x1 == dest.x1 and
+            c.glyph(area, cov[@as(usize, @intCast(area.y0 - y)) * stride ..], stride, color)) return;
         const x0: usize = @intCast(area.x0 - x);
         for (@intCast(area.y0)..@intCast(area.y1)) |py| {
             const src = cov[@as(usize, @intCast(@as(i32, @intCast(py)) - y)) * stride + x0 ..][0..area.width()];
             maskRow(c.format, c.row(py)[@intCast(area.x0)..@intCast(area.x1)], src, color);
         }
+    }
+
+    /// `mask` for one that isn't cut left or right, whole vector steps at a time: a step that reaches past the
+    /// mask's right edge has a coverage of 0 there, which leaves those pixels as they are. A letter
+    /// is about one step and a bit wide, so blending the bit a pixel at a time took most of its
+    /// time. Returns false (and draws nothing) when a step would reach past the clip.
+    fn glyph(c: *Canvas, area: DeviceRect, cov: []const u8, stride: usize, color: Premul) bool {
+        const w: usize = area.width();
+        // Whole steps, and half of one when that is enough for the rest.
+        const rest = w % lanes;
+        const wide = if (rest == 0) w else if (rest <= half_lanes) w - rest + half_lanes else w - rest + lanes;
+        const x: usize = @intCast(area.x0);
+        if (wide > 8 * lanes or x + wide > @min(@as(usize, @intCast(c.clip.x1)), c.width)) return false;
+        const at = @as(usize, @intCast(area.y0)) * c.stride + x;
+        switch (c.format) {
+            inline else => |format| switch (color.a == 255) {
+                inline else => |solid| glyphRows(format, c.pixels[at..], c.stride, area.height(), cov, stride, w, wide, color.pixel(), solid),
+            },
+        }
+        return true;
     }
 
     fn blendMask(c: *Canvas, full: DeviceRect, area: DeviceRect, m: []const f32, p: Premul) void {
@@ -823,34 +876,139 @@ pub const Canvas = struct {
             }
             return;
         }
-        const rx = @as(f32, @floatFromInt(img.width)) / @as(f32, @floatFromInt(dest.width()));
-        const ry = @as(f32, @floatFromInt(img.height)) / @as(f32, @floatFromInt(dest.height()));
-        const last_x: f32 = @floatFromInt(img.width - 1);
-        const last_y: f32 = @floatFromInt(img.height - 1);
-        for (@intCast(area.y0)..@intCast(area.y1)) |y| {
-            const py = @as(f32, @floatFromInt(y)) + 0.5;
-            const ly: usize = @intCast(@as(i32, @intCast(y)) - dest.y0);
-            for (@intCast(area.x0)..@intCast(area.x1)) |x| {
-                const px = @as(f32, @floatFromInt(x)) + 0.5;
-                const cover = coverage(shape.distance(px, py));
-                if (cover <= 0) continue;
-                const lx: usize = @intCast(@as(i32, @intCast(x)) - dest.x0);
-                var src: Premul = undefined;
-                if (same) {
-                    src = .fromPixel(img.pixels[ly * stride + lx]);
-                } else {
-                    const fx = std.math.clamp((@as(f32, @floatFromInt(lx)) + 0.5) * rx - 0.5, 0, last_x);
-                    const fy = std.math.clamp((@as(f32, @floatFromInt(ly)) + 0.5) * ry - 0.5, 0, last_y);
-                    src = bilinear(img.pixels, stride, img.width, img.height, fx, fy);
+        const pixels: Pixels = .{ .img = img, .stride = stride, .dest = dest, .same = same };
+        // A stretch of columns at a time: where each reads the picture is the same on every row.
+        var columns: Columns = undefined;
+        var x0: usize = @intCast(area.x0);
+        while (x0 < area.x1) : (x0 += Columns.most) {
+            const x1 = @min(x0 + Columns.most, @as(usize, @intCast(area.x1)));
+            if (!same) columns.prepare(pixels, x0, x1);
+            for (@intCast(area.y0)..@intCast(area.y1)) |y| {
+                const py = @as(f32, @floatFromInt(y)) + 0.5;
+                // Between these every pixel is whole, and drawn many at a time.
+                const whole0, const whole1 = if (shape.r > 0) shape.solidSpan(py, 0.5, x0, x1) else .{ x0, x1 };
+                if (whole0 < whole1) {
+                    var row_buf: [Columns.most]u32 = undefined;
+                    const n = whole1 - whole0;
+                    const src = if (same) pixels.rowOf(y)[pixels.across(whole0)..][0..n] else blk: {
+                        columns.row(pixels, y, whole0 - x0, row_buf[0..n]);
+                        break :blk row_buf[0..n];
+                    };
+                    fadedRow(c.format, c.row(y)[whole0..whole1], src, fade);
                 }
-                const k = color_mod.mul255(fade, color_mod.byte(cover));
-                if (k < 255) src = src.scale(k);
-                if (src.a == 0 and src.r == 0 and src.g == 0 and src.b == 0) continue;
-                c.blendAt(x, y, src);
+                for ([2][2]usize{ .{ x0, whole0 }, .{ whole1, x1 } }) |part| for (part[0]..part[1]) |x| {
+                    const cover = coverage(shape.distance(@as(f32, @floatFromInt(x)) + 0.5, py));
+                    if (cover <= 0) continue;
+                    var src = pixels.at(x, y);
+                    const k = color_mod.mul255(fade, color_mod.byte(cover));
+                    if (k < 255) src = src.scale(k);
+                    if (src.a == 0 and src.r == 0 and src.g == 0 and src.b == 0) continue;
+                    c.blendAt(x, y, src);
+                };
             }
         }
     }
 };
+
+/// A picture as it lies on the canvas: what each device pixel of `dest` shows of it.
+const Pixels = struct {
+    img: Image,
+    stride: usize,
+    dest: DeviceRect,
+    /// Drawn at its own size: nothing to scale.
+    same: bool,
+
+    /// Row `y` of the canvas in a picture drawn at its own size.
+    fn rowOf(p: Pixels, y: usize) []const u32 {
+        return p.img.pixels[p.down(y) * p.stride ..][0..p.img.width];
+    }
+    fn down(p: Pixels, y: usize) usize {
+        return @intCast(@as(i32, @intCast(y)) - p.dest.y0);
+    }
+    fn across(p: Pixels, x: usize) usize {
+        return @intCast(@as(i32, @intCast(x)) - p.dest.x0);
+    }
+    /// Where the centre of pixel `i` of `n` falls among `of` picture pixels.
+    fn place(i: usize, of: u32, n: u32) f32 {
+        const ratio = @as(f32, @floatFromInt(of)) / @as(f32, @floatFromInt(n));
+        return std.math.clamp((@as(f32, @floatFromInt(i)) + 0.5) * ratio - 0.5, 0, @as(f32, @floatFromInt(of - 1)));
+    }
+    fn at(p: Pixels, x: usize, y: usize) Premul {
+        if (p.same) return .fromPixel(p.rowOf(y)[p.across(x)]);
+        return bilinear(p.img.pixels, p.stride, p.img.width, p.img.height, place(p.across(x), p.img.width, p.dest.width()), place(p.down(y), p.img.height, p.dest.height()));
+    }
+};
+
+/// Where a stretch of columns reads a scaled picture: the two pixels each lies between, and how far
+/// it is towards the second.
+const Columns = struct {
+    const most = 256;
+    first: [most]u32,
+    second: [most]u32,
+    share: [most]f32,
+
+    fn prepare(c: *Columns, p: Pixels, x0: usize, x1: usize) void {
+        for (x0..x1, 0..) |x, i| {
+            const fx = Pixels.place(p.across(x), p.img.width, p.dest.width());
+            c.first[i] = @intFromFloat(fx);
+            c.second[i] = @min(c.first[i] + 1, p.img.width - 1);
+            c.share[i] = fx - @as(f32, @floatFromInt(c.first[i]));
+        }
+    }
+
+    const at_once = 4;
+    const Channels = @Vector(at_once * 4, f32);
+    fn channels(row_px: []const u32, places: *const [at_once]u32) Channels {
+        var w: @Vector(at_once, u32) = undefined;
+        inline for (0..at_once) |i| w[i] = row_px[places[i]];
+        return @floatFromInt(@as(@Vector(at_once * 4, u8), @bitCast(w)));
+    }
+
+    /// Row `y` of the canvas from column `from` of the stretch: what `bilinear` gives for each, the
+    /// same operations in the same order on `at_once` pixels at a time.
+    fn row(c: *const Columns, p: Pixels, y: usize, from: usize, out: []u32) void {
+        const fy = Pixels.place(p.down(y), p.img.height, p.dest.height());
+        const y0: usize = @intFromFloat(fy);
+        const y1 = @min(y0 + 1, p.img.height - 1);
+        const wy = fy - @as(f32, @floatFromInt(y0));
+        const above = p.img.pixels[y0 * p.stride ..][0..p.img.width];
+        const below = p.img.pixels[y1 * p.stride ..][0..p.img.width];
+        const one: Channels = @splat(1);
+        const down: Channels = @splat(wy);
+        const spread: @Vector(at_once * 4, i32) = comptime placesOf(at_once);
+        var i: usize = 0;
+        while (i + at_once <= out.len) : (i += at_once) {
+            const first = c.first[from + i ..][0..at_once];
+            const second = c.second[from + i ..][0..at_once];
+            const share: Channels = @shuffle(f32, @as(@Vector(at_once, f32), c.share[from + i ..][0..at_once].*), undefined, spread);
+            const top = channels(above, first) * (one - share) + channels(above, second) * share;
+            const bottom = channels(below, first) * (one - share) + channels(below, second) * share;
+            const sum = top * (one - down) + bottom * down;
+            const kept = @round(@min(@max(sum, @as(Channels, @splat(0))), @as(Channels, @splat(255))));
+            out[i..][0..at_once].* = @as(@Vector(at_once, u32), @bitCast(@as(@Vector(at_once * 4, u8), @intFromFloat(kept))));
+        }
+        for (out[i..], from + i..) |*o, at| {
+            o.* = blend4(above[c.first[at]], above[c.second[at]], below[c.first[at]], below[c.second[at]], c.share[at], wy);
+        }
+    }
+};
+
+/// `src` at the strength `fade`, then `over` `dst`. A clear pixel leaves the one under it as it was.
+fn fadedRow(format: Format, dst: []u32, src: []const u32, fade: u8) void {
+    std.debug.assert(dst.len == src.len);
+    const strength: Wide = @splat(fade);
+    var i: usize = 0;
+    while (i + lanes <= dst.len) : (i += lanes) {
+        var s: Bytes = @bitCast(load(src, i));
+        if (fade < 255) s = mul255Bytes(s, strength);
+        const d = load(dst, i);
+        dst[i..][0..lanes].* = @select(u32, @as(Words, @bitCast(s)) != @as(Words, @splat(0)), overWords(format, d, s), d);
+    }
+    for (dst[i..], src[i..]) |*d, px| {
+        const p: Premul = if (fade < 255) Premul.fromPixel(px).scale(fade) else .fromPixel(px);
+        if (p.pixel() != 0) d.* = over(format, d.*, p);
+    }
+}
 
 /// Premultiplied source-over, in either format. Saturating, so a pixel that isn't validly
 /// premultiplied can't wrap.
@@ -897,22 +1055,30 @@ fn fillWords(line: []u32, pixel: u32) void {
 
 /// Shuffle masks: each pixel's alpha (byte 3 of its little-endian word) to all four of its bytes,
 /// and one byte per pixel (a `PerPixel`) to all four bytes of that pixel.
-const alpha_to_pixel: @Vector(lanes * 4, i32) = blk: {
-    var m: @Vector(lanes * 4, i32) = undefined;
-    for (0..lanes * 4) |b| m[b] = @intCast(b / 4 * 4 + 3);
+const alpha_places: [lanes * 4]i32 = blk: {
+    var m: [lanes * 4]i32 = undefined;
+    for (&m, 0..) |*to, b| to.* = @intCast(b / 4 * 4 + 3);
     break :blk m;
 };
-const byte_to_pixel: @Vector(lanes * 4, i32) = blk: {
-    var m: @Vector(lanes * 4, i32) = undefined;
-    for (0..lanes * 4) |b| m[b] = @intCast(b / 4);
-    break :blk m;
-};
+const byte_places: [lanes * 4]i32 = placesOf(lanes);
+fn placesOf(comptime n: comptime_int) [n * 4]i32 {
+    var m: [n * 4]i32 = undefined;
+    for (&m, 0..) |*to, b| to.* = @intCast(b / 4);
+    return m;
+}
+const alpha_to_pixel: @Vector(lanes * 4, i32) = alpha_places;
+const byte_to_pixel: @Vector(lanes * 4, i32) = byte_places;
 
 /// `mul255` on every byte: `d * k / 255`, rounded the same way. Narrowed with `@truncate`, which
 /// can't fail here and keeps ReleaseSafe from checking each lane.
 fn mul255Bytes(d: Bytes, k: Wide) Bytes {
-    const t = @as(Wide, d) * k + @as(Wide, @splat(128));
-    return @truncate((t + (t >> @splat(8))) >> @splat(8));
+    return mul255Of(lanes * 4, d, k);
+}
+inline fn mul255Of(comptime n: comptime_int, d: @Vector(n, u8), k: @Vector(n, u16)) @Vector(n, u8) {
+    const W = @Vector(n, u16);
+    // The most this comes to is 255 * 255 + 128 + 254: it can't wrap.
+    const t = @as(W, d) *% k +% @as(W, @splat(128));
+    return @truncate((t +% (t >> @splat(8))) >> @splat(8));
 }
 
 /// `over` on `lanes` pixels at once: premultiplied `s` over `d`.
@@ -968,18 +1134,57 @@ pub fn overRow(format: Format, dst: []u32, src: []const u32) void {
     for (dst[i..], src[i..]) |*d, px| d.* = over(format, d.*, .fromPixel(px));
 }
 
+const half_lanes = lanes / 2;
+
+/// `ink` scaled by each of `n` coverage bytes, then `over` each pixel; 0 leaves one as it was.
+/// `solid` is an ink whose alpha is 255: scaled, its alpha is the coverage itself.
+inline fn maskStep(comptime n: comptime_int, comptime solid: bool, comptime format: Format, dst: *[n]u32, a: @Vector(n, u8), ink: u32) void {
+    if (@as(@Int(.unsigned, n * 8), @bitCast(a)) == 0) return;
+    const W = @Vector(n * 4, u16);
+    const spread: W = @shuffle(u8, a, undefined, @as([n * 4]i32, byte_places[0 .. n * 4].*));
+    const s = mul255Of(n * 4, @bitCast(@as(@Vector(n, u32), @splat(ink))), spread);
+    const d: @Vector(n, u32) = dst.*;
+    const alpha: W = if (solid) spread else @shuffle(u8, s, undefined, @as([n * 4]i32, alpha_places[0 .. n * 4].*));
+    const blended: @Vector(n, u32) = @bitCast(s +| mul255Of(n * 4, @bitCast(d), @as(W, @splat(255)) - alpha));
+    // Where nothing is covered, `blended` is `d` again; only XRGB's alpha byte would change.
+    const made: @Vector(n, u32) = if (format == .argb8888) @splat(0) else @select(u32, a != @as(@Vector(n, u8), @splat(0)), @as(@Vector(n, u32), @splat(0xff000000)), @as(@Vector(n, u32), @splat(0)));
+    dst.* = blended | made;
+}
+
+/// The rows of `Canvas.glyph`: `wide` pixels of each, of which the mask has `w`.
+fn glyphRows(comptime format: Format, pixels: []u32, pitch: usize, rows: usize, cov: []const u8, stride: usize, w: usize, wide: usize, ink: u32, comptime solid: bool) void {
+    var padded: [8 * lanes]u8 = undefined;
+    const last = wide - wide % lanes - if (wide % lanes == 0) @as(usize, lanes) else 0;
+    // The last step's coverage: only what belongs to this row.
+    const own = steps_across < @as(PerPixel, @splat(@intCast(w - last)));
+    for (0..rows) |y| {
+        const line = pixels[y * pitch ..][0..wide];
+        // The mask's last rows may end before the step does.
+        const src = if (y * stride + wide <= cov.len) cov[y * stride ..][0..wide] else blk: {
+            @memcpy(padded[0..w], cov[y * stride ..][0..w]);
+            @memset(padded[w..wide], 0);
+            break :blk padded[0..wide];
+        };
+        var i: usize = 0;
+        while (i < last) : (i += lanes) maskStep(lanes, solid, format, line[i..][0..lanes], src[i..][0..lanes].*, ink);
+        if (wide - last == lanes) {
+            const a = @select(u8, own, @as(PerPixel, src[last..][0..lanes].*), @as(PerPixel, @splat(0)));
+            maskStep(lanes, solid, format, line[last..][0..lanes], a, ink);
+        } else {
+            const mine = std.simd.extract(own, 0, half_lanes);
+            const a = @select(u8, mine, @as(@Vector(half_lanes, u8), src[last..][0..half_lanes].*), @as(@Vector(half_lanes, u8), @splat(0)));
+            maskStep(half_lanes, solid, format, line[last..][0..half_lanes], a, ink);
+        }
+    }
+}
+
 /// `color` scaled by each coverage byte, then `over` each pixel of `dst`: a glyph's row. The same
 /// bytes as `over(dst, color.scale(a))`, with 0 leaving a pixel as it was, alpha byte and all.
 pub fn maskRow(format: Format, dst: []u32, cov: []const u8, color: Premul) void {
     std.debug.assert(dst.len == cov.len);
-    const ink: Bytes = @bitCast(@as(Words, @splat(color.pixel())));
     var i: usize = 0;
-    while (i + lanes <= dst.len) : (i += lanes) {
-        const a: PerPixel = cov[i..][0..lanes].*;
-        if (@reduce(.Max, a) == 0) continue;
-        const s = mul255Bytes(ink, @as(Wide, @shuffle(u8, a, undefined, byte_to_pixel)));
-        const d = load(dst, i);
-        dst[i..][0..lanes].* = @select(u32, a != @as(PerPixel, @splat(0)), overWords(format, d, s), d);
+    switch (format) {
+        inline else => |f| while (i + lanes <= dst.len) : (i += lanes) maskStep(lanes, false, f, dst[i..][0..lanes], cov[i..][0..lanes].*, color.pixel()),
     }
     for (dst[i..], cov[i..]) |*d, a| {
         if (a != 0) d.* = over(format, d.*, if (a == 255) color else color.scale(a));
@@ -1338,19 +1543,28 @@ const Corner = struct {
     ready: bool = false,
     distances: [max_radius][max_radius]f32 = undefined,
 
-    fn get(cache: *PaintCache, s: Shape, outer: DeviceRect) ?*const Corner {
+    fn get(cache: *PaintCache, s: Shape, outer: DeviceRect, split: ?Canvas.Split) ?*const Corner {
         if (s.e != g2_exponent or s.r < 1 or s.r > max_radius or @trunc(s.r) != s.r or
             outer.x0 < -1048576 or outer.y0 < -1048576 or outer.x1 > 1048576 or outer.y1 > 1048576) return null;
         const r: usize = @intFromFloat(s.r);
         const corner = &cache.corners[r - 1];
         if (!corner.ready) {
-            const shape: Shape = .{ .hw = s.r, .hh = s.r, .cx = s.r, .cy = s.r, .r = s.r, .e = s.e };
-            for (0..r) |y| for (0..r) |x| {
-                corner.distances[y][x] = shape.distance(@as(f32, @floatFromInt(x)) + 0.5, @as(f32, @floatFromInt(y)) + 0.5);
-            };
-            corner.ready = true;
+            if (split) |strip| {
+                _ = strip.corners.fetchOr(@as(u32, 1) << @intCast(r - 1), .monotonic);
+                return null;
+            }
+            corner.build(r);
         }
         return corner;
+    }
+
+    fn build(corner: *Corner, r: usize) void {
+        const side: f32 = @floatFromInt(r);
+        const shape: Shape = .{ .hw = side, .hh = side, .cx = side, .cy = side, .r = side, .e = g2_exponent };
+        for (0..r) |y| for (0..r) |x| {
+            corner.distances[y][x] = shape.distance(@as(f32, @floatFromInt(x)) + 0.5, @as(f32, @floatFromInt(y)) + 0.5);
+        };
+        corner.ready = true;
     }
 };
 
@@ -1361,12 +1575,18 @@ const ShadowTiles = struct {
     const Key = struct { owner: Shape, blur: Blurred, w: u32, h: u32 };
     const Tile = struct {
         key: ?Key = null,
+        /// When it was last drawn, counted in draws. The one longest ago makes room for a new one.
+        used: u64 = 0,
         x: Axis = undefined,
         y: Axis = undefined,
         mask: [128 * 1024]u8 = undefined,
     };
-    tiles: [4]Tile = @splat(.{}),
-    next: usize = 0,
+    /// At a fractional scale, equal boxes start at different parts of a pixel, and each part needs a
+    /// mask of its own: nine for a grid at 4/3. With only 4 kept, every one was made again on every
+    /// frame, 8 of a 1440p frame's 12 ms (zui-stress, 2026-12-22). Only what is drawn into costs
+    /// memory: about 8 KB for a card's shadow.
+    tiles: [32]Tile = @splat(.{}),
+    draws: u64 = 0,
 
     const Axis = struct {
         first: usize,
@@ -1411,7 +1631,8 @@ const ShadowTiles = struct {
     fn paint(cache: *ShadowTiles, c: *Canvas, bounds: DeviceRect, area: DeviceRect, owner: Shape, blur: Blurred, p: Premul) bool {
         const key = keyOf(bounds, owner, blur) orelse return false;
         // Reuse the mask on partial redraws too, but don't build one for a small clip.
-        const tile = cache.get(key, area.area() * 2 >= bounds.area()) orelse return false;
+        const seen = if (c.split) |strip| strip.clip.meet(bounds).meet(c.whole()) else area;
+        const tile = cache.get(key, seen.area() * 2 >= bounds.area(), c.split) orelse return false;
         const left: usize = @intCast(area.x0 - bounds.x0);
         const right: usize = @intCast(area.x1 - bounds.x0);
         const mid0 = std.math.clamp(tile.x.first, left, right);
@@ -1433,15 +1654,20 @@ const ShadowTiles = struct {
         return @abs(v.*) <= 32768 and @as(f64, v.*) == exact;
     }
 
-    fn find(cache: *ShadowTiles, key: Key) ?*const Tile {
-        for (&cache.tiles) |*tile| if (tile.key) |k| {
-            if (std.meta.eql(k, key)) return tile;
+    fn find(cache: *ShadowTiles, key: Key) ?*Tile {
+        for (&cache.tiles) |*tile| if (tile.key) |*k| {
+            if (k.w == key.w and k.h == key.h and std.meta.eql(k.*, key)) return tile;
         };
         return null;
     }
 
-    fn get(cache: *ShadowTiles, key: Key, build: bool) ?*const Tile {
-        if (cache.find(key)) |tile| return tile;
+    fn get(cache: *ShadowTiles, key: Key, build: bool, split: ?Canvas.Split) ?*const Tile {
+        if (split == null) cache.draws += 1;
+        if (cache.find(key)) |tile| {
+            // Strips on other threads may say the same of it now.
+            @atomicStore(u64, &tile.used, cache.draws, .monotonic);
+            return tile;
+        }
         if (!build) return null;
         const o = key.owner;
         const b = key.blur;
@@ -1450,9 +1676,16 @@ const ShadowTiles = struct {
         // Down, the whole six-sigma interval lies on the straight sides.
         const xs = Axis.init(key.w, o.cx, o.hw - r, b.cx, b.hw - b.r - 4.01 * b.sigma / std.math.sqrt1_2);
         const ys = Axis.init(key.h, o.cy, o.hh - r, b.cy, b.hh - b.r - 3 * b.sigma);
-        const tile = &cache.tiles[cache.next];
+        var tile = &cache.tiles[0];
         if (xs.stride * ys.stride > tile.mask.len) return null;
-        cache.next = (cache.next + 1) % cache.tiles.len;
+        if (split) |strip| {
+            strip.missed.store(true, .monotonic);
+            return null;
+        }
+        for (cache.tiles[1..]) |*t| if (t.used < tile.used) {
+            tile = t;
+        };
+        tile.used = cache.draws;
         tile.x = xs;
         tile.y = ys;
         tile.key = key;
@@ -1623,6 +1856,9 @@ fn segmentOfLanes(stops: []const Stop, k: Floats) ?u8 {
     return Segment.after;
 }
 
+/// 0, 1, 2 ... across one vector step.
+const steps_across: PerPixel = std.simd.iota(u8, lanes);
+
 /// Pixel centres across one vector step: 0.5, 1.5, ...
 const centres: Floats = blk: {
     var v: Floats = undefined;
@@ -1672,10 +1908,11 @@ fn bilinear(px: []const u32, stride: usize, w: u32, h: u32, fx: f32, fy: f32) Pr
     const y1 = @min(y0 + 1, h - 1);
     const wx = fx - @as(f32, @floatFromInt(x0));
     const wy = fy - @as(f32, @floatFromInt(y0));
-    const a = px[y0 * stride + x0];
-    const b = px[y0 * stride + x1];
-    const cc = px[y1 * stride + x0];
-    const d = px[y1 * stride + x1];
+    return .fromPixel(blend4(px[y0 * stride + x0], px[y0 * stride + x1], px[y1 * stride + x0], px[y1 * stride + x1], wx, wy));
+}
+
+/// Four pixels (two above, two below) mixed: `wx` towards the right ones, `wy` towards the lower.
+fn blend4(a: u32, b: u32, cc: u32, d: u32, wx: f32, wy: f32) u32 {
     var out: u32 = 0;
     inline for (.{ 24, 16, 8, 0 }) |shift| {
         const ch = struct {
@@ -1687,7 +1924,7 @@ fn bilinear(px: []const u32, stride: usize, w: u32, h: u32, fx: f32, fy: f32) Pr
         const bottom = ch(cc) * (1 - wx) + ch(d) * wx;
         out |= @as(u32, @intFromFloat(@round(std.math.clamp(top * (1 - wy) + bottom * wy, 0, 255)))) << shift;
     }
-    return .fromPixel(out);
+    return out;
 }
 
 const Mapping = struct {
@@ -2777,7 +3014,12 @@ test "shadow tiles repeat flat rows and columns and keep the fractional offset" 
                 try testing.expect(cache.shadows.tiles[0].x.stride < cache.shadows.tiles[0].key.?.w);
                 try testing.expect(cache.shadows.tiles[0].y.stride < cache.shadows.tiles[0].key.?.h);
             }
-            if (i == 1 and format == .argb8888) try testing.expectEqual(@as(usize, 1), cache.shadows.next);
+            if (i == 1 and format == .argb8888) {
+                // Two pixels further along is the same mask.
+                var kept: usize = 0;
+                for (&cache.shadows.tiles) |*tile| kept += @intFromBool(tile.key != null);
+                try testing.expectEqual(1, kept);
+            }
         }
     }
 }
@@ -2815,4 +3057,140 @@ test "a busy or disabled paint cache falls back without changing pixels" {
         c.box(rect, .{ .radius = 8, .fill = .hexAlpha(0x9988ff, 0.87) });
         if (i == 0) want = pixels else try testing.expectEqualSlices(u32, &want, &pixels);
     }
+}
+
+/// `image` as it was before it painted many pixels at a time (zui ef54c85).
+fn imagePlain(c: *Canvas, rect: Rect, radius: f32, exponent: f32, img: Image, opacity: f32) void {
+    const stride: usize = if (img.stride == 0) img.width else img.stride;
+    const dest = rect.snap(c.scale);
+    const area = c.bounds(dest);
+    if (area.isEmpty()) return;
+    const shape = Shape.init(dest, c.scale.px(radius), exponent);
+    const fade = color_mod.byte(opacity);
+    const same = dest.width() == img.width and dest.height() == img.height;
+    const rx = @as(f32, @floatFromInt(img.width)) / @as(f32, @floatFromInt(dest.width()));
+    const ry = @as(f32, @floatFromInt(img.height)) / @as(f32, @floatFromInt(dest.height()));
+    for (@intCast(area.y0)..@intCast(area.y1)) |y| for (@intCast(area.x0)..@intCast(area.x1)) |x| {
+        const cover = coverage(shape.distance(@as(f32, @floatFromInt(x)) + 0.5, @as(f32, @floatFromInt(y)) + 0.5));
+        if (cover <= 0) continue;
+        const lx: usize = @intCast(@as(i32, @intCast(x)) - dest.x0);
+        const ly: usize = @intCast(@as(i32, @intCast(y)) - dest.y0);
+        var src: Premul = if (same) .fromPixel(img.pixels[ly * stride + lx]) else blk: {
+            const fx = std.math.clamp((@as(f32, @floatFromInt(lx)) + 0.5) * rx - 0.5, 0, @as(f32, @floatFromInt(img.width - 1)));
+            const fy = std.math.clamp((@as(f32, @floatFromInt(ly)) + 0.5) * ry - 0.5, 0, @as(f32, @floatFromInt(img.height - 1)));
+            break :blk bilinear(img.pixels, stride, img.width, img.height, fx, fy);
+        };
+        const k = color_mod.mul255(fade, color_mod.byte(cover));
+        if (k < 255) src = src.scale(k);
+        if (src.pixel() != 0) c.blendAt(x, y, src);
+    };
+}
+
+test "a picture paints what painting each pixel alone paints: scaled, faded, see-through, round and cut" {
+    const w = 330;
+    const h = 90;
+    var prng: std.Random.DefaultPrng = .init(2026_12_22);
+    const rng = prng.random();
+    var a: [w * h]u32 = undefined;
+    var b: [w * h]u32 = undefined;
+    var px: [70 * 40]u32 = undefined;
+    for (0..400) |i| {
+        for (&px) |*p| {
+            // Clear, solid and valid see-through pixels; now and then one that isn't premultiplied.
+            const al = rng.int(u8);
+            const v = rng.int(u8);
+            p.* = switch (rng.int(u3)) {
+                0 => 0,
+                1, 2 => 0xff000000 | rng.int(u32),
+                3 => rng.int(u32),
+                else => (Premul{ .a = al, .r = color_mod.mul255(v, al), .g = color_mod.mul255(v / 2, al), .b = al }).pixel(),
+            };
+        }
+        const img: Image = .{ .pixels = &px, .width = rng.intRangeAtMost(u32, 1, 70), .height = rng.intRangeAtMost(u32, 1, 40), .stride = 70 };
+        var plain = Canvas.init(&a, w, h, if (i % 2 == 0) .argb8888 else .xrgb8888, .{ .per120 = if (i % 5 == 0) 150 else 120 });
+        for (&a) |*p| p.* = rng.int(u32);
+        b = a;
+        if (i % 3 == 0) plain.clip = .sized(rng.intRangeAtMost(i32, 0, 60), rng.intRangeAtMost(i32, 0, 30), rng.intRangeAtMost(i32, 1, 280), rng.intRangeAtMost(i32, 1, 60));
+        var fast = plain;
+        fast.pixels = &b;
+        const s = plain.scale.factor();
+        const rect: Rect = .{
+            .x = rng.float(f32) * 60 - 20,
+            .y = rng.float(f32) * 40 - 15,
+            // A third at the picture's own size.
+            .w = if (i % 3 == 1) @as(f32, @floatFromInt(img.width)) / s else 1 + rng.float(f32) * 320,
+            .h = if (i % 3 == 1) @as(f32, @floatFromInt(img.height)) / s else 1 + rng.float(f32) * 90,
+        };
+        const radius: f32 = if (i % 4 == 0) 0 else rng.float(f32) * 20;
+        const opacity: f32 = if (i % 7 < 4) 1 else 0.02 + rng.float(f32) * 0.97;
+        const exponent = 2 + rng.float(f32) * 4;
+        imagePlain(&plain, rect, radius, exponent, img, opacity);
+        fast.image(rect, radius, exponent, img, opacity);
+        try testing.expect(std.mem.eql(u32, &a, &b));
+    }
+}
+
+test "a letter paints what blending each of its pixels paints, at every width and at the canvas's edges" {
+    const w = 97;
+    const h = 24;
+    var prng: std.Random.DefaultPrng = .init(22);
+    const rng = prng.random();
+    var a: [w * h]u32 = undefined;
+    var b: [w * h]u32 = undefined;
+    var cov: [80 * 20]u8 = undefined;
+    for (0..6000) |i| {
+        const gw: u32 = @intCast(1 + i % 75);
+        const gh = rng.intRangeAtMost(u32, 1, 20);
+        const stride = gw + rng.uintLessThan(u32, 5);
+        for (&cov) |*v| v.* = switch (rng.int(u2)) {
+            0 => 0,
+            1 => 255,
+            else => rng.int(u8),
+        };
+        // Exactly as long as it must be.
+        const mask = cov[0 .. stride * (gh - 1) + gw];
+        for (&a) |*p| p.* = rng.int(u32);
+        b = a;
+        var c = Canvas.init(&b, w, h, if (i % 2 == 0) .argb8888 else .xrgb8888, .one);
+        if (i % 3 == 0) c.clip = .sized(5, 3, 80, 15);
+        const al: u8 = if (i % 4 < 2) 255 else rng.int(u8);
+        const ink: Premul = .{ .a = al, .r = rng.uintAtMost(u8, al), .g = al, .b = rng.uintAtMost(u8, al) };
+        const x = rng.intRangeAtMost(i32, -10, w);
+        const y = rng.intRangeAtMost(i32, -10, h);
+        c.mask(x, y, gw, gh, mask, stride, ink);
+        for (0..gh) |row| for (0..gw) |col| {
+            const px = x + @as(i32, @intCast(col));
+            const py = y + @as(i32, @intCast(row));
+            const v = mask[row * stride + col];
+            if (v == 0 or al == 0 or px < c.clip.x0 or py < c.clip.y0 or px >= c.clip.x1 or py >= c.clip.y1) continue;
+            const d = &a[@as(usize, @intCast(py)) * w + @as(usize, @intCast(px))];
+            d.* = over(c.format, d.*, if (v == 255) ink else ink.scale(v));
+        };
+        try testing.expect(std.mem.eql(u32, &a, &b));
+    }
+}
+
+test "a screen of cards keeps all its shadows, and the one drawn longest ago makes room" {
+    const cache = try testing.allocator.create(PaintCache);
+    defer testing.allocator.destroy(cache);
+    cache.* = .{};
+    var pixels: [120 * 90]u32 = undefined;
+    var c = Canvas.init(&pixels, 120, 90, .argb8888, .one);
+    c.cache = cache;
+    const draw = struct {
+        fn f(canvas: *Canvas, i: usize) void {
+            canvas.shadow(.{ .x = 20, .y = 20, .w = 40 + @as(f32, @floatFromInt(i)), .h = 30 }, 6, 5, .{ .blur = 8, .color = .black });
+        }
+    }.f;
+    const has = struct {
+        fn f(canvas: *const Canvas, i: usize) bool {
+            return canvas.shadowCached(.{ .x = 20, .y = 20, .w = 40 + @as(f32, @floatFromInt(i)), .h = 30 }, .{ .radius = 6, .exponent = 5, .fill = .white }, .{ .blur = 8, .color = .black });
+        }
+    }.f;
+    const n = cache.shadows.tiles.len;
+    for (0..n) |i| draw(&c, i);
+    for (0..n) |i| try testing.expect(has(&c, i));
+    draw(&c, 0);
+    draw(&c, n);
+    try testing.expect(has(&c, 0) and !has(&c, 1) and has(&c, 2) and has(&c, n));
 }

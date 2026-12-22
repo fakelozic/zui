@@ -7,6 +7,7 @@
 //! A command-line tool can use this layer alone; every other zui layer builds on it.
 
 const std = @import("std");
+const builtin = @import("builtin");
 
 /// Thin wrappers over Linux system calls, `Path`, `Environ`, file versions, clocks, `poll`.
 pub const sys = @import("sys.zig");
@@ -18,6 +19,8 @@ pub const spawn = @import("spawn.zig");
 pub const private_file = @import("private_file.zig");
 /// A futex `Mutex`, a fixed-size `Queue` that wakes `poll`, a `Bell` and a `Counter`.
 pub const sync = @import("sync.zig");
+/// A few helper threads for one large piece of work now and then.
+pub const crew = @import("crew.zig");
 /// Failures with their words: `Why(Kind)`, fixed size.
 pub const why = @import("why.zig");
 /// `Library`: load a C library at run time with `dlopen`.
@@ -35,6 +38,21 @@ pub const Path = sys.Path;
 pub const Mutex = sync.Mutex;
 /// A fixed-size queue whose pushes wake a `poll` (see `sync.Queue`).
 pub const Queue = sync.Queue;
+/// The calling thread and helpers that come and go (see `crew.Crew`).
+pub const Crew = crew.Crew;
+/// For an app's `std_options`: how large a stack std keeps in every thread, the main one too, to
+/// print a trace on when the thread's own stack runs out.
+///
+/// ```zig
+/// pub const std_options: std.Options = .{ .signal_stack_size = zui.os.signal_stack_size };
+/// ```
+///
+/// std's 256 KiB are thread-local, which glibc fills with zeros: all of it is real memory, in every
+/// thread, from its start. A debug build gets 128 KiB, the least that still prints the whole trace.
+/// A release build gets none: there it only ever printed the address, and the system's crash log
+/// has that too. Panics and other faults still print as before.
+pub const signal_stack_size: ?u64 = if (builtin.mode == .debug) 1 << 17 else null;
+
 /// A failure's words, carried beside its error (see `why.Why`).
 pub const Why = why.Why;
 /// A C library loaded at run time into a struct of function pointers (see `load.Library`).
@@ -47,6 +65,7 @@ test {
     std.testing.refAllDecls(spawn);
     std.testing.refAllDecls(private_file);
     std.testing.refAllDecls(sync);
+    std.testing.refAllDecls(crew);
     std.testing.refAllDecls(why);
     std.testing.refAllDecls(load);
     std.testing.refAllDecls(log);

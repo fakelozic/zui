@@ -84,6 +84,17 @@ pub fn replace(path: []const u8, bytes: []const u8) (sys.Error || error{NameTooL
 /// `replace`, and `seen` (if given) gets the version written: the new file's own, so a later
 /// look at `path` that differs means someone else replaced it since.
 pub fn replaceSeen(path: []const u8, bytes: []const u8, seen: ?*sys.Version) (sys.Error || error{NameTooLong})!void {
+    return put(path, bytes, seen, true);
+}
+
+/// `replace` without waiting for the disk, which can take tens of ms: for a file that can be made
+/// again. Other programs still see all of the old or all of the new, but after a power cut it may
+/// be empty or cut short: keep a check of the contents in it.
+pub fn replaceQuick(path: []const u8, bytes: []const u8) (sys.Error || error{NameTooLong})!void {
+    return put(path, bytes, null, false);
+}
+
+fn put(path: []const u8, bytes: []const u8, seen: ?*sys.Version, sure: bool) (sys.Error || error{NameTooLong})!void {
     if (seen) |v| v.* = .unknown;
     const target = try sys.Path.from(path);
     // A bare name is in the current folder.
@@ -96,10 +107,10 @@ pub fn replaceSeen(path: []const u8, bytes: []const u8, seen: ?*sys.Version) (sy
     std.mem.copyForwards(u8, temp.buf[path.len .. temp.len - 1], temp.buf[path.len + 1 .. temp.len]);
     temp.len -= 1;
     temp.buf[temp.len] = 0;
-    return replaceVia(target, folder, temp, bytes, seen);
+    return replaceVia(target, folder, temp, bytes, seen, sure);
 }
 
-fn replaceVia(target: sys.Path, folder: sys.Path, temp_path: sys.Path, bytes: []const u8, seen: ?*sys.Version) (sys.Error || error{NameTooLong})!void {
+fn replaceVia(target: sys.Path, folder: sys.Path, temp_path: sys.Path, bytes: []const u8, seen: ?*sys.Version, sure: bool) (sys.Error || error{NameTooLong})!void {
     try sys.removeIfThere(temp_path.z());
     const fd = try sys.open(temp_path.z(), .{ .ACCMODE = .WRONLY, .CREAT = true, .EXCL = true }, 0o600);
     // A failed write or rename must not leave the new contents lying in the temporary file.
@@ -107,12 +118,13 @@ fn replaceVia(target: sys.Path, folder: sys.Path, temp_path: sys.Path, bytes: []
     {
         defer sys.close(fd);
         try sys.writeAll(fd, bytes);
-        try sys.fsync(fd);
+        if (sure) try sys.fsync(fd);
         try sys.rename(temp_path.z(), target.z());
         // Looked at through the file still open, after the rename (which keeps the inode but
         // moves its ctime): never `path`, which another tape may have replaced again since.
         if (seen) |v| v.* = if (sys.fstatFingerprint(fd)) |r| .{ .file = r[1] } else |_| .unknown;
     }
+    if (!sure) return;
     // The rename is only durable once the folder is synced. Some filesystems can't sync a folder
     // and say EINVAL: that means "not here", not "it failed", and the rename has already
     // happened (lesson from rite, 2026-12-06). EIO, ENOSPC and the rest stay errors.

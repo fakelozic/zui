@@ -5,6 +5,23 @@ Every change an app might notice, newest first. Breaking changes say how to migr
 
 ## 0.2.0-dev (unreleased)
 
+- Drawing is faster, with the same pixels. On an i5-12400F at 2560 × 1440, a full repaint of cards
+  and text went from 5.2 to 2.6 ms, and from 12.3 to 2.7 at 4/3 scale; a scaled picture takes a
+  tenth of the time, and 200 lines of text a sixth. Building a view is 3 to 12 times faster: what
+  a font file was asked before is remembered. See [Speed](docs/concepts/drawing.md#speed).
+- `draw.replay` can share a large repaint between up to three threads: `.helpers = .of(&crew)`
+  with an `os.Crew`. `zui.run` does. A `draw.TextRenderer` of your own joins in by adding
+  `drawKnown`; without it nothing changes.
+- [`text.desktop.load`](docs/concepts/text.md#the-desktops-own-fonts) keeps fontconfig's answers
+  in `~/.cache/zui/fonts`: 0.2 ms instead of 9 at every start after the first. New fonts and
+  changed settings are noticed.
+- `input.Options.keymap = .on_focus` reads the keyboard layout when a window of ours gets the
+  keyboard, not before its first picture: 0.6 ms sooner on screen. `zui.run` does.
+- `os.signal_stack_size` for an app's `std_options` saves 128 to 256 KB in every thread of a
+  release build, and `os.crew.releaseStack` gives back what a stack no longer uses: by itself at a
+  window's first picture, some 100 KB. See [Threads](docs/concepts/memory.md#threads).
+- `os.private_file.replaceQuick` replaces a file without waiting for the disk, for one that can be
+  made again.
 - [`Clipboard.takeIncoming`](docs/concepts/input.md#files-and-text-dragged-in) takes files and text
   that other apps drag in: `readIncoming` reads them while they are over the window,
   `acceptIncoming` says whether they are taken there, and `finishIncoming` ends it. An app that
