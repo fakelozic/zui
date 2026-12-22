@@ -129,8 +129,6 @@ pub fn Runner(comptime State: type) type {
         shipped: text.Fonts,
         cache: text.GlyphCache,
         renderer: text.Renderer,
-        /// Helps with large repaints. Its threads come with the first one and leave after a second.
-        crew: os.Crew = .{},
         theme: *const ui.Theme,
         state: *State,
         view: *const fn (*ui.Ui, *State) void,
@@ -182,7 +180,6 @@ pub fn Runner(comptime State: type) type {
 
         /// Closes the window and frees everything.
         pub fn deinit(r: *Self) void {
-            r.crew.deinit();
             r.window.deinit();
             r.seat.deinit();
             r.ui.deinit();
@@ -238,7 +235,6 @@ pub fn Runner(comptime State: type) type {
                 draw.replay(&canvas, &r.ui.list, frame.redraw.items(), .{
                     .background = r.theme.background,
                     .text = r.renderer.textRenderer(),
-                    .helpers = .of(&r.crew),
                 });
                 try r.window.present(&frame);
                 r.presents += 1;

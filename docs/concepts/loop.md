@@ -117,9 +117,8 @@ loop would never sleep. The loop holds 16.
 
 ## Workers
 
-The UI runs on one thread (`zui.run` has others help it paint a large area, and waits for them:
-[Several threads](drawing.md#several-threads)). A worker thread (a download, a decoder) hands results over through
-an `os.Queue`: it pushes, and the push wakes the loop through the queue's eventfd.
+The UI runs on one thread. A worker thread (a download, a decoder) hands results over through an
+`os.Queue`: it pushes, and the push wakes the loop through the queue's eventfd.
 
 <!-- snippet: src/surface/docs_test.zig#queue -->
 ```zig

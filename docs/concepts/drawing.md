@@ -173,30 +173,32 @@ from 5.1 to 0.29.
 ### Several threads
 
 A repaint of 524,288 pixels or more (900 × 600) can be shared: give `draw.replay` the option
-`.helpers = .of(&crew)`, where `crew` is a `zui.os.Crew` that lives as long as the window.
-`zui.run` does this by itself. The picture is cut into strips and up to three threads paint them,
-the calling one included. The pixels are the same with and without.
+`.helpers = .of(&crew)`, where `crew` is a `zui.os.Crew` that lives as long as the window. The
+picture is cut into strips and up to three threads paint them, the calling one included. The
+pixels are the same with and without.
+
+**Measure before you use it.** `zui.run` doesn't, and no app of ours does. It helps when large
+repaints follow each other with hardly a pause. At a screen's own pace the processor slows down
+between frames, the threads gain little, and more frames come late. A whole
+2560 × 1440 window of cards and text at 144 frames a second, with a video playing beside it
+(i5-12400F, ReleaseSafe, 2026-12-23, the range over several runs):
+
+| | Median | Median at 4/3 scale | Frames over 5 ms |
+|---|---:|---:|---:|
+| zui before 2026-12-22 | 4.8 to 5.4 ms | 12.1 to 12.7 ms | |
+| One thread | 3.3 to 3.5 ms | 3.2 to 3.6 ms | 3 to 11% |
+| Three threads | 3.0 to 3.2 ms | 3.3 to 3.8 ms | 14 to 26% |
+
+With only 1 ms between frames, three threads took 1.2 ms instead of 2.7.
 
 - **Small updates don't use it**, and most are small: damage keeps a hover or a blinking caret to
-  a few thousand pixels. It is for the first frame of a big window, a resize, a new theme.
+  a few thousand pixels.
 - **The threads come and go.** The first large repaint starts them. They sleep between frames and
   end after a second without work.
 - **While they work, nothing is remembered.** They look letters and shadows up and add none. When
   one is missing, all of the area is painted again on the calling thread, which adds it.
 - A text renderer of your own is called from several threads only if it has `drawKnown`. Without
   it, a list with text is painted on one thread.
-
-A frame every few milliseconds, as on a 144 Hz screen, cards and text (i5-12400F, ReleaseSafe,
-2026-12-22, medians; the slowest twentieth in brackets):
-
-| Window | One thread | Three threads | Processor time |
-|---|---:|---:|---:|
-| 900 × 600 | 2.0 ms (2.6) | 0.94 ms (1.2) | +38% |
-| 2560 × 1440 | 4.6 ms (6.5) | 1.9 ms (2.4) | +8% |
-
-These are slower than a benchmark that paints without a pause: between frames the core slows down
-and other programs use the memory. A fourth thread saved another sixth of the time at 1440p and
-cost a third more processor time, so three is the most.
 
 ### Frame times
 

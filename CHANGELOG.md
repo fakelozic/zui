@@ -10,8 +10,9 @@ Every change an app might notice, newest first. Breaking changes say how to migr
   tenth of the time, and 200 lines of text a sixth. Building a view is 3 to 12 times faster: what
   a font file was asked before is remembered. See [Speed](docs/concepts/drawing.md#speed).
 - `draw.replay` can share a large repaint between up to three threads: `.helpers = .of(&crew)`
-  with an `os.Crew`. `zui.run` does. A `draw.TextRenderer` of your own joins in by adding
-  `drawKnown`; without it nothing changes.
+  with an `os.Crew`. It helps only when repaints follow each other closely, not at a screen's own
+  pace, so `zui.run` doesn't: [measure first](docs/concepts/drawing.md#several-threads). A
+  `draw.TextRenderer` of your own joins in by adding `drawKnown`; without it nothing changes.
 - [`text.desktop.load`](docs/concepts/text.md#the-desktops-own-fonts) keeps fontconfig's answers
   in `~/.cache/zui/fonts`: 0.2 ms instead of 9 at every start after the first. New fonts and
   changed settings are noticed.

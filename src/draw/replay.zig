@@ -40,7 +40,8 @@ pub const Helpers = struct {
     /// What a helper does for each part.
     pub const Work = *const fn (job: *anyopaque, who: usize, part: usize) void;
 
-    /// The most there may be. A fourth saved a sixth more time for a third more processor time.
+    /// The most there may be. A fourth saved a sixth more time for a third more processor time, with
+    /// hardly a pause between frames.
     pub const max = 3;
 
     /// From a pointer to anything with `workers()` and `each(parts, job, work)`.
@@ -66,10 +67,10 @@ pub const Options = struct {
     helpers: ?Helpers = null,
 };
 
-/// The smallest repaint that is worth waking other threads for, in device pixels. At 900 × 600 three
-/// threads took 0.94 ms instead of 2.0, for a third more processor time; at 2560 × 1440, 1.9 ms
-/// instead of 4.6, for a twelfth more (cards and text, a frame every few ms, ReleaseSafe, i5-12400F,
-/// 2026-12-22).
+/// The smallest repaint that is worth waking other threads for, in device pixels. Even above it they
+/// help only when repaints follow each other with hardly a pause: 1.2 ms instead of 2.7 at
+/// 2560 × 1440 with 1 ms between frames, but 3.1 instead of 3.4 at a real 144 Hz pace, with more
+/// frames over 5 ms (docs/concepts/drawing.md, i5-12400F, 2026-12-23).
 pub const split_area = 512 * 1024;
 
 /// The most pixels in a strip: half a megabyte of them stays in a core's own cache until the strip
