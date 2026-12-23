@@ -247,7 +247,7 @@ test "damage: random reorders, changes and removals give a full redraw's pixels"
     var age: damage_mod.BufferAge = .{};
     var prng: std.Random.DefaultPrng = .init(2026_12_12);
     const r = prng.random();
-    const Box = struct { rect: Rect, fill: Color, shown: bool };
+    const Box = struct { rect: Rect, fill: Color, shown: bool, moving: bool = false, slant: ?f32 = null };
     var boxes: [count]Box = undefined;
     for (&boxes) |*b| b.* = .{
         .rect = .{ .x = r.float(f32) * 60, .y = r.float(f32) * 44, .w = 8 + r.float(f32) * 24, .h = 6 + r.float(f32) * 18 },
@@ -256,8 +256,8 @@ test "damage: random reorders, changes and removals give a full redraw's pixels"
     };
     var order: [count]u8 = undefined;
     for (&order, 0..) |*o, k| o.* = @intCast(k);
-    for (0..300) |n| {
-        switch (r.uintLessThan(u8, 10)) {
+    for (0..600) |n| {
+        switch (r.uintLessThan(u8, 12)) {
             0...4 => r.shuffle(u8, order[0..r.intRangeAtMost(usize, 2, count)]), // a few swap places
             5 => { // one moves to the top
                 const k = r.uintLessThan(usize, count);
@@ -268,12 +268,26 @@ test "damage: random reorders, changes and removals give a full redraw's pixels"
             6 => boxes[r.uintLessThan(usize, count)].fill = Color.hex(r.int(u24)),
             7 => boxes[r.uintLessThan(usize, count)].rect.x = r.float(f32) * 60,
             8 => boxes[r.uintLessThan(usize, count)].shown = r.boolean(),
-            else => {}, // nothing changes
+            else => { // it glides, or stops; or it is a gradient now
+                const b = &boxes[r.uintLessThan(usize, count)];
+                b.moving = !b.moving;
+                b.rect.y += r.float(f32) - 0.5;
+                if (r.uintLessThan(u8, 3) == 0) b.slant = r.float(f32) * 360;
+            },
         }
         l.reset();
         for (order) |k| if (boxes[k].shown) {
             try l.element(k + 1);
-            try l.box(boxes[k].rect, .{ .radius = 3, .fill = boxes[k].fill }, null);
+            const b = &boxes[k];
+            if (b.slant) |angle| {
+                var g: canvas_mod.Gradient = .{ .rect = b.rect, .radius = 3, .angle = angle, .stop_count = 2 };
+                g.stops[0] = .{ .at = 0, .color = b.fill };
+                g.stops[1] = .{ .at = 1, .color = Color.hex(0x203040).withAlpha(0.8) };
+                try l.gradient(g);
+                continue;
+            }
+            try l.box(b.rect, .{ .radius = 3, .fill = b.fill }, if (k % 3 == 0) .{ .dy = 1, .blur = 4, .color = Color.black.withAlpha(0.5) } else null);
+            l.commands.items[l.commands.items.len - 1].box.moving = b.moving;
         };
         const changed = try d.compute(&l, .one, w, h);
         age.frame(&changed);

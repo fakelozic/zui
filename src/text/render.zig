@@ -146,7 +146,10 @@ pub const Renderer = struct {
         const s = canvas.scale.factor();
         const px_size = run.size * s;
         // The baseline on a whole device pixel: text stays sharp at 1.25× and 1.5×.
-        const baseline: i32 = draw.geom.toInt(canvas.scale.snap(run.baseline));
+        // Moving, it is where it is: on the row above, and by `part` / 256 on the one below.
+        const exact: f32 = @floatCast(canvas.scale.device(run.baseline));
+        const baseline: i32 = draw.geom.toInt(if (run.moving) @floor(exact) else canvas.scale.snap(run.baseline));
+        const part: u8 = if (run.moving) @intFromFloat(std.math.clamp((exact - @floor(exact)) * 256, 0, 255)) else 0;
         const face = fonts.get(run.face);
         var pen: layout.Pen = .init(fonts, style, words);
         while (pen.next()) |p| {
@@ -158,11 +161,80 @@ pub const Renderer = struct {
             else
                 cache.get(run.face, face, px_size, p.glyph, quarter) orelse continue;
             if (g.w == 0) continue;
+            if (part != 0) {
+                drawBetween(canvas, draw.geom.toInt(whole) + g.left, baseline + g.top, &g, part, color);
+                continue;
+            }
             canvas.mask(draw.geom.toInt(whole) + g.left, baseline + g.top, g.w, g.h, g.coverage, g.w, color);
         }
         return pen.x;
     }
 };
+
+/// Draws a glyph `part` / 256 of a pixel lower than `y`: each row takes that much from the row
+/// above it. A few rows at a time, so it needs no memory of its own.
+fn drawBetween(canvas: *draw.Canvas, x: i32, y: i32, g: *const cache_mod.Glyph, part: u8, color: draw.Premul) void {
+    const V = @Vector(16, u16);
+    const w: usize = g.w;
+    const none: [2048]u8 = @splat(0);
+    var buf: [4096]u8 = undefined;
+    // Wider than any letter on a screen.
+    if (w > none.len) return canvas.mask(x, y, g.w, g.h, g.coverage, g.w, color);
+    const up: u16 = part;
+    const stay: u16 = 256 - up;
+    const rows = buf.len / w;
+    var top: usize = 0;
+    while (top < g.h + 1) : (top += rows) {
+        const n = @min(rows, g.h + 1 - top);
+        for (top..top + n, 0..) |row, i| {
+            const here = if (row < g.h) g.coverage[row * w ..][0..w] else none[0..w];
+            const above = if (row > 0) g.coverage[(row - 1) * w ..][0..w] else none[0..w];
+            const out = buf[i * w ..][0..w];
+            var k: usize = 0;
+            while (k + 16 <= w) : (k += 16) {
+                const a: V = @as(@Vector(16, u8), here[k..][0..16].*);
+                const b: V = @as(@Vector(16, u8), above[k..][0..16].*);
+                out[k..][0..16].* = @as(@Vector(16, u8), @truncate((a *% @as(V, @splat(stay)) +% b *% @as(V, @splat(up)) +% @as(V, @splat(128))) >> @splat(8)));
+            }
+            while (k < w) : (k += 1) out[k] = @intCast((here[k] * stay + above[k] * up + 128) >> 8);
+        }
+        canvas.mask(x, y + @as(i32, @intCast(top)), g.w, @intCast(n), buf[0 .. n * w], w, color);
+    }
+}
+
+test "a glyph drawn between two rows keeps its ink, and its middle is where it should be" {
+    const testing = std.testing;
+    var fonts: layout.Fonts = .{};
+    _ = try fonts.add(@embedFile("inter_medium"));
+    var cache: cache_mod.GlyphCache = try .init(testing.allocator, .{});
+    defer cache.deinit();
+    var r: Renderer = .{ .fonts = &fonts, .cache = &cache };
+    const side = 120;
+    var px: [side * side]u32 = undefined;
+    // A letter of a few rows, and one drawn in more than one go.
+    for ([_]f32{ 14, 90 }) |size| {
+        var first: ?[2]f64 = null;
+        for ([_]f32{ 0, 0.25, 0.5, 0.9 }) |part| {
+            @memset(&px, 0);
+            var c: draw.Canvas = .init(&px, side, side, .argb8888, .one);
+            const run: draw.list.Text = .{ .bounds = .{}, .x = 10, .baseline = 90 + part, .face = 0, .size = size, .color = .white, .moving = true };
+            r.drawRun(&c, &run, "g");
+            var ink: f64 = 0;
+            var middle: f64 = 0;
+            for (px, 0..) |v, i| {
+                ink += @floatFromInt(v >> 24);
+                middle += @as(f64, @floatFromInt(v >> 24)) * @as(f64, @floatFromInt(i / side));
+            }
+            middle /= ink;
+            const from = first orelse {
+                first = .{ ink, middle };
+                continue;
+            };
+            try testing.expectApproxEqRel(from[0], ink, 0.01);
+            try testing.expectApproxEqAbs(from[1] + part, middle, 0.02);
+        }
+    }
+}
 
 test "addMeasured adds exactly what addText adds: whole, cut, too narrow, and at a varied weight" {
     const testing = std.testing;

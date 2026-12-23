@@ -355,6 +355,12 @@ test "helpers paint the same pixels as one thread: cold, warm, clipped, with too
             if (i % 5 == 2) try l.dithered(rect, .{ .burst = .{ .radius = 9, .exponent = 4, .light = .{ .from = .{ 20, 15 }, .t = 0.2, .color = .white } } });
             if (i % 4 == 1) try l.popClip();
         }
+        // Some of it glides.
+        for (l.commands.items[1..], 0..) |*cmd, i| if (i % 3 == 0) switch (cmd.*) {
+            .box => |*b| b.moving = true,
+            .text => |*x| x.moving = true,
+            else => {},
+        };
         var plain_glyphs: cache_mod.GlyphCache = try .init(t.allocator, .{});
         defer plain_glyphs.deinit();
         var glyphs: cache_mod.GlyphCache = try .init(t.allocator, .{});

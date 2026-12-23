@@ -296,7 +296,7 @@ pub fn fingerprints(l: *const List, scale: Scale, whole: DeviceRect, gpa: std.me
                 else => {},
             }
             list_mod.hashCommand(l, cmd, &h);
-            list_mod.hashValue(&h, clips.top);
+            h.update(std.mem.asBytes(&clips.top));
             bounds = bounds.join(list_mod.paintBounds(cmd, scale).meet(clips.top));
         }
         try out.append(gpa, .{ .key = g.key, .hash = h.final(), .bounds = bounds, .order = @intCast(out.items.len) });

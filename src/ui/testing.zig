@@ -42,6 +42,8 @@ pub const Options = struct {
     fonts: ?*const text.Fonts = null,
     /// Fades (false: reduced motion).
     motion: bool = true,
+    /// Draw what moves between pixels, as an app does.
+    glide: bool = true,
     /// The buffer's format.
     format: draw.Format = .xrgb8888,
     /// Check every frame against a whole redraw (`expectFullRedraw`).
@@ -108,7 +110,7 @@ pub const Harness = struct {
         };
         const fonts = options.fonts orelse &h.fonts;
         h.renderer = .{ .fonts = fonts, .cache = &h.cache };
-        h.ui = .init(gpa, .{ .fonts = fonts, .theme = &h.theme, .motion = options.motion });
+        h.ui = .init(gpa, .{ .fonts = fonts, .theme = &h.theme, .motion = options.motion, .glide = options.glide });
     }
 
     /// Frees everything.

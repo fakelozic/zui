@@ -136,6 +136,8 @@ pub const Options = struct {
     theme: *const Theme = &Theme.dark,
     /// Animate hover and press. False (reduced motion) shows each state at once.
     motion: bool = true,
+    /// Draw what moves between pixels (`draw.Glide`). False keeps everything on whole pixels.
+    glide: bool = true,
 };
 
 /// The frame being built: its size, scale and time.
@@ -389,6 +391,10 @@ pub const Ui = struct {
     list: draw.List,
     /// Compares each frame's commands with the last.
     damage: draw.Damage,
+    /// What moves from frame to frame, drawn between pixels.
+    glide: draw.Glide,
+    /// Whether anything is.
+    glides: bool,
     /// Widget states, in no particular order.
     states: std.ArrayList(WidgetState) = .empty,
     /// Where the next lookup starts: widgets come in the same order each frame.
@@ -464,6 +470,8 @@ pub const Ui = struct {
             .motion = options.motion,
             .list = .init(gpa),
             .damage = .init(gpa),
+            .glide = .init(gpa),
+            .glides = options.glide,
         };
     }
 
@@ -471,6 +479,7 @@ pub const Ui = struct {
     pub fn deinit(ui: *Ui) void {
         ui.list.deinit();
         ui.damage.deinit();
+        ui.glide.deinit();
         ui.states.deinit(ui.gpa);
         ui.marks.deinit(ui.gpa);
         ui.region.deinit(ui.gpa);
@@ -909,7 +918,12 @@ pub const Ui = struct {
         const frame = ui.frame_no;
 
         const buffer = ui.info.scale.bufferSize(ui.info.size[0], ui.info.size[1]);
+        var fading = false;
+        for (ui.states.items) |*st| {
+            if (st.seen == frame and (st.feel.moving(now) or st.slide.moving(now))) fading = true;
+        }
         var region: draw.Region = .{};
+        if (ui.glides) ui.glide.mark(&ui.list, ui.info.scale, fading or ui.asked == .frame);
         if (ui.err == null) region = ui.damage.compute(&ui.list, ui.info.scale, buffer[0], buffer[1]) catch |e| blk: {
             ui.fail(e);
             break :blk .{};
@@ -935,7 +949,6 @@ pub const Ui = struct {
 
         // Widgets that are gone: their clicks go, and a press, Space or focus on them ends. The
         // rest become what input finds until the next frame that succeeds.
-        var fading = false;
         var i: usize = 0;
         while (i < ui.states.items.len) {
             const st = &ui.states.items[i];
@@ -972,7 +985,6 @@ pub const Ui = struct {
                     .group = st.group,
                     .tab_stop = st.tab_stop,
                 };
-                if (st.feel.moving(now) or st.slide.moving(now)) fading = true;
             }
             i += 1;
         }

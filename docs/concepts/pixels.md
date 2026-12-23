@@ -56,6 +56,8 @@ zui snaps instead:
 - **Round corners and shadows are not snapped.** Curves are drawn with smooth edges at their
   true place; only the straight sides snap.
 
+- **What moves glides** between pixels until it stops ([Gliding](drawing.md#gliding)).
+
 The result is sharp borders and rules at every scale. The goldens in `tests/golden/` show each
 scene at 1×, 1.5× and 2×; at 1.5× the border is two pixels with no grey fringe.
 

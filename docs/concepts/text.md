@@ -296,7 +296,8 @@ font's `tnum` feature, so it works with any font.
   when it is full at its most does it start again, and text bigger than that then misses every
   frame: raise `max_slots` and `bytes` for it. Once a window has drawn its text, later frames
   allocate nothing.
-- **Baselines** snap to whole device pixels, so text stays sharp at 1.5×.
+- **Baselines** snap to whole device pixels, so text stays sharp at 1.5×. Text that moves glides
+  between them until it stops ([Gliding](drawing.md#gliding)).
 
 Draw lists store text as plain bytes. `text.Renderer` is the bridge: pass
 `renderer.textRenderer()` to `draw.replay` and it draws the text commands.

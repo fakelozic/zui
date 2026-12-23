@@ -4,6 +4,7 @@
 //!   in, device pixels out; box edges and 1 px borders snap to whole device pixels.
 //! - `List`: one frame's drawing commands as plain data (list.zig).
 //! - `Damage`, `Region`, `BufferAge`: what changed and what each buffer must redraw (damage.zig).
+//! - `Glide`: what moved since the last frame, to be drawn between pixels (glide.zig).
 //! - `Canvas`, `replay`: the CPU canvas and the replay of a list into dirty rectangles, in XRGB8888
 //!   or premultiplied ARGB8888 (canvas.zig, replay.zig).
 //! - `Raster`: the coverage rasteriser shared with `zui.text` (raster.zig, from font-rs).
@@ -27,6 +28,8 @@ pub const canvas = @import("canvas.zig");
 pub const list = @import("list.zig");
 /// Damage tracking: regions, fingerprints, buffer age.
 pub const damage = @import("damage.zig");
+/// Text and boxes that move, drawn between pixels.
+pub const glide = @import("glide.zig");
 /// Replaying a draw list into dirty rectangles.
 pub const replay_mod = @import("replay.zig");
 /// A small PNG encoder and decoder.
@@ -76,6 +79,8 @@ pub const Command = list.Command;
 pub const Region = damage.Region;
 /// The damage tracker.
 pub const Damage = damage.Damage;
+/// Finds what moves from frame to frame, to draw it between pixels.
+pub const Glide = glide.Glide;
 /// Per-buffer catch-up damage.
 pub const BufferAge = damage.BufferAge;
 /// What draws text runs during a replay (provided by `zui.text`).

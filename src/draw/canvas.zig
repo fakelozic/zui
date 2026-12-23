@@ -252,6 +252,53 @@ pub const Canvas = struct {
         return Shape.init(d, c.scale.px(radius), exponent);
     }
 
+    /// `box` with its edges between pixels, where they are, and its shadow: for a box that moves
+    /// (`Glide`).
+    pub fn boxBetween(c: *Canvas, rect: Rect, style: BoxStyle, sh: ?Shadow) void {
+        if (rect.isEmpty()) return;
+        // The shadow stays on whole pixels, and reaches a pixel under the box: its soft edge
+        // would show a line without shadow.
+        if (sh) |shade| c.shadowAround(rect, style.radius, style.exponent, shade, 1);
+        const area = c.bounds(rect.cover(c.scale, 1));
+        if (area.isEmpty()) return;
+        const s = c.scale.factor();
+        const hw = rect.w * s / 2;
+        const hh = rect.h * s / 2;
+        const radius = c.scale.px(style.radius);
+        const shape: Shape = .{ .cx = rect.x * s + hw, .cy = rect.y * s + hh, .hw = hw, .hh = hh, .r = if (radius > 0) @min(radius, @min(hw, hh)) else 0, .e = clampExponent(style.exponent) };
+        const bw = @min(c.scale.line(style.border.width), @min(hw, hh));
+        const fill = style.fill.premultiplied();
+        const edge = if (bw > 0) style.border.color.premultiplied() else Premul.zero;
+        if (fill.a == 0 and edge.a == 0) return;
+        for (@intCast(area.y0)..@intCast(area.y1)) |y| {
+            const py = @as(f32, @floatFromInt(y)) + 0.5;
+            var x: usize = @intCast(area.x0);
+            const end: usize = @intCast(area.x1);
+            const span0, const span1 = shape.solidSpan(py, 0.5 + bw, x, end);
+            // Between the corners the top and bottom rows are one colour.
+            const reach = shape.hw - @max(shape.r, 0.5 + bw);
+            const row_d = @abs(py - shape.cy) - shape.hh;
+            const flat0: usize = @intFromFloat(std.math.clamp(@ceil(shape.cx - reach - 0.5), @as(f32, @floatFromInt(x)), @as(f32, @floatFromInt(end))));
+            const flat1: usize = @intFromFloat(std.math.clamp(@floor(shape.cx + reach - 0.5) + 1, @as(f32, @floatFromInt(flat0)), @as(f32, @floatFromInt(end))));
+            const flat = span1 <= span0 and reach > 0 and flat1 > flat0 and row_d > -@max(shape.r, 0.5 + bw);
+            while (x < end) : (x += 1) {
+                if (x == span0 and span1 > span0) {
+                    c.blendSpan(y, span0, span1, fill);
+                    x = span1 - 1;
+                    continue;
+                }
+                const d = shape.distance(@as(f32, @floatFromInt(x)) + 0.5, py);
+                const cover = coverage(d);
+                if (flat and x == flat0) {
+                    if (cover > 0) c.blendSpan(y, flat0, flat1, boxColor(fill, edge, bw, d, cover));
+                    x = flat1 - 1;
+                    continue;
+                }
+                if (cover > 0) c.blendAt(x, y, boxColor(fill, edge, bw, d, cover));
+            }
+        }
+    }
+
     /// A box: filled, with an optional border inside its edge. Corners are superellipses.
     pub fn box(c: *Canvas, rect: Rect, style: BoxStyle) void {
         const outer = rect.snap(c.scale);
@@ -509,12 +556,20 @@ pub const Canvas = struct {
     /// draws one: a Gaussian blur of the box, worked out per pixel from the error function (no blur
     /// pass), and left out under the box itself so see-through glass doesn't show it.
     pub fn shadow(c: *Canvas, rect: Rect, radius: f32, exponent: f32, sh: Shadow) void {
+        c.shadowAround(rect, radius, exponent, sh, 0);
+    }
+
+    /// `shadow`, reaching `under` device pixels under the box.
+    fn shadowAround(c: *Canvas, rect: Rect, radius: f32, exponent: f32, sh: Shadow, under: f32) void {
         const p = sh.color.premultiplied();
         if (p.a == 0 or rect.isEmpty()) return;
         const bounds_rect = c.shadowBounds(rect, sh);
         const area = c.bounds(bounds_rect);
         if (area.isEmpty()) return;
-        const owner, const blurred = c.shadowShapes(rect, radius, exponent, sh);
+        var owner, const blurred = c.shadowShapes(rect, radius, exponent, sh);
+        owner.hw = @max(0, owner.hw - under);
+        owner.hh = @max(0, owner.hh - under);
+        owner.r = @max(0, owner.r - under);
         if (blurred.hw <= 0 or blurred.hh <= 0) return;
         if (c.tryCache()) |cache| {
             defer c.doneWith(cache);
@@ -559,9 +614,9 @@ pub const Canvas = struct {
                         // A pixel a whole pixel clear of the box's rectangle has none of the box
                         // over it, whatever the corners: no distance (with its powers) to work out.
                         const off_box = clear_row or @abs(px - owner.cx) >= owner.hw + 1;
-                        const under = if (off_box) 0 else coverage(owner.distance(px, py));
+                        const covered = if (off_box) 0 else coverage(owner.distance(px, py));
                         // Nothing under the box: a value of 0 draws nothing.
-                        if (under >= 1) {
+                        if (covered >= 1) {
                             v.* = 0;
                             continue;
                         }
@@ -571,7 +626,7 @@ pub const Canvas = struct {
                             shade.inner
                         else
                             blurred.valueIn(&shade, px, py, if (have_columns) columns[at - x0] else null);
-                        v.* = value * (1 - under);
+                        v.* = value * (1 - covered);
                     }
                     coverRow(c.format, c.row(y)[x..][0..n], values[0..n], p);
                     x += n;
@@ -580,23 +635,16 @@ pub const Canvas = struct {
         }
     }
 
-    /// A linear gradient inside a box shape.
+    /// A linear gradient inside a box shape. A gentle one has fewer colours than rows, so plain
+    /// rounding would show stripes: each pixel's rounding follows its place in a fixed 8 × 8
+    /// pattern instead (`Ramp`), which the eye takes for the colours in between.
     pub fn gradient(c: *Canvas, g: Gradient) void {
         if (g.stop_count == 0) return;
         const outer = g.rect.snap(c.scale);
         const area = c.bounds(outer);
         if (area.isEmpty()) return;
         const shape = Shape.init(outer, c.scale.px(g.radius), g.exponent);
-        const angle = g.angle * std.math.pi / 180.0;
-        const dx: f32 = @sin(angle);
-        const dy: f32 = -@cos(angle);
-        const w: f32 = @floatFromInt(outer.width());
-        const h: f32 = @floatFromInt(outer.height());
-        const len = @max(@abs(w * dx) + @abs(h * dy), 1e-3);
-        const stops = g.stops[0..@min(g.stop_count, max_stops)];
-        const line: Line = .{ .cx = shape.cx, .cy = shape.cy, .dx = dx, .dy = dy, .len = len };
-        var bands: Bands = .{};
-        const runs = bands.prepare(line, stops, area);
+        const ramp: Ramp = .init(outer, g);
         for (@intCast(area.y0)..@intCast(area.y1)) |y| {
             const py = @as(f32, @floatFromInt(y)) + 0.5;
             // The straight part between two rounded corners may be solid
@@ -606,87 +654,29 @@ pub const Canvas = struct {
                 const flat = shape.flatSpan(py, @intCast(area.x0), @intCast(area.x1));
                 if (flat[0] < flat[1] and coverage(shape.distance(@as(f32, @floatFromInt(flat[0])) + 0.5, py)) >= 1) solid = flat;
             }
-            const span0, const span1 = solid;
+            const row_ = ramp.row(y);
+            const pixels = c.row(y);
             var x: usize = @intCast(area.x0);
-            // Where the vector steps go on: after a step that crosses a stop is drawn alone.
-            var next_step = span0;
             while (x < area.x1) {
-                if (x == next_step and x < span1) {
-                    if (!runs and x == span0) {
-                        // `at` only grows (or only falls) along a row, and each channel only
-                        // grows (or only falls) between two stops, so when both ends of the
-                        // span give one colour between the same stops, so does every pixel
-                        // between them: a vertical gradient's rows are one colour each.
-                        const k0 = line.at(@as(f32, @floatFromInt(span0)) + 0.5, py);
-                        const k1 = line.at(@as(f32, @floatFromInt(span1 - 1)) + 0.5, py);
-                        const colour = colorAt(stops, k0);
-                        if (segmentOf(stops, k0) == segmentOf(stops, k1) and colorAt(stops, k1).pixel() == colour.pixel()) {
-                            c.blendSpan(y, span0, span1, colour);
-                            x = span1;
-                            next_step = span1;
-                            continue;
-                        }
+                const covered = x >= solid[0] and x < solid[1];
+                // Steps start on the pattern's first column.
+                if (covered and x % Ramp.step == 0) {
+                    const part = ramp.partOf(row_.at(x));
+                    const n = ramp.stepsLeft(row_, x, part, solid[1]) * Ramp.step;
+                    if (n > 0) {
+                        ramp.steps(c.format, pixels[x..][0..n], row_, x, part);
+                        x += n;
+                        continue;
                     }
-                    if (runs) {
-                        if (line.dx < 0) bands.fill(c, line, y, py, x, span1, true) else bands.fill(c, line, y, py, x, span1, false);
-                        x = span1;
-                    } else x = c.gradientSpan(y, py, x, span1, line, stops);
-                    next_step = @min(x + lanes, span1);
-                    if (x == span1) continue;
                 }
-                const px = @as(f32, @floatFromInt(x)) + 0.5;
-                const cover = if (x >= span0 and x < span1) 1 else coverage(shape.distance(px, py));
+                const cover = if (covered) 1 else coverage(shape.distance(@as(f32, @floatFromInt(x)) + 0.5, py));
                 if (cover > 0) {
-                    const p = colorAt(stops, line.at(px, py));
+                    const p = ramp.colour(row_, x);
                     if (p.a != 0) c.blendAt(x, y, p.scale(color_mod.byte(cover)));
                 }
                 x += 1;
             }
         }
-    }
-
-    /// Fully covered pixels `x0..x1` of row `y`, `lanes` at a time where every one of them lies
-    /// between the same two stops. Returns where it stopped: `x1`, or the first pixel of a step
-    /// that crosses a stop (drawn one pixel at a time by the caller).
-    fn gradientSpan(c: *Canvas, y: usize, py: f32, x0: usize, x1: usize, line: Line, stops: []const Stop) usize {
-        const pixels = c.row(y);
-        var x = x0;
-        while (x + lanes <= x1) : (x += lanes) {
-            // Each lane's pixel centre, exactly as `x + i` then `+ 0.5` (whole and half numbers
-            // are exact in f32 far past any canvas width).
-            const px = @as(Floats, @splat(@floatFromInt(x))) + centres;
-            const k = line.atLanes(px, py);
-            const first = segmentOfLanes(stops, k) orelse return x;
-            switch (first) {
-                0, Segment.after => {
-                    const p = stops[if (first == 0) 0 else stops.len - 1].color.premultiplied();
-                    if (p.a == 0) continue;
-                    const words: Words = @splat(p.pixel());
-                    pixels[x..][0..lanes].* = if (p.a == 255) words else overWords(c.format, load(pixels, x), @bitCast(words));
-                },
-                else => {
-                    // As `colorAt`, the same operations in the same order on each lane.
-                    const a = stops[first - 1];
-                    const b = stops[first];
-                    const span = b.at - a.at;
-                    const t: Floats = if (span > 0) (k - @as(Floats, @splat(a.at))) / @as(Floats, @splat(span)) else @splat(1);
-                    const pa = premulF(a.color);
-                    const pb = premulF(b.color);
-                    var ch: [4]PerPixel = undefined;
-                    inline for (&ch, pa, pb) |*out, from, to| out.* = bytesOf(@as(Floats, @splat(from)) + @as(Floats, @splat(to - from)) * t);
-                    const w = @as(Words, ch[3]) << @splat(24) | @as(Words, ch[0]) << @splat(16) | @as(Words, ch[1]) << @splat(8) | @as(Words, ch[2]);
-                    // An opaque first gradient may be writing a fresh buffer.
-                    if (pa[3] == 1 and pb[3] == 1) {
-                        pixels[x..][0..lanes].* = w;
-                        continue;
-                    }
-                    const d = load(pixels, x);
-                    // A pixel whose colour came out clear is skipped, as `gradient` skips it.
-                    pixels[x..][0..lanes].* = @select(u32, ch[3] != @as(PerPixel, @splat(0)), overWords(c.format, d, @bitCast(w)), d);
-                },
-            }
-        }
-        return x;
     }
 
     /// A filled path. `points` are in a `view[0]` × `view[1]` box drawn into the logical `rect`;
@@ -1091,17 +1081,20 @@ fn overWords(format: Format, d: Words, s: Bytes) Words {
 /// `overWords` on 4 pixels: the four mirrored copies of one edge pixel of a box.
 const Quad = @Vector(4, u32);
 fn overQuad(format: Format, d: Quad, s: @Vector(16, u8)) Quad {
-    const to_pixel: @Vector(16, i32) = comptime blk: {
-        var m: @Vector(16, i32) = undefined;
-        for (0..16) |b| m[b] = @intCast(b / 4 * 4 + 3);
+    return overAny(4, format, d, s);
+}
+
+/// `overWords` on `n` pixels, whatever the processor's own width.
+inline fn overAny(comptime n: comptime_int, format: Format, d: @Vector(n, u32), s: @Vector(n * 4, u8)) @Vector(n, u32) {
+    const to_pixel: @Vector(n * 4, i32) = comptime blk: {
+        var m: [n * 4]i32 = undefined;
+        for (&m, 0..) |*to, b| to.* = @intCast(b / 4 * 4 + 3);
         break :blk m;
     };
-    const W16 = @Vector(16, u16);
-    const keep = @as(W16, @splat(255)) - @as(W16, @shuffle(u8, s, undefined, to_pixel));
-    const t = @as(W16, @as(@Vector(16, u8), @bitCast(d))) * keep + @as(W16, @splat(128));
-    const scaled: @Vector(16, u8) = @truncate((t + (t >> @splat(8))) >> @splat(8));
-    const out: Quad = @bitCast(s +| scaled);
-    return if (format == .xrgb8888) out | @as(Quad, @splat(0xff000000)) else out;
+    const W = @Vector(n * 4, u16);
+    const keep = @as(W, @splat(255)) - @as(W, @shuffle(u8, s, undefined, to_pixel));
+    const out: @Vector(n, u32) = @bitCast(s +| mul255Of(n * 4, @bitCast(d), keep));
+    return if (format == .xrgb8888) out | @as(@Vector(n, u32), @splat(0xff000000)) else out;
 }
 
 /// `color.byte` on every lane: 0 for NaN and below, 255 from 1 up, rounded between.
@@ -1734,166 +1727,193 @@ pub fn erf(x: f32) f32 {
     return sign * y;
 }
 
-/// Gentle gradients have very few distinct colours after rounding to bytes.
-/// Each channel is monotone between two stops. Once a pixel value changes it
-/// cannot recur in that segment, so we can find each change by binary search.
-const Bands = struct {
-    const Band = struct { at: f32, colour: Premul };
-    items: [96]Band = undefined,
-    len: usize = 0,
+/// A gradient's colours along its line, and the pattern each pixel is rounded with. Every pixel's
+/// colour follows from its place alone, so a partial redraw gives what a whole one gives.
+const Ramp = struct {
+    /// Pixels per step, on every processor: the pattern's width.
+    const step = 8;
+    const F = @Vector(step, f32);
+    const W = @Vector(step, u32);
 
-    fn prepare(b: *Bands, line: Line, stops: []const Stop, area: DeviceRect) bool {
-        if (area.width() < 128 or area.height() < 32 or area.x1 > 1 << 22 or
-            !(stops[0].at >= 0) or !(stops[stops.len - 1].at <= 1) or
-            !std.math.isFinite(line.dx) or !std.math.isFinite(line.dy)) return false;
-        // Avoid the search if the runs would be short.
-        var changes: usize = 0;
-        for (stops[0 .. stops.len - 1], stops[1..]) |a, z| {
-            if (!(z.at > a.at)) return false;
-            const from = a.color.premultiplied();
-            const to = z.color.premultiplied();
-            changes += @max(@abs(@as(i32, to.r) - from.r), @abs(@as(i32, to.g) - from.g), @abs(@as(i32, to.b) - from.b), @abs(@as(i32, to.a) - from.a));
-        }
-        if (changes >= b.items.len or changes * 16 > area.width()) return false;
+    /// Between two stops a channel (0 to 255) is `from + slope * k`.
+    const Part = struct { end: f32, from: [4]f32, slope: [4]f32 };
 
-        b.items[0] = .{ .at = 0, .colour = stops[0].color.premultiplied() };
-        b.len = 1;
-        // Positive floats have the same order as their bit patterns. Find
-        // the first f32 giving the next colour, with colorAt's exact rounding.
-        var lo: u32 = @bitCast(@abs(stops[0].at));
-        for (stops[1..]) |stop| {
-            const limit: u32 = @bitCast(stop.at);
-            const end = colorAt(stops, stop.at);
-            // At the start of a new segment interpolation starts afresh.
-            // Its first sample can differ from the previous rounded endpoint.
-            lo += 1;
-            if (!b.append(stops, lo)) return false;
-            while (b.items[b.len - 1].colour.pixel() != end.pixel()) {
-                var hi = limit;
-                while (hi - lo > 1) {
-                    const mid = lo + (hi - lo) / 2;
-                    if (colorAt(stops, @bitCast(mid)).pixel() == b.items[b.len - 1].colour.pixel()) lo = mid else hi = mid;
-                }
-                lo = hi;
-                if (!b.append(stops, lo)) return false;
-            }
-            lo = limit;
-        }
-        return b.append(stops, lo + 1);
-    }
-
-    fn append(b: *Bands, stops: []const Stop, bits: u32) bool {
-        const k: f32 = @bitCast(bits);
-        const colour = colorAt(stops, k);
-        if (colour.pixel() == b.items[b.len - 1].colour.pixel()) return true;
-        if (b.len == b.items.len) return false;
-        b.items[b.len] = .{ .at = k, .colour = colour };
-        b.len += 1;
-        return true;
-    }
-
-    fn fill(b: *const Bands, c: *Canvas, line: Line, y: usize, py: f32, left: usize, right: usize, comptime reverse: bool) void {
-        var x = left;
-        var colour = if (reverse) b.items[b.len - 1].colour else b.items[0].colour;
-        const start = line.at(@as(f32, @floatFromInt(left)) + 0.5, py);
-        const last = line.at(@as(f32, @floatFromInt(right - 1)) + 0.5, py);
-        for (1..b.len) |i| {
-            const j = if (reverse) b.len - i else i;
-            const k = b.items[j].at;
-            if ((last >= k) == reverse) break;
-            if ((start >= k) == reverse) {
-                // Project the threshold back to the row. Correct the estimate
-                // with the original formula at the actual pixel centres.
-                const cross = ((k - 0.5) * line.len - (py - line.cy) * line.dy) / line.dx + line.cx;
-                var end: usize = @intFromFloat(std.math.clamp(cross, @as(f32, @floatFromInt(x)), @as(f32, @floatFromInt(right))));
-                while (end > x and (line.at(@as(f32, @floatFromInt(end - 1)) + 0.5, py) >= k) != reverse) end -= 1;
-                while (end < right and (line.at(@as(f32, @floatFromInt(end)) + 0.5, py) >= k) == reverse) end += 1;
-                c.blendSpan(y, x, end, colour);
-                x = end;
-            }
-            colour = if (reverse) b.items[j - 1].colour else b.items[j].colour;
-        }
-        c.blendSpan(y, x, right, colour);
-    }
-};
-
-/// A gradient's direction across its box: `at` is where a pixel centre falls along it, 0 to 1.
-const Line = struct {
     cx: f32,
     cy: f32,
     dx: f32,
     dy: f32,
     len: f32,
+    /// Before the first stop, between each two, and after the last.
+    parts: [max_stops + 1]Part,
+    n: usize,
 
-    fn at(l: Line, px: f32, py: f32) f32 {
-        return ((px - l.cx) * l.dx + (py - l.cy) * l.dy) / l.len + 0.5;
+    /// What is added before rounding down, by a pixel's place: the 8 × 8 Bayer order, 1/128 to
+    /// 127/128, so a colour that is a whole number stays as it is.
+    const pattern: [8][step]f32 = blk: {
+        var out: [8][step]f32 = undefined;
+        for (0..8) |y| for (0..step) |x| {
+            var r: usize = 0;
+            for (0..3) |i| {
+                r |= (((x ^ y) >> i) & 1) << (5 - 2 * i);
+                r |= ((y >> i) & 1) << (4 - 2 * i);
+            }
+            out[y][x] = (@as(f32, @floatFromInt(r)) + 0.5) / 64.0;
+        };
+        break :blk out;
+    };
+
+    fn init(outer: DeviceRect, g: Gradient) Ramp {
+        const angle = g.angle * std.math.pi / 180.0;
+        const w: f32 = @floatFromInt(outer.width());
+        const h: f32 = @floatFromInt(outer.height());
+        const stops = g.stops[0..@min(g.stop_count, max_stops)];
+        var r: Ramp = .{
+            .cx = @as(f32, @floatFromInt(outer.x0)) + w / 2,
+            .cy = @as(f32, @floatFromInt(outer.y0)) + h / 2,
+            .dx = @sin(angle),
+            .dy = -@cos(angle),
+            .len = undefined,
+            .parts = undefined,
+            .n = stops.len + 1,
+        };
+        // A sine that is only rounding noise would make each row of a straight gradient slant.
+        if (@abs(r.dx) < 1e-6) r.dx = 0;
+        r.len = @max(@abs(w * r.dx) + @abs(h * r.dy), 1e-3);
+        r.parts[0] = .{ .end = stops[0].at, .from = premulF(stops[0].color), .slope = @splat(0) };
+        for (stops[0 .. stops.len - 1], stops[1..], r.parts[1..stops.len]) |a, b, *p| {
+            const from = premulF(a.color);
+            const to = premulF(b.color);
+            const span = b.at - a.at;
+            p.end = b.at;
+            for (&p.from, &p.slope, from, to) |*f, *slope, u, v| {
+                slope.* = if (span > 0) (v - u) / span else 0;
+                f.* = if (span > 0) u - a.at * slope.* else v;
+            }
+        }
+        r.parts[stops.len] = .{ .end = std.math.inf(f32), .from = premulF(stops[stops.len - 1].color), .slope = @splat(0) };
+        for (r.parts[0..r.n]) |*p| for (&p.from, &p.slope) |*f, *slope| {
+            f.* *= 255;
+            slope.* *= 255;
+        };
+        return r;
     }
 
-    /// `at` for `lanes` pixel centres on one row, each worked out as `at` works it out.
-    fn atLanes(l: Line, px: Floats, py: f32) Floats {
-        const down: Floats = @splat((py - l.cy) * l.dy);
-        return ((px - @as(Floats, @splat(l.cx))) * @as(Floats, @splat(l.dx)) + down) / @as(Floats, @splat(l.len)) + @as(Floats, @splat(0.5));
+    /// Along a row the place on the line is `start + per * (x + 0.5)`.
+    const Row = struct {
+        start: f32,
+        per: f32,
+        bias: *const [step]f32,
+
+        fn at(row_: Row, x: usize) f32 {
+            return row_.start + row_.per * (@as(f32, @floatFromInt(x)) + 0.5);
+        }
+    };
+
+    fn row(r: *const Ramp, y: usize) Row {
+        const py = @as(f32, @floatFromInt(y)) + 0.5;
+        return .{
+            .start = ((py - r.cy) * r.dy - r.cx * r.dx) / r.len + 0.5,
+            .per = r.dx / r.len,
+            .bias = &pattern[y % 8],
+        };
+    }
+
+    /// Which part `k` falls in; NaN in the last.
+    fn partOf(r: *const Ramp, k: f32) usize {
+        return for (r.parts[0 .. r.n - 1], 0..) |*p, i| {
+            if (k <= p.end) break i;
+        } else r.n - 1;
+    }
+
+    /// One pixel, worked out as `steps` works out each of its own.
+    fn colour(r: *const Ramp, row_: Row, x: usize) Premul {
+        const p = &r.parts[r.partOf(row_.at(x))];
+        const px = @as(f32, @floatFromInt(x)) + 0.5;
+        var ch: [4]u8 = undefined;
+        for (&ch, p.from, p.slope) |*out, from, slope| {
+            const v = (from + slope * row_.start + row_.bias[x % step]) + (slope * row_.per) * px;
+            out.* = @intFromFloat(@max(0, @min(255, v)));
+        }
+        return .{ .r = ch[0], .g = ch[1], .b = ch[2], .a = ch[3] };
+    }
+
+    /// How many whole steps from `x` surely stay in `part`: up to a pixel short of its end, for
+    /// rounding. Never past `end`.
+    fn stepsLeft(r: *const Ramp, row_: Row, x: usize, part: usize, end: usize) usize {
+        const room: f32 = @floatFromInt(end - x);
+        const far = if (row_.per > 0)
+            (r.parts[part].end - row_.at(x)) / row_.per - 1
+        else if (row_.per < 0) blk: {
+            // Stops may be out of order: the first of the earlier parts it falls back into.
+            var bound = -std.math.inf(f32);
+            for (r.parts[0..part]) |*p| bound = @max(bound, p.end);
+            break :blk (bound - row_.at(x)) / row_.per - 1;
+        } else room;
+        return @as(usize, @intFromFloat(std.math.clamp(@floor(far), 0, room))) / step;
+    }
+
+    /// Whole steps inside one part, over what `dst` holds.
+    fn steps(r: *const Ramp, format: Format, dst: []u32, row_: Row, x0: usize, part: usize) void {
+        // Every value is kept between 0 and 255 before it becomes a byte.
+        @setRuntimeSafety(false);
+        const p = &r.parts[part];
+        var base: [4]F = undefined;
+        var slope: [4]F = undefined;
+        for (&base, &slope, p.from, p.slope) |*b, *s, from, along| {
+            b.* = @as(F, @splat(from + along * row_.start)) + @as(F, row_.bias.*);
+            s.* = @splat(along * row_.per);
+        }
+        const solid = p.from[3] >= 255 and p.slope[3] == 0;
+        // Along a row of one colour (a straight gradient, or before and after its stops) every
+        // step is the same.
+        const same = row_.per == 0 or std.mem.eql(f32, &p.slope, &.{ 0, 0, 0, 0 });
+        if (same) {
+            const word = words(&base, &slope, x0);
+            if (@reduce(.And, word >> @splat(24) == @as(W, @splat(0)))) return;
+            if (solid) return repeat(dst, word);
+            var x: usize = 0;
+            while (x < dst.len) : (x += step) overStep(format, dst[x..][0..step], word);
+            return;
+        }
+        var x: usize = 0;
+        while (x < dst.len) : (x += step) {
+            const word = words(&base, &slope, x0 + x);
+            if (solid) dst[x..][0..step].* = word else overStep(format, dst[x..][0..step], word);
+        }
+    }
+
+    inline fn words(base: *const [4]F, slope: *const [4]F, x: usize) W {
+        @setRuntimeSafety(false);
+        const zero: F = @splat(0);
+        const most: F = @splat(255);
+        const px = @as(F, @splat(@floatFromInt(x))) + comptime @as(F, std.simd.iota(f32, step)) + @as(F, @splat(0.5));
+        var word: W = @splat(0);
+        inline for (.{ 16, 8, 0, 24 }, base, slope) |shift, b, s| {
+            const v: @Vector(step, i32) = @intFromFloat(@max(zero, @min(most, b + s * px)));
+            word |= @as(W, @bitCast(v)) << @splat(shift);
+        }
+        return word;
+    }
+
+    /// One step over what is there; a pixel whose colour came out clear stays as it is.
+    inline fn overStep(format: Format, dst: *[step]u32, s: W) void {
+        const d: W = dst.*;
+        const out = overAny(step, format, d, @bitCast(s));
+        dst.* = @select(u32, s >> @splat(24) == @as(W, @splat(0)), d, out);
+    }
+
+    fn repeat(dst: []u32, word: W) void {
+        var x: usize = 0;
+        while (x + 4 * step <= dst.len) : (x += 4 * step) {
+            const chunk = dst[x..][0 .. 4 * step];
+            inline for (0..4) |j| chunk[j * step ..][0..step].* = word;
+        }
+        while (x < dst.len) : (x += step) dst[x..][0..step].* = word;
     }
 };
-
-/// Which part of the stops `k` falls in, as `colorAt` picks it: 0 before the first stop, `i`
-/// between stops `i - 1` and `i`, `after` past the last.
-const Segment = struct {
-    const after: u8 = 255;
-};
-
-/// Return the common gradient segment if the lanes agree at each stop.
-/// Otherwise the caller draws the pixels individually.
-fn segmentOfLanes(stops: []const Stop, k: Floats) ?u8 {
-    const before = !(k > @as(Floats, @splat(stops[0].at)));
-    if (@reduce(.And, before)) return 0;
-    if (@reduce(.Or, before)) return null;
-    for (stops[1..], 1..) |b, i| {
-        const in = k <= @as(Floats, @splat(b.at));
-        if (@reduce(.And, in)) return @intCast(i);
-        if (@reduce(.Or, in)) return null;
-    }
-    return Segment.after;
-}
 
 /// 0, 1, 2 ... across one vector step.
 const steps_across: PerPixel = std.simd.iota(u8, lanes);
-
-/// Pixel centres across one vector step: 0.5, 1.5, ...
-const centres: Floats = blk: {
-    var v: Floats = undefined;
-    for (0..lanes) |i| v[i] = @as(f32, @floatFromInt(i)) + 0.5;
-    break :blk v;
-};
-
-/// Which part of the stops `k` falls in, as `colorAt` picks it (`Segment`); NaN gives 0, as
-/// `colorAt` gives the first stop's colour.
-fn segmentOf(stops: []const Stop, k: f32) u8 {
-    if (stops.len == 0 or !(k > stops[0].at)) return 0;
-    for (stops[1..], 1..) |b, i| if (k <= b.at) return @intCast(i);
-    return Segment.after;
-}
-
-/// The premultiplied colour at `k` along the gradient, interpolated premultiplied.
-fn colorAt(stops: []const Stop, k: f32) Premul {
-    if (stops.len == 0) return .zero;
-    if (!(k > stops[0].at)) return stops[0].color.premultiplied();
-    for (stops[0 .. stops.len - 1], stops[1..]) |a, b| {
-        if (k <= b.at) {
-            const span = b.at - a.at;
-            const t = if (span > 0) (k - a.at) / span else 1;
-            const pa = premulF(a.color);
-            const pb = premulF(b.color);
-            return .{
-                .r = color_mod.byte(pa[0] + (pb[0] - pa[0]) * t),
-                .g = color_mod.byte(pa[1] + (pb[1] - pa[1]) * t),
-                .b = color_mod.byte(pa[2] + (pb[2] - pa[2]) * t),
-                .a = color_mod.byte(pa[3] + (pb[3] - pa[3]) * t),
-            };
-        }
-    }
-    return stops[stops.len - 1].color.premultiplied();
-}
 
 fn premulF(c: Color) [4]f32 {
     // As `Color.premultiplied`: NaN gives 0, so a gradient stop can't turn opaque or exceed alpha.
@@ -2492,32 +2512,33 @@ test "a shape's region follows its corners and keeps the middle whole" {
 
 // ---- the vector paths against the plain ones ----
 
-/// `gradient` as it was before its vector path (zui 2347b20): every pixel on its own.
+/// `gradient` with every pixel on its own.
 fn gradientPlain(c: *Canvas, g: Gradient) void {
     if (g.stop_count == 0) return;
     const outer = g.rect.snap(c.scale);
     const area = c.bounds(outer);
     if (area.isEmpty()) return;
     const shape = Shape.init(outer, c.scale.px(g.radius), g.exponent);
-    const angle = g.angle * std.math.pi / 180.0;
-    const dx: f32 = @sin(angle);
-    const dy: f32 = -@cos(angle);
-    const w: f32 = @floatFromInt(outer.width());
-    const h: f32 = @floatFromInt(outer.height());
-    const len = @max(@abs(w * dx) + @abs(h * dy), 1e-3);
-    const stops = g.stops[0..@min(g.stop_count, max_stops)];
-    for (@intCast(area.y0)..@intCast(area.y1)) |y| {
-        const py = @as(f32, @floatFromInt(y)) + 0.5;
-        for (@intCast(area.x0)..@intCast(area.x1)) |x| {
-            const px = @as(f32, @floatFromInt(x)) + 0.5;
-            const cover = coverage(shape.distance(px, py));
-            if (cover <= 0) continue;
-            const k = ((px - shape.cx) * dx + (py - shape.cy) * dy) / len + 0.5;
-            const p = colorAt(stops, k);
-            if (p.a == 0) continue;
-            c.blendAt(x, y, p.scale(color_mod.byte(cover)));
-        }
-    }
+    const ramp: Ramp = .init(outer, g);
+    for (@intCast(area.y0)..@intCast(area.y1)) |y| for (@intCast(area.x0)..@intCast(area.x1)) |x| {
+        const cover = coverage(shape.distance(@as(f32, @floatFromInt(x)) + 0.5, @as(f32, @floatFromInt(y)) + 0.5));
+        if (cover <= 0) continue;
+        const p = ramp.colour(ramp.row(y), x);
+        if (p.a != 0) c.blendAt(x, y, p.scale(color_mod.byte(cover)));
+    };
+}
+
+/// `gradient` as it was before the pattern: every colour rounded to the nearest.
+fn gradientRounded(c: *Canvas, g: Gradient) void {
+    const outer = g.rect.snap(c.scale);
+    const area = c.bounds(outer);
+    const ramp: Ramp = .init(outer, g);
+    for (@intCast(area.y0)..@intCast(area.y1)) |y| for (@intCast(area.x0)..@intCast(area.x1)) |x| {
+        var row_ = ramp.row(y);
+        row_.bias = &@splat(0.5);
+        const p = ramp.colour(row_, x);
+        if (p.a != 0) c.blendAt(x, y, p);
+    };
 }
 
 /// `shadow` as it was before its solid span and vector blend (zui 2347b20).
@@ -2713,6 +2734,52 @@ test "every pixel of a flat span is between the corners, as distance sees it" {
                 try testing.expectEqual(@as(u32, @bitCast(want)), @as(u32, @bitCast(shape.distance(px, py))));
             }
         }
+    }
+}
+
+test "a gradient is at most one step from the nearest colour, hides its stripes, and keeps whole colours" {
+    const w = 64;
+    const h = 256;
+    var a: [w * h]u32 = undefined;
+    var b: [w * h]u32 = undefined;
+    // 3 to 5 steps over 256 rows: rounded, a colour is a stripe of dozens of rows.
+    for ([_]f32{ 180, 0, 160, 90 }) |angle| {
+        var g: Gradient = .{ .rect = .{ .w = w, .h = h }, .angle = angle, .stop_count = 2 };
+        g.stops[0] = .{ .at = 0, .color = .hex(0x14161c) };
+        g.stops[1] = .{ .at = 1, .color = .hex(0x171a21) };
+        var c: Canvas = .init(&a, w, h, .xrgb8888, .one);
+        var plain: Canvas = .init(&b, w, h, .xrgb8888, .one);
+        c.gradient(g);
+        gradientRounded(&plain, g);
+        for (a, b) |p, q| inline for (.{ 0, 8, 16 }) |i| {
+            try testing.expect(@abs(@as(i32, @intCast(p >> i & 255)) - @as(i32, @intCast(q >> i & 255))) <= 1);
+        };
+        // What the eye makes of 8 × 8 pixels is the colour between the two that a screen has.
+        const ramp: Ramp = .init(.{ .x1 = w, .y1 = h }, g);
+        var off: [2]f32 = .{ 0, 0 };
+        for (0..h / 8) |by| for (0..w / 8) |bx| {
+            const at = (ramp.row(by * 8 + 3).at(bx * 8 + 3) + ramp.row(by * 8 + 4).at(bx * 8 + 4)) / 2;
+            const want = ramp.parts[1].from[1] + ramp.parts[1].slope[1] * at;
+            for (&off, [_][]const u32{ &a, &b }) |*worst, px| {
+                var sum: u32 = 0;
+                for (0..64) |i| sum += px[(by * 8 + i / 8) * w + bx * 8 + i % 8] >> 8 & 255;
+                worst.* = @max(worst.*, @abs(@as(f32, @floatFromInt(sum)) / 64 - want));
+            }
+        };
+        try testing.expect(off[0] < 0.05 and (angle == 90 or off[1] > 0.4));
+    }
+    // One colour at both ends is that colour everywhere, see-through too.
+    for ([_]Color{ .hex(0x14161c), .hex(0xffffff), .hex(0x010203), Color.hex(0x3060ff).withAlpha(0.5) }) |color| {
+        var g: Gradient = .{ .rect = .{ .w = w, .h = h }, .angle = 33, .stop_count = 2 };
+        g.stops[0] = .{ .at = 0, .color = color };
+        g.stops[1] = .{ .at = 1, .color = color };
+        @memset(&a, 0);
+        var c: Canvas = .init(&a, w, h, .argb8888, .one);
+        c.gradient(g);
+        for (a) |px| for ([_]u5{ 0, 8, 16, 24 }) |s| {
+            const want = color.premultiplied().pixel();
+            try testing.expect(@abs(@as(i32, @intCast(px >> s & 255)) - @as(i32, @intCast(want >> s & 255))) <= @intFromBool(color.a < 1));
+        };
     }
 }
 

@@ -5,6 +5,17 @@ Every change an app might notice, newest first. Breaking changes say how to migr
 
 ## 0.2.0-dev (unreleased)
 
+- [Gradients show no stripes](docs/concepts/drawing.md#gradients): each pixel's rounding follows a
+  fixed 8 × 8 pattern. Every pixel is within one step (of 255) of what it was, so an app's own
+  reference pictures may need updating. The strong and see-through ones take a third of the time.
+- [What moves glides](docs/concepts/drawing.md#gliding): while something animates, text and round
+  boxes are drawn between pixels instead of jumping from one to the next, and are sharp again when
+  they stop. `Ui` finds them by itself (`draw.Glide`). `ui.Options.glide = false` turns it off, and
+  so does the test harness's option of that name.
+- A frame in which little changes takes 12 to 27% less time in our apps: finding what changed takes less than
+  half as long, and replay works out once where each command lands.
+- **Migration** — `draw.list.Box` and `draw.list.Text` have a new field `moving`; an app that calls
+  `Ui.endFrame` leaves it alone. `draw.list.hashValue` is gone; `hashCommand` stays.
 - Drawing is faster, with the same pixels. On an i5-12400F at 2560 × 1440, a full repaint of cards
   and text went from 5.2 to 2.6 ms, and from 12.3 to 2.7 at 4/3 scale; a scaled picture takes a
   tenth of the time, and 200 lines of text a sixth. Building a view is 3 to 12 times faster: what

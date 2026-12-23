@@ -38,6 +38,8 @@ pub const Box = struct {
     rect: Rect,
     style: canvas.BoxStyle,
     shadow: ?canvas.Shadow = null,
+    /// It moves: its edges are drawn between pixels, where they are. `Glide` sets it.
+    moving: bool = false,
 };
 
 /// A line of text, already laid out by `zui.text`: the run is drawn from `x` along `baseline` in
@@ -58,6 +60,8 @@ pub const Text = struct {
     /// Every digit as wide as the widest, so counting numbers don't shift.
     tabular: bool = false,
     color: Color,
+    /// It moves: drawn between two pixel rows, where it is, and a little softer. `Glide` sets it.
+    moving: bool = false,
     bytes: Span = .{},
 };
 
@@ -366,7 +370,7 @@ pub fn paintBounds(cmd: *const Command, scale: Scale) DeviceRect {
     const probe: canvas.Canvas = .{ .pixels = &.{}, .width = 0, .height = 0, .stride = 0, .format = .argb8888, .scale = scale, .clip = .{} };
     return switch (cmd.*) {
         .box => |b| blk: {
-            var r = b.rect.snap(scale);
+            var r = if (b.moving) b.rect.cover(scale, 1) else b.rect.snap(scale);
             if (b.shadow) |s| {
                 if (!s.color.isClear()) r = r.join(probe.shadowBounds(b.rect, s));
             }
@@ -387,57 +391,58 @@ pub fn paintBounds(cmd: *const Command, scale: Scale) DeviceRect {
 /// Feeds a command's look into a hash: everything that changes its pixels, including the bytes
 /// and points it refers to (not where they sit in the list's buffers).
 pub fn hashCommand(l: *const List, cmd: *const Command, h: *std.hash.Wyhash) void {
-    hashValue(h, std.meta.activeTag(cmd.*));
+    // Its values side by side, then hashed at once: a call per value took twice as long, and was
+    // the most of a frame in which little changed.
+    var bytes: [@sizeOf(Command) * 2]u8 = undefined;
+    var n: usize = 0;
+    pack(&bytes, &n, std.meta.activeTag(cmd.*));
     switch (cmd.*) {
-        .text => |*t| {
-            hashValue(h, t.*);
-            h.update(l.textOf(t));
-        },
+        inline else => |*payload| pack(&bytes, &n, payload.*),
+    }
+    h.update(bytes[0..n]);
+    switch (cmd.*) {
+        .text => |*t| h.update(l.textOf(t)),
         .path => |*p| {
-            hashValue(h, p.*);
-            for (l.pointsOf(p)) |pt| hashValue(h, pt);
-            for (l.endsOf(p)) |e| hashValue(h, e);
+            h.update(std.mem.sliceAsBytes(l.pointsOf(p)));
+            h.update(std.mem.sliceAsBytes(l.endsOf(p)));
         },
-        .dither => |*d| {
-            hashValue(h, d.*);
-            if (d.effect == .glow) h.update(l.nearOf(d));
-        },
-        inline else => |payload| hashValue(h, payload),
+        .dither => |*d| if (d.effect == .glow) h.update(l.nearOf(d)),
+        else => {},
     }
 }
 
-/// Hashes a plain value field by field: floats by their bits, slices by address and length, list
-/// spans not at all (their contents are hashed by `hashCommand`). Never hashes padding.
-pub fn hashValue(h: *std.hash.Wyhash, v: anytype) void {
+/// Puts a plain value into `out` field by field, never its padding: floats by their bits, slices by
+/// address and length, list spans not at all (their contents are hashed by `hashCommand`).
+fn pack(out: []u8, n: *usize, v: anytype) void {
     const T = @TypeOf(v);
     if (T == Span) return;
     switch (@typeInfo(T)) {
         .void => {},
-        .bool => h.update(&.{@intFromBool(v)}),
-        .int => h.update(std.mem.asBytes(&v)),
-        .float => {
-            const bits: @Int(.unsigned, @bitSizeOf(T)) = @bitCast(v);
-            h.update(std.mem.asBytes(&bits));
+        .bool => pack(out, n, @as(u8, @intFromBool(v))),
+        .int, .float => {
+            const size = @sizeOf(T);
+            out[n.*..][0..size].* = std.mem.toBytes(v);
+            n.* += size;
         },
-        .@"enum" => hashValue(h, @backingInt(v)),
+        .@"enum" => pack(out, n, @backingInt(v)),
         .optional => if (v) |inner| {
-            h.update(&.{1});
-            hashValue(h, inner);
-        } else h.update(&.{0}),
-        .array => for (v) |item| hashValue(h, item),
-        .@"struct" => |info| inline for (info.field_names) |name| hashValue(h, @field(v, name)),
+            pack(out, n, @as(u8, 1));
+            pack(out, n, inner);
+        } else pack(out, n, @as(u8, 0)),
+        .array => for (v) |item| pack(out, n, item),
+        .@"struct" => |info| inline for (info.field_names) |name| pack(out, n, @field(v, name)),
         .@"union" => switch (v) {
             inline else => |payload, tag| {
-                hashValue(h, tag);
-                hashValue(h, payload);
+                pack(out, n, tag);
+                pack(out, n, payload);
             },
         },
         .pointer => |info| switch (info.size) {
             .slice => {
-                hashValue(h, @intFromPtr(v.ptr));
-                hashValue(h, v.len);
+                pack(out, n, @intFromPtr(v.ptr));
+                pack(out, n, v.len);
             },
-            else => hashValue(h, @intFromPtr(v)),
+            else => pack(out, n, @intFromPtr(v)),
         },
         else => @compileError("can't hash " ++ @typeName(T)),
     }

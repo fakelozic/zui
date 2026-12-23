@@ -125,11 +125,13 @@ test "a selection reversed at 95 ms is the same track and the same picture at an
     for ([_]u64{ 73, 95, 96, 120, 168, 900 }) |at| {
         var want: std.ArrayList(u32) = .empty;
         defer want.deinit(testing.allocator);
-        const first = try play(&reversal, schedules[0], ms(at), .{}, &want);
+        // Without gliding: it asks whether something moved since the frame before, and at 3 Hz that
+        // is another frame.
+        const first = try play(&reversal, schedules[0], ms(at), .{ .glide = false }, &want);
         for (schedules[1..]) |schedule| {
             var got: std.ArrayList(u32) = .empty;
             defer got.deinit(testing.allocator);
-            const s = try play(&reversal, schedule, ms(at), .{}, &got);
+            const s = try play(&reversal, schedule, ms(at), .{ .glide = false }, &got);
             try testing.expectEqual(first.pill, s.pill);
             try testing.expectEqualSlices(u32, want.items, got.items);
         }
@@ -689,4 +691,53 @@ test "the trace is the same bytes twice, and says what moved and why" {
 
 test "steps out of order are refused" {
     try testing.expectError(error.BadOrder, play(&.{ .{ .at = 5, .do = .cancel }, .{ .at = 4, .do = .cancel } }, .{}, ms(10), .{}, null));
+}
+
+const Slider = struct { y: motion.Track = .{ .spring = .smooth, .tolerance = .pixels }, started: bool = false };
+
+fn slider(ui: *Ui, s: *Slider) void {
+    if (!s.started) {
+        s.started = true;
+        s.y.to(8, ui.time()) catch unreachable;
+    }
+    const y = 20 + ui.follow(&s.y).value;
+    ui.list.element(1) catch |e| ui.fail(e);
+    ui.list.box(.{ .x = 20, .y = y, .w = 200, .h = 60 }, .{ .fill = ui.theme.normal.fill, .radius = 8 }, .{ .blur = 12, .color = draw.Color.black.withAlpha(0.4) }) catch |e| ui.fail(e);
+    ui.list.text(.{ .bounds = .{ .x = 30, .y = y + 8, .w = 160, .h = 24 }, .x = 30, .baseline = y + 25, .face = 0, .size = 14, .color = ui.theme.text }, "Settings") catch |e| ui.fail(e);
+}
+
+test "a card that eases to its place glides in every frame, and is sharp in the one that ends it" {
+    for ([_]draw.Scale{ .one, .{ .per120 = 150 }, .{ .per120 = 240 } }) |scale| {
+        var h: Harness = undefined;
+        try h.init(testing.allocator, .{ .size = size, .scale = scale });
+        defer h.deinit();
+        var s: Slider = .{};
+        var before: std.ArrayList(u32) = .empty;
+        defer before.deinit(testing.allocator);
+        var glided: usize = 0;
+        var stood: usize = 0;
+        for (0..400) |i| {
+            const out = try h.frame(slider, &s);
+            const text = h.ui.list.commands.items[1].text;
+            try testing.expectEqual(text.moving, h.ui.list.commands.items[0].box.moving);
+            if (!out.animating) {
+                try testing.expect(!text.moving);
+                break;
+            }
+            if (i > 0 and std.mem.eql(u32, before.items, h.pixels)) stood += 1;
+            glided += @intFromBool(text.moving);
+            before.clearRetainingCapacity();
+            try before.appendSlice(testing.allocator, h.pixels);
+            h.advance(std.time.ns_per_s / 144);
+        } else return error.TestUnexpectedResult;
+        try testing.expect(glided > 15);
+        try testing.expect(stood <= 3);
+        // At rest: the pixels of a card that never moved.
+        var still: Harness = undefined;
+        try still.init(testing.allocator, .{ .size = size, .scale = scale, .motion = false });
+        defer still.deinit();
+        var there: Slider = .{};
+        _ = try still.frame(slider, &there);
+        try testing.expectEqualSlices(u32, still.pixels, h.pixels);
+    }
 }

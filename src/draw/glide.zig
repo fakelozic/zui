@@ -1,0 +1,174 @@
+//! Gliding: text and round boxes that move are drawn between pixels, not from one pixel row to the
+//! next. At rest everything sits on whole pixels and is sharp, but something that eases to a stop
+//! moves less than a pixel a frame: on whole pixels it stands still for some frames, jumps, and its
+//! text moves at other times than its box.
+//!
+//! `Glide.mark` compares a frame's list with the last one's and marks what moved by a part of a
+//! pixel (`Text.moving`, `Box.moving`). `zui.ui` calls it while something animates; the frame that
+//! ends the movement isn't one of those, so it is drawn sharp.
+
+const std = @import("std");
+const geom = @import("geom.zig");
+const list_mod = @import("list.zig");
+const List = list_mod.List;
+const Rect = geom.Rect;
+const Scale = geom.Scale;
+
+/// The most device pixels per frame that still glide. Past it nobody sees parts of a pixel, and a
+/// list that jumps a row stays sharp.
+pub const max_step = 24;
+
+/// Remembers where the last frame's text and boxes were.
+pub const Glide = struct {
+    gpa: std.mem.Allocator,
+    last: Frame = .{},
+    now: Frame = .{},
+    scale: Scale = .one,
+
+    const Element = struct { key: u64, first: u32 };
+    /// A box's four edges, or a text's baseline twice and nothing else.
+    const Place = struct { edges: [4]f32 };
+    const Frame = struct {
+        elements: std.ArrayList(Element) = .empty,
+        /// One for each command.
+        places: std.ArrayList(Place) = .empty,
+
+        fn clear(f: *Frame) void {
+            f.elements.clearRetainingCapacity();
+            f.places.clearRetainingCapacity();
+        }
+    };
+    /// Where a command is that never glides.
+    const still: Place = .{ .edges = @splat(std.math.nan(f32)) };
+
+    /// Memory comes from `gpa`; the first frame has nothing to compare with.
+    pub fn init(gpa: std.mem.Allocator) Glide {
+        return .{ .gpa = gpa };
+    }
+
+    /// Frees its memory.
+    pub fn deinit(g: *Glide) void {
+        for ([_]*Frame{ &g.last, &g.now }) |f| {
+            f.elements.deinit(g.gpa);
+            f.places.deinit(g.gpa);
+        }
+        g.* = undefined;
+    }
+
+    /// Forgets the last frame.
+    pub fn forget(g: *Glide) void {
+        g.last.clear();
+    }
+
+    /// Marks what glides in `l` when something is `animating`, and remembers the frame. Out of
+    /// memory only means that nothing glides.
+    pub fn mark(g: *Glide, l: *List, scale: Scale, animating: bool) void {
+        // Nothing moves and nothing was remembered: most frames.
+        if (!animating) return g.forget();
+        if (g.scale.per120 != scale.per120) g.forget();
+        g.scale = scale;
+        g.remember(l, scale) catch return g.forget();
+        const old = g.last.elements.items;
+        // Lists hardly change their order: the next element is nearly always the next one then.
+        var next: usize = 0;
+        for (g.now.elements.items, 0..) |e, i| {
+            const j = find(old, e.key, next) orelse continue;
+            next = j + 1;
+            const from = g.last.places.items[old[j].first..if (j + 1 < old.len) old[j + 1].first else g.last.places.items.len];
+            const end = if (i + 1 < g.now.elements.items.len) g.now.elements.items[i + 1].first else g.now.places.items.len;
+            const n = @min(from.len, end - e.first);
+            for (from[0..n], g.now.places.items[e.first..][0..n], l.commands.items[e.first..][0..n]) |a, b, *cmd| {
+                if (!glides(a, b)) continue;
+                switch (cmd.*) {
+                    .box => |*x| x.moving = true,
+                    .text => |*t| t.moving = true,
+                    else => {},
+                }
+            }
+        }
+        std.mem.swap(Frame, &g.last, &g.now);
+    }
+
+    fn remember(g: *Glide, l: *const List, scale: Scale) error{OutOfMemory}!void {
+        g.now.clear();
+        try g.now.places.ensureTotalCapacity(g.gpa, l.commands.items.len);
+        var groups = l.groups();
+        while (groups.next()) |group| {
+            try g.now.elements.append(g.gpa, .{ .key = group.key, .first = @intCast(group.first) });
+            for (l.commands.items[group.first..group.end]) |*cmd| g.now.places.appendAssumeCapacity(switch (cmd.*) {
+                // Square plain boxes are backgrounds and panes: side by side, two soft edges
+                // would let a line of what is behind them through.
+                .box => |b| if (b.style.radius > 0 or b.style.border.width > 0) place(b.rect, scale) else still,
+                .text => |t| .{ .edges = @splat(scale.px(t.baseline)) },
+                else => still,
+            });
+        }
+    }
+
+    fn place(r: Rect, scale: Scale) Place {
+        return .{ .edges = .{ scale.px(r.x), scale.px(r.y), scale.px(r.right()), scale.px(r.bottom()) } };
+    }
+
+    /// `key` in `old`, looking from `from` on, then a little before it.
+    fn find(old: []const Element, key: u64, from: usize) ?usize {
+        const near = 64;
+        for (old[@min(from, old.len)..@min(from + near, old.len)], from..) |e, i| if (e.key == key) return i;
+        const back = from -| near;
+        for (old[back..@min(from, old.len)], back..) |e, i| if (e.key == key) return i;
+        return null;
+    }
+
+    /// An edge moved by a part of a pixel, and none jumped.
+    fn glides(a: Place, b: Place) bool {
+        const V = @Vector(4, f32);
+        const d = @abs(@as(V, b.edges) - @as(V, a.edges));
+        // NaN is never within reach.
+        if (!@reduce(.And, d <= @as(V, @splat(max_step)))) return false;
+        const part = @abs(d - @round(d));
+        return @reduce(.Or, part > @as(V, @splat(1.0 / 64.0)));
+    }
+};
+
+const testing = std.testing;
+
+fn card(l: *List, key: u64, y: f32) !void {
+    try l.element(key);
+    try l.box(.{ .x = 10, .y = y, .w = 200, .h = 40 }, .{ .fill = .white, .radius = 8 }, null);
+    try l.text(.{ .bounds = .{ .x = 20, .y = y + 8, .w = 100, .h = 16 }, .x = 20, .baseline = y + 20, .face = 0, .size = 14, .color = .black }, "Settings");
+    try l.box(.{ .x = 0, .y = y, .w = 400, .h = 90 }, .{ .fill = .black }, null);
+}
+
+test "what moves by a part of a pixel glides; whole steps, jumps, and rest are sharp" {
+    var l: List = .init(testing.allocator);
+    defer l.deinit();
+    var g: Glide = .init(testing.allocator);
+    defer g.deinit();
+    const Step = struct { y: f32, animating: bool = true, glides: bool };
+    for ([_]Step{
+        .{ .y = 100, .glides = false }, // nothing to compare with
+        .{ .y = 100.3, .glides = true },
+        .{ .y = 100.3, .glides = false }, // stands still
+        .{ .y = 103.3, .glides = false }, // whole pixels
+        .{ .y = 140.7, .glides = false }, // a jump
+        .{ .y = 142.2, .glides = true },
+        .{ .y = 142.9, .animating = false, .glides = false }, // the last frame
+        .{ .y = 143.5, .glides = false }, // the first again
+        .{ .y = 143.9, .glides = true },
+    }, 0..) |s, i| {
+        l.reset();
+        // Another element comes and goes in front of it.
+        if (i % 2 == 0) try card(&l, 5, 300);
+        try card(&l, 9, s.y);
+        g.mark(&l, .one, s.animating);
+        const mine = l.commands.items[l.commands.items.len - 3 ..];
+        try testing.expectEqual(s.glides, mine[0].box.moving);
+        try testing.expectEqual(s.glides, mine[1].text.moving);
+        try testing.expect(!mine[2].box.moving);
+        if (i % 2 == 0) try testing.expect(!l.commands.items[0].box.moving and !l.commands.items[1].text.moving);
+    }
+    // Another scale is another grid.
+    l.reset();
+    try card(&l, 9, 144.2);
+    g.mark(&l, .{ .per120 = 150 }, true);
+    try testing.expect(!l.commands.items[0].box.moving);
+}

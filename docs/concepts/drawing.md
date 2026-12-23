@@ -28,7 +28,7 @@ colour drawn twice over itself gives the same result as a full redraw.
 what can be drawn:
 
 - **box**: a rectangle with a radius, a corner exponent, a fill, a border and an optional shadow
-- **gradient**: a linear gradient in a rounded box, up to four stops
+- **gradient**: a linear gradient in a rounded box, up to four stops, [without stripes](#gradients)
 - **text**: a run of UTF-8 text with a face, size and colour (see [Text](text.md))
 - **image**: premultiplied pixels, scaled with bilinear filtering, in a rounded box
 - **path**: an icon outline as polylines, filled or stroked
@@ -81,8 +81,8 @@ The damage is a `Region` of up to 64 rectangles that never overlap. Past 64, the
 join adds least area merge. So 64 small changes spread over a 2880×1800 frame redraw 40,724
 pixels in 0.82 ms, against about 25 ms for the whole frame. v0.0.1 kept 16 and folded each newcomer
 into its nearest rectangle; the joins snowballed to 87% of the frame and 20.9 ms (ReleaseSafe,
-zui-stress `draw.frame.partial.64`). `replay` walks the list once per rectangle, so a list of
-thousands of commands costs a little more for each one.
+zui-stress `draw.frame.partial.64`). `replay` walks the list once per rectangle, but works out
+where each command lands only once, for lists of up to 512 commands.
 
 <!-- snippet: src/draw/tests.zig#frame -->
 ```zig
@@ -106,9 +106,48 @@ allowing a difference of 2 in any channel. When a change to the canvas is meant 
 pictures, run the tests with `-Dupdate-goldens=true`, then look at every changed PNG before you
 keep it. A failed comparison saves the new picture in `.zig-cache/golden-actual/`.
 
+## Gradients
+
+A screen has 256 steps per channel. A gentle gradient has fewer steps than it has rows, and
+rounding each pixel to the nearest one shows stripes: 63 to 111 rows of one colour on a dark or
+light 1440p window. So the canvas adds a different part of a step to each pixel before it rounds
+down, by the pixel's place in a fixed 8 × 8 pattern (Bayer's order). The eye sees the colour in
+between, no pixel is more than one step off, and a colour that is a whole step stays exactly that
+colour. The pattern belongs to the screen, not to the gradient, so it stands still, and a partial
+redraw gives the same pixels as a whole one.
+
+It costs nothing. Over a whole 2560 × 1440 window (one core of an i5-12400F, ReleaseSafe,
+2026-12-23, median):
+
+| Gradient | Before | Now |
+|---|---:|---:|
+| Straight, dark or light | 2.2 to 2.4 ms | 2.0 ms |
+| Slanted, dark | 3.2 ms | 3.2 ms |
+| Slanted, strong colours | 8.7 to 8.9 ms | 3.2 ms |
+| Slanted, see-through | 11.2 ms | 3.6 ms |
+
+## Gliding
+
+At rest, box edges and text baselines sit on whole device pixels: that is what keeps them sharp.
+Something that eases to a stop moves less than a pixel a frame, though. On whole pixels a card that
+slides 8 px in 0.3 s stands still in 29 of 43 frames at 144 Hz, and its text and its edge jump at
+different times.
+
+So while something animates, [`draw.Glide`](../../src/draw/glide.zig) compares each frame with the
+one before and marks the text, and the boxes with round corners or a border, that moved by a part
+of a pixel. Those are drawn where they are: an edge covers a part of its pixels, and each row of a
+letter is shared between two rows. They are a little softer while they move and sharp in the frame
+that ends the movement. `Ui` does this by itself; `Ui.Options.glide = false` turns it off.
+
+- A list that scrolls by whole device pixels stays sharp, and so does a jump of more than 24.
+- Square plain boxes never glide: panes that touch would let a line through between them. Nor do
+  pictures and gradients. Paths always were drawn where they are.
+- The shadow of a gliding box stays on whole pixels.
+- A gliding button costs 20 µs instead of 7, a whole 1440p list that glides 0.1 ms more.
+
 ## What the canvas doesn't do
 
-- No gamma-correct blending and no dithering: gradients may show bands on 8-bit screens.
+- No gamma-correct blending.
 - A `Canvas` is drawn on by one thread at a time. `draw.replay` can share a large repaint between
   threads ([below](#several-threads)).
 - A full redraw still paints the whole buffer. Accurate damage keeps small updates cheap.
@@ -137,9 +176,8 @@ shadow skips what the box covers. A shadow pixel a whole pixel clear of its box 
 corner maths too. On a box's top and bottom edges, every pixel between the corners is the same
 distance from the edge, so it gets one colour, worked out once and blended as a span.
 
-Gentle gradients often have long runs of identical 8-bit colours. The canvas finds where each
-channel changes using the same rounding as the per-pixel version. It fills each run in one go.
-Short runs and more colourful gradients still use the vector path.
+Between two stops a gradient's colour is a start and a slope per channel, worked out once, and its
+pixels are made eight at a time. A row of a straight gradient repeats the same eight pixels.
 
 By default canvases share a `draw.canvas.PaintCache`. It stores distances for whole-pixel G2
 radii up to 24 and up to 32 shadow masks; a new one takes the place of the one drawn longest ago.

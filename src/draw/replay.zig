@@ -81,7 +81,7 @@ const strip_area = 128 * 1024;
 fn covers(cmd: *const list_mod.Command, area: DeviceRect, scale: geom.Scale) bool {
     switch (cmd.*) {
         // Exactly the fillRect path in Canvas.box, with no paint before it.
-        .box => |b| return b.shadow == null and b.style.radius == 0 and b.style.border.width == 0 and
+        .box => |b| return b.shadow == null and !b.moving and b.style.radius == 0 and b.style.border.width == 0 and
             b.style.fill.a == 1 and b.rect.snap(scale).holds(area),
         .gradient => |g| {
             if (g.radius != 0 or g.stop_count == 0 or !std.math.isFinite(g.angle * std.math.pi)) return false;
@@ -101,6 +101,9 @@ fn covers(cmd: *const list_mod.Command, area: DeviceRect, scale: geom.Scale) boo
 pub fn replay(c: *Canvas, l: *const List, dirty: []const DeviceRect, opts: Options) void {
     const saved = c.clip;
     defer c.clip = saved;
+    // Several rectangles walk the list several times: where each command lands is worked out once.
+    var buf: [512]DeviceRect = undefined;
+    const lands: ?[]const DeviceRect = if (dirty.len > 1 and l.commands.items.len <= buf.len) placesOf(l, c, &buf) else null;
     for (dirty) |raw| {
         const area = raw.meet(saved).meet(c.whole());
         if (area.isEmpty()) continue;
@@ -109,8 +112,19 @@ pub fn replay(c: *Canvas, l: *const List, dirty: []const DeviceRect, opts: Optio
         // Keep the normal single pass for small damage and cold or complex scenes.
         if (area.area() >= 4 * 1024 * 1024 and canBand(c, l)) {
             paintBands(c, l, area, opts);
-        } else paintArea(c, l, area, opts);
+        } else paintArea(c, l, area, opts, lands);
     }
+}
+
+/// The device pixels each command can reach inside its clips.
+fn placesOf(l: *const List, c: *const Canvas, buf: []DeviceRect) []const DeviceRect {
+    const out = buf[0..l.commands.items.len];
+    var clips: list_mod.ClipStack = .init(c.whole());
+    for (l.commands.items, out) |*cmd, *at| switch (cmd.*) {
+        .clip_push, .clip_pop => clips.apply(cmd, c.scale),
+        else => at.* = list_mod.paintBounds(cmd, c.scale).meet(clips.top),
+    };
+    return out;
 }
 
 /// Path scratch for the helpers: untouched pages cost nothing. One repaint at a time has it.
@@ -136,7 +150,7 @@ const Strips = struct {
         var strip = s.area;
         strip.y0 += @intCast(part * s.rows);
         strip.y1 = @min(strip.y1, strip.y0 + @as(i32, @intCast(s.rows)));
-        paintArea(&c, s.l, strip, s.opts);
+        paintArea(&c, s.l, strip, s.opts, null);
     }
 };
 
@@ -185,26 +199,27 @@ fn paintBands(c: *Canvas, l: *const List, area: DeviceRect, opts: Options) void 
     var strip = area;
     while (strip.y0 < area.y1) : (strip.y0 = strip.y1) {
         strip.y1 = @min(area.y1, strip.y0 +| rows);
-        paintArea(c, l, strip, opts);
+        paintArea(c, l, strip, opts, null);
     }
 }
 
-fn paintArea(c: *Canvas, l: *const List, area: DeviceRect, opts: Options) void {
+/// `lands` is `placesOf` the list, when it is known.
+fn paintArea(c: *Canvas, l: *const List, area: DeviceRect, opts: Options, lands: ?[]const DeviceRect) void {
     c.clip = area;
     // For a strip, the area it is part of.
     const split_whole = if (c.split) |split| split.clip else area;
     if (l.commands.items.len == 0 or !covers(&l.commands.items[0], area, c.scale)) c.clear(area, opts.background);
     var clips: list_mod.ClipStack = .init(c.whole());
-    for (l.commands.items) |*cmd| {
+    for (l.commands.items, 0..) |*cmd, i| {
         switch (cmd.*) {
             .clip_push, .clip_pop => {
-                clips.apply(cmd, c.scale);
+                if (lands == null) clips.apply(cmd, c.scale);
                 continue;
             },
             .blur_region => continue,
             else => {},
         }
-        const seen = list_mod.paintBounds(cmd, c.scale).meet(clips.top);
+        const seen = if (lands) |all| all[i] else list_mod.paintBounds(cmd, c.scale).meet(clips.top);
         const reach = seen.meet(area);
         if (reach.isEmpty()) continue;
         c.clip = reach;
@@ -225,6 +240,7 @@ pub fn replayAll(c: *Canvas, l: *const List, opts: Options) void {
 fn draw(c: *Canvas, l: *const List, cmd: *const list_mod.Command, opts: Options) void {
     switch (cmd.*) {
         .box => |b| {
+            if (b.moving) return c.boxBetween(b.rect, b.style, b.shadow);
             if (b.shadow) |s| c.shadow(b.rect, b.style.radius, b.style.exponent, s);
             c.box(b.rect, b.style);
         },
@@ -296,8 +312,8 @@ test "strips match a single uncached pass across clips, shadows and the last sho
         @memset(want, 0xff345678);
         @memcpy(pixels, want);
         try t.expect(!canBand(&c, &list));
-        paintArea(&ref, &list, area, .{});
-        paintArea(&c, &list, area, .{});
+        paintArea(&ref, &list, area, .{}, null);
+        paintArea(&c, &list, area, .{}, null);
         try t.expectEqualSlices(u32, want, pixels);
         try t.expect(canBand(&c, &list));
         @memset(pixels, 0xff345678);
