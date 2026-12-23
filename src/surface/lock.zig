@@ -170,12 +170,21 @@ pub const Lock = struct {
     /// Asks the compositor to lock the session, and makes a lock surface for every output at
     /// once. The answer comes as `.locked` or `.finished` from `handle`; draw each surface as it
     /// is configured, even before `.locked` (the compositor may wait for the frames).
+    ///
+    /// An output whose surface can't be made stays blank: the compositor covers it. If none can, that is the error,
+    /// and by then the session may lock: while `lock` isn't 0, keep handling messages, and `unlock` works once
+    /// `.locked` has come.
     pub fn init(k: *Lock, d: *Display, options: surface_mod.Options) Error!void {
         if (d.lock_manager == 0) return error.NoSessionLock;
         k.* = .{ .display = d, .options = options };
+        // Before anything is asked: the wish to lock can't be taken back.
+        if (!options.valid()) return error.BadSize;
         k.lock = try p.ext_session_lock_manager_v1.lock(&d.conn, d.lock_manager);
-        errdefer k.deinit();
-        for (d.outputs()) |*o| _ = try k.add(o.id);
+        var failed: ?Error = null;
+        for (d.outputs()) |*o| _ = k.add(o.id) catch |err| {
+            failed = err;
+        };
+        if (k.count() == 0) if (failed) |err| return err;
     }
 
     /// Destroys the lock surfaces. A lock that is locked is left alone, so the session **stays

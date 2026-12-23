@@ -248,7 +248,7 @@ test "an output going is reported even when the waiting one can't be bound" {
     try h.start();
     defer h.finish() catch {};
     // Every object id taken: binding the waiting output fails.
-    while (h.display.conn.create(&wl.protocol.wl_callback.interface, 1)) |_| {} else |_| {}
+    while (h.display.conn.create(&p.wl_callback.interface, 1)) |_| {} else |_| {}
     try h.send(Compositor.removeOutput, .{@as(usize, 0)});
     const ev = try h.pump({});
     try testing.expectEqual(@as(usize, 1), ev.display_len);
@@ -1874,6 +1874,45 @@ test "a frame given up on before present loses nothing: the next begin asks for 
     try h.finish();
 }
 
+test "a frame drawn before a resize isn't shown at the old size: the next one has the new" {
+    var h: Harness = .{};
+    try h.start();
+    defer h.finish() catch {};
+    var t: Toplevel = undefined;
+    try t.init(&h.display, .{ .size = .{ 160, 100 } });
+    defer t.deinit();
+    _ = try h.pump(&t);
+    _ = try drawFrame(&t, 0xff000001);
+    _ = try h.pump(&t);
+    const id = t.surface.id;
+    t.surface.damageAll();
+    const old = (try t.begin()) orelse return error.NoFrame;
+    // The app handles a configure between drawing and showing.
+    try h.send(Compositor.configureToplevel, .{ id, 200, 120 });
+    _ = try h.pump(&t);
+    try t.present(&old);
+    try h.sync();
+    try testing.expectEqual([2]i32{ 160, 100 }, h.comp.bufferSize(id).?);
+    try testing.expect(t.wantsFrame());
+    const new = try drawFrame(&t, 0xff000002);
+    try testing.expectEqual(@as(u64, 200 * 120), new.redraw.area());
+    try h.sync();
+    try testing.expectEqual([2]i32{ 200, 120 }, h.comp.bufferSize(id).?);
+    try testing.expectEqual(@as(?u32, 0xff000002), h.comp.pixel(id, 199, 119));
+    // The same for a new scale.
+    _ = try h.pump(&t);
+    t.surface.damageAll();
+    const coarse = (try t.begin()) orelse return error.NoFrame;
+    try h.send(Compositor.sendScale, .{ id, @as(u32, 180) });
+    _ = try h.pump(&t);
+    try t.present(&coarse);
+    try testing.expect(t.wantsFrame());
+    _ = try drawFrame(&t, 0xff000003);
+    try h.sync();
+    try testing.expectEqual([2]i32{ 300, 180 }, h.comp.bufferSize(id).?);
+    try h.finish();
+}
+
 test "the scripted compositor reads the new pixels when resizes reuse shared memory pool ids" {
     var h: Harness = .{};
     try h.start();
@@ -2835,6 +2874,42 @@ test "a lock covers every output at the size the compositor dictates, then unloc
     try h.sync();
     try testing.expect(h.comp.unlocked);
     try testing.expect(h.comp.surface(one_id).?.destroyed);
+    try h.finish();
+}
+
+test "a lock that can't draw is refused before the session is asked to lock" {
+    var h: Harness = .{};
+    try h.start();
+    defer h.finish() catch {};
+    var k: Lock = undefined;
+    try testing.expectError(error.BadSize, k.init(&h.display, .{ .buffers = 1 }));
+    try testing.expectEqual(@as(u32, 0), k.lock);
+    k.deinit();
+    try h.sync();
+    try testing.expectEqual(@as(u32, 0), h.comp.lock);
+    try h.finish();
+}
+
+test "a lock whose surfaces can't be made can still be unlocked" {
+    var h: Harness = .{};
+    try h.start();
+    defer h.finish() catch {};
+    // One id left: the lock takes it, and no surface gets one.
+    const c = &h.display.conn;
+    var taken: [512]u32 = undefined;
+    var n: usize = 0;
+    while (c.create(&p.wl_callback.interface, 1)) |id| : (n += 1) taken[n] = id else |err| try testing.expectEqual(error.TooManyObjects, err);
+    c.release(taken[n - 1]);
+    var k: Lock = undefined;
+    try testing.expectError(error.TooManyObjects, k.init(&h.display, .{}));
+    try testing.expect(k.lock != 0 and k.active());
+    for (taken[0 .. n - 1]) |id| c.release(id);
+    defer k.deinit();
+    const seen = try pumpLock(&h, &k);
+    try testing.expectEqual(@as(usize, 1), seen.locked);
+    try k.unlock();
+    try h.sync();
+    try testing.expect(h.comp.unlocked);
     try h.finish();
 }
 

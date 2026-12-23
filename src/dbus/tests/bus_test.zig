@@ -125,6 +125,13 @@ test "Pending matches answers to calls, believes the bus only from the bus, and 
     try testing.expectEqual(Tag.register, p.take(&try answerOf(&buf, .failure, 6, ":1.3")).?);
     try testing.expect(p.take(&try answerOf(&buf, .reply, 6, ":1.3")) == null);
     try testing.expectEqual(@as(usize, 1), p.len());
+    // Known to be asked of ":1.3": no one else is believed, and the call stays expected.
+    try testing.expect(p.takeFrom(&try answerOf(&buf, .reply, 7, ":1.66"), ":1.3") == null);
+    try testing.expectEqual(Tag.notify, p.takeFrom(&try answerOf(&buf, .reply, 7, ":1.3"), ":1.3").?);
+    // The bus answers for a program that has gone.
+    try testing.expect(p.expect(7, .notify));
+    try testing.expectEqual(Tag.notify, p.takeFrom(&try answerOf(&buf, .failure, 7, bus.bus_name), ":1.3").?);
+    try testing.expect(p.expect(7, .notify));
     p.forget(.notify);
     try testing.expectEqual(@as(usize, 0), p.len());
     try testing.expect(p.take(&try answerOf(&buf, .reply, 7, ":1.3")) == null);

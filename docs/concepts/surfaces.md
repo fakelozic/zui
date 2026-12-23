@@ -636,6 +636,9 @@ everywhere.
 on every output. Once the compositor says `locked`, it shows nothing else and sends input
 nowhere else until the app unlocks.
 
+An output whose surface can't be made stays blank. If none can be made, `init` fails, but the session may lock all the
+same: while `lock.lock` isn't 0, keep handing messages to `handle`, and call `unlock` once `.locked` has come.
+
 <!-- snippet: src/surface/docs_test.zig#locker-start -->
 ```zig
 try app.lock.init(&display, .{}); // asks to lock, and covers every output

@@ -155,8 +155,8 @@ pub const Appearance = struct {
     /// Looks at `m`: an answer to one of its calls, `SettingChanged`, or the portal coming or
     /// going. Returns what changed (nothing for messages that aren't its own).
     pub fn handle(a: *Appearance, c: *Conn, m: *const wire.Message) Changed {
-        if (a.pending.take(m)) |what| {
-            // A read's answer counts only from the portal's current owner, once known.
+        if (a.pending.takeFrom(m, a.owner())) |what| {
+            // The bus saying that the portal is gone says nothing about the setting.
             if (what != .owner) if (a.owner()) |from| if (!std.mem.eql(u8, m.sender, from)) return .{};
             return a.answered(c, m, what);
         }

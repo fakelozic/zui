@@ -6,6 +6,7 @@ const std = @import("std");
 const os = @import("os");
 const wire = @import("../wire.zig");
 const conn = @import("../conn.zig");
+const bus = @import("../bus.zig");
 const fake_bus = @import("../testing.zig");
 const sys = os.sys;
 const linux = std.os.linux;
@@ -497,6 +498,61 @@ test "a private dbus-daemon: sign-in, Hello, a name, a call to ourselves through
     const failed = try c.waitReply(bad, 2 * std.time.ns_per_s);
     try testing.expectEqual(wire.Kind.failure, failed.kind);
     try testing.expectEqualStrings("org.freedesktop.DBus.Error.UnknownMethod", failed.error_name);
+}
+
+test "a private dbus-daemon: an answer forged by a third program, with a serial that waits" {
+    var daemon = try fake_bus.PrivateDaemon.start("dbus-forged");
+    defer daemon.stop();
+    const gpa = testing.allocator;
+    var conns: [3]Conn = undefined;
+    var made: usize = 0;
+    var buffers: [3]conn.Buffers = undefined;
+    defer for (conns[0..made], buffers[0..made]) |*c, *b| {
+        c.close();
+        b.free(gpa);
+    };
+    for (&conns, &buffers) |*c, *b| {
+        b.* = try .alloc(gpa, .{});
+        c.* = .init(b.*);
+        made += 1;
+        try c.connect(daemon.address);
+        try c.waitReady(2 * std.time.ns_per_s);
+    }
+    const asks, const asked, const forger = .{ &conns[0], &conns[1], &conns[2] };
+    const serial = asks.call(asked.uniqueName().?, "/zui", "org.example.Echo", "Say", "", .{}).?;
+    // Everyone's serials are easy to guess: they count from 1.
+    const fake_call: wire.Message = .{ .kind = .call, .flags = 0, .serial = serial, .sender = asks.uniqueName().?, .data = "", .body_start = 0 };
+    var w = forger.reply(&fake_call, "s");
+    w.string("forged");
+    try testing.expect(forger.send(&w));
+    // Once the bus has answered this, it has passed the forged one on.
+    _ = try forger.waitReply(pingBus(forger), 2 * std.time.ns_per_s);
+    const deadline = sys.monoNs() + 2 * std.time.ns_per_s;
+    const call = while (true) {
+        if (try asked.next()) |m| if (m.kind == .call) break m else continue;
+        if (sys.monoNs() >= deadline) return error.Timeout;
+        var fds = [_]linux.pollfd{asked.pollfd()};
+        try sys.poll(&fds, 100 * std.time.ns_per_ms);
+        try asked.pump(fds[0].revents);
+    };
+    w = asked.reply(&call, "s");
+    w.string("real");
+    try testing.expect(asked.send(&w));
+    _ = try asked.waitReply(pingBus(asked), 2 * std.time.ns_per_s);
+    // dbus-daemon passes on both, the forged one first (seen 2026-12-24); only the real one is taken.
+    var pending: bus.Pending(u8, 2) = .{};
+    try testing.expect(pending.expect(serial, 1));
+    while (true) {
+        const m = try asks.waitReply(serial, 2 * std.time.ns_per_s);
+        if (pending.takeFrom(&m, asked.uniqueName()) == null) continue;
+        var r = m.body();
+        try testing.expectEqualStrings("real", try r.string());
+        break;
+    }
+}
+
+fn pingBus(c: *Conn) u32 {
+    return c.call(conn.bus_name, conn.bus_path, "org.freedesktop.DBus.Peer", "Ping", "", .{}).?;
 }
 
 /// Reads what the client sent, and the files that came with it.

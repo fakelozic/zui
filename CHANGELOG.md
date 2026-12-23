@@ -25,6 +25,20 @@ Every change an app might notice, newest first. Breaking changes say how to migr
 - Fixed on Android: the app should start on Android 12 again, and gets back there; a palm no longer cancels the
   finger beside it; `zui.android.host()` works in `pause` and `back`; a view that waits for a time no longer
   keeps a core busy; "Remove animations" is noticed when the app comes back.
+- Fixed: a bold or semibold variable font from the desktop is used; zui fell back to its own Inter.
+- Fixed: a frame drawn before a resize or a new scale, and shown after it, no longer counts as the answer: it isn't
+  shown, and the next frame has the new size. On a lock screen it could end the connection. `zui.run` never did it.
+- Fixed: `Lock.init` checks its options before it asks for the lock, and a lock that fails after that can still be
+  unlocked. An output whose surface can't be made stays blank instead of failing the whole lock.
+- Fixed: a window title with a NUL byte in it (from a song's tags, say) made the compositor end the connection. A string
+  sent to it now stops there.
+- Fixed: the logger ended the app when stderr's reader had gone. A warning the log file can't take now goes to stderr,
+  and the log's folder is made again if it was deleted.
+- Fixed: two sandboxed copies of an app, each with the same process id, could mix up a file both were saving.
+- Fixed in the tray: a bus name that is refused is replaced by the connection's own; a new title reaches a tooltip that
+  shows it.
+- D-Bus: `Pending.takeFrom` takes an answer only from the program that was asked. dbus-daemon passes on forged ones.
+  Skipping a large value of a complicated type is some thirty times faster.
 - [The Glow look](docs/concepts/drawing.md#the-glow-look): `zui.draw.glow` has the colours our own apps share,
   dark and light, and their grained light.
 - [Search by name](docs/concepts/find.md): `zui.find.Question` finds "Wi-Fi" for "wifi" and "São Paulo" for

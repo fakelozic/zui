@@ -398,8 +398,8 @@ pub const Conn = struct {
                 u32 => self.put(arg),
                 i32 => self.put(@bitCast(arg)),
                 Fixed => self.put(@bitCast(@backingInt(arg))),
-                []const u8 => self.putBytes(arg, true),
-                ?[]const u8 => if (arg) |text| self.putBytes(text, true) else self.put(0),
+                []const u8 => self.putBytes(untilNul(arg), true),
+                ?[]const u8 => if (arg) |text| self.putBytes(untilNul(text), true) else self.put(0),
                 Array => self.putBytes(arg.bytes, false),
                 Fd => {
                     self.out_fds[self.out_fd_len] = @backingInt(arg);
@@ -420,11 +420,17 @@ pub const Conn = struct {
         }
     }
 
+    /// What of `text` goes out: a string on the wire ends at its first NUL, and the compositor ends the
+    /// connection of whoever sends more. A window's title may come from anywhere, a song's tag say.
+    fn untilNul(text: []const u8) []const u8 {
+        return text[0 .. std.mem.findScalar(u8, text, 0) orelse text.len];
+    }
+
     fn argSize(arg: anytype) usize {
         return switch (@TypeOf(arg)) {
             u32, i32, Fixed => 4,
-            []const u8 => 4 + ((arg.len + 1 + 3) & ~@as(usize, 3)),
-            ?[]const u8 => if (arg) |text| 4 + ((text.len + 1 + 3) & ~@as(usize, 3)) else 4,
+            []const u8 => 4 + ((untilNul(arg).len + 1 + 3) & ~@as(usize, 3)),
+            ?[]const u8 => if (arg) |text| 4 + ((untilNul(text).len + 1 + 3) & ~@as(usize, 3)) else 4,
             Array => 4 + ((arg.bytes.len + 3) & ~@as(usize, 3)),
             Fd => 0,
             else => @compileError("no wire type for " ++ @typeName(@TypeOf(arg))),

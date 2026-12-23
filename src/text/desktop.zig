@@ -532,7 +532,9 @@ const Ask = struct {
         if (exit) |e| if (!e.success()) return null;
         const line = std.mem.trim(u8, buf[0..len], " \n");
         const index, const rest = std.mem.cutScalar(u8, line, ':') orelse return null;
-        if (!std.mem.eql(u8, index, "0")) return null;
+        // The low half is the face in a collection, and only the first is read. The high half names a variable font's
+        // instance (its Bold, say); the font is set to the role's weight in any case.
+        if ((std.fmt.parseInt(u32, index, 10) catch return null) & 0xffff != 0) return null;
         const got, const file = std.mem.cutScalar(u8, rest, ':') orelse return null;
         const path = sys.Path.from(file) catch return null;
         var found: Found = .of(mapFont(path.z()) orelse return null, got);
@@ -913,10 +915,25 @@ test "without a pidfd, the exit is still seen, and a hung one is still late" {
     try testing.expectEqual(1, loaded.late.count);
 }
 
+test "a named instance of a variable font is taken: its number is in the high half" {
+    for ([_][]const u8{ "0", "65536", "589824" }) |index| {
+        var body: [64]u8 = undefined;
+        var f: Fake = undefined;
+        try f.init(try std.fmt.bufPrint(&body, "printf '{s}:Some:%s' \"$D/R.ttf\"", .{index}));
+        defer f.deinit();
+        var fonts: layout.Fonts = .{};
+        var loaded = try load(&fonts, f.env(), &.{.{}}, limit_ns);
+        defer stopAll(&loaded.late);
+        try testing.expectEqualStrings("Some", loaded.family(0));
+    }
+}
+
 test "answers that can't be used: a failure, a collection's second face, a file that isn't a font, no file" {
     for ([_][]const u8{
         "exit 1",
         "printf '1:Some:%s' \"$D/R.ttf\"",
+        // The same face, as an instance.
+        "printf '65537:Some:%s' \"$D/R.ttf\"",
         "printf '0:Some:%s' \"$D/fc-match\"",
         "printf '0:Some:/nonexistent.ttf'",
         "printf 'nonsense'",

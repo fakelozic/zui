@@ -128,6 +128,11 @@ pub const Options = struct {
     /// whole when the compositor holds the other buffer (KWin). Keep it at some seconds, so
     /// switching workspaces back and forth costs nothing; `std.time.ns_per_s * 5` is a start.
     reclaim_hidden_ns: ?u64 = null,
+
+    /// Whether `buffers` is a number a surface can have.
+    pub fn valid(o: Options) bool {
+        return o.buffers >= 2 and o.buffers <= shm.max_buffers;
+    }
 };
 
 /// A buffer ready to draw into, from `Surface.begin`.
@@ -226,7 +231,7 @@ pub const Surface = struct {
     /// exist. The role is given afterwards.
     pub fn init(s: *Surface, d: *Display, options: Options) Error!void {
         s.* = .{ .display = d, .options = options };
-        if (options.buffers < 2 or options.buffers > shm.max_buffers) return error.BadSize;
+        if (!options.valid()) return error.BadSize;
         const c = &d.conn;
         s.id = try p.wl_compositor.create_surface(c, d.compositor);
         // A failure below must not leave the `wl_surface` behind (`deinit` skips what is 0).
@@ -534,8 +539,17 @@ pub const Surface = struct {
     /// 512 ids per frame until the compositor answered; virtual KWin answers none and sends a
     /// configure per pointer event during a resize, and zui ran out of ids within a second
     /// (2026-12-13). If the present fails, a callback it asked for is forgotten.
+    ///
+    /// A frame whose size or scale is no longer the wanted one (a configure handled since `begin`) isn't shown: it
+    /// would answer the new size with the old, which ends the connection for a lock surface. The surface still wants a
+    /// frame then, all of it.
     pub fn present(s: *Surface, f: *const Frame) Error!void {
         const c = &s.display.conn;
+        const size = try s.bufferSize();
+        if (f.width != size[0] or f.height != size[1] or f.scale.per120 != s.wanted().per120) {
+            s.damage_all = true;
+            return;
+        }
         const callback = if (s.options.frame_callbacks and s.frame_callback == 0) try p.wl_surface.frame(c, s.id) else 0;
         // tape: if this frame never commits, its callback never comes, and nothing would ever be
         // drawn again. Forgotten, not just dropped, so its id comes back if it went out after all

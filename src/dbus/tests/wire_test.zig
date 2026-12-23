@@ -47,6 +47,33 @@ test "nested values are skipped by their signature" {
     try testing.expectEqual(@as(usize, 0), wire.singleLength("a{sv"));
 }
 
+test "a wide struct's signature is measured once, not for each element of an array" {
+    // Sixty structs side by side in one.
+    const pairs: [60][4]u8 = @splat("(yy)".*);
+    const sig = "a((y)" ++ std.mem.asBytes(&pairs) ++ ")";
+    const gpa = testing.allocator;
+    const buf = try gpa.alignedAlloc(u8, .@"8", 1 << 20);
+    defer gpa.free(buf);
+    var w: Writer = .{ .buf = buf };
+    const a = w.beginArray(8);
+    for (0..1000) |_| {
+        w.beginStruct();
+        w.beginStruct();
+        w.byte(1);
+        for (0..60) |_| {
+            w.beginStruct();
+            w.byte(1);
+            w.byte(2);
+        }
+    }
+    w.endArray(a);
+    w.int32(42);
+    try testing.expect(!w.overflow);
+    var r: Reader = .{ .data = buf[0..w.len], .pos = 0 };
+    try r.skip(sig);
+    try testing.expectEqual(@as(i32, 42), try r.int32());
+}
+
 test "malformed messages are refused" {
     var buf: [64]u8 = @splat(0);
     buf[0] = 'B';

@@ -17,6 +17,7 @@
 
 const std = @import("std");
 const builtin = @import("builtin");
+const linux = std.os.linux;
 const sys = @import("sys.zig");
 const sync = @import("sync.zig");
 const record = @import("log/record.zig");
@@ -179,14 +180,18 @@ fn write(level: record.Level, name: []const u8, detail: []const u8, show: bool) 
     mutex.lock();
     const l = if (log) |*l| l else null;
     // The file first: stderr is the one that can be stuck.
-    if (l) |it| if (it.files) |*files| save(it, files, level, name, detail);
+    const lost = if (l) |it| if (it.files) |*files| !save(it, files, level, name, detail) else false else false;
     // Unit tests run without a log; their warnings would only clutter the test output.
     const echoes = if (l) |it| it.echo else !builtin.is_test;
+    // A warning the file couldn't take is said on stderr, by the thread that writes it: never here.
+    if (lost and show and level != .info and !echoes) sayfLocked("{s} {s}", .{ name, detail });
     mutex.unlock();
     if (show and echoes) sayf("{s} {s}", .{ name, detail });
 }
 
-fn save(l: *Log, files: *const Files, level: record.Level, name: []const u8, detail: []const u8) void {
+/// Writes the line to the day's file. False when the file couldn't be written (a full day or a line
+/// over the limit is no failure).
+fn save(l: *Log, files: *const Files, level: record.Level, name: []const u8, detail: []const u8) bool {
     const millis = sys.wallNs() / std.time.ns_per_ms;
     const day: i64 = @intCast(millis / 86_400_000);
     var buf: [record.line_limit]u8 = undefined;
@@ -197,27 +202,39 @@ fn save(l: *Log, files: *const Files, level: record.Level, name: []const u8, det
     }
     var dropped: u32 = 0;
     if (!std.mem.eql(u8, name, "process.panic") and !std.mem.startsWith(u8, name, "shutdown.")) {
-        dropped = limit.check(name, millis) orelse return;
+        dropped = limit.check(name, millis) orelse return true;
     }
     if (dropped > 0) {
         var what: [96]u8 = undefined;
         var out: std.Io.Writer = .fixed(&buf);
         const text = std.fmt.bufPrint(&what, "event={s} lines={d}", .{ name[0..@min(name.len, 40)], dropped }) catch "";
         l.writer.line(&out, millis, .warn, "log.suppressed", text) catch {};
-        if (files.append(day, out.buffered(), false)) |_| {} else |problem| sayfLocked("log.write_failed {s}", .{sys.describe(problem)});
+        if (append(files, day, out.buffered(), false)) |_| {} else |problem| sayfLocked("log.write_failed {s}", .{sys.describe(problem)});
     }
     const vital = level != .info or std.mem.startsWith(u8, name, "shutdown.") or std.mem.eql(u8, name, "app.start");
     var out: std.Io.Writer = .fixed(&buf);
-    l.writer.line(&out, millis, level, name, detail) catch return;
-    if (files.append(day, out.buffered(), vital)) |fitted| {
+    l.writer.line(&out, millis, level, name, detail) catch return true;
+    if (append(files, day, out.buffered(), vital)) |fitted| {
+        said_broken = false;
         if (!fitted and !said_full and (l.echo or !l.stderr_logged)) {
             said_full = true;
             sayfLocked("log.full today's log is full", .{});
         }
+        return true;
     } else |problem| if (!said_broken) {
         said_broken = true;
         sayfLocked("log.write_failed {s}", .{sys.describe(problem)});
     }
+    return false;
+}
+
+/// `Files.append`, which makes the folder again if it has gone (someone cleaned up while the app ran).
+fn append(files: *const Files, day: i64, line: []const u8, vital: bool) !bool {
+    return files.append(day, line, vital) catch |problem| {
+        if (problem != error.NotFound) return problem;
+        try sys.makePath(files.folder.slice(), 0o700);
+        return files.append(day, line, vital);
+    };
 }
 
 /// For the panic handler: logs the message. The default handler then prints and aborts.
@@ -329,7 +346,32 @@ const echo = struct {
         var out: [printed]u8 = undefined;
         const text = shown(&out, sys.isTerminal(2), line.text[0..line.len]) catch return;
         // Nowhere left to report a failure to write the log itself.
-        sys.writeAll(2, text) catch {};
+        writeQuietly(text) catch {};
+    }
+
+    /// Writes stderr without SIGPIPE, which would end the app when the reader has gone (`app | head`, a
+    /// supervisor that was restarted). Blocked for this thread and this write only: ignoring it for
+    /// the whole process would reach the programs the app starts.
+    fn writeQuietly(text: []const u8) sys.Error!void {
+        var pipe = linux.sigemptyset();
+        linux.sigaddset(&pipe, .PIPE);
+        // One that was already waiting is someone else's.
+        const theirs = waiting();
+        var old: linux.sigset_t = undefined;
+        _ = try sys.check(linux.sigprocmask(linux.SIG.BLOCK, &pipe, &old));
+        defer _ = linux.sigprocmask(linux.SIG.SETMASK, &old, null);
+        defer if (!theirs and waiting()) {
+            const now: linux.timespec = .{ .sec = 0, .nsec = 0 };
+            _ = linux.syscall4(.rt_sigtimedwait, @intFromPtr(&pipe), 0, @intFromPtr(&now), linux.NSIG / 8);
+        };
+        try sys.writeAll(2, text);
+    }
+
+    /// Whether a SIGPIPE waits for this thread or the process.
+    fn waiting() bool {
+        var set = linux.sigemptyset();
+        _ = linux.syscall2(.rt_sigpending, @intFromPtr(&set), linux.NSIG / 8);
+        return linux.sigismember(&set, .PIPE);
     }
 
     /// What stderr gets for `text`: after the app's name, over a progress line on a terminal.

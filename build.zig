@@ -39,6 +39,7 @@ pub fn build(b: *std.Build) void {
         .libc_file = b.option([]const u8, "libc-file", "A libc paths file for the test binaries (zig libc), e.g. for Android"),
         // `zig build device-tests`: the test binaries in zig-out/test/, to run on another machine
         // (scripts/android-tests.sh runs them on a phone over adb).
+        .goldens = goldens(b),
         .device_tests = b.step("device-tests", "Install the test binaries in zig-out/test/, to run elsewhere"),
     };
 
@@ -51,9 +52,9 @@ pub fn build(b: *std.Build) void {
     const os = ctx.layer("os", &.{.{ .name = "build_options", .module = build_options }});
     // Checks that need a process of their own (src/os/testing/): spawn with fds 0–2 closed (a test
     // can't close them: the test runner talks to the build over stdin and stdout), and logging with
-    // a stuck stderr (it replaces fd 2 and starts the process-wide logger). Part of `test-os` and
-    // `test`; exit 0 is a pass.
-    inline for (.{ "closed_stdio", "stuck_stderr" }) |name| {
+    // a stuck stderr or one whose reader has gone (they replace fd 2 and start the process-wide
+    // logger). Part of `test-os` and `test`; exit 0 is a pass.
+    inline for (.{ "closed_stdio", "stuck_stderr", "gone_stderr" }) |name| {
         const check = b.addRunArtifact(b.addExecutable(.{
             .name = name ++ "_check",
             .root_module = b.createModule(.{
@@ -64,7 +65,7 @@ pub fn build(b: *std.Build) void {
                 .imports = &.{.{ .name = "os", .module = os }},
             }),
         }));
-        if (comptime std.mem.eql(u8, name, "stuck_stderr")) _ = check.addOutputDirectoryArg("log");
+        if (comptime !std.mem.eql(u8, name, "closed_stdio")) _ = check.addOutputDirectoryArg("log");
         check.expectExitCode(0);
         b.top_level_steps.get("test-os").?.step.dependOn(&check.step);
         ctx.test_all.dependOn(&check.step);
@@ -203,6 +204,7 @@ pub fn build(b: *std.Build) void {
         });
         examples.dependOn(&b.addInstallArtifact(b.addExecutable(.{ .name = name, .root_module = module }), .{}).step);
         const run = b.addRunArtifact(b.addTest(.{ .name = "test-" ++ name, .root_module = module, .filters = ctx.filters }));
+        for (ctx.goldens) |golden| run.addFileInput(b.path(golden));
         test_examples.dependOn(&run.step);
         ctx.test_all.dependOn(&run.step);
     }
@@ -378,6 +380,8 @@ const Ctx = struct {
     sanitize_thread: ?bool,
     libc_file: ?[]const u8,
     device_tests: *std.Build.Step,
+    /// The golden pictures: tests run again when one changes.
+    goldens: []const []const u8,
 
     /// A layer's module, rooted at `src/<name>/root.zig`, with its own `test-<name>` step.
     fn layer(ctx: Ctx, comptime name: []const u8, imports: []const std.Build.Module.Import) *std.Build.Module {
@@ -400,12 +404,35 @@ const Ctx = struct {
         // The NDK has Bionic for dynamic linking only (no crtbegin_static.o for an API level).
         if (ctx.target.result.abi.isAndroid()) tests.linkage = .dynamic;
         const run = ctx.b.addRunArtifact(tests);
+        for (ctx.goldens) |golden| run.addFileInput(ctx.b.path(golden));
         ctx.b.step("test-" ++ name, "Run the " ++ name ++ " tests").dependOn(&run.step);
         ctx.test_all.dependOn(&run.step);
         const install = ctx.b.addInstallArtifact(tests, .{ .dest_dir = .{ .override = .{ .custom = "test" } } });
         ctx.device_tests.dependOn(&install.step);
     }
 };
+
+/// The paths of tests/golden/*.png, in the same order each time. The folder is watched too, so a picture
+/// added or removed is seen.
+fn goldens(b: *std.Build) []const []const u8 {
+    const folder = "tests/golden";
+    const io = b.graph.io;
+    // A package fetched as a dependency comes without its tests.
+    var dir = b.root.openDir(io, folder, .{ .iterate = true }) catch return &.{};
+    defer dir.close(io);
+    b.dependOnDirectoryContents(b.path(folder));
+    var found: std.ArrayList([]const u8) = .empty;
+    var it = dir.iterate();
+    while (it.next(io) catch @panic("cannot read tests/golden")) |entry| {
+        if (std.mem.endsWith(u8, entry.name, ".png")) found.append(b.allocator, b.pathJoin(&.{ folder, entry.name })) catch @panic("OOM");
+    }
+    std.mem.sort([]const u8, found.items, {}, struct {
+        fn before(_: void, x: []const u8, y: []const u8) bool {
+            return std.mem.lessThan(u8, x, y);
+        }
+    }.before);
+    return found.items;
+}
 
 /// Runs an evaluation's check on one answer.
 fn addEval(ctx: Ctx, zui: *std.Build.Module, comptime task: []const u8, comptime which: []const u8, answer: std.Build.LazyPath) *std.Build.Step.Run {

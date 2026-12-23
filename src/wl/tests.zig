@@ -146,6 +146,14 @@ test "requests are encoded as the protocol says" {
     try expect(c.interfaceOf(toplevel) == &p.xdg_toplevel.interface);
 }
 
+test "a string ends at its first NUL, as the compositor reads it" {
+    var c: Conn = .{ .fd = -1 };
+    const toplevel = try c.create(&p.xdg_toplevel.interface, 6);
+    // libwayland refuses a message whose string holds a NUL before its end, and disconnects.
+    try p.xdg_toplevel.set_title(&c, toplevel, "ab\x00cdefgh");
+    try std.testing.expectEqualSlices(u32, &.{ toplevel, (16 << 16) | 2, 3, 0x6261 }, std.mem.bytesAsSlice(u32, @as([]align(4) u8, @alignCast(c.out[0..c.out_len]))));
+}
+
 test "a request newer than the object fails before it is sent" {
     var c: Conn = .{ .fd = -1 };
     const surface = try c.create(&p.wl_surface.interface, 3);

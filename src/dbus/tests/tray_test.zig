@@ -220,9 +220,13 @@ test "a late failure from the watcher that went away leaves the new one's tray o
     }
     const second = try fake.receiveOther();
     try testing.expect(second.is(tray.watcher_name, "RegisterStatusNotifierItem"));
+    // Nor does an answer to the new one from anyone but the new watcher.
+    fake.failFrom(":1.66", &second, bus.errors.failed, "forged");
+    const forged = try fake_bus.nextOf(&c);
+    try testing.expect(!app.tray.handle(&c, &forged));
     fake.failFrom(bus.bus_name, &first, "org.freedesktop.DBus.Error.NoReply", "the old one never answered");
     const late = try fake_bus.nextOf(&c);
-    try testing.expect(app.tray.handle(&c, &late));
+    try testing.expect(!app.tray.handle(&c, &late));
     try testing.expect(app.tray.online());
     // The old watcher's answer says nothing, and a restart isn't a watcher coming or going.
     try testing.expect(app.tray.nextEvent() == null);
@@ -288,6 +292,8 @@ test "a full send queue holds back a registration and changes; resend sends them
     try testing.expect(again.is(tray.watcher_name, "RegisterStatusNotifierItem"));
     const title = try fake.receive();
     try testing.expectEqualStrings("NewTitle", title.member);
+    // The title is the tooltip's too: this look gives none of its own.
+    try testing.expectEqualStrings("NewToolTip", (try fake.receive()).member);
     try testing.expect(!try fake.pending());
 }
 
@@ -728,6 +734,63 @@ test "menu clicks become events; disabled, hidden and separators don't" {
     m = try fake_bus.nextOfKind(&c, .call);
     try testing.expect(app.server.handle(&c, &m));
     try expectError(try fake.receive(), bus.errors.invalid_args);
+}
+
+test "a name the bus refuses: the item registers its unique name instead" {
+    for ([_]?u32{ null, 3 }) |answer| {
+        var c: Conn = undefined;
+        try start(&c);
+        defer fake.stop(&c);
+        try testing.expect(app.tray.start(&c));
+        const first = try fake.receiveOther();
+        try testing.expect(first.is(tray.watcher_name, "RegisterStatusNotifierItem"));
+        // An error (a sandbox's rules), or "exists" (someone else has it).
+        const ask_serial = for (app.tray.pending.entries[0..app.tray.pending.len()]) |e| {
+            if (e.tag.what == .name) break e.serial;
+        } else return error.NoNameAsked;
+        // The fake bus gave the name: that answer is set aside for the refusal.
+        _ = try fake_bus.nextOfKind(&c, .reply);
+        const asked: wire.Message = .{ .kind = .call, .flags = 0, .serial = ask_serial, .sender = ":1.7", .data = "", .body_start = 0 };
+        if (answer) |code| {
+            var w = fake.replyFrom(bus.bus_name, &asked, "u");
+            w.uint32(code);
+            fake.send(&w);
+        } else fake.failFrom(bus.bus_name, &asked, "org.freedesktop.DBus.Error.AccessDenied", "no");
+        var refused = try fake_bus.nextOf(&c);
+        while (refused.reply_serial != ask_serial) refused = try fake_bus.nextOf(&c);
+        try testing.expect(app.tray.handle(&c, &refused));
+        try testing.expectEqualStrings(":1.7", app.tray.busName());
+        const second = try fake.receiveOther();
+        try testing.expect(second.is(tray.watcher_name, "RegisterStatusNotifierItem"));
+        var r = second.body();
+        try testing.expectEqualStrings(":1.7", try r.string());
+
+        // The first registration's answer says nothing about the second.
+        fake.failFrom(":1.30", &first, bus.errors.failed, "no such item");
+        const stale = try fake_bus.nextOf(&c);
+        try testing.expect(!app.tray.handle(&c, &stale));
+        try testing.expect(app.tray.nextEvent() == null and app.tray.online());
+        var w = fake.replyFrom(":1.30", &second, "");
+        fake.send(&w);
+        const taken = try fake_bus.nextOf(&c);
+        try testing.expect(app.tray.handle(&c, &taken));
+        try testing.expectEqual(true, app.tray.nextEvent().?.registered);
+    }
+}
+
+test "a new title is a new tooltip too, when the title stands in for it" {
+    var c: Conn = undefined;
+    try start(&c);
+    defer fake.stop(&c);
+    var l = look;
+    l.tooltip_title = "";
+    app.tray.update(&c, l);
+    while (try fake.pending()) _ = try fake.receive();
+    l.title = "Another song";
+    app.tray.update(&c, l);
+    try testing.expectEqualStrings("NewTitle", (try fake.receive()).member);
+    try testing.expectEqualStrings("NewToolTip", (try fake.receive()).member);
+    try testing.expect(!try fake.pending());
 }
 
 test "update signals only what changed, and the menu's revision goes up" {

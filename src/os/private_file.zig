@@ -70,13 +70,10 @@ pub fn readAlloc(a: std.mem.Allocator, path: [*:0]const u8, most: usize, seen: ?
     return bytes;
 }
 
-/// Temporary names made so far by this process: with the pid, a name no one else uses.
-var temp_count = std.atomic.Value(u32).init(0);
-
 /// Replaces `path` so that a power cut leaves all of the old or all of the new.
 /// Writes only a file it has just created, so it can't write through a link. The temporary
-/// file's name is this process's and this call's own: the window and a command (or two
-/// threads) replacing the same file never write into one temporary file.
+/// file's name is this call's own, 64 random bits: the window and a command (or two threads, or two sandboxes
+/// where both are process 2) replacing the same file never write into one temporary file.
 pub fn replace(path: []const u8, bytes: []const u8) (sys.Error || error{NameTooLong})!void {
     return replaceSeen(path, bytes, null);
 }
@@ -99,8 +96,10 @@ fn put(path: []const u8, bytes: []const u8, seen: ?*sys.Version, sure: bool) (sy
     const target = try sys.Path.from(path);
     // A bare name is in the current folder.
     const folder = try sys.Path.from(target.parent() orelse ".");
+    var random: u64 = undefined;
+    _ = try sys.check(std.os.linux.getrandom(std.mem.asBytes(&random), @sizeOf(u64), 0));
     var suffix_buf: [40]u8 = undefined;
-    const suffix = std.fmt.bufPrint(&suffix_buf, ".tmp.{d}.{d}", .{ std.os.linux.getpid(), temp_count.fetchAdd(1, .monotonic) }) catch unreachable;
+    const suffix = std.fmt.bufPrint(&suffix_buf, ".tmp.{x:0>16}", .{random}) catch unreachable;
     const temp_path = try sys.Path.join(&.{ path, suffix });
     // `join` put a "/" between: the name goes right after the file's.
     var temp = temp_path;
@@ -111,7 +110,7 @@ fn put(path: []const u8, bytes: []const u8, seen: ?*sys.Version, sure: bool) (sy
 }
 
 fn replaceVia(target: sys.Path, folder: sys.Path, temp_path: sys.Path, bytes: []const u8, seen: ?*sys.Version, sure: bool) (sys.Error || error{NameTooLong})!void {
-    try sys.removeIfThere(temp_path.z());
+    // Never someone else's file, which would be in the middle of being written.
     const fd = try sys.open(temp_path.z(), .{ .ACCMODE = .WRONLY, .CREAT = true, .EXCL = true }, 0o600);
     // A failed write or rename must not leave the new contents lying in the temporary file.
     errdefer sys.removeIfThere(temp_path.z()) catch {};

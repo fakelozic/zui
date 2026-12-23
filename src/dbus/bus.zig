@@ -240,10 +240,22 @@ pub fn Pending(comptime Tag: type, comptime capacity: usize) type {
         /// If `m` answers a call in the table (a reply or an error), forgets the call and
         /// returns its tag.
         pub fn take(p: *Self, m: *const wire.Message) ?Tag {
+            return p.takeFrom(m, null);
+        }
+
+        /// `take`, believing only `sender` (the unique name of the program that was called) and
+        /// the bus, which answers for a program that has gone. Null: not known yet, so anyone is
+        /// believed. Serials count from 1 and any program may send an answer, which dbus-daemon
+        /// passes on (dbus-broker doesn't): a forged one would be taken, and the real one, coming
+        /// later, ignored.
+        pub fn takeFrom(p: *Self, m: *const wire.Message, sender: ?[]const u8) ?Tag {
             if (m.kind != .reply and m.kind != .failure) return null;
             for (p.entries[0..p.count], 0..) |e, i| {
                 if (e.serial != m.reply_serial) continue;
-                if (e.from_bus and !fromBus(m)) return null;
+                if (!fromBus(m)) {
+                    if (e.from_bus) return null;
+                    if (sender) |known| if (!std.mem.eql(u8, m.sender, known)) return null;
+                }
                 p.entries[i] = p.entries[p.count - 1];
                 p.count -= 1;
                 return e.tag;

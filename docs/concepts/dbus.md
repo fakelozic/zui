@@ -94,7 +94,10 @@ what each call was for:
 - `pending.expect(serial, .register)` remembers a call;
 - `pending.take(&m)` returns its tag when the reply or error comes;
 - `expectFromBus` is for calls to the bus itself. Their answers count only if the bus sent
-  them, since any program could send a reply-shaped message.
+  them, since any program could send a reply-shaped message;
+- `pending.takeFrom(&m, sender)` does the same for a call to another program whose unique name you
+  know (`bus.getNameOwner`, `NameOwnerChanged`): dbus-daemon passes on answers from programs that
+  weren't asked, and plain `take` would believe one that guessed the serial.
 
 **Open files** go with a message through `conn.sendFiles(&w, files)`: set `conn.files = .ask` before
 connecting, say how many in the header (`wire.Fields.files`), and write each `h` value as its place

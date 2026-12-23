@@ -612,7 +612,8 @@ pub const Conn = struct {
     /// Blocks until the reply (or error) to `serial` comes, for at most `timeout_ns`, and
     /// returns it. **Every other message that comes meanwhile is dropped.** `Closed` at once on a
     /// closed connection. For tools like a second launch handing over to the first; an app with
-    /// a loop matches replies instead.
+    /// a loop matches replies instead. The answer is known by its serial alone, which another program
+    /// could guess: where that matters, look at its `sender`.
     pub fn waitReply(c: *Conn, serial: u32, timeout_ns: u64) Error!wire.Message {
         const deadline = sys.monoNs() + timeout_ns;
         while (true) {

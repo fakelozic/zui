@@ -280,6 +280,9 @@ pub const Tray = struct {
     look: Look,
     name_buf: [64]u8 = undefined,
     name_len: usize = 0,
+    /// The connection's unique name, once the bus has refused the name above. Empty before.
+    unique_buf: [64]u8 = undefined,
+    unique_len: usize = 0,
     /// Goes up with each menu change; trays ask for the layout again when it does.
     menu_revision: u32 = 1,
     tokens: [most_tokens]Token = undefined,
@@ -294,6 +297,9 @@ pub const Tray = struct {
     /// Goes up each time the watcher comes or goes. An answer from an earlier one says nothing
     /// about the watcher there is now.
     watcher: u32 = 0,
+    /// The watcher's unique name, once a change has told it; only it is believed then.
+    watcher_buf: [64]u8 = undefined,
+    watcher_len: usize = 0,
     is_online: bool = false,
     /// The item's object, served by the app's `bus.Server` (see `objects`).
     item: bus.Object = undefined,
@@ -317,9 +323,10 @@ pub const Tray = struct {
         return .{ &t.item, &t.menu };
     }
 
-    /// The bus name the item registers under.
+    /// The bus name the item registers under: `org.kde.StatusNotifierItem-<pid>-<instance>`, or the
+    /// connection's unique name once the bus has refused that one.
     pub fn busName(t: *const Tray) []const u8 {
-        return t.name_buf[0..t.name_len];
+        return if (t.unique_len > 0) t.unique_buf[0..t.unique_len] else t.name_buf[0..t.name_len];
     }
 
     /// True while a watcher shows the icon, as far as the tray knows. False while a
@@ -336,11 +343,20 @@ pub const Tray = struct {
 
     /// Takes the item's name, follows the watcher, and registers. False if a message didn't fit.
     pub fn start(t: *Tray, c: *Conn) bool {
+        // On a new connection the name may be free, and the watcher another.
+        t.unique_len = 0;
+        t.watcher_len = 0;
         var ok = t.pending.expectFromBus(bus.requestName(c, t.busName(), bus.name_flags.do_not_queue), .{ .what = .name, .watcher = t.watcher });
         ok = t.pending.expectFromBus(bus.addMatch(c, .{ .sender = bus.bus_name, .interface = bus.bus_name, .member = "NameOwnerChanged", .arg0 = watcher_name }), .{ .what = .match, .watcher = t.watcher }) and ok;
         // Assumed online until the watcher says otherwise, as ksni did.
         t.is_online = true;
         return t.register(c) and ok;
+    }
+
+    /// Answers to registrations made so far no longer count.
+    fn dropAnswers(t: *Tray) void {
+        t.pending.forget(.{ .what = .register, .watcher = t.watcher });
+        t.watcher +%= 1;
     }
 
     fn register(t: *Tray, c: *Conn) bool {
@@ -355,9 +371,21 @@ pub const Tray = struct {
     /// going. True if it was the tray's.
     pub fn handle(t: *Tray, c: *Conn, m: *const wire.Message) bool {
         if (t.unsent.any()) _ = t.resend(c);
-        if (t.pending.take(m)) |ask| {
+        if (t.pending.takeFrom(m, if (t.watcher_len > 0) t.watcher_buf[0..t.watcher_len] else null)) |ask| {
             switch (ask.what) {
-                .name, .match => {},
+                .match => {},
+                .name => if (!granted(m)) {
+                    // Someone else has the name (another PID namespace with our pid), or the bus
+                    // allows none like it (a sandbox): the watcher would look for the item
+                    // there. The unique name serves as well.
+                    const own = c.uniqueName() orelse return true;
+                    if (own.len > t.unique_buf.len) return true;
+                    @memcpy(t.unique_buf[0..own.len], own);
+                    t.unique_len = own.len;
+                    // The answer to the first registration says nothing about this one.
+                    t.dropAnswers();
+                    _ = t.register(c);
+                },
                 .register => if (ask.watcher == t.watcher) {
                     t.is_online = m.kind == .reply;
                     t.push(.{ .registered = t.is_online });
@@ -367,7 +395,9 @@ pub const Tray = struct {
         }
         const change = bus.nameOwnerChanged(m) orelse return false;
         if (!std.mem.eql(u8, change.name, watcher_name)) return false;
-        t.watcher +%= 1;
+        t.dropAnswers();
+        t.watcher_len = if (change.new.len <= t.watcher_buf.len) change.new.len else 0;
+        @memcpy(t.watcher_buf[0..t.watcher_len], change.new[0..t.watcher_len]);
         if (change.new.len == 0) {
             t.is_online = false;
             t.unsent.register = false; // no watcher to register with: the next one asks again
@@ -414,7 +444,11 @@ pub const Tray = struct {
         t.look = look;
         const eq = std.mem.eql;
         const u = &t.unsent;
-        if (!eq(u8, old.title, look.title)) u.title = true;
+        if (!eq(u8, old.title, look.title)) {
+            u.title = true;
+            // It stands in for a tooltip's title that isn't there.
+            if (look.tooltip_title.len == 0) u.tooltip = true;
+        }
         if (!eq(u8, old.icon_name, look.icon_name) or !samePixmaps(old.icon, look.icon) or !eq(u8, old.icon_theme_path, look.icon_theme_path)) u.icon = true;
         if (!eq(u8, old.attention_icon_name, look.attention_icon_name) or !samePixmaps(old.attention_icon, look.attention_icon)) u.attention_icon = true;
         if (!eq(u8, old.tooltip_title, look.tooltip_title) or !eq(u8, old.tooltip_text, look.tooltip_text) or old.tooltip_markup != look.tooltip_markup) u.tooltip = true;
@@ -477,6 +511,17 @@ pub const Tray = struct {
         t.push(.{ .menu = .{ .id = id, .token = t.takeToken() } });
     }
 };
+
+/// Whether the answer to `RequestName` gives us the name.
+fn granted(m: *const wire.Message) bool {
+    if (m.kind != .reply) return false;
+    var r = m.body();
+    // 1: ours now. 4: ours already.
+    return switch (r.uint32() catch return false) {
+        1, 4 => true,
+        else => false,
+    };
+}
 
 fn samePixmaps(a: []const Pixmap, b: []const Pixmap) bool {
     if (a.len != b.len) return false;

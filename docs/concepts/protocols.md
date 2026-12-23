@@ -48,7 +48,8 @@ the object: `p.wl_surface.attach(&conn, surface, buffer, 0, 0)`. Object argument
 - A destructor request (`destroy`, `release`) marks the object gone. Its events are dropped until
   the compositor's `delete_id` frees the id. A destructor newer than the object (`wl_keyboard.release`
   is version 3) fails with `error.Unsupported`, and nothing is sent, so no `delete_id` will come:
-  drop such an object with `conn.release(id)`, which frees the id at once, as libwayland does.
+  drop such an object with `conn.forget(id)`. Its events are ignored from then on, and its id isn't used again
+  while the compositor still has it.
 - **A request owns the fds you give it, on every path.** If it fails (an old object, no free id,
   a full buffer), it closes them. Never close an fd after passing it to a request.
 - Requests wait in the send buffer. `flush` sends them; it returns `error.WouldBlock` when the

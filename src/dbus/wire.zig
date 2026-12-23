@@ -35,6 +35,8 @@ pub const max_message: usize = 1 << 27;
 pub const max_array: usize = 1 << 26;
 /// The spec's limit on nested arrays, and separately on nested structs, in a signature.
 pub const max_depth = 32;
+/// The spec's limit on a signature, in bytes.
+pub const max_signature = 255;
 
 /// Something in a message is wrong (`BadMessage`), or a message is bigger than allowed (`TooBig`).
 pub const Error = error{ BadMessage, TooBig };
@@ -131,7 +133,7 @@ pub const Writer = struct {
     pub const path = string;
     /// `g`: a signature, at most 255 bytes.
     pub fn signature(w: *Writer, s: []const u8) void {
-        if (s.len > 255) {
+        if (s.len > max_signature) {
             w.overflow = true;
             return;
         }
@@ -551,14 +553,24 @@ pub const Reader = struct {
     /// from the peer one way or another.
     pub fn skip(r: *Reader, sig: []const u8) Error!void {
         if (!wellFormed(sig, false)) return error.BadMessage;
-        try r.skipDepth(sig, 0);
+        try r.skipType(sig, 0);
     }
 
-    /// `sig` is a part of a type already found well formed. `depth` counts arrays, structs
-    /// and variants together, so a message of variants inside variants ends too.
-    fn skipDepth(r: *Reader, sig: []const u8, depth: u8) Error!void {
-        if (depth > 2 * max_depth or sig.len == 0) return error.BadMessage;
-        switch (sig[0]) {
+    /// `sig` is one well-formed type. Where each of its parts ends is measured once, here: done
+    /// again for each element of an array, a 36 KB message took 142 ms (zui review 2026-12-23,
+    /// DBUS-1).
+    fn skipType(r: *Reader, sig: []const u8, depth: u8) Error!void {
+        var ends: [max_signature]u8 = undefined;
+        if (sig.len > ends.len) return error.BadMessage;
+        _ = measure(sig, &ends, 0);
+        try r.skipAt(sig, &ends, 0, depth);
+    }
+
+    /// Skips a value of the type at `at` in `sig`. `depth` counts arrays, structs and variants
+    /// together, so a message of variants inside variants ends too.
+    fn skipAt(r: *Reader, sig: []const u8, ends: *const [max_signature]u8, at: usize, depth: u8) Error!void {
+        if (depth > 2 * max_depth) return error.BadMessage;
+        switch (sig[at]) {
             'y' => _ = try r.byte(),
             'b' => _ = try r.boolean(),
             'n', 'q' => _ = try r.int(u16),
@@ -569,33 +581,41 @@ pub const Reader = struct {
             'g' => _ = try r.signatureValue(),
             'v' => {
                 const inner = try r.variant();
-                try r.skipDepth(inner, depth + 1);
+                try r.skipType(inner, depth + 1);
             },
             'a' => {
-                const element = sig[1..][0..singleLength(sig[1..])];
-                const end = try r.arrayEnd(alignOf(element));
+                const end = try r.arrayEnd(alignOf(sig[at + 1 ..]));
                 while (r.pos < end) {
                     // Every element takes at least a byte, so this always moves on.
                     const before = r.pos;
-                    try r.skipDepth(element, depth + 1);
+                    try r.skipAt(sig, ends, at + 1, depth + 1);
                     if (r.pos == before) return error.BadMessage;
                 }
                 if (r.pos != end) return error.BadMessage;
             },
             '(', '{' => {
                 try r.alignTo(8);
-                var rest = sig[1 .. singleLength(sig) - 1];
-                while (rest.len > 0) {
-                    const one = singleLength(rest);
-                    if (one == 0) return error.BadMessage;
-                    try r.skipDepth(rest[0..one], depth + 1);
-                    rest = rest[one..];
-                }
+                var field = at + 1;
+                while (field < ends[at] - 1) : (field = ends[field]) try r.skipAt(sig, ends, field, depth + 1);
             },
             else => return error.BadMessage,
         }
     }
 };
+
+/// Notes in `ends` where each type in the well-formed type at `at` ends, and returns where it does.
+fn measure(sig: []const u8, ends: *[max_signature]u8, at: usize) u8 {
+    ends[at] = switch (sig[at]) {
+        'a' => measure(sig, ends, at + 1),
+        '(', '{' => fields: {
+            var field = at + 1;
+            while (sig[field] != ')' and sig[field] != '}') field = measure(sig, ends, field);
+            break :fields @intCast(field + 1);
+        },
+        else => @intCast(at + 1),
+    };
+    return ends[at];
+}
 
 /// True if `sig` is exactly one complete type by all the spec's rules: what `singleLength` measures,
 /// and besides, a dict entry only as an array's element, keyed by a basic type, and no more than
