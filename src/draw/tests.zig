@@ -646,3 +646,28 @@ test "golden: see-through glass on ARGB" {
 test "golden: icon paths" {
     try renderGolden("icons", .xrgb8888, Color.hex(0x202024), 104, 40, drawIcons);
 }
+
+test "the Glow look's light, painted once and laid in a pane's corner" {
+    const glow = @import("glow.zig");
+    var painter: glow.Painter = .{ .gpa = testing.allocator };
+    defer painter.deinit();
+    var pixels: [240 * 200]u32 = undefined;
+    var canvas: Canvas = .init(&pixels, 240, 200, .xrgb8888, .{ .per120 = 150 });
+    const pane: Rect = .{ .w = 192, .h = 160 };
+    for (0..2) |_| {
+        // snippet: glow
+        const c = glow.colors(true);
+        canvas.fillRect(pane.snap(canvas.scale), c.bg);
+        const size = 0.5;
+        const box = (Rect{ .x = pane.x, .y = pane.bottom() - glow.Picture.tall * size, .w = pane.w, .h = glow.Picture.tall * size }).snapped(canvas.scale);
+        const across = box.snap(canvas.scale);
+        // Does nothing when this picture is painted already.
+        try painter.want(.{ .width = across.width(), .height = across.height(), .scale = canvas.scale.factor(), .dark = true, .size = size });
+        canvas.image(box, 0, 2, painter.image(), 1);
+        // end-snippet
+    }
+    try testing.expectEqual(@as(u64, 1), painter.id);
+    const ground = glow.dark.bg.premultiplied().pixel() | 0xff000000;
+    try testing.expectEqual(ground, pixels[0]);
+    try testing.expect(pixels[pixels.len - 1] != ground);
+}

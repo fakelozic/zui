@@ -12,6 +12,7 @@
 //! - `png`, `golden`: a PNG encoder and decoder, and the golden-image test helper.
 //! - `dither`: light drawn as dots in a 4×4 Bayer order: a press's burst, a glow round a label's
 //!   strokes, a clearing wipe (dither.zig).
+//! - `glow`: the Glow look's colours, dark and light, and its grained light (glow.zig).
 //!
 //! docs/concepts/pixels.md and docs/concepts/drawing.md explain the ideas.
 
@@ -43,6 +44,8 @@ pub const golden = @import("golden.zig");
 pub const corner = @import("corner.zig");
 /// Ordered-dither light: a press's burst, a glow round a label, a clearing wipe.
 pub const dither = @import("dither.zig");
+/// The Glow look: its colours and its light.
+pub const glow = @import("glow.zig");
 
 /// A colour with straight alpha.
 pub const Color = color.Color;

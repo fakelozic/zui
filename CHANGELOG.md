@@ -5,6 +5,8 @@ Every change an app might notice, newest first. Breaking changes say how to migr
 
 ## 0.2.0-dev (unreleased)
 
+- [The Glow look](docs/concepts/drawing.md#the-glow-look): `zui.draw.glow` has the colours our own apps share,
+  dark and light, and their grained light.
 - [Search by name](docs/concepts/find.md): `zui.find.Question` finds "Wi-Fi" for "wifi" and "São Paulo" for
   "sao paulo", takes the words in any order, and forgives small mistakes when asked. `zui.Field` is the line
   people type in: whole letters, selection, paste and undo. `zui.runner.fieldKey` gives it keys.

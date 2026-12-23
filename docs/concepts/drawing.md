@@ -159,6 +159,35 @@ It costs nothing. Over a whole 2560 × 1440 window (one core of an i5-12400F, Re
 | Slanted, strong colours | 8.7 to 8.9 ms | 3.2 ms |
 | Slanted, see-through | 11.2 ms | 3.6 ms |
 
+## The Glow look
+
+`zui.draw.glow` holds the colours our own apps share, so that they look like one family. Use it if yours
+should look like them; nothing in zui depends on it.
+
+`glow.colors(is_dark)` gives the dark or the light set: greys with a little blue, one blue, and one orange
+(`hot`) for what is chosen. A chosen row has `sel` behind it and a 2 px line of `hot` in front.
+
+`glow.Painter` paints the light: blue with orange low in it, breaking into fine grain.
+
+<!-- snippet: src/draw/tests.zig#glow -->
+```zig
+const c = glow.colors(true);
+canvas.fillRect(pane.snap(canvas.scale), c.bg);
+const size = 0.5;
+const box = (Rect{ .x = pane.x, .y = pane.bottom() - glow.Picture.tall * size, .w = pane.w, .h = glow.Picture.tall * size }).snapped(canvas.scale);
+const across = box.snap(canvas.scale);
+// Does nothing when this picture is painted already.
+try painter.want(.{ .width = across.width(), .height = across.height(), .scale = canvas.scale.factor(), .dark = true, .size = size });
+canvas.image(box, 0, 2, painter.image(), 1);
+```
+
+- It stands at the picture's bottom right corner and is clear elsewhere, so it can go over any colour.
+- It is painted once, and again only when the picture asked for is another one. At 160 × 116 logical
+  pixels that takes well under a millisecond.
+- `Picture.size` makes the shape smaller; the grain stays as fine. A picture `Picture.tall * size`
+  logical pixels high holds all of it.
+- Don't put words on it. What has to lie there gets a solid plate, as Tally's keys have.
+
 ## Gliding
 
 At rest, box edges and text baselines sit on whole device pixels: that is what keeps them sharp.
