@@ -333,7 +333,7 @@ Its `code` is then the one character ("é"), which the bytes don't hold.
 
 What it costs: measuring a 49-character ASCII line takes 1% more instructions than before, a line
 with accents 1 to 2% more, and wrapping a long plain text 2% fewer (callgrind, ReleaseSafe).
-The tables are 11 KB.
+The tables are 12 KB.
 
 What it doesn't do:
 

@@ -470,13 +470,50 @@ pub const Conn = struct {
             const sent = sys.check(linux.sendmsg(self.fd, &msg, linux.MSG.NOSIGNAL | linux.MSG.DONTWAIT)) catch |err| switch (err) {
                 error.Interrupted => continue,
                 error.WouldBlock => return error.WouldBlock,
-                else => return error.Closed,
+                else => return self.lastWords(),
             };
             // The descriptors went with the first byte; ours can close now.
             for (self.out_fds[0..self.out_fd_len]) |fd| sys.close(fd);
             self.out_fd_len = 0;
             std.mem.copyForwards(u8, self.out[0 .. self.out_len - sent], self.out[sent..self.out_len]);
             self.out_len -= sent;
+        }
+    }
+
+    /// The compositor has hung up while we were sending. If it said why, that lies unread in the socket:
+    /// `error.Protocol` then, with `problemText`. Read into a buffer of its own, since a handler may still
+    /// hold a message that points into `in`.
+    fn lastWords(self: *Conn) Error {
+        var buf: [16 * 1024]u8 align(4) = undefined;
+        const unread = self.in[self.in_start..self.in_end];
+        if (unread.len > buf.len) return error.Closed;
+        @memcpy(buf[0..unread.len], unread);
+        var end = unread.len;
+        while (true) {
+            var at: usize = 0;
+            while (end - at >= 8) {
+                const id = std.mem.readInt(u32, buf[at..][0..4], .little);
+                const word = std.mem.readInt(u32, buf[at + 4 ..][0..4], .little);
+                const size = word >> 16;
+                if (size < 8 or size % 4 != 0) return error.Closed;
+                if (end - at < size) break;
+                // wl_display is object 1, and its error event 0.
+                if (id == 1 and word & 0xffff == 0) {
+                    const e = readError(buf[at + 8 .. at + size]) orelse return error.Closed;
+                    self.keepProblem(e[0], e[1], e[2]);
+                    return error.Protocol;
+                }
+                at += size;
+            }
+            std.mem.copyForwards(u8, buf[0 .. end - at], buf[at..end]);
+            end -= at;
+            // Files that come along are closed by the kernel, as none are asked for.
+            const got = sys.check(linux.recvfrom(self.fd, buf[end..].ptr, buf.len - end, linux.MSG.DONTWAIT, null, null)) catch |err| switch (err) {
+                error.Interrupted => continue,
+                else => return error.Closed,
+            };
+            if (got == 0) return error.Closed;
+            end += got;
         }
     }
 
@@ -669,12 +706,18 @@ pub const Conn = struct {
                 self.objects[e.id] = .{};
             },
             .@"error" => |e| {
-                const name = if (self.interfaceOf(e.object_id)) |i| i.name else "?";
-                const text = std.fmt.bufPrint(&self.problem, "{s}#{d}: error {d}: {s}", .{ name, e.object_id, e.code, e.message }) catch "";
-                self.problem_len = text.len;
+                self.keepProblem(e.object_id, e.code, e.message);
                 return error.Protocol;
             },
         }
+    }
+
+    /// For `problemText`, cut short if it doesn't fit.
+    fn keepProblem(self: *Conn, id: u32, code: u32, message: []const u8) void {
+        const name = if (self.interfaceOf(id)) |i| i.name else "?";
+        var w: std.Io.Writer = .fixed(&self.problem);
+        w.print("{s}#{d}: error {d}: {s}", .{ name, id, code, message }) catch {};
+        self.problem_len = w.end;
     }
 
     /// Takes on the objects a message creates, when the protocol says what they are. ryos's
@@ -706,7 +749,10 @@ pub const Conn = struct {
     /// dropped.
     pub fn roundtrip(self: *Conn, handler: anytype) (Error || HandleError(@TypeOf(handler)))!void {
         const callback = try protocol.wl_display.sync(self, 1);
-        try self.flushBlocking();
+        self.flushBlocking() catch |err| {
+            self.forget(callback);
+            return err;
+        };
         const deadline = sys.monoNs() + self.roundtrip_limit_ns;
         var handled: u32 = 0;
         while (true) {
@@ -737,6 +783,14 @@ pub const Conn = struct {
 fn HandleError(comptime Handler: type) type {
     const Child = @typeInfo(Handler).pointer.child;
     return Child.HandleError;
+}
+
+/// The object, the code and the text in the body of a `wl_display.error`.
+fn readError(body: []const u8) ?struct { u32, u32, []const u8 } {
+    if (body.len < 12) return null;
+    const len = std.mem.readInt(u32, body[8..12], .little);
+    if (len == 0 or len > body.len - 12) return null;
+    return .{ std.mem.readInt(u32, body[0..4], .little), std.mem.readInt(u32, body[4..8], .little), body[12..][0 .. len - 1] };
 }
 
 fn cmsgAlign(len: usize) usize {

@@ -98,7 +98,7 @@ const Tags = struct {
                 self.at = end + 3;
                 continue;
             }
-            const close = std.mem.findScalarPos(u8, self.text, open, '>') orelse return error.BadXml;
+            const close = closeOf(self.text, open) orelse return error.BadXml;
             self.at = close + 1;
             var inside = self.text[open + 1 .. close];
             if (inside.len == 0 or inside[0] == '?' or inside[0] == '!') continue;
@@ -111,6 +111,19 @@ const Tags = struct {
         }
     }
 };
+
+/// Where the tag that starts at `open` ends: a `>` in a quoted value doesn't end it.
+fn closeOf(text: []const u8, open: usize) ?usize {
+    var quote: u8 = 0;
+    for (text[open..], open..) |c, i| {
+        if (quote != 0) {
+            if (c == quote) quote = 0;
+        } else if (c == '"' or c == '\'') {
+            quote = c;
+        } else if (c == '>') return i;
+    }
+    return null;
+}
 
 fn need(tag: Tag, key: []const u8) error{BadXml}![]const u8 {
     return tag.attribute(key) orelse {

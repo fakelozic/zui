@@ -791,6 +791,12 @@ test "a new title is a new tooltip too, when the title stands in for it" {
     try testing.expectEqualStrings("NewTitle", (try fake.receive()).member);
     try testing.expectEqualStrings("NewToolTip", (try fake.receive()).member);
     try testing.expect(!try fake.pending());
+    // Its last menu item goes: there is no menu to ask for any more.
+    l.menu = &.{};
+    app.tray.update(&c, l);
+    try testing.expectEqualStrings("NewMenu", (try fake.receive()).member);
+    try testing.expectEqualStrings("LayoutUpdated", (try fake.receive()).member);
+    try testing.expect(!try fake.pending());
 }
 
 test "update signals only what changed, and the menu's revision goes up" {

@@ -462,9 +462,14 @@ test "a floating window picks its own new size; maximized, only the size it floa
     try testing.expectEqual([2]u32{ 400, 300 }, t.size());
     try testing.expect(t.resizeTo(.{ 600, 150 }));
 
-    // Maximized, the compositor's size stands; the picked one is where it floats next.
+    // Maximized, the compositor's size stands, even below the window's least; the picked one is where it floats next.
     h.comp.states = .{ p.xdg_toplevel.State.maximized, 0, 0, 0 };
     h.comp.state_count = 1;
+    try h.send(Compositor.configureToplevel, .{ id, 1000, 700 });
+    _ = try h.pump(&t);
+    try h.send(Compositor.configureToplevel, .{ id, 1000, 120 });
+    _ = try h.pump(&t);
+    try testing.expectEqual([2]u32{ 1000, 120 }, t.size());
     try h.send(Compositor.configureToplevel, .{ id, 1000, 700 });
     _ = try h.pump(&t);
     try testing.expect(!t.resizeTo(.{ 500, 400 }));
@@ -1108,6 +1113,9 @@ test "without frame callbacks, frames wait only for a free buffer and nothing tu
         try testing.expect(t.surface.deadline() == null);
         try testing.expect(t.surface.check(std.math.maxInt(u64)) == null);
     }
+    // Nothing would pace an animation, so it asks for nothing (it drew without end).
+    t.surface.animate(true);
+    try testing.expect(!t.wantsFrame());
     try h.sync();
     const s = h.comp.surface(t.surface.id).?;
     for (s.requested ++ s.waiting) |cb| try testing.expectEqual(@as(u32, 0), cb);

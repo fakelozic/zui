@@ -126,7 +126,9 @@ yet, or a command keeps no log) have none unless `main` calls `os.log.setApp("ta
    ```
 
    In `update`, read the app's own descriptors (`loop.ready(slot)`), run key repeats
-   (`seat.repeat(now)`), draw if `wantsFrame()`, and set the next wake with `loop.wakeAt`.
+   (`seat.repeat(now)`), call `surface.check(now)` (it says when the window can't be seen), draw if
+   `wantsFrame()`, and set the next wake with `loop.wakeAt`: the earliest of the app's own time,
+   `seat.deadline()` and `surface.deadline()`.
 
 ## Drawing frames the zui way
 

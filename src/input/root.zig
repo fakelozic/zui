@@ -24,7 +24,7 @@
 //! round, so the dependency must point this way. `draw` isn't needed: positions stay plain
 //! `f32` logical pixels.
 //!
-//! Not here yet: dragging things in and out, input methods (`text-input-v3`), cursor images for
+//! Not here yet: input methods (`text-input-v3`), cursor images for
 //! compositors without cursor shapes, more than one seat, touch, tablets. See docs/concepts/input.md.
 
 const std = @import("std");

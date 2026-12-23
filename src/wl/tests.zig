@@ -342,6 +342,37 @@ test "a protocol error ends the connection and names the object" {
     try expectEqualStrings("xdg_surface#2: error 3: bad", c.problemText());
 }
 
+test "an error too long to keep is cut, not dropped" {
+    var c: Conn = .{ .fd = -1 };
+    c.objects[1] = .{ .interface = &p.wl_display.interface, .version = 1 };
+    const surface = try c.create(&p.xdg_surface.interface, 6);
+    var words: [5 + 101]u32 = @splat(0x61616161);
+    words[0..5].* = .{ 1, @as(u32, @sizeOf(@TypeOf(words))) << 16, surface, 3, 404 };
+    words[words.len - 1] = 0x00616161;
+    @memcpy(c.in[0..@sizeOf(@TypeOf(words))], std.mem.sliceAsBytes(&words));
+    c.in_end = @sizeOf(@TypeOf(words));
+    try std.testing.expectError(error.Protocol, c.next());
+    try expect(std.mem.startsWith(u8, c.problemText(), "xdg_surface#2: error 3: aaaa"));
+    try expectEqual(@as(usize, 256), c.problemText().len);
+}
+
+test "an app that sends after the compositor hung up still learns why" {
+    var pair: Pair = undefined;
+    try pair.init();
+    defer pair.deinit();
+    const surface = try pair.client.create(&p.wl_surface.interface, 6);
+    // An ordinary event first, half of it read already.
+    try pair.server.send(surface, 0, .{@as(u32, 5)});
+    try pair.server.send(1, 0, .{ surface, @as(u32, 2), @as([]const u8, "bad size") });
+    try pair.server.flush();
+    pair.client.in_end = std.os.linux.read(pair.client.fd, &pair.client.in, 6);
+    sys.close(pair.server.fd);
+    pair.server.fd = -1;
+    try p.wl_surface.commit(&pair.client, surface);
+    try std.testing.expectError(error.Protocol, pair.client.flush());
+    try expectEqualStrings("wl_surface#2: error 2: bad size", pair.client.problemText());
+}
+
 test "fds pass over a socketpair, and a message nobody decodes doesn't hand its fd on" {
     var pair: Pair = undefined;
     try pair.init();

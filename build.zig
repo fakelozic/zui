@@ -236,6 +236,7 @@ pub fn build(b: *std.Build) void {
     });
     const bench = b.addSystemCommand(&.{ "sh", "examples/counter/bench.sh" });
     bench.addArtifactArg(pace);
+    bench.setCwd(b.path("."));
     bench.has_side_effects = true;
     b.step("bench-counter", "Measure the counter on a private 144 Hz Mutter display").dependOn(&bench.step);
 
@@ -252,6 +253,7 @@ pub fn build(b: *std.Build) void {
         });
         const live = comptime std.mem.eql(u8, name, "pace");
         const run = if (live) b.addSystemCommand(&.{ "sh", "examples/motion/bench.sh" }) else b.addRunArtifact(exe);
+        run.setCwd(b.path("."));
         if (live) run.addArtifactArg(exe);
         run.has_side_effects = true;
         const step = if (live)

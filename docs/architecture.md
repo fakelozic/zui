@@ -75,7 +75,7 @@ These come from PLAN.md §3 and the knowledge bank. Every change follows them.
   Apps can supply their own storage for either and can disable the cache. `text` remembers what
   fonts were asked in fixed tables that every face shares. Small private
   state also exists, and is documented where it lives: each `Library(...)` remembers its handle,
-  `private_file` counts temporary names, `wl.Conn.open` remembers (atomically) that the inherited
+  `wl.Conn.open` remembers (atomically) that the inherited
   `WAYLAND_SOCKET` was claimed, and `sys.last` and `Why(K).last` are per thread.
 - **Documented.** Every `pub` declaration has a `///` comment and every file a `//!` header
   (`zig build doccheck`). Docs code blocks are copied from compiled examples

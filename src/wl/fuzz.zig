@@ -2,7 +2,7 @@
 //! must return an error or a message, never crash, read out of bounds or leak an fd.
 //!
 //! `zig build test-wl` runs the corpus and a few thousand mutated inputs from a fixed seed;
-//! `zig build test-wl --fuzz` runs the fuzzer in earnest.
+//! `zig build fuzz-wl --fuzz=1M` runs the fuzzer in earnest.
 
 const std = @import("std");
 const wire = @import("wire.zig");

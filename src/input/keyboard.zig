@@ -86,7 +86,8 @@ pub const Keyboard = struct {
     pub fn composeWhy(k: *const Keyboard) []const u8 {
         const t = if (k.typing) |*t| t else return "compose is off (Options.compose)";
         if (t.sequences != null) return if (k.mode() == .xkb) "" else k.why();
-        return if (t.tried) t.why() else k.why();
+        if (t.tried) return t.why();
+        return if (k.mode() == .xkb) "no keymap has come since useCompose: call it before the first one" else k.why();
     }
 
     /// The text typed since the last call, or null (always null without `useCompose`).

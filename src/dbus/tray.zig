@@ -267,10 +267,11 @@ const Unsent = struct {
     attention_icon: bool = false,
     tooltip: bool = false,
     status: bool = false,
+    menu: bool = false,
     layout: bool = false,
 
     fn any(u: Unsent) bool {
-        return u.register or u.title or u.icon or u.attention_icon or u.tooltip or u.status or u.layout;
+        return u.register or u.title or u.icon or u.attention_icon or u.tooltip or u.status or u.menu or u.layout;
     }
 };
 
@@ -453,6 +454,8 @@ pub const Tray = struct {
         if (!eq(u8, old.attention_icon_name, look.attention_icon_name) or !samePixmaps(old.attention_icon, look.attention_icon)) u.attention_icon = true;
         if (!eq(u8, old.tooltip_title, look.tooltip_title) or !eq(u8, old.tooltip_text, look.tooltip_text) or old.tooltip_markup != look.tooltip_markup) u.tooltip = true;
         if (old.status != look.status) u.status = true;
+        // The `Menu` property is a path, or none.
+        if ((old.menu.len > 0) != (look.menu.len > 0)) u.menu = true;
         if (!sameMenu(old.menu, look.menu)) {
             t.menu_revision +%= 1;
             u.layout = true;
@@ -471,6 +474,7 @@ pub const Tray = struct {
         if (u.icon) u.icon = !signal(c, "NewIcon");
         if (u.attention_icon) u.attention_icon = !signal(c, "NewAttentionIcon");
         if (u.tooltip) u.tooltip = !signal(c, "NewToolTip");
+        if (u.menu) u.menu = !signal(c, "NewMenu");
         if (u.status) {
             var w = c.signal(item_path, item_interface_name, "NewStatus", "s");
             w.string(t.look.status.text());
@@ -708,6 +712,7 @@ const item_interface: bus.Interface = .{
         .{ .name = "NewTitle" },
         .{ .name = "NewIcon" },
         .{ .name = "NewAttentionIcon" },
+        .{ .name = "NewMenu" },
         .{ .name = "NewOverlayIcon" },
         .{ .name = "NewToolTip" },
         .{ .name = "NewStatus", .args = "s" },

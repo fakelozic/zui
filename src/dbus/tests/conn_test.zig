@@ -431,6 +431,12 @@ test "the buffers come from the caller's allocator and go back to it" {
     try testing.expectError(error.OutOfMemory, conn.Buffers.alloc(failing.allocator(), .{}));
 }
 
+test "an empty session address is no address: the runtime folder's bus is used" {
+    const set = [_:null]?[*:0]const u8{ "DBUS_SESSION_BUS_ADDRESS=", "XDG_RUNTIME_DIR=/run/example" };
+    const a = try conn.Address.session(.{ .block = &set });
+    try testing.expectEqualStrings("/run/example/bus", std.mem.sliceTo(&a.sockaddr.path, 0));
+}
+
 test "serials never repeat 0, and the poll events follow the queue" {
     var c: Conn = .init(mem.buffers());
     c.serial = std.math.maxInt(u32);

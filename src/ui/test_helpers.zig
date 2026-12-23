@@ -9,7 +9,7 @@ const root = @import("root.zig");
 const Harness = root.testing.Harness;
 
 /// The window is resized: as a configure does in `zui.run`, a new buffer (cleared) and a build at
-/// the new size, then whatever follows. The harness has no resize of its own.
+/// the new size, then whatever follows.
 pub fn resize(h: *Harness, size: [2]u32, view: anytype, state: anytype) !void {
     const buffer = h.scale.bufferSize(size[0], size[1]);
     const pixels = try h.gpa.alloc(u32, @as(usize, buffer[0]) * buffer[1]);

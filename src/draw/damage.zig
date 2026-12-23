@@ -419,13 +419,13 @@ test "a region merges overlaps and stays within its capacity" {
     try testing.expectEqual(DeviceRect{ .x0 = 0, .y0 = 0, .x1 = 15, .y1 = 15 }, r.rects[0]);
     r.add(.{ .x0 = 100, .y0 = 0, .x1 = 101, .y1 = 1 });
     try testing.expectEqual(@as(usize, 2), r.len);
-    for (0..40) |k| {
+    for (0..Region.capacity + 16) |k| {
         const x: i32 = @intCast(k * 20 + 200);
         r.add(.{ .x0 = x, .y0 = 0, .x1 = x + 5, .y1 = 5 });
     }
     try testing.expect(r.len <= Region.capacity);
     // Nothing was lost: every rectangle added is still covered.
-    for (0..40) |k| {
+    for (0..Region.capacity + 16) |k| {
         const x: i32 = @intCast(k * 20 + 200);
         var held = false;
         for (r.items()) |rect| held = held or rect.holds(.{ .x0 = x, .y0 = 0, .x1 = x + 5, .y1 = 5 });

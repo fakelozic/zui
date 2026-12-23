@@ -64,7 +64,12 @@ pub const Files = struct {
                 if (!record.isExpired(name, self.prefix, today) or sys.entryKind(dir, name_z, entry.type) != .file) continue;
                 const path = try sys.Path.join(&.{ self.folder.slice(), name });
                 // One stubborn file must not keep the others.
-                if (sys.unlink(path.z())) removed += 1 else |err| failed = err;
+                sys.unlink(path.z()) catch |err| {
+                    // Another process may have just pruned it.
+                    if (err != error.NotFound) failed = err;
+                    continue;
+                };
+                removed += 1;
             }
         }
         if (failed) |err| return err;

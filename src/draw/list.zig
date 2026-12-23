@@ -108,7 +108,8 @@ pub const Dither = struct {
         /// A press inside the box `rect` with corners `radius` and `exponent` (as a box's).
         burst: struct { radius: f32 = 0, exponent: f32 = canvas.g2_exponent, light: dither.Burst },
         /// Dots round a label: `near` is `w` × `h` bytes, one per device pixel from `rect`'s
-        /// top-left corner (`dither.blurAlpha` makes them). At another scale it draws nothing.
+        /// top-left corner (`dither.blurAlpha` makes them). It fits the scale it was made for: make
+        /// it again when that changes.
         glow: struct { light: dither.Glow, w: u32, h: u32, near: Span = .{} },
         /// A clearing sweep down `rect`.
         wipe: dither.Wipe,

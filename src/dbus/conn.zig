@@ -75,9 +75,9 @@ pub const Address = struct {
     /// How many bytes of `sockaddr` count.
     len: linux.socklen_t,
 
-    /// The session bus: `DBUS_SESSION_BUS_ADDRESS`, else `$XDG_RUNTIME_DIR/bus`.
+    /// The session bus: `DBUS_SESSION_BUS_ADDRESS`, else (unset or empty) `$XDG_RUNTIME_DIR/bus`.
     pub fn session(env: os.Environ) Error!Address {
-        if (env.get("DBUS_SESSION_BUS_ADDRESS")) |text| return parse(text);
+        if (env.get("DBUS_SESSION_BUS_ADDRESS")) |text| if (text.len > 0) return parse(text);
         const runtime = env.folder("XDG_RUNTIME_DIR") orelse return error.NoBus;
         var buf: [108]u8 = undefined;
         return path(std.fmt.bufPrint(&buf, "{s}/bus", .{runtime}) catch return error.NameTooLong);
@@ -600,7 +600,7 @@ pub const Conn = struct {
     /// For tools and tests: an app with a loop pumps the connection instead (and its `next`
     /// hands such a message out).
     pub fn waitReady(c: *Conn, timeout_ns: u64) Error!void {
-        const deadline = sys.monoNs() + timeout_ns;
+        const deadline = sys.monoNs() +| timeout_ns;
         while (!c.ready()) {
             // This was `unreachable`, which any early message reached (zui review 2026-12-09).
             if (c.state == .ready and try c.nextMessage(true) != null) return error.Refused;
@@ -615,7 +615,7 @@ pub const Conn = struct {
     /// a loop matches replies instead. The answer is known by its serial alone, which another program
     /// could guess: where that matters, look at its `sender`.
     pub fn waitReply(c: *Conn, serial: u32, timeout_ns: u64) Error!wire.Message {
-        const deadline = sys.monoNs() + timeout_ns;
+        const deadline = sys.monoNs() +| timeout_ns;
         while (true) {
             while (try c.next()) |m| {
                 if ((m.kind == .reply or m.kind == .failure) and m.reply_serial == serial) return m;

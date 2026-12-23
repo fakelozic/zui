@@ -519,7 +519,7 @@ reported that compositing was inactive and sent no callbacks.
   hasn't been measured on any display. Neither has the delay from a click to light.
 - Virtual KWin answers no frame callbacks ([compositors](../compositors.md)), so KWin's pacing hasn't
   been measured at any rate. 90, 120 and 240 Hz have only been played in the replay.
-- The ARM64 Android build compiles; motion hasn't run on a phone.
+- The pacing on an Android phone isn't measured here either.
 - The click queue holds 32 clicks. The runner and replay take one per build, in order, and show the
   result in the same presented frame. Each click keeps its own time. Further clicks arriving while
   the queue is full are dropped.

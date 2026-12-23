@@ -16,6 +16,7 @@ better.
 fn search(typed: []const u8, rows: []const Row, out: []usize) usize {
     const q: text.find.Question = .init(typed);
     var points: [100]u32 = undefined;
+    const most = @min(out.len, points.len);
     // Mistakes are forgiven only when nothing fits without them.
     for ([_]bool{ false, true }) |slips| {
         var n: usize = 0;
@@ -25,8 +26,8 @@ fn search(typed: []const u8, rows: []const Row, out: []usize) usize {
             // Behind those that fit better, or as well: equals keep the list's order.
             var at = n;
             while (at > 0 and points[at - 1] < p) at -= 1;
-            if (at == out.len) continue;
-            n = @min(n + 1, out.len);
+            if (at == most) continue;
+            n = @min(n + 1, most);
             std.mem.copyBackwards(usize, out[at + 1 .. n], out[at .. n - 1]);
             std.mem.copyBackwards(u32, points[at + 1 .. n], points[at .. n - 1]);
             out[at] = i;

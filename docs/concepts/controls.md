@@ -42,7 +42,7 @@ pub fn view(ui: *zui.Ui, s: *State) void {
     ui.column(.{ .pad = 16, .gap = 12 });
     defer ui.end();
     ui.heading("Panel");
-    _ = ui.toggle("Blur behind", &s.blur);
+    if (ui.toggle("Blur behind", &s.blur)) s.saves += 1;
     // True only in the build where the person picked another side.
     if (ui.segmented("Panel position", &s.panel, &sides, .{})) s.saves += 1;
 

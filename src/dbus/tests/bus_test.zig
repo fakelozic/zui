@@ -1,6 +1,7 @@
 //! Tests of the bus helpers and the object server, against the in-process fake bus.
 
 const std = @import("std");
+const os = @import("os");
 const wire = @import("../wire.zig");
 const conn = @import("../conn.zig");
 const bus = @import("../bus.zig");
@@ -168,6 +169,13 @@ const Counter = struct {
         from(ctx).kept = call.later();
     }
 
+    /// Starts its answer, then finds the argument wrong.
+    fn half(ctx: *anyopaque, call: *bus.Call) bus.HandlerError!void {
+        _ = ctx;
+        _ = call.reply("i");
+        return error.BadMessage;
+    }
+
     fn refuse(ctx: *anyopaque, call: *bus.Call) bus.HandlerError!void {
         _ = ctx;
         call.fail(bus.errors.access_denied, "not you");
@@ -198,6 +206,7 @@ const Counter = struct {
             .{ .name = "Reset", .handler = reset },
             .{ .name = "Later", .handler = later },
             .{ .name = "Refuse", .handler = refuse },
+            .{ .name = "Half", .handler = half },
         },
         .signals = &.{.{ .name = "Changed", .args = "i" }},
         .properties = &.{
@@ -252,6 +261,41 @@ fn roundTrip(c: *Conn, path: []const u8, interface: ?[]const u8, member: []const
 fn expectError(got: ?wire.Message, name: []const u8) !void {
     try testing.expectEqual(wire.Kind.failure, got.?.kind);
     try testing.expectEqualStrings(name, got.?.error_name);
+}
+
+test "a method that fails after starting its answer is answered with the error" {
+    var c: Conn = undefined;
+    try start(&c);
+    defer fake.stop(&c);
+    served.init();
+    try expectError(try roundTrip(&c, "/org/example/Counter", "org.example.Counter", "Half", "", .{}, 0), bus.errors.invalid_args);
+}
+
+test "a property asked for without an interface is found by its name" {
+    var c: Conn = undefined;
+    try start(&c);
+    defer fake.stop(&c);
+    served.init();
+    served.counter.count = 7;
+    const at = "/org/example/Counter";
+    var got = (try roundTrip(&c, at, bus.properties_interface, "Get", "ss", .{ "", "Count" }, 0)).?;
+    try testing.expectEqual(wire.Kind.reply, got.kind);
+    var r = got.body();
+    try testing.expectEqualStrings("i", try r.variant());
+    try testing.expectEqual(@as(i32, 7), try r.int32());
+    try expectError(try roundTrip(&c, at, bus.properties_interface, "Get", "ss", .{ "", "Nothing" }, 0), bus.errors.unknown_property);
+    try expectError(try roundTrip(&c, at, bus.properties_interface, "Get", "ss", .{ "org.example.No", "Count" }, 0), bus.errors.unknown_interface);
+    got = (try roundTrip(&c, at, bus.properties_interface, "GetAll", "s", .{""}, 0)).?;
+    try testing.expectEqual(wire.Kind.reply, got.kind);
+    r = got.body();
+    const end = try r.arrayEnd(8);
+    try r.alignTo(8);
+    try testing.expectEqualStrings("Count", try r.string());
+    try testing.expect(end > r.pos);
+    // An object with no interfaces has no properties, and says so.
+    got = (try roundTrip(&c, "/org/example/deep/Other", bus.properties_interface, "GetAll", "s", .{""}, 0)).?;
+    r = got.body();
+    try testing.expectEqual(try r.arrayEnd(8), r.pos);
 }
 
 test "the server runs methods by path and interface, and answers the wrong ones with errors" {
@@ -459,10 +503,12 @@ test "introspection is generated from the tables, with child nodes; Peer answers
     try testing.expectEqual(wire.Kind.reply, got.kind);
     got = (try roundTrip(&c, "/org/example/Counter", bus.peer_interface, "GetMachineId", "", .{}, 0)).?;
     // A machine without /etc/machine-id answers with an error; one with it, with the id.
-    if (got.kind == .reply) {
+    var id_buf: [64]u8 = undefined;
+    if (os.private_file.read("/etc/machine-id", &id_buf)) |_| {
+        try testing.expectEqual(wire.Kind.reply, got.kind);
         r = got.body();
         const id = try r.string();
         try testing.expectEqual(@as(usize, 32), id.len);
-    } else try testing.expectEqualStrings(bus.errors.failed, got.error_name);
+    } else |_| try testing.expectEqualStrings(bus.errors.failed, got.error_name);
     try expectError(try roundTrip(&c, "/org/example/Counter", bus.peer_interface, "Ping", "s", .{"x"}, 0), bus.errors.invalid_args);
 }

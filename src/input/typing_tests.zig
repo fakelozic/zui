@@ -267,7 +267,7 @@ test "plain keys: a key event with no text, and the text as a commit, typed and 
     try testing.expectEqual(surface + 1, moved.surface);
 }
 
-test "the key that ends a sequence repeats as itself, as text alone; a one-key sequence repeats its text" {
+test "the key that ends a sequence repeats as itself, as text alone" {
     var k = try board(intl(), .text(table));
     defer k.deinit();
     _ = tap(&k, code.apostrophe);

@@ -144,7 +144,7 @@ pub fn load(fonts: *layout.Fonts, env: sys.Environ, roles: []const Role, limit: 
 
 fn loadWith(kept: *const kept_mod.Kept, fonts: *layout.Fonts, env: sys.Environ, roles: []const Role, limit: u64) Error!Loaded {
     if (roles.len > most - fonts.count) return error.TooManyFaces;
-    const deadline = sys.monoNs() + limit;
+    const deadline = sys.monoNs() +| limit;
     const settings: Settings = .read(env);
     var asks: [most]Ask = undefined;
     var questions: [most]u64 = undefined;

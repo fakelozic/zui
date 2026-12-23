@@ -39,6 +39,21 @@ Every change an app might notice, newest first. Breaking changes say how to migr
   shows it.
 - D-Bus: `Pending.takeFrom` takes an answer only from the program that was asked. dbus-daemon passes on forged ones.
   Skipping a large value of a complicated type is some thirty times faster.
+- The Glow look on a light desktop: orange, green and the quiet grey are a little darker, so that small text in them can
+  be read on cards and chosen rows too (4.5:1). Its light no longer shimmers while a window gets wider.
+- Fixed: when several widgets go in one build, focus goes to the one after them, not further down.
+- Fixed: a maximized or full-screen window takes the size it is given, whatever its least and most are. `animate(true)`
+  on a surface without frame callbacks no longer draws without end.
+- Fixed: what the compositor said before it hung up is kept (`problemText`) when the app was sending, and when it is
+  long.
+- Search folds the capitals of Ukrainian, Kazakh, Azerbaijani, Armenian and Maltese, and wide and no-break blanks
+  part words. A paste cut for length ends with a whole letter, and a step by word never stops inside one.
+- D-Bus: a property can be asked for without naming its interface, a method that fails after starting its answer
+  answers with the error, and an empty `DBUS_SESSION_BUS_ADDRESS` counts as unset. The tray says when its menu comes or
+  goes.
+- The logger shows control characters as "?" on stderr, so a file's name can't drive the terminal.
+- Fixed on Android: pausing and closing get through when the app is far behind, and a frame that the window refused is
+  drawn again.
 - [The Glow look](docs/concepts/drawing.md#the-glow-look): `zui.draw.glow` has the colours our own apps share,
   dark and light, and their grained light.
 - [Search by name](docs/concepts/find.md): `zui.find.Question` finds "Wi-Fi" for "wifi" and "São Paulo" for

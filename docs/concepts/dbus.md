@@ -72,8 +72,9 @@ while (try c.next()) |m| { // every whole message already in, before sleeping ag
 - `send` queues a message and writes what the socket takes. If the socket is full, the rest
   waits, and `pollfd()` asks for `POLL.OUT` until it has gone. `send` returns false when the
   queue is full: the message isn't sent, and nothing else is lost.
-- `pump` returns `error.Closed` when the bus hangs up. An app without a bus carries on without
-  its tray and media keys.
+- `pump` returns `error.Closed` when the bus hangs up. Call `close()` then: until you do, `poll` returns at
+  once every time, and the app uses a whole core. An app without a bus carries on without its tray and media
+  keys.
 - To keep a flood from starving the rest of the app, handle a fixed number of messages per wake
   (lull takes 16) and come straight back with a zero timeout while more are waiting.
 
@@ -338,8 +339,8 @@ No test reads the inherited `DBUS_SESSION_BUS_ADDRESS`, uses `/run/user/1000`, o
 
 ## What it doesn't do
 
-- **File descriptors over the bus** (`h` values, `NEGOTIATE_UNIX_FD`). Nothing zui needs uses
-  them yet; a message that carries one can be read, but the fd itself isn't received.
+- **Files that come in** (`h` values). A message that carries one can be read, but the file itself isn't
+  received. Sending them works: `conn.sendFiles`.
 - **Other sign-ins and transports.** Only `EXTERNAL` on a Unix socket, which is what every
   Linux session bus offers.
 - **Writing big-endian.** zui writes little-endian and reads both. The writer's `.order = .big`

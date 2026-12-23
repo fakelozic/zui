@@ -5,7 +5,8 @@
 //! scale or the mode changes. It stands still. Put it where nobody reads: words over it get a solid plate.
 
 const std = @import("std");
-const Color = @import("color.zig").Color;
+const color = @import("color.zig");
+const Color = color.Color;
 const Image = @import("canvas.zig").Image;
 
 /// Blue, and one orange for what is chosen or matters most now.
@@ -69,18 +70,18 @@ pub const light: Colors = .{
     .ink = .hex(0x151720),
     .txt = .hex(0x353945),
     .sub = .hex(0x5d6476),
-    .dim = .hex(0x666f81),
+    .dim = .hex(0x606879),
     .hair = .hex(0xd9dde6),
     .flat = .hex(0xe5e8f0),
     .elev = .hex(0xffffff),
     .pop = .hex(0xfcfdff),
     .fade = .hexAlpha(0x101632, 0.04),
     .sel = .hexAlpha(0xff6b25, 0.10),
-    .hot = .hex(0xd0440f),
+    .hot = .hex(0xbb3d0e),
     .hot_ink = .hex(0xffffff),
     .cool = .hex(0x364ddc),
     .bad = .hex(0xb82236),
-    .good = .hex(0x007859),
+    .good = .hex(0x007657),
     .track = .hex(0xd0d6e2),
 };
 
@@ -129,7 +130,7 @@ pub const Painter = struct {
     pixels: []u32 = &.{},
     /// What is painted.
     now: ?Picture = null,
-    /// New each time it is painted.
+    /// Made from what is painted: another picture has another, whichever painter's it is.
     id: u64 = 0,
 
     /// Frees the pixels.
@@ -161,7 +162,7 @@ pub const Painter = struct {
             p.pixels = try p.gpa.alloc(u32, w * h);
         }
         p.now = pic;
-        p.id += 1;
+        p.id = std.hash.Wyhash.hash(0, std.mem.asBytes(&[_]u32{ pic.width, pic.height, @bitCast(pic.scale), @intFromBool(pic.dark), @bitCast(pic.size) }));
 
         // From here on in the shape's own units.
         const unit = 1 / (pic.scale * pic.size);
@@ -169,10 +170,15 @@ pub const Painter = struct {
         const one: V = @splat(1);
         const nil: V = @splat(0);
         const steps: V = std.simd.iota(f32, n);
-        var x: usize = 0;
-        while (x < w) : (x += n) {
+        var done: usize = 0;
+        while (done < w) : (done += n) {
+            const left = @min(n, w - done);
+            const skip = n - left;
+            // Counted from the right, as the shape: the whole blocks lie there, and what is cut at the left
+            // changes nothing else.
+            const x = w - done - left;
             // A step of eight pixels shares its heights: they change slowly.
-            const u = (@as(f32, @floatFromInt(w - @min(w, x))) - n / 2) * unit;
+            const u = @as(f32, @floatFromInt(done + n / 2)) * unit;
             const a, const b = heights(u);
             const a1, const b1 = heights(u - n * unit);
             const along = (steps + @as(V, @splat(0.5 - n / 2))) * @as(V, @splat(1.0 / @as(f32, n)));
@@ -180,7 +186,6 @@ pub const Painter = struct {
             const low = @as(V, @splat(b)) + @as(V, @splat(b1 - b)) * along;
             const rise = 1 / (24 + 22 * @min(1, a / 110));
             const seam = 1 / (12 + 0.34 * @abs(a - b));
-            const left = @min(n, w - x);
             for (0..h) |py| {
                 const row = p.pixels[py * w + x ..];
                 const y: V = @splat((@as(f32, @floatFromInt(h - py)) - 0.5) * unit);
@@ -194,7 +199,7 @@ pub const Painter = struct {
                 var alpha = @as(V, @splat(roof)) * exp(over * over * @as(V, @splat(-1.45)));
                 alpha = alpha * alpha * (@as(V, @splat(3)) - alpha - alpha);
                 // Counted from the right, as the shape: it stands still in a window made wider.
-                const grain = noise(@as(u32, @intCast(x)) -% pic.width, @as(u32, @intCast(py)) -% pic.height);
+                const grain = noise(0 -% @as(u32, @intCast(done + n)), @as(u32, @intCast(py)) -% pic.height);
                 var g = @as(V, @splat(0.42)) * alpha + @as(V, @splat(0.58)) * clamp01((alpha * @as(V, @splat(1.42)) - grain) * @as(V, @splat(1.0 / 0.42)));
                 g = @select(f32, g < @as(V, @splat(0.002)), nil, g);
 
@@ -213,7 +218,7 @@ pub const Painter = struct {
                     out = (out << @splat(8)) | @as(U, @intFromFloat(v + @as(V, @splat(0.5))));
                 }
                 const pixels: [n]u32 = out;
-                @memcpy(row[0..left], pixels[0..left]);
+                @memcpy(row[0..left], pixels[skip..]);
             }
         }
     }
@@ -257,7 +262,6 @@ test "painted once, clear at its top, premultiplied, and the same at the right h
         const id = p.id;
         try p.want(.{ .width = 256, .height = h, .scale = scale, .dark = night });
         try testing.expectEqual(id, p.id);
-        try q.want(.{ .width = 520, .height = h, .scale = scale, .dark = night });
         for (p.pixels[0..256]) |x| try testing.expectEqual(@as(u32, 0), x);
         var lit: usize = 0;
         for (p.pixels) |x| {
@@ -266,7 +270,12 @@ test "painted once, clear at its top, premultiplied, and the same at the right h
             for ([_]u5{ 16, 8, 0 }) |s| try testing.expect(x >> s & 255 <= a);
         }
         try testing.expect(lit > p.pixels.len / 4);
-        for (0..h) |y| try testing.expectEqualSlices(u32, p.pixels[y * 256 ..][0..256], q.pixels[y * 520 + 264 ..][0..256]);
+        // Dragged wider a pixel at a time, not only by eights.
+        for ([_]u32{ 520, 257, 263 }) |wide| {
+            try q.want(.{ .width = wide, .height = h, .scale = scale, .dark = night });
+            try testing.expect(q.id != id);
+            for (0..h) |y| try testing.expectEqualSlices(u32, p.pixels[y * 256 ..][0..256], q.pixels[(y + 1) * wide - 256 ..][0..256]);
+        }
     };
     // An odd width, and a small picture of it.
     try p.want(.{ .width = 109, .height = 86, .scale = 1, .dark = true, .size = 0.37 });
@@ -277,25 +286,29 @@ test "painted once, clear at its top, premultiplied, and the same at the right h
     try testing.expectEqual(@as(u32, 0), p.image().width);
 }
 
-test "every colour of letters reads at 4.5:1 or better on the window, a card and a menu" {
+test "every colour of letters reads at 4.5:1 or better on the window, a card, a menu and a chosen row" {
     for ([_]*const Colors{ &dark, &light }) |c| {
         for ([_]Color{ c.bg, c.flat, c.elev, c.pop, c.bg.mix(c.sel.withAlpha(1), c.sel.a) }) |under| {
-            for ([_]Color{ c.ink, c.txt, c.sub }) |over| try testing.expect(contrast(over, under) >= 4.5);
+            for ([_]Color{ c.ink, c.txt, c.sub, c.dim, c.hot, c.cool, c.bad, c.good }) |over| try testing.expect(color.contrast(over, under) >= 4.5);
         }
-        for ([_]Color{ c.dim, c.hot, c.cool, c.bad, c.good }) |over| try testing.expect(contrast(over, c.bg) >= 4);
-        try testing.expect(contrast(c.hot_ink, c.hot) >= 4.5);
+        try testing.expect(color.contrast(c.hot_ink, c.hot) >= 4.5);
     }
 }
 
-fn contrast(a: Color, b: Color) f32 {
-    const x = luminance(a);
-    const y = luminance(b);
-    return (@max(x, y) + 0.05) / (@min(x, y) + 0.05);
-}
-
-fn luminance(c: Color) f32 {
-    var sum: f32 = 0;
-    for ([_]f32{ c.r, c.g, c.b }, [_]f32{ 0.2126, 0.7152, 0.0722 }) |v, share|
-        sum += share * if (v <= 0.04045) v / 12.92 else std.math.pow(f32, (v + 0.055) / 1.055, 2.4);
-    return sum;
+test "e^v is right to a thousandth, and the grain is spread evenly" {
+    var v: f32 = -20;
+    while (v < 20) : (v += 0.37) {
+        const got: [n]f32 = exp(@splat(v));
+        try testing.expectApproxEqRel(@exp(v), got[0], 0.0015);
+    }
+    var bins: [10]u32 = @splat(0);
+    for (0..64) |y| for (0..32) |x| {
+        const grain: [n]f32 = noise(@intCast(x * n), @intCast(y));
+        for (grain) |g| {
+            try testing.expect(g >= 0 and g < 1);
+            bins[@intFromFloat(g * 10)] += 1;
+        }
+    };
+    // 16,384 grains: about 1,638 in each tenth.
+    for (bins) |b| try testing.expect(b > 1450 and b < 1830);
 }

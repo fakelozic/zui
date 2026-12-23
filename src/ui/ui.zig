@@ -949,6 +949,8 @@ pub const Ui = struct {
         // Each widget's clip, from the clip commands drawn before it, as replay meets them.
         ui.clipMarks(.whole(buffer[0], buffer[1]));
 
+        const refocus = ui.nextFocus(frame);
+
         // Widgets that are gone: their clicks go, and a press, Space or focus on them ends. The
         // rest become what input finds until the next frame that succeeds.
         var i: usize = 0;
@@ -961,7 +963,7 @@ pub const Ui = struct {
             if (st.seen != frame or !st.focusable) {
                 if (ui.armed == st.id) ui.armed = null;
                 if (ui.focus == st.id) {
-                    ui.focus = ui.nextFocusAfter(if (st.hit) |h| h.order else st.order, if (st.hit) |h| h.group else st.group, frame);
+                    ui.focus = refocus;
                     ui.needs = true;
                 }
             }
@@ -1034,21 +1036,34 @@ pub const Ui = struct {
     }
 
     /// Where focus goes when its widget disappears: the stop of the segmented control it was a
-    /// choice of, else the first focusable widget built after the place it had, else the last one
-    /// before it, else nowhere.
-    fn nextFocusAfter(ui: *const Ui, order: u32, group: ?Id, frame: u64) ?Id {
-        if (group) |g| for (ui.states.items) |*st| {
+    /// choice of, else the first focusable widget built after the one that came before it, else the
+    /// last one, else nowhere. Places are compared with those of the frame shown, before this
+    /// build's become them: others may go in the same build.
+    fn nextFocus(ui: *const Ui, frame: u64) ?Id {
+        const id = ui.focus orelse return null;
+        const gone = for (ui.states.items) |*st| {
+            if (st.id == id) break st;
+        } else return null;
+        const stood = if (gone.hit) |h| h.order else gone.order;
+        if (if (gone.hit) |h| h.group else gone.group) |g| for (ui.states.items) |*st| {
             if (st.seen == frame and st.group == g and st.focusable and st.tab_stop) return st.id;
         };
+        // The nearest widget before it that is still there, in this build's order.
+        var ahead: ?*const WidgetState = null;
+        for (ui.states.items) |*st| {
+            const h = st.hit orelse continue;
+            if (st.seen != frame or st.id == id or h.order >= stood) continue;
+            if (ahead == null or h.order > ahead.?.hit.?.order) ahead = st;
+        }
         var after: ?*const WidgetState = null;
-        var before: ?*const WidgetState = null;
+        var last: ?*const WidgetState = null;
         for (ui.states.items) |*st| {
             if (st.seen != frame or !st.focusable or !st.tab_stop) continue;
-            if (st.order >= order) {
-                if (after == null or st.order < after.?.order) after = st;
-            } else if (before == null or st.order > before.?.order) before = st;
+            if (last == null or st.order > last.?.order) last = st;
+            if (ahead) |a| if (st.order <= a.order) continue;
+            if (after == null or st.order < after.?.order) after = st;
         }
-        const to = after orelse before orelse return null;
+        const to = after orelse last orelse return null;
         return to.id;
     }
 

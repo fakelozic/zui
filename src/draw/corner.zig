@@ -91,7 +91,8 @@ pub fn band(window: Shape, inner: Shape, at: Corner) Band {
     // Work in the corner's own frame: u and v count inward from the window's two edges.
     const side_x: f64 = if (left) (inner.cx - inner.hw) - (window.cx - window.hw) else (window.cx + window.hw) - (inner.cx + inner.hw);
     const side_y: f64 = if (top) (inner.cy - inner.hh) - (window.cy - window.hh) else (window.cy + window.hh) - (inner.cy + inner.hh);
-    const r: f64 = inner.r;
+    // A square corner is a very small round one: at 0 its curve has no direction.
+    const r: f64 = @max(inner.r, 1e-6);
     const e: f64 = inner.e;
     const steps = 90;
     var least: f64 = std.math.inf(f64);
@@ -187,5 +188,8 @@ test "the band between concentric circles is even, and pinched when the inner co
         try testing.expect(even.uneven() < 1e-3);
         const pinched = band(window, shapeOf(c[0], .one, 1, 2), c[1]);
         try testing.expect(pinched.least < 3 and pinched.uneven() > 3);
+        // Quite square: its corner is 14 px both ways from the middle of the window's arc of 20.
+        const square = band(window, shapeOf(c[0], .one, 0, 2), c[1]);
+        try testing.expectApproxEqAbs(20 - 14 * @sqrt(2.0), square.least, 1e-3);
     }
 }

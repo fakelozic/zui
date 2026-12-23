@@ -126,7 +126,17 @@ pub const Field = struct {
             i += one.len;
             if (one[0] == '\n' and i > 1 and t[i - 2] == '\r') continue;
             const letter = if (one.len == 1 and std.ascii.isControl(one[0])) " " else one;
-            if (n + letter.len > room) break;
+            if (n + letter.len > room) {
+                // Not half of a letter: an emoji may be several characters.
+                var breaker: Breaker = .{};
+                var chars: Chars = .{ .bytes = buf[0..n] };
+                var start: usize = 0;
+                while (chars.next()) |c| if (breaker.next(c.code)) {
+                    start = c.start;
+                };
+                if (!breaker.next(std.unicode.utf8Decode(letter) catch unreachable)) n = start;
+                break;
+            }
             @memcpy(buf[n..][0..letter.len], letter);
             n += letter.len;
         }
@@ -221,7 +231,11 @@ pub const Field = struct {
                 return if (way == .back) last else s.len;
             },
         }
-        return i;
+        // A letter may hold a sign and what goes on with a word (`#️⃣`): never inside one.
+        const start = f.whole(i);
+        if (way == .back or start == i) return start;
+        var it: Letters = .{ .s = s, .at = start };
+        return it.next() orelse s.len;
     }
 
     /// `at`, or the start of the letter it is inside of.
@@ -283,6 +297,38 @@ const History = struct {
 };
 
 const testing = std.testing;
+
+test "field: a step by word stays out of letters made of a sign and marks" {
+    const gpa = testing.allocator;
+    var f: Field = .{};
+    defer f.deinit(gpa);
+    // The keycap is "#", U+FE0F and U+20E3 in one letter of 7 bytes.
+    f.set(gpa, "ab #\u{fe0f}\u{20e3} cd", 0);
+    f.caret = f.words.items.len;
+    f.mark = f.caret;
+    for ([_]Way{ .back, .on }) |way| for (0..6) |_| {
+        f.move(way, .word, false);
+        try testing.expect(f.caret <= 3 or f.caret >= 10);
+    };
+    try testing.expectEqual(f.words.items.len, f.caret);
+}
+
+test "field: a paste that doesn't fit ends with a whole letter" {
+    const gpa = testing.allocator;
+    var f: Field = .{};
+    defer f.deinit(gpa);
+    var long: [Field.most - 6]u8 = @splat('a');
+    f.set(gpa, &long, 0);
+    f.move(.on, .all, false);
+    // A family: three people joined, 18 bytes. The first would fit.
+    f.paste(gpa, "b\u{1f468}\u{200d}\u{1f469}\u{200d}\u{1f467}");
+    try testing.expectEqual(long.len + 1, f.words.items.len);
+    // Letters of their own go in as far as they fit.
+    f.set(gpa, &long, 0);
+    f.move(.on, .all, false);
+    f.paste(gpa, "abcdefgh");
+    try testing.expectEqual(Field.most, f.words.items.len);
+}
 
 test "field: the caret goes by whole letters, and Backspace takes a whole one" {
     const gpa = testing.allocator;

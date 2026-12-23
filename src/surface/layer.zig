@@ -33,8 +33,8 @@
 //! - New here: `on_demand` refused with `error.Unsupported` on a layer shell older than version 4
 //!   (it would be a protocol error); `set_layer` likewise before version 2 (the generated request
 //!   checks); the catcher without a viewporter falls back to a full-size buffer it never writes
-//!   (memfd pages it never touches stay zero, so transparent, and cost nothing); a `Set` keeps its
-//!   own copies of the namespace, the input region and the output name, since it makes surfaces
+//!   (memfd pages it never touches stay zero, so transparent; they take memory only once the
+//!   compositor reads them); a `Set` keeps its own copies of the namespace, the input region and the output name, since it makes surfaces
 //!   long after `init` (hot-plug, coming back).
 
 const std = @import("std");

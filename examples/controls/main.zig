@@ -58,7 +58,7 @@ pub fn view(ui: *zui.Ui, s: *State) void {
     ui.column(.{ .pad = 16, .gap = 12 });
     defer ui.end();
     ui.heading("Panel");
-    _ = ui.toggle("Blur behind", &s.blur);
+    if (ui.toggle("Blur behind", &s.blur)) s.saves += 1;
     // True only in the build where the person picked another side.
     if (ui.segmented("Panel position", &s.panel, &sides, .{})) s.saves += 1;
 
@@ -101,7 +101,7 @@ test "keyboard only: Tab between controls, arrows inside the position, Space fli
     _ = try h.settle(view, &s);
     try testing.expect(s.follows);
     try testing.expectEqual(@as(usize, 1), s.corner);
-    try testing.expectEqual(@as(u32, 3), s.saves);
+    try testing.expectEqual(@as(u32, 4), s.saves);
     try testing.expect((try h.choice("Corners", "Square")).focused);
 }
 
@@ -127,7 +127,7 @@ test "pointer: clicks pick and flip; the left side disables the toggle without c
         try testing.expectEqual(@as(usize, 0), s.panel);
         try testing.expectEqual(@as(usize, 1), s.corner);
         try testing.expect(!s.blur);
-        try testing.expectEqual(@as(u32, 2), s.saves);
+        try testing.expectEqual(@as(u32, 3), s.saves);
     }
 }
 

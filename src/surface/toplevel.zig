@@ -412,10 +412,13 @@ pub const Toplevel = struct {
         var out: [2]u32 = undefined;
         for (0..2) |i| {
             var v = if (asked[i] > 0) asked[i] else if (ours[i] > 0) ours[i] else t.default_size[i];
-            if (t.max_size) |most| if (most[i] > 0) {
-                v = @min(v, most[i]);
-            };
-            if (t.min_size) |least| v = @max(v, least[i]);
+            // A maximized or full-screen window must have the size it is given, whatever it wants.
+            if (asked[i] == 0 or !(states.maximized or states.fullscreen)) {
+                if (t.max_size) |most| if (most[i] > 0) {
+                    v = @min(v, most[i]);
+                };
+                if (t.min_size) |least| v = @max(v, least[i]);
+            }
             out[i] = @max(v, 1);
         }
         return out;

@@ -15,19 +15,24 @@
 #
 # Exits 0 when the answer is correct, 1 when it isn't, 2 when it is called wrongly.
 set -u
+here=$PWD
+self=$(realpath "$0")
 cd "$(dirname "$0")/.." || exit 2
 
 usage() {
-    sed -n 's/^# \{0,1\}//; /^Usage/,/^Exits/p' "$0" >&2
+    sed -n 's/^# \{0,1\}//; /^Usage/,/^Exits/p' "$self" >&2
     exit 2
 }
 [ $# -ge 3 ] && [ $# -le 4 ] || usage
 run=$1 task=$2 answer=$3 cost=${4:-null}
 [[ $run =~ ^[A-Za-z0-9._-]+$ ]] || usage
 case $task in reversal | fling | sequence) ;; *) usage ;; esac
+# The answer's path is the caller's, from where they are.
+case $answer in /*) ;; *) answer=$here/$answer ;; esac
 [ -f "$answer" ] || { echo "no file $answer" >&2; exit 2; }
-if ! /usr/bin/env python3 -c 'import json, sys; json.loads(sys.argv[1])' "$cost" 2>/dev/null; then
-    echo "the cost isn't JSON: $cost" >&2
+# On one line: each result is a line.
+if ! cost=$(/usr/bin/env python3 -c 'import json, sys; print(json.dumps(json.loads(sys.argv[1]), separators=(",", ":")))' "$cost" 2>/dev/null); then
+    echo "the cost isn't JSON: $4" >&2
     exit 2
 fi
 
@@ -47,10 +52,14 @@ if line=$(grep -m 1 "^ *$task: " "$log"); then
     if [ $status -eq 0 ] && [ "$line" = "$task: correct" ]; then correct=true; else diagnosis=${line#"$task: wrong: "}; fi
 elif grep -q 'error: .*compilation error' "$log" || grep -qE '\.zig:[0-9]+:[0-9]+: error:' "$log"; then
     diagnosis=$(grep -m 1 -oE '[^/ ]+\.zig:[0-9]+:[0-9]+: error: .*' "$log")
+elif ! grep -qE 'panic|terminated|exited with' "$log"; then
+    # Not the answer's fault: no zig, no room on the disk. Nothing is written down.
+    cat "$log" >&2
+    exit 2
 else
     # It compiled and then crashed, before the check could say anything.
     built=true
-    diagnosis=$(grep -m 1 -E 'panic|error' "$log")
+    diagnosis=$(grep -m 1 -E 'panic|error|terminated' "$log")
 fi
 corrections=$(grep -cF "{\"run\":\"$run\",\"task\":\"$task\"," "$results")
 quoted=$(/usr/bin/env python3 -c 'import json, sys; print(json.dumps(sys.argv[1]))' "$diagnosis")

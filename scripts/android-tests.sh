@@ -55,11 +55,11 @@ for layer in "${layers[@]}"; do
     adb push -q "$bin" "$dir/"
     # Run in the folder, so the goldens and the tests' scratch folder (.zig-cache/tmp) resolve.
     out=$(adb shell "cd $dir && ./test-$layer 2>&1; echo \"exit=\$?\"")
-    summary=$(grep -E '^[0-9]+ passed|^All [0-9]+ tests passed' <<<"$out" | tail -n 1)
-    status=$(grep -o 'exit=[0-9]*' <<<"$out" | tail -n 1)
+    summary=$(grep -E '^[0-9]+ passed|^All [0-9]+ tests passed' <<<"$out" | tail -n 1 || true)
+    status=$(grep -o 'exit=[0-9]*' <<<"$out" | tail -n 1 || true)
     echo "== $layer: ${summary:-no summary} ($status)"
     if [ "$status" != exit=0 ] || grep -q 'FAIL' <<<"$out"; then
-        grep -E 'FAIL|error:|panic' <<<"$out" | head -n 20 | sed 's/^/   | /'
+        { grep -E 'FAIL|error:|panic|Segmentation|Abort' <<<"$out" || tail -n 5 <<<"$out"; } | head -n 20 | sed 's/^/   | /'
         failed+=("$layer")
     fi
 done

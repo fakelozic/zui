@@ -101,6 +101,9 @@ test "every MIME type leads to its kind" {
     try testing.expectEqual(Kind.text, Kind.of("UTF8_STRING").?);
     try testing.expectEqual(Kind.uris, Kind.of("text/uri-list").?);
     try testing.expectEqual(Kind.kde_cut, Kind.of("application/x-kde-cutselection").?);
+    try testing.expectEqual(Kind.files, Kind.of("x-special/gnome-copied-files").?);
+    try testing.expectEqual(Kind.transfer, Kind.of("application/vnd.portal.filetransfer").?);
+    for ([_][]const u8{ "text/plain;charset=utf-8", "text/plain", "TEXT", "STRING" }) |mime| try testing.expectEqual(Kind.text, Kind.of(mime).?);
     try testing.expectEqual(null, Kind.of("image/png"));
 }
 

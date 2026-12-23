@@ -46,9 +46,9 @@ pub const Frames = enum {
 
 /// When committed buffers are released.
 pub const Releases = enum {
-    /// When a later commit replaces it (KWin and Mutter with shm: they keep the shown one).
+    /// When a later commit replaces it (KWin with shm: it keeps the shown one).
     on_replace,
-    /// Right after its commit (a compositor that copies shm buffers).
+    /// Right after its commit (Mutter, which copies shm buffers).
     at_once,
     /// Only when the test calls `release`.
     held,
@@ -364,9 +364,13 @@ pub const Compositor = struct {
         try comp.send(client, nothing, .{});
     }
 
-    /// The surface with client id `id`.
+    /// The surface with client id `id`: the newest, as a destroyed one's id is used again.
     pub fn surface(comp: *Compositor, id: u32) ?*SurfaceState {
-        for (comp.surfaces[0..comp.surface_count]) |*s| if (s.id == id) return s;
+        var i = comp.surface_count;
+        while (i > 0) {
+            i -= 1;
+            if (comp.surfaces[i].id == id) return &comp.surfaces[i];
+        }
         return null;
     }
 
@@ -393,7 +397,7 @@ pub const Compositor = struct {
         return std.mem.sliceTo(&comp.problems[i], 0);
     }
 
-    // ---- scripted events: call these through `call` ----
+    // ---- scripted events: call these through `send` ----
 
     /// Answers every frame callback waiting on surface `id` (or on every surface, with 0).
     pub fn sendFrames(comp: *Compositor, id: u32) anyerror!void {

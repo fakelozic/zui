@@ -282,9 +282,16 @@ pub const Glue = struct {
     commands: [2]os.sys.fd_t = .{ -1, -1 },
 
     fn post(g: *Glue, event: Event, wait: bool) void {
-        if (!g.events.push(event)) {
-            log(.err, "zui: event queue full; dropped {t}", .{event});
-            return;
+        // The app thread never started: no one would take the event, or say that it was handled.
+        if (g.thread == null) return;
+        while (!g.events.push(event)) {
+            // Android waits for these, and frees the window or the queue afterwards: they must get through.
+            // The app thread is only slow, so there will be room.
+            if (!wait) {
+                log(.err, "zui: event queue full; dropped {t}", .{event});
+                return;
+            }
+            os.sys.sleepNs(std.time.ns_per_ms);
         }
         g.posted +%= 1;
         if (wait) g.handled.waitFor(g.posted);
@@ -672,7 +679,10 @@ fn Runner(comptime State: type, comptime state: *State, comptime options: Option
                 r.host.density = s.density;
                 r.scale = scaleOf(s.density);
             }
-            r.host.night = s.night;
+            if (s.night != r.host.night) {
+                r.host.night = s.night;
+                r.ui.refresh(); // the view may ask, whatever the theme is
+            }
             if (s.motion != r.host.motion) {
                 r.host.motion = s.motion;
                 r.ui.setMotion(s.motion);
@@ -867,7 +877,7 @@ fn Runner(comptime State: type, comptime state: *State, comptime options: Option
             Stats.add(&r.stats.copy, t3 - t2);
             r.stats.drawn += drawn;
             r.stats.copied += r.window.copied - copied_before;
-            if (r.ui.animating or r.ui.needs or r.present_pending) r.requestFrame();
+            if (r.ui.animating or r.ui.needs or r.present_pending or r.redraw_all) r.requestFrame();
         }
 
         fn run(g: *Glue) void {

@@ -14,8 +14,10 @@ fi
 found=$(find "$@" \( -name zig-pkg -o -name .zig-cache -o -name .git \) -prune -o -name build.zig.zon -print | sort -u |
     while read -r zon; do
         # Comments may name another version or a path; only the dependency's own line counts.
-        pin=$(sed 's|^ *//.*||' "$zon" | grep -oE '/zui(\.git)?(\?[^#"]*)?#[0-9a-f]+' | sed 's/.*#//' | head -1)
-        [ -n "$pin" ] && printf '%s  %s\n' "${pin:0:7}" "$(dirname "$zon")"
+        # From git ("zui#COMMIT"), or an archive of it ("zui/archive/COMMIT.tar.gz", or a tag's).
+        pin=$(sed 's|^ *//.*||' "$zon" | grep -oE '/zui((\.git)?(\?[^#"]*)?#[0-9a-f]+|/archive/[^"]+)' |
+            sed -E 's/.*#//; s|.*/||; s/\.(tar\.gz|tgz|zip)$//' | head -1)
+        [ -n "$pin" ] && printf '%s  %s\n' "$(sed -E 's/^([0-9a-f]{7})[0-9a-f]+$/\1/' <<<"$pin")" "$(dirname "$zon")"
     done)
 if [ -z "$found" ]; then
     echo "no project here fetches zui" >&2

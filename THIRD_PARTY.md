@@ -20,6 +20,15 @@ licences. Each is listed here with where it lives in this repository and what wa
   - non-finite and very large coordinates are refused or clamped, for damaged fonts;
   - cubic curve flattening added next to the quadratic one.
 
+## Wayland protocol files (MIT, and the older MIT-style licence of wlroots)
+
+- **Where:** `protocols/*.xml` (11 files), which zui's bindings are made from, and
+  `src/wl/testing/fixtures/*.xml` (3 files), for tests only.
+- **From:** Wayland (`wayland.xml`), wayland-protocols (`xdg-shell`, `xdg-output`, `xdg-decoration`, `xdg-activation`,
+  `viewporter`, `fractional-scale`, `cursor-shape`, `ext-session-lock`, `ext-background-effect`), wlr-protocols
+  (`wlr-layer-shell`, `wlr-foreign-toplevel-management`, `wlr-virtual-pointer`) and wlroots (`virtual-keyboard`).
+- **Copyright and licence:** in each file, in its `<copyright>` element. Keep it when you copy one.
+
 ## Inter fonts (SIL Open Font License 1.1)
 
 - **Where:** `assets/fonts/Inter-Medium.ttf`, `assets/fonts/Inter-Bold.ttf` and

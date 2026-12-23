@@ -201,7 +201,7 @@ switch (app.seat.keyMode()) {
 ```
 
 A `.keymap` event tells the app each time the mode is decided again: the compositor sends a
-new keymap when the person changes layout.
+new keymap when the person changes layout. It doesn't come each time the window gets the focus.
 
 `KeyEvent.is(key, mods)` matches a shortcut: a key and exactly those of Shift, Ctrl, Alt and
 Super, so Ctrl+Shift+Q doesn't count as Ctrl+Q. A modifier counts when it is held, latched or

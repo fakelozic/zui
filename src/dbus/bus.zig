@@ -439,16 +439,20 @@ pub const Call = struct {
     args: wire.Reader,
     /// True once answered (or kept for later).
     answered: bool = false,
+    /// A reply was started with `reply` and hasn't been sent: a handler that fails now still owes an answer.
+    unsent: bool = false,
 
     /// Starts the reply. Write the body, then `send`.
     pub fn reply(call: *Call, signature: []const u8) wire.Writer {
         call.answered = true;
+        call.unsent = true;
         return call.conn.reply(call.message, signature);
     }
 
     /// Sends a reply started with `reply`. Nothing is sent if the caller wanted no reply.
     /// False if it didn't fit.
     pub fn send(call: *Call, w: *wire.Writer) bool {
+        call.unsent = false;
         if (!call.message.wantsReply()) return true;
         return call.conn.send(w);
     }
@@ -520,7 +524,7 @@ pub const Server = struct {
         if (!eq(u8, m.signature, method.in)) return c.fail(m, errors.invalid_args, "arguments of the wrong type");
         var call: Call = .{ .conn = c, .message = m, .object = o, .args = m.body() };
         method.handler(o.ctx, &call) catch |err| {
-            if (!call.answered) return err;
+            if (!call.answered or call.unsent) return err;
             return;
         };
         if (!call.answered) c.replyEmpty(m);
@@ -543,13 +547,26 @@ pub const Server = struct {
         c.fail(m, errors.unknown_method, "no such method");
     }
 
+    /// The property `name` of `o`'s interface `from`, or with an empty `from` (which the spec allows) of the first
+    /// interface that has one of that name.
+    fn named(o: *const Object, from: []const u8, name: []const u8) error{ NoInterface, NoProperty }!struct { *const Interface, usize } {
+        if (from.len > 0) {
+            const i = o.interface(from) orelse return error.NoInterface;
+            return .{ i, i.property(name) orelse return error.NoProperty };
+        }
+        for (o.interfaces) |i| if (i.property(name)) |at| return .{ i, at };
+        return error.NoProperty;
+    }
+
     fn propertiesCall(c: *Conn, m: *const wire.Message, o: *const Object) wire.Error!void {
         const eq = std.mem.eql;
         var r = m.body();
         if (eq(u8, m.member, "Get")) {
             if (!eq(u8, m.signature, "ss")) return error.BadMessage;
-            const i = o.interface(try r.string()) orelse return c.fail(m, errors.unknown_interface, "no such interface");
-            const at = i.property(try r.string()) orelse return c.fail(m, errors.unknown_property, "no such property");
+            const i, const at = named(o, try r.string(), try r.string()) catch |err| return switch (err) {
+                error.NoInterface => c.fail(m, errors.unknown_interface, "no such interface"),
+                error.NoProperty => c.fail(m, errors.unknown_property, "no such property"),
+            };
             const get = i.get orelse return c.fail(m, errors.unknown_property, "no such property");
             var w = c.reply(m, "v");
             w.variant(i.properties[at].signature);
@@ -557,14 +574,22 @@ pub const Server = struct {
             if (m.wantsReply() and !c.send(&w)) c.fail(m, errors.failed, "the value didn't fit");
         } else if (eq(u8, m.member, "GetAll")) {
             if (!eq(u8, m.signature, "s")) return error.BadMessage;
-            const i = o.interface(try r.string()) orelse return c.fail(m, errors.unknown_interface, "no such interface");
+            const name = try r.string();
+            const one = o.interface(name);
+            if (one == null and name.len > 0) return c.fail(m, errors.unknown_interface, "no such interface");
             var w = c.reply(m, "a{sv}");
-            writeProperties(&w, i, o.ctx, null);
+            if (one) |i| writeProperties(&w, i, o.ctx, null) else {
+                const a = w.beginArray(8);
+                for (o.interfaces) |i| if (i.get) |get| for (0..i.properties.len) |at| writeProperty(&w, i, o.ctx, get, at);
+                w.endArray(a);
+            }
             if (m.wantsReply() and !c.send(&w)) c.fail(m, errors.failed, "the values didn't fit");
         } else if (eq(u8, m.member, "Set")) {
             if (!eq(u8, m.signature, "ssv")) return error.BadMessage;
-            const i = o.interface(try r.string()) orelse return c.fail(m, errors.unknown_interface, "no such interface");
-            const at = i.property(try r.string()) orelse return c.fail(m, errors.unknown_property, "no such property");
+            const i, const at = named(o, try r.string(), try r.string()) catch |err| return switch (err) {
+                error.NoInterface => c.fail(m, errors.unknown_interface, "no such interface"),
+                error.NoProperty => c.fail(m, errors.unknown_property, "no such property"),
+            };
             const sig = try r.variant();
             const p = i.properties[at];
             const set = i.set orelse return c.fail(m, errors.property_read_only, "it can't be set");

@@ -332,9 +332,11 @@ pub fn isTerminal(fd: fd_t) bool {
     return linux.errno(linux.tcgetattr(fd, &t)) == .SUCCESS;
 }
 
-/// Bounds a socket's blocking reads or writes (SO_RCVTIMEO / SO_SNDTIMEO).
+/// Bounds a socket's blocking reads or writes (SO_RCVTIMEO / SO_SNDTIMEO), to the microsecond above.
+/// 0: no bound.
 pub fn setTimeout(fd: fd_t, which: enum { read, write }, ns: u64) Error!void {
-    const tv: linux.timeval = .{ .sec = @intCast(ns / std.time.ns_per_s), .usec = @intCast(ns % std.time.ns_per_s / 1000) };
+    const us = ns / 1000 + @intFromBool(ns % 1000 != 0);
+    const tv: linux.timeval = .{ .sec = @intCast(us / std.time.us_per_s), .usec = @intCast(us % std.time.us_per_s) };
     const opt: u32 = if (which == .read) linux.SO.RCVTIMEO else linux.SO.SNDTIMEO;
     _ = try check(linux.setsockopt(fd, linux.SOL.SOCKET, opt, std.mem.asBytes(&tv), @sizeOf(linux.timeval)));
 }

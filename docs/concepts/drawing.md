@@ -236,11 +236,12 @@ try painter.want(.{ .width = across.width(), .height = across.height(), .scale =
 canvas.image(box, 0, 2, painter.image(), 1);
 ```
 
-- It stands at the picture's bottom right corner and is clear elsewhere, so it can go over any colour.
+- It lies along the picture's bottom, highest at the right, and is clear above, so it can go over any colour. It
+  stands still at the right edge when the window gets wider.
 - It is painted once, and again only when the picture asked for is another one. At 160 × 116 logical
   pixels that takes well under a millisecond.
 - `Picture.size` makes the shape smaller; the grain stays as fine. A picture `Picture.tall * size`
-  logical pixels high holds all of it.
+  logical pixels high holds all of it. In a pane less high than that, clip it to the pane.
 - Don't put words on it. What has to lie there gets a solid plate, as Tally's keys have.
 
 ## Gliding

@@ -96,7 +96,7 @@ pub fn start(options: Options) void {
         .files = files catch null,
         .echo = options.echo == .always or std.meta.isError(files),
         .stderr_logged = options.stderr_logged,
-        .home = sys.Path.from(options.home) catch .{},
+        .home = sys.Path.from(std.mem.trimEnd(u8, options.home, "/")) catch .{},
         .run = undefined,
         .process = undefined,
     };
@@ -378,7 +378,12 @@ const echo = struct {
     fn shown(out: *[printed]u8, terminal: bool, text: []const u8) ![]const u8 {
         const clear = if (terminal) "\r\x1b[K" else "";
         const sep = if (app_len > 0) ": " else "";
-        return std.fmt.bufPrint(out, "{s}{s}{s}{s}\n", .{ clear, app_buf[0..app_len], sep, text });
+        const all = try std.fmt.bufPrint(out, "{s}{s}{s}{s}\n", .{ clear, app_buf[0..app_len], sep, text });
+        // A file's name or a program's output may hold escape sequences, which a terminal would obey.
+        for (all[clear.len..]) |*c| if (std.ascii.isControl(c.*) and c.* != '\n' and c.* != '\t') {
+            c.* = '?';
+        };
+        return all;
     }
 
     fn flush() void {
@@ -428,6 +433,7 @@ test "lines before start carry the app's name once it is set" {
     try std.testing.expectEqualStrings("odd\n", try echo.shown(&out, false, "odd"));
     setApp("tape");
     try std.testing.expectEqualStrings("tape: odd\n", try echo.shown(&out, false, "odd"));
+    try std.testing.expectEqualStrings("\r\x1b[Ktape: a?[2Jb\tc?\n", try echo.shown(&out, true, "a\x1b[2Jb\tc\r"));
     setApp(&@as([record.prefix_limit + 5]u8, @splat('x')));
     try std.testing.expectEqual(record.prefix_limit, app_len);
     _ = try echo.shown(&out, true, &@as([echo.width]u8, @splat('y')));
@@ -444,7 +450,7 @@ test "lines land in today's file as JSON, with the home folder hidden" {
     defer testing_dir.removeTree(folder.slice()) catch {};
     // The logger is one per process: this is the only test that starts it, and it stops it again
     // so no later test writes into the folder removed above.
-    start(.{ .app = "zuitest", .process = "window", .run = "abc", .folder = folder.slice(), .home = "/home/someone" });
+    start(.{ .app = "zuitest", .process = "window", .run = "abc", .folder = folder.slice(), .home = "/home/someone/" });
     defer {
         log = null;
         app_len = 0;

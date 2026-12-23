@@ -81,8 +81,8 @@ test "text: the baseline lands on a whole device pixel at 1.5×" {
     _ = try render.addText(&l, &fonts, .{ .size = 13 }, 0, 0.3, Color.white, "x", null);
     const run = l.commands.items[0].text;
     const s: f32 = 1.5;
-    // The command keeps the exact baseline; the renderer rounds it, so ink starts on a pixel row.
-    try testing.expect(@round(run.baseline * s) == @round(run.baseline * s));
+    // The command keeps the exact baseline, between two rows here; the renderer rounds it, so ink starts on a row.
+    try testing.expect(@round(run.baseline * s) != run.baseline * s);
     var cache: cache_mod.GlyphCache = try .init(testing.allocator, .{});
     defer cache.deinit();
     var renderer: render.Renderer = .{ .fonts = &fonts, .cache = &cache };

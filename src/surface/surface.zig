@@ -163,8 +163,8 @@ pub const Frame = struct {
     }
 };
 
-/// One `wl_surface` with its buffers, scale, damage and frame pacing. A role (`Toplevel`; layer
-/// and lock surfaces to come) owns one and sets its size from its configure.
+/// One `wl_surface` with its buffers, scale, damage and frame pacing. A role (`Toplevel`,
+/// `LayerSurface`, `LockSurface`) owns one and sets its size from its configure.
 pub const Surface = struct {
     /// The display it lives on.
     display: *Display,
@@ -466,7 +466,8 @@ pub const Surface = struct {
     }
 
     /// Keeps frames coming (an animation), or lets them stop. Even with nothing damaged, an
-    /// animating surface wants a frame after each frame callback.
+    /// animating surface wants a frame after each frame callback. Without callbacks
+    /// (`Options.frame_callbacks`) nothing paces it, so nothing keeps coming: mark damage on a clock.
     pub fn animate(s: *Surface, on: bool) void {
         s.animating = on;
     }
@@ -491,7 +492,7 @@ pub const Surface = struct {
     pub fn wantsFrame(s: *const Surface) bool {
         if (!s.configured or s.size[0] == 0 or s.size[1] == 0) return false;
         if (s.waiting()) return false;
-        return s.must_commit or s.damage_all or !s.damage.isEmpty() or s.animating;
+        return s.must_commit or s.damage_all or !s.damage.isEmpty() or (s.animating and s.options.frame_callbacks);
     }
 
     /// A buffer to draw the next frame into, sized for the current size and scale (new buffers

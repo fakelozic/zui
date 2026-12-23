@@ -628,6 +628,38 @@ test "segmented: keyed choices keep focus through a reorder and a new label; a r
     try testing.expectEqual(@as(usize, 1), s.panel);
 }
 
+test "focus goes to the widget after the one that went, however many before it go in the same build" {
+    const Rows = struct {
+        rows: []const []const u8,
+        fn view(ui: *Ui, s: *@This()) void {
+            ui.column(.{});
+            defer ui.end();
+            for (s.rows) |r| _ = ui.button(r, .{});
+        }
+    };
+    const Case = struct { []const []const u8, []const u8 };
+    for ([_]Case{
+        .{ &.{ "D", "E", "F" }, "D" }, // it was drawn third and D is first now: "third" would be F
+        .{ &.{ "A", "D", "E", "F" }, "D" },
+        .{ &.{ "New", "A", "B", "D", "E" }, "D" },
+        .{ &.{ "A", "B", "Undo", "D" }, "Undo" }, // what stands in its place now
+        .{ &.{ "A", "B" }, "B" }, // nothing after it: the last
+    }) |case| {
+        var h: Harness = undefined;
+        try h.init(testing.allocator, .{ .size = .{ 200, 300 }, .motion = false });
+        defer h.deinit();
+        var s: Rows = .{ .rows = &.{ "A", "B", "C", "D", "E", "F" } };
+        _ = try h.settle(Rows.view, &s);
+        for (0..3) |_| h.tap(.tab, .{});
+        _ = try h.settle(Rows.view, &s);
+        try testing.expect((try h.button("C")).focused);
+        s.rows = case[0];
+        h.ui.needs = true;
+        _ = try h.settle(Rows.view, &s);
+        try testing.expect((try h.button(case[1])).focused);
+    }
+}
+
 test "segmented: two choices with one label and no key are a duplicate id" {
     const Twice = struct {
         i: usize = 0,

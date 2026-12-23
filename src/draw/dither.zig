@@ -37,9 +37,9 @@ pub fn threshold(ix: i32, iy: i32) f32 {
     return (@as(f32, @floatFromInt(bayer[@intCast(iy & 3)][@intCast(ix & 3)])) + 0.5) / 16;
 }
 
-/// The dot size in whole device pixels for `logical` pixels at `scale`: at least 1.
+/// The dot size in whole device pixels for `logical` pixels at `scale`: 1 to 16,384.
 pub fn cellPx(scale: Scale, logical: f32) i32 {
-    return @max(1, @as(i32, @intFromFloat(@round(scale.px(logical)))));
+    return @intFromFloat(@round(std.math.clamp(scale.px(logical), 1, 1 << 14)));
 }
 
 /// Light running out from a touch, inside a box.
@@ -215,7 +215,7 @@ pub fn wipe(c: *Canvas, rect: Rect, w: Wipe) void {
             row_d = (t * (1 + w.band) - (cl.cy - top) / height) / w.band;
             // A whole row behind the band: one span.
             if (row_d >= 1) {
-                c.fillRect(.{ .x0 = area.x0, .y0 = cl.rect.y0, .x1 = area.x1, .y1 = cl.rect.y1 }, w.under);
+                c.fillRect(area.meet(.{ .x0 = area.x0, .y0 = cl.rect.y0, .x1 = area.x1, .y1 = cl.rect.y1 }), w.under);
                 it.skipRow();
                 continue;
             }
@@ -489,6 +489,19 @@ test "a wipe covers nothing at the start, all at the end, and the top first" {
     try testing.expectEqual(@as(usize, w * 5), top);
     try testing.expect(middle > 0 and middle < w * (24 - 5));
     try testing.expectEqual(@as(usize, 0), below);
+}
+
+test "a wipe stays inside its rectangle, where that cuts through the dots" {
+    const w = 40;
+    const h = 40;
+    var px: [w * h]u32 = undefined;
+    var c = testCanvas(&px, w, h, .one);
+    const under: Color = .hex(0x333333);
+    wipe(&c, .{ .x = 5, .y = 5, .w = 21, .h = 21 }, .{ .t = 1, .under = under, .edge = .hex(0xff8000), .dot = 4 });
+    try testing.expectEqual(@as(usize, 21 * 21), countChanged(&px));
+    // A dot as big as a float can say.
+    wipe(&c, .{ .x = 5, .y = 5, .w = 21, .h = 21 }, .{ .t = 0.5, .under = under, .edge = .hex(0xff8000), .dot = std.math.floatMax(f32) });
+    try testing.expectEqual(@as(usize, 21 * 21), countChanged(&px));
 }
 
 test "a glow lights only where a label is near, and is gone at the end" {

@@ -35,8 +35,8 @@ pub const Question = struct {
     /// Blanks and "/" part the words. The first eight words and 128 letters count.
     pub fn init(typed: []const u8) Question {
         var q: Question = .{};
-        var it = std.mem.tokenizeAny(u8, typed, " \t\r\n/");
-        while (it.next()) |w| {
+        var left = typed;
+        while (nextWord(&left)) |w| {
             if (q.count == max_words) break;
             var s: Squeezed = undefined;
             s.of(w);
@@ -186,7 +186,7 @@ const Class = enum {
     fn of(u: u21) Class {
         return switch (u) {
             'a'...'z' => .small,
-            'A'...'Z', 0xc0...0xd6, 0xd8...0xde, 0x391...0x3a9, 0x400...0x42f => .capital,
+            'A'...'Z', 0xc0...0xd6, 0xd8...0xde, 0x391...0x3a9, 0x400...0x42f, 0x531...0x556 => .capital,
             '0'...'9' => .digit,
             0xad, 0x300...0x36f, 0x200b...0x200f, 0x2060...0x2064, 0x20d0...0x20ff, 0x3099...0x309a, 0xfe00...0xfe0f => .mark,
             0xaa, 0xb5, 0xba => .small,
@@ -206,6 +206,28 @@ const Class = enum {
         };
     }
 };
+
+/// The next word of `left`, which then starts after it. Also parted by the blanks that aren't one byte: the no-break
+/// spaces (a web page's, a French keyboard's) and the wide one that Japanese and Chinese keyboards type.
+fn nextWord(left: *[]const u8) ?[]const u8 {
+    const blanks = [_][]const u8{ " ", "\t", "\r", "\n", "/", "\u{a0}", "\u{202f}", "\u{3000}" };
+    const s = left.*;
+    var from: usize = 0;
+    var at: usize = 0;
+    while (at < s.len) {
+        const blank = for (blanks) |b| {
+            if (std.mem.startsWith(u8, s[at..], b)) break b.len;
+        } else {
+            at += 1;
+            continue;
+        };
+        if (at > from) break;
+        at += blank;
+        from = at;
+    }
+    left.* = s[at..];
+    return if (at > from) s[from..at] else null;
+}
 
 /// A letter with an accent and the one without, sorted by the first.
 const Plain = struct { whole: u16, base: u16 };
@@ -242,13 +264,19 @@ fn plain(given: u21) u21 {
     }
     return switch (c) {
         'A'...'Z', 0xc0...0xcf, 0xd1...0xd6, 0xd9...0xdd, 0x391...0x3a9, 0x410...0x42f => c + 32,
-        0x100...0x10f, 0x112...0x12f, 0x132...0x137, 0x14a...0x177 => c | 1,
+        0x100...0x10f, 0x112...0x125, 0x128...0x12f, 0x132...0x137, 0x14a...0x177 => c | 1,
         0x139...0x140, 0x143...0x148 => c + (c & 1),
         0x400...0x40f => c + 80,
         0x3c2 => 0x3c3, // ς is σ at a word's end
+        0x18f => 0x259, // Azerbaijani Ə
+        0x490...0x4bf, 0x4d0...0x52f => c | 1, // Ukrainian Ґ, Kazakh Қ, Ң, Ү, Ө
+        0x4c0 => 0x4cf,
+        0x4c1...0x4ce => c + (c & 1),
+        0x531...0x556 => c + 48, // Armenian
         0xf8, 0xd8 => 'o',
         0x142, 0x141 => 'l',
         0x111, 0x110, 0xf0, 0xd0 => 'd',
+        0x127, 0x126 => 'h',
         0x131, 0x130 => 'i',
         else => c,
     };
@@ -373,6 +401,11 @@ test "find: small letters, no accents, no signs" {
         .{ "Œuvre Æsir Þór", "oeuvreaesirthor" },
         .{ "Ｗｉ－Ｆｉ　５", "wifi5" },
         .{ "Đĺ Ø", "dlo" },
+        // Capitals of Ukrainian, Kazakh, Azerbaijani, Armenian and Maltese.
+        .{ "ҐҚҢҮӨҺ", "ґқңүөһ" },
+        .{ "ӘƏ", "әə" },
+        .{ "ՀԱՅ", "հայ" },
+        .{ "Ħal", "hal" },
     }) |c| {
         s.of(c[0]);
         var buf: [100]u8 = undefined;
@@ -518,6 +551,15 @@ test "find: which names begin with what was typed" {
         try testing.expect(Question.init(c[1]).begins(c[0]));
     }
     try testing.expect(!Question.init("lisbon").begins("Trip to Lisbon") and !Question.init("tripp").begins("Trip"));
+}
+
+test "find: a blank wider than one byte parts words as well" {
+    for ([_][]const u8{ "dark mode", "dark\u{a0}mode", "dark\u{202f}mode", "\u{3000}dark\u{3000}\u{3000}mode\u{a0}", "/dark/mode" }) |typed| {
+        const q: Question = .init(typed);
+        try testing.expectEqual(2, q.count);
+        try testing.expect(q.score(&.{"Mode, dark"}, .{}) > 0);
+    }
+    try testing.expect(Question.init("\u{a0}\u{3000}").empty());
 }
 
 test "find: long and broken text is safe, and a question can be copied" {
