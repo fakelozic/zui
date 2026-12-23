@@ -372,6 +372,40 @@ fn editKey(k: *const input.KeyEvent) ?ui.event.Key {
     };
 }
 
+/// Gives `field` a key, for an app that takes the seat's keys itself: letters, Backspace and Delete,
+/// the arrows, Home and End, with Shift to select and Ctrl to go by words; Ctrl+A selects all, Ctrl+Z
+/// takes back, Ctrl+Shift+Z and Ctrl+Y make again. True: the key was for the field (even when nothing
+/// changed); draw it again. False: it means something to the app, as Enter, Escape, Up, Down and Ctrl+C do.
+/// With `input.Options.compose`, letters come as commits instead: `field.put(gpa, commit.text())`.
+pub fn fieldKey(field: *text.Field, gpa: std.mem.Allocator, k: *const input.KeyEvent) bool {
+    const mods = k.mods;
+    if (!k.down() or mods.alt or mods.super) return false;
+    const step: text.field.Step = if (mods.ctrl) .word else .letter;
+    if (editKey(k)) |key| {
+        switch (key) {
+            .left => field.move(.back, step, mods.shift),
+            .right => field.move(.on, step, mods.shift),
+            .home => field.move(.back, .all, mods.shift),
+            .end => field.move(.on, .all, mods.shift),
+            .backspace => field.erase(gpa, .back, step),
+            .delete => field.erase(gpa, .on, step),
+            else => return false,
+        }
+        return true;
+    }
+    if (mods.ctrl) {
+        if (k.isKey(.a) and !mods.shift) field.pickAll() else if (k.isKey(.z)) {
+            _ = if (mods.shift) field.redo(gpa) else field.undo(gpa);
+        } else if (k.isKey(.y) and !mods.shift) {
+            _ = field.redo(gpa);
+        } else return false;
+        return true;
+    }
+    if (k.text().len == 0) return false;
+    field.put(gpa, k.text());
+    return true;
+}
+
 fn push(out: *[max_events]ui.Event, n: *usize, e: ui.Event) void {
     if (n.* == out.len) return;
     out[n.*] = e;
@@ -392,4 +426,44 @@ test {
     std.testing.refAllDecls(@This());
     std.testing.refAllDecls(Runner(struct {}));
     _ = @import("tests.zig");
+}
+
+fn typedKey(key: input.Key, letters: []const u8, mods: input.Mods) input.KeyEvent {
+    var k: input.KeyEvent = .{ .key = key, .state = .pressed, .mods = mods };
+    @memcpy(k.text_buf[0..letters.len], letters);
+    k.text_len = @intCast(letters.len);
+    return k;
+}
+
+test "fieldKey: typing, moving, selecting and undoing, and what isn't the field's" {
+    const gpa = std.testing.allocator;
+    var f: text.Field = .{};
+    defer f.deinit(gpa);
+    const say = struct {
+        fn it(field: *text.Field, key: input.Key, letters: []const u8, mods: input.Mods) bool {
+            return fieldKey(field, std.testing.allocator, &typedKey(key, letters, mods));
+        }
+    }.it;
+    for ([_]input.Key{ .o, .n, .e, .space, .t, .w, .o }, [_][]const u8{ "o", "n", "e", " ", "t", "w", "o" }) |k, s| try std.testing.expect(say(&f, k, s, .{}));
+    try std.testing.expectEqualStrings("one two", f.text());
+    try std.testing.expect(say(&f, .left, "", .{ .ctrl = true, .shift = true }));
+    try std.testing.expectEqualStrings("two", f.picked());
+    try std.testing.expect(say(&f, .backspace, "", .{}));
+    try std.testing.expectEqualStrings("one ", f.text());
+    try std.testing.expect(say(&f, .z, "", .{ .ctrl = true }));
+    try std.testing.expectEqualStrings("one two", f.text());
+    try std.testing.expect(say(&f, .z, "", .{ .ctrl = true, .shift = true }));
+    try std.testing.expectEqualStrings("one ", f.text());
+    try std.testing.expect(say(&f, .a, "", .{ .ctrl = true }));
+    try std.testing.expectEqualStrings("one ", f.picked());
+    try std.testing.expect(say(&f, .home, "", .{}));
+    try std.testing.expect(say(&f, .delete, "", .{}));
+    try std.testing.expectEqualStrings("ne ", f.text());
+    for ([_]input.Key{ .enter, .escape, .up, .down, .tab, .f1 }) |k| try std.testing.expect(!say(&f, k, "", .{}));
+    try std.testing.expect(!say(&f, .c, "", .{ .ctrl = true }) and !say(&f, .v, "", .{ .ctrl = true }));
+    try std.testing.expect(!say(&f, .x, "x", .{ .alt = true }) and !say(&f, .left, "", .{ .alt = true }));
+    var up = typedKey(.x, "x", .{});
+    up.state = .released;
+    try std.testing.expect(!fieldKey(&f, gpa, &up));
+    try std.testing.expectEqualStrings("ne ", f.text());
 }

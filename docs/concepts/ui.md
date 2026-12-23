@@ -237,7 +237,8 @@ fn searchView(ui: *Ui, s: *Search) void {
 
 This is typing, not a text field: the app keeps the text and the caret, draws them and moves the
 caret. Selection, the clipboard, Ctrl+A and Ctrl+Backspace (letters with Ctrl aren't `ui.Key`s),
-and placing the caret where the pointer pressed are not there yet.
+and placing the caret where the pointer pressed are not there yet. An app that takes the seat's keys
+itself has them all in [`zui.Field`](find.md#the-line-people-type-in).
 
 ## Theme
 

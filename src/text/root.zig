@@ -31,6 +31,10 @@ pub const colr = @import("colr.zig");
 pub const pictures = @import("pictures.zig");
 /// A font's family name from its own file.
 pub const name = @import("name.zig");
+/// Search by name: `find.Question`.
+pub const find = @import("find.zig");
+/// One line of text being typed.
+pub const field = @import("field.zig");
 
 /// A parsed TrueType font.
 pub const Font = font.Font;
@@ -60,6 +64,8 @@ pub const Pen = layout.Pen;
 pub const GlyphCache = cache.GlyphCache;
 /// Draws text runs during a replay.
 pub const Renderer = render.Renderer;
+/// One line of text being typed: words, caret, selection, undo.
+pub const Field = field.Field;
 /// How wide a string is.
 pub const measure = layout.measure;
 /// See `layout.ink`.
@@ -97,6 +103,8 @@ test {
     _ = @import("kept.zig");
     _ = @import("memo.zig");
     std.testing.refAllDecls(name);
+    _ = find;
+    std.testing.refAllDecls(Field);
     std.testing.refAllDecls(emoji.EmojiFont);
     std.testing.refAllDecls(colr.Colr);
     std.testing.refAllDecls(pictures.Pictures);

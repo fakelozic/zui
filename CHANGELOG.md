@@ -5,6 +5,9 @@ Every change an app might notice, newest first. Breaking changes say how to migr
 
 ## 0.2.0-dev (unreleased)
 
+- [Search by name](docs/concepts/find.md): `zui.find.Question` finds "Wi-Fi" for "wifi" and "São Paulo" for
+  "sao paulo", takes the words in any order, and forgives small mistakes when asked. `zui.Field` is the line
+  people type in: whole letters, selection, paste and undo. `zui.runner.fieldKey` gives it keys.
 - [Scrolling](docs/concepts/drawing.md#scrolling) a page of text takes about half the time: pixels
   that only go up or down are moved, not drawn again. `zui.run` does it. In a window of your own, call
   `surface.damageChange(&out.change, chrome.edges(&window))` instead of `damageRegion`, and scroll by
