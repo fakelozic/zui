@@ -183,20 +183,10 @@ pub const Theme = struct {
 };
 
 /// WCAG 2's contrast ratio of two opaque colours, 1 to 21.
-pub fn contrast(a: Color, b: Color) f32 {
-    const la = luminance(a);
-    const lb = luminance(b);
-    return (@max(la, lb) + 0.05) / (@min(la, lb) + 0.05);
-}
+pub const contrast = draw.color.contrast;
 
 /// WCAG 2's relative luminance of an opaque colour.
-pub fn luminance(c: Color) f32 {
-    return 0.2126 * linear(c.r) + 0.7152 * linear(c.g) + 0.0722 * linear(c.b);
-}
-
-fn linear(v: f32) f32 {
-    return if (v <= 0.03928) v / 12.92 else std.math.pow(f32, (v + 0.055) / 1.055, 2.4);
-}
+pub const luminance = draw.color.luminance;
 
 /// `top` laid over the opaque `under`, as source-over blends it.
 pub fn over(top: Color, under: Color) Color {

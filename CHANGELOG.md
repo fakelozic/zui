@@ -5,6 +5,13 @@ Every change an app might notice, newest first. Breaking changes say how to migr
 
 ## 0.2.0-dev (unreleased)
 
+- Edges from faint to sharp: `Border.on(fill, strength)` and `Border.lit`, one device pixel wide, by their contrast with
+  the box they are on. `Border.over`, `Border.bottom`, `Border.hairline`. See docs/concepts/drawing.md.
+- Sharp symbols: `PathStyle.sharp` puts a symbol's straight lines on whole pixels at every scale. `Canvas.symbol`.
+- Pictures drawn smaller than they are have no jagged edges any more, and lose nothing thin. That takes longer: a
+  12-megapixel photo 16 ms instead of 4. `draw.Fitted` makes each once, sharper, and keeps it; `draw.resize`.
+- A line of more than 64 segments (a chart) is drawn in under a millisecond, not in 70 to 650.
+- `draw.color.contrast` and `luminance`, which `ui.theme` still has too.
 - Fixed: `Field.set` stopped the app when given a file's name that isn't UTF-8; such a byte is now one letter, as
   it is drawn. Undoing Backspace no longer leaves the letter selected, so typing goes on after it.
 - Fixed: accents drawn as a glyph of their own were cut off, in many fonts entirely (Noto Sans, Hack). A glyph's

@@ -477,9 +477,9 @@ fn drawItem(l: *List, it: Item, x: f32, y: f32, picture: []const u32) !void {
     const rect: Rect = .{ .x = x + it.x, .y = y + it.y, .w = it.w, .h = it.h };
     switch (it.kind) {
         .plain => try l.box(rect, .{ .fill = it.color }, null),
-        .card => try l.box(rect, .{ .radius = 4, .fill = it.color, .border = .{ .width = 1, .color = Color.white.withAlpha(0.3) } }, null),
+        .card => try l.box(rect, .{ .radius = 4, .fill = it.color, .border = .{ .width = 1, .color = Color.white.withAlpha(0.3), .bottom = if (it.color.r > 0.5) .black else null, .over = it.color.g > 0.5 } }, null),
         .shaded => try l.box(rect, .{ .radius = 3, .fill = it.color }, .{ .dy = 1, .blur = 5, .color = Color.black.withAlpha(0.6) }),
-        .icon => try l.path(rect, .{ 24, 24 }, &.{&.{ .{ 4, 4 }, .{ 20, 12 }, .{ 4, 20 } }}, .{ .fill = it.color, .stroke = Color.white.withAlpha(0.5), .stroke_width = 1.5, .closed = true }),
+        .icon => try l.path(rect, .{ 24, 24 }, &.{&.{ .{ 4, 4 }, .{ 20, 12 }, .{ 4, 20 } }}, .{ .fill = it.color, .stroke = Color.white.withAlpha(0.5), .stroke_width = 1.5, .closed = true, .sharp = if (it.color.r > 0.5) 1 else 0 }),
         .picture => try l.image(.{ .rect = rect, .radius = 3, .image = .{ .pixels = picture, .width = 16, .height = 12 } }),
         .words => try l.text(.{ .bounds = rect.inset(-1), .x = rect.x, .baseline = rect.bottom() - 1, .face = 0, .size = 5, .color = it.color }, "scrolled"),
         .blend => {
@@ -631,6 +631,50 @@ fn drawIcons(l: *List) !void {
     try l.path(.{ .x = 72, .y = 8, .w = 24, .h = 24 }, .{ 24, 24 }, &.{ &.{ .{ 7, 5 }, .{ 11, 5 }, .{ 11, 19 }, .{ 7, 19 } }, &.{ .{ 13, 5 }, .{ 17, 5 }, .{ 17, 19 }, .{ 13, 19 } } }, .{ .fill = Color.hex(0xffcc55) });
 }
 
+/// From faint to sharp, twice: edges on a card's own fill, and one symbol. Then a picture made small.
+fn drawSharpness(l: *List) !void {
+    for ([_]u24{ 0x20222c, 0xffffff }, 0..) |hex, i| {
+        const y: f32 = 8 + @as(f32, @floatFromInt(i)) * 34;
+        for ([_]f32{ 0.1, 0.2, 0.5, 1 }, 0..) |strength, n| {
+            const fill = Color.hex(hex);
+            try l.box(.{ .x = 8 + @as(f32, @floatFromInt(n)) * 34, .y = y, .w = 28, .h = 26 }, .{ .radius = 8, .exponent = 2.378, .fill = fill, .border = if (n % 2 == 0) .on(fill, strength) else .lit(fill, strength) }, null);
+        }
+    }
+    const window = [_][2]f32{ .{ 3, 4 }, .{ 21, 4 }, .{ 21, 17 }, .{ 3, 17 } };
+    const ring = comptime blk: {
+        @setEvalBranchQuota(10_000);
+        var p: [32][2]f32 = undefined;
+        for (&p, 0..) |*q, i| {
+            const turn = std.math.tau * @as(f32, @floatFromInt(i)) / 32;
+            q.* = .{ 15 + 3.5 * @cos(turn), 10.5 + 3.5 * @sin(turn) };
+        }
+        break :blk p;
+    };
+    for ([_]f32{ 0, 0.5, 1 }, 0..) |sharp, n| {
+        try l.path(.{ .x = 148.3, .y = 8.4 + @as(f32, @floatFromInt(n)) * 20, .w = 16, .h = 16 }, .{ 24, 24 }, &.{ &window, &.{ .{ 9, 4 }, .{ 9, 17 } }, &.{ .{ 6, 21 }, .{ 18, 21 } }, &ring }, .{ .stroke = .hex(0xc9cbd7), .stroke_width = 1.17, .closed = true, .sharp = sharp });
+    }
+    // Thin rings, which a picture drawn small loses first.
+    const rings = struct {
+        const pixels = blk: {
+            @setEvalBranchQuota(200_000);
+            var p: [96 * 96]u32 = @splat(0);
+            for (0..96) |y| for (0..96) |x| {
+                const dx = @as(f32, @floatFromInt(x)) - 47.5;
+                const dy = @as(f32, @floatFromInt(y)) - 47.5;
+                const far = @sqrt(dx * dx + dy * dy);
+                if (far < 47) p[y * 96 + x] = if (@mod(far, 12) < 2) 0xffffffff else 0xff3355cc;
+            };
+            break :blk p;
+        };
+    };
+    try l.image(.{ .rect = .{ .x = 172, .y = 8, .w = 24, .h = 24 }, .image = .{ .pixels = &rings.pixels, .width = 96, .height = 96 } });
+    try l.image(.{ .rect = .{ .x = 172, .y = 40, .w = 16, .h = 16 }, .image = .{ .pixels = &rings.pixels, .width = 96, .height = 96 } });
+}
+
+test "golden: edges and symbols from faint to sharp, and a picture made small" {
+    try renderGolden("sharpness", .xrgb8888, Color.hex(0x101116), 204, 76, drawSharpness);
+}
+
 test "golden: boxes, radii, corner exponents and borders" {
     try renderGolden("boxes", .xrgb8888, Color.hex(0x18181c), 160, 68, drawBoxes);
 }
@@ -670,4 +714,33 @@ test "the Glow look's light, painted once and laid in a pane's corner" {
     const ground = glow.dark.bg.premultiplied().pixel() | 0xff000000;
     try testing.expectEqual(ground, pixels[0]);
     try testing.expect(pixels[pixels.len - 1] != ground);
+}
+
+test "a card and its app icon, sharp at any scale" {
+    var fitted: @import("root.zig").Fitted = .{ .gpa = testing.allocator };
+    defer fitted.deinit();
+    const from: [64 * 64]u32 = @splat(0xff3355cc);
+    const icon: canvas_mod.Image = .{ .pixels = &from, .width = 64, .height = 64 };
+    const line = [_][2]f32{ .{ 5, 5 }, .{ 5, 19 }, .{ 19, 19 } };
+    var l: List = .init(testing.allocator);
+    defer l.deinit();
+    const scale: Scale = .{ .per120 = 150 };
+    const card: Rect = .{ .x = 4, .y = 4, .w = 72, .h = 40 };
+    // snippet: sharp
+    const flat = Color.hex(0x20222c);
+    // Lit from above, and faint: 0.2 of the way to a line anyone can point at.
+    try l.box(card, .{ .radius = 10, .fill = flat, .border = .lit(flat, 0.2) }, null);
+    // The icon as big as it is on this screen, made once and kept.
+    const at: Rect = .{ .x = card.x + 8, .y = card.y + 8, .w = 24, .h = 24 };
+    const size = at.snap(scale);
+    try l.image(.{ .rect = at, .image = fitted.get(icon, size.width(), size.height()) });
+    // A symbol on whole pixels.
+    try l.path(.{ .x = card.x + 44, .y = card.y + 12, .w = 16, .h = 16 }, .{ 24, 24 }, &.{&line}, .{ .stroke = .white, .stroke_width = 1.2, .sharp = 1 });
+    // end-snippet
+    var px: [100 * 60]u32 = undefined;
+    var c: Canvas = .init(&px, 100, 60, .xrgb8888, scale);
+    replay_mod.replayAll(&c, &l, .{ .background = .hex(0x101116) });
+    fitted.end();
+    try testing.expectEqual(1, fitted.kept.items.len);
+    try testing.expectEqual(@as(u32, 0xff3355cc), px[30 * 100 + 30]);
 }

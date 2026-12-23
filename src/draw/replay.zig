@@ -254,8 +254,7 @@ fn draw(c: *Canvas, l: *const List, cmd: *const list_mod.Command, opts: Options)
         .path => |*p| {
             const pts = l.pointsOf(p);
             const ends = l.endsOf(p);
-            if (!p.style.fill.isClear()) c.path(p.rect, p.view, pts, ends, p.style.fill);
-            if (!p.style.stroke.isClear()) c.stroke(p.rect, p.view, pts, ends, p.style.closed, p.style.stroke_width, p.style.stroke);
+            c.symbol(p.rect, p.view, pts, ends, p.style);
         },
         .dither => |*d| switch (d.effect) {
             .burst => |b| dither.burst(c, d.rect, b.radius, b.exponent, b.light),

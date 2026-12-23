@@ -46,6 +46,8 @@ pub const corner = @import("corner.zig");
 pub const dither = @import("dither.zig");
 /// The Glow look: its colours and its light.
 pub const glow = @import("glow.zig");
+/// Pictures made smaller or bigger, sharply, and kept at that size.
+pub const resize = @import("resize.zig");
 
 /// A colour with straight alpha.
 pub const Color = color.Color;
@@ -73,6 +75,8 @@ pub const Shadow = canvas.Shadow;
 pub const Gradient = canvas.Gradient;
 /// A premultiplied picture.
 pub const Image = canvas.Image;
+/// Pictures kept at the size they are shown in.
+pub const Fitted = resize.Fitted;
 /// The default corner exponent (5, G2).
 pub const g2_exponent = canvas.g2_exponent;
 /// The exponent of a circular corner (2).

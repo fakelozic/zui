@@ -50,6 +50,82 @@ pub const Border = struct {
     /// In logical pixels. Snapped to whole device pixels, at least one when above 0.
     width: f32 = 0,
     color: Color = .transparent,
+    /// At the bottom, when it isn't `color` all the way: it runs from the one to the other.
+    bottom: ?Color = null,
+    /// A see-through border lets the box's own fill through, as in CSS. Otherwise it lies beside the fill, and
+    /// what is behind the box shows through.
+    over: bool = false,
+
+    /// The width of one device pixel, at every scale.
+    pub const hairline: f32 = 0.001;
+
+    /// The edge of a box filled with `fill`, from 0 (none) by 0.2 (a card: there, and not noticed) to 1 (sharp: 3:1, by
+    /// which anyone finds a control). A hairline lighter than a dark fill, or darker than a light one. Equal steps of
+    /// `strength` look like equal steps on any fill.
+    pub fn on(fill: Color, strength: f32) Border {
+        if (!(strength > 0)) return .{};
+        return .{ .width = hairline, .color = edgeOf(fill, strength), .over = true };
+    }
+
+    /// `on` with the light from above: a dark box shines most along its top, a light one is darkest along its
+    /// bottom. For what is raised: a card, a button, an app's icon.
+    pub fn lit(fill: Color, strength: f32) Border {
+        if (!(strength > 0)) return .{};
+        const most = edgeOf(fill, strength);
+        const least = edgeOf(fill, strength * 0.5);
+        const lighter = most.r > 0.5;
+        return .{ .width = hairline, .color = if (lighter) most else least, .bottom = if (lighter) least else most, .over = true };
+    }
+
+    /// White or black, as see-through as it takes for a contrast of 3 to the power of `strength` on `fill`.
+    fn edgeOf(fill: Color, strength: f32) Color {
+        const solid = fill.withAlpha(1);
+        // Up to here white reaches 3:1, and from 0.1 black does.
+        const ink: Color = if (color_mod.luminance(solid) < 0.18) .white else .black;
+        const wanted = std.math.pow(f32, 3, @min(strength, 1));
+        var low: f32 = 0;
+        var high: f32 = 1;
+        for (0..12) |_| {
+            const middle = (low + high) / 2;
+            if (color_mod.contrast(solid.mix(ink, middle), solid) < wanted) low = middle else high = middle;
+        }
+        return ink.withAlpha(high);
+    }
+
+    fn shows(b: Border) bool {
+        return !b.color.isClear() or !(b.bottom orelse Color.transparent).isClear();
+    }
+
+    /// Its colours along a box from `y0` to `y1`, over `fill` or beside it.
+    fn inks(b: Border, fill: Premul, y0: i32, y1: i32) Inks {
+        const first: Inks = .{ .fill = if (b.over) fill else .zero, .top = b.color };
+        const last = b.bottom orelse return first;
+        const rows: f32 = @floatFromInt(@max(y1 - y0 - 1, 1));
+        return .{ .fill = first.fill, .top = b.color, .bottom = last, .y0 = y0, .share = 1 / rows };
+    }
+};
+
+const Inks = struct {
+    fill: Premul,
+    top: Color,
+    bottom: ?Color = null,
+    y0: i32 = 0,
+    share: f32 = 0,
+
+    fn at(s: *const Inks, y: usize) Premul {
+        const last = s.bottom orelse return s.put(s.top);
+        const far = @as(f32, @floatFromInt(@as(i32, @intCast(y)) - s.y0)) * s.share;
+        // Mixed as they are blended, so that a clear end doesn't darken the way there.
+        const t = std.math.clamp(far, 0, 1);
+        const a = s.top.a + (last.a - s.top.a) * t;
+        if (!(a > 0)) return s.put(.transparent);
+        const k = last.a * t / a;
+        return s.put(s.top.withAlpha(1).mix(last.withAlpha(1), k).withAlpha(a));
+    }
+    fn put(s: *const Inks, color: Color) Premul {
+        const p = color.premultiplied();
+        return s.fill.scale(255 - p.a).plus(p);
+    }
 };
 
 /// How a box is filled and edged.
@@ -60,6 +136,28 @@ pub const BoxStyle = struct {
     exponent: f32 = g2_exponent,
     fill: Color = .transparent,
     border: Border = .{},
+};
+
+/// How a path is painted: filled, stroked, or both (fill first).
+pub const PathStyle = struct {
+    fill: Color = .transparent,
+    stroke: Color = .transparent,
+    /// Stroke width in logical pixels.
+    stroke_width: f32 = 0,
+    /// Whether the stroke joins each contour's end to its start.
+    closed: bool = false,
+    /// How sharp its upright and level lines are, from 0 to 1. At 0 it is drawn where it is, soft where a line lies
+    /// between two device pixels. Up to 0.5 the lines move onto the pixels, as thick as they are, and what lies
+    /// between them moves along, so the shape stays whole. From there to 1 the thickness goes to a whole number of
+    /// pixels too: as clear as can be, and a little lighter or bolder at 1.25× than at 1×. For symbols; keep 0 for what
+    /// moves, which would jump from pixel to pixel.
+    sharp: f32 = 0,
+
+    /// How far beyond its rectangle it can reach, in device pixels.
+    pub fn reach(p: PathStyle, scale: Scale) i32 {
+        const line = geom.toInt(@ceil(scale.px(@max(p.stroke_width, 0)) / 2)) + 1;
+        return if (p.sharp > 0) line + Grid.most_moved else line;
+    }
 };
 
 /// A soft shadow, as CSS `box-shadow` describes one (outer shadows only).
@@ -111,6 +209,14 @@ pub const Scratch = struct {
     pub const side = 512;
     mask: [side * side]f32 = undefined,
     acc: [(side + 2) * side]f32 = undefined,
+
+    /// The same memory for a long stroke, which needs neither.
+    fn segments(s: *Scratch) []StrokeSegment {
+        return @ptrCast(s.acc[0 .. s.acc.len - s.acc.len % (@sizeOf(StrokeSegment) / 4)]);
+    }
+    fn numbers(s: *Scratch) []u32 {
+        return @ptrCast(&s.mask);
+    }
 };
 
 /// Optional storage for repeated corners and shadows. Initialise with `.{}`.
@@ -268,9 +374,11 @@ pub const Canvas = struct {
         const shape: Shape = .{ .cx = rect.x * s + hw, .cy = rect.y * s + hh, .hw = hw, .hh = hh, .r = if (radius > 0) @min(radius, @min(hw, hh)) else 0, .e = clampExponent(style.exponent) };
         const bw = @min(c.scale.line(style.border.width), @min(hw, hh));
         const fill = style.fill.premultiplied();
-        const edge = if (bw > 0) style.border.color.premultiplied() else Premul.zero;
-        if (fill.a == 0 and edge.a == 0) return;
+        const whole_box = rect.snap(c.scale);
+        const inks = style.border.inks(fill, whole_box.y0, whole_box.y1);
+        if (fill.a == 0 and !(bw > 0 and style.border.shows())) return;
         for (@intCast(area.y0)..@intCast(area.y1)) |y| {
+            const edge = if (bw > 0) inks.at(y) else Premul.zero;
             const py = @as(f32, @floatFromInt(y)) + 0.5;
             var x: usize = @intCast(area.x0);
             const end: usize = @intCast(area.x1);
@@ -309,17 +417,19 @@ pub const Canvas = struct {
         const shape = Shape.init(outer, c.scale.px(style.radius), style.exponent);
         const bw = @min(c.scale.line(style.border.width), @min(shape.hw, shape.hh));
         const fill = style.fill.premultiplied();
-        const edge = if (bw > 0) style.border.color.premultiplied() else Premul.zero;
-        if (fill.a == 0 and edge.a == 0) return;
+        const inks = style.border.inks(fill, outer.y0, outer.y1);
+        if (fill.a == 0 and !(bw > 0 and style.border.shows())) return;
         // Pixels at least this far inside are solid fill: no edge, no border.
         const solid = 0.5 + bw;
         // A quarter at a time, mirrored; the paths below are for small clips of big boxes.
-        if (c.boxQuarters(outer, area, shape, bw, fill, edge, solid)) return;
+        const changes = bw > 0 and style.border.bottom != null;
+        if (!changes and c.boxQuarters(outer, area, shape, bw, fill, if (bw > 0) inks.at(0) else Premul.zero, solid)) return;
         const cache = if (shape.r > 0) c.tryCache() else null;
         defer if (cache) |owned| c.doneWith(owned);
         const corner = if (cache) |owned| Corner.get(owned, shape, outer, c.split) else null;
         const radius: i32 = if (corner != null) @intFromFloat(shape.r) else 0;
         for (@intCast(area.y0)..@intCast(area.y1)) |y| {
+            const edge = if (bw > 0) inks.at(y) else Premul.zero;
             const py = @as(f32, @floatFromInt(y)) + 0.5;
             const iy: i32 = @intCast(y);
             const cy = @min(iy - outer.y0, outer.y1 - 1 - iy);
@@ -685,15 +795,37 @@ pub const Canvas = struct {
         }
     }
 
+    /// A path as `style` says: what a `List`'s `path` draws. The points, `view` and `ends` are as in `path`.
+    pub fn symbol(c: *Canvas, rect: Rect, view: [2]f32, points: []const [2]f32, ends: []const u32, style: PathStyle) void {
+        if (!(style.sharp > 0)) {
+            if (!style.fill.isClear()) c.path(rect, view, points, ends, style.fill);
+            if (!style.stroke.isClear()) c.stroke(rect, view, points, ends, style.closed, style.stroke_width, style.stroke);
+            return;
+        }
+        if (!(view[0] > 0 and view[1] > 0)) return;
+        const full = rect.cover(c.scale, style.reach(c.scale));
+        if (c.bounds(full).isEmpty()) return;
+        const stroked = !style.stroke.isClear() and style.stroke_width > 0;
+        const width = if (stroked) style.stroke_width * c.scale.factor() else 0;
+        const m = mapping(c, rect, view, full).sharpened(points, ends, style.closed or !stroked, width, @min(style.sharp * 2, 1));
+        if (!style.fill.isClear()) c.fillMapped(full, m, points, ends, style.fill);
+        if (stroked) c.strokeMapped(full, m, points, ends, style.closed, (width + (wholeWidth(width) - width) * std.math.clamp(style.sharp * 2 - 1, 0, 1)) / 2, style.stroke);
+    }
+
     /// A filled path. `points` are in a `view[0]` × `view[1]` box drawn into the logical `rect`;
     /// `ends[i]` is where contour `i` ends in `points` (each contour closes itself). Overlaps join
     /// (non-zero). Paths bigger than the scratch (512 device pixels a side) are skipped.
     pub fn path(c: *Canvas, rect: Rect, view: [2]f32, points: []const [2]f32, ends: []const u32, fill: Color) void {
+        if (!(view[0] > 0 and view[1] > 0)) return;
+        const full = rect.cover(c.scale, 1);
+        c.fillMapped(full, mapping(c, rect, view, full), points, ends, fill);
+    }
+
+    fn fillMapped(c: *Canvas, full: DeviceRect, m: Mapping, points: []const [2]f32, ends: []const u32, fill: Color) void {
         const p = fill.premultiplied();
-        if (p.a == 0 or !(view[0] > 0 and view[1] > 0)) return;
+        if (p.a == 0) return;
         // Rasterise the whole path, not only the clipped part, so a clipped redraw gives the
         // same coverage as a full one.
-        const full = rect.cover(c.scale, 1);
         const area = c.bounds(full);
         if (area.isEmpty()) return;
         const w: usize = full.width();
@@ -702,7 +834,6 @@ pub const Canvas = struct {
         const cov = c.scratch.mask[0 .. w * h];
         @memset(cov, 0);
         var r: raster.Raster = .init(&c.scratch.acc, w, h);
-        const m = mapping(c, rect, view, full);
         var start: usize = 0;
         for (ends) |end_raw| {
             const end = @min(end_raw, points.len);
@@ -722,23 +853,36 @@ pub const Canvas = struct {
     /// (distance to the nearest segment, as lull and tape draw their icons). `closed` joins each
     /// contour's last point to its first.
     pub fn stroke(c: *Canvas, rect: Rect, view: [2]f32, points: []const [2]f32, ends: []const u32, closed: bool, width: f32, color: Color) void {
-        const p = color.premultiplied();
-        if (p.a == 0 or !(view[0] > 0 and view[1] > 0) or !(width > 0)) return;
+        if (!(view[0] > 0 and view[1] > 0) or !(width > 0)) return;
         const half = width * c.scale.factor() / 2;
         const full = rect.cover(c.scale, geom.toInt(@ceil(half)) + 1);
+        // From the shape's own corner, so that its pixels are the same wherever it is.
+        c.strokeMapped(full, mapping(c, rect, view, full), points, ends, closed, half, color);
+    }
+
+    fn strokeMapped(c: *Canvas, full: DeviceRect, m: Mapping, points: []const [2]f32, ends: []const u32, closed: bool, half: f32, color: Color) void {
+        const p = color.premultiplied();
+        if (p.a == 0) return;
         const area = c.bounds(full);
         if (area.isEmpty()) return;
-        // From the shape's own corner, so that its pixels are the same wherever it is.
-        const m = mapping(c, rect, view, full);
         // The segments in device pixels, once per call rather than once per pixel: the same
         // floats `segmentDistance` worked out from the mapped ends, in the same order.
         var buf: [max_stroke_segments]StrokeSegment = undefined;
-        const segs = strokeSegments(m, points, ends, closed, &buf) orelse return strokePlain(c, rect, view, points, ends, closed, width, color);
+        var many = false;
+        const segs = strokeSegments(m, points, ends, closed, &buf) orelse blk: {
+            // A long line, a chart's: its segments go where a filled path would, from left to right, so that a pixel
+            // looks only at those near it.
+            const long = strokeSegments(m, points, ends, closed, c.scratch.segments()) orelse return strokePlain(c, full, m, points, ends, closed, half, color);
+            many = true;
+            std.mem.sortUnstable(StrokeSegment, long, {}, StrokeSegment.leftOf);
+            break :blk long;
+        };
         // A segment whose box is farther than this from a pixel centre can't reach it: its
         // distance is at least the gap along either axis, and the stroke covers nothing past
         // half + 0.5. The extra pixel is room for rounding in `segmentDistance`.
         const reach = half + 1.5;
-        var near: [max_stroke_segments]u8 = undefined;
+        var near_buf: [max_stroke_segments]u32 = undefined;
+        const near: []u32 = if (many) c.scratch.numbers() else &near_buf;
         for (@intCast(area.y0)..@intCast(area.y1)) |y| {
             const py = @as(f32, @floatFromInt(@as(i32, @intCast(y)) - full.y0)) + 0.5;
             // The segments this row can reach, in their order, and the columns they span.
@@ -763,12 +907,15 @@ pub const Canvas = struct {
             const right: f32 = @floatFromInt(area.x1 - full.x0);
             const first: usize = @intFromFloat(std.math.clamp(@floor(lo - reach - 0.5), left, right));
             const last: usize = @intFromFloat(std.math.clamp(@ceil(hi + reach + 0.5), left, right));
+            var passed: usize = 0;
             for (first..last) |at| {
                 const px = @as(f32, @floatFromInt(at)) + 0.5;
                 const x: usize = @intCast(@as(i32, @intCast(at)) + full.x0);
                 var nearest: f32 = std.math.inf(f32);
-                for (near[0..n]) |i| {
+                if (many) while (passed < n and px - segs[near[passed]].x1 > reach) : (passed += 1) {};
+                for (near[passed..n]) |i| {
                     const sg = &segs[i];
+                    if (many and sg.x0 - px > reach) break;
                     if (sg.x0 - px > reach or px - sg.x1 > reach) continue;
                     nearest = @min(nearest, sg.distance(px, py));
                 }
@@ -780,14 +927,10 @@ pub const Canvas = struct {
 
     /// `stroke` as it was: every segment for every pixel. For paths with more segments than
     /// `stroke` keeps on the stack, and the reference its tests compare with.
-    fn strokePlain(c: *Canvas, rect: Rect, view: [2]f32, points: []const [2]f32, ends: []const u32, closed: bool, width: f32, color: Color) void {
+    fn strokePlain(c: *Canvas, full: DeviceRect, m: Mapping, points: []const [2]f32, ends: []const u32, closed: bool, half: f32, color: Color) void {
         const p = color.premultiplied();
-        if (p.a == 0 or !(view[0] > 0 and view[1] > 0) or !(width > 0)) return;
-        const half = width * c.scale.factor() / 2;
-        const full = rect.cover(c.scale, geom.toInt(@ceil(half)) + 1);
         const area = c.bounds(full);
-        if (area.isEmpty()) return;
-        const m = mapping(c, rect, view, full);
+        if (p.a == 0 or area.isEmpty()) return;
         for (@intCast(area.y0)..@intCast(area.y1)) |y| for (@intCast(area.x0)..@intCast(area.x1)) |x| {
             const q = [2]f32{
                 @as(f32, @floatFromInt(@as(i32, @intCast(x)) - full.x0)) + 0.5,
@@ -854,8 +997,35 @@ pub const Canvas = struct {
         }
     }
 
-    /// Draws `img` into the logical `rect`, its corners cut by a box shape, at `opacity`. Scaled
-    /// smoothly (bilinear, in premultiplied space) when the sizes differ; copied when they match.
+    /// `image` for one made smaller, in either direction.
+    fn shrunk(c: *Canvas, p: Pixels, area: DeviceRect, shape: Shape, fade: u8) void {
+        var means: Means = undefined;
+        var x0: usize = @intCast(area.x0);
+        while (x0 < area.x1) : (x0 += Means.most) {
+            const x1 = @min(x0 + Means.most, @as(usize, @intCast(area.x1)));
+            means.prepare(p, x0, x1);
+            for (@intCast(area.y0)..@intCast(area.y1)) |y| {
+                const py = @as(f32, @floatFromInt(y)) + 0.5;
+                const from, const to = if (shape.r > 0) shape.coverSpan(py, x0, x1) else .{ x0, x1 };
+                if (from >= to) continue;
+                var buf: [Means.most]u32 = undefined;
+                const src = buf[0 .. to - from];
+                means.row(p, y, from - x0, src);
+                const whole0, const whole1 = if (shape.r > 0) shape.solidSpan(py, 0.5, from, to) else .{ from, to };
+                if (whole0 < whole1) fadedRow(c.format, c.row(y)[whole0..whole1], src[whole0 - from ..][0 .. whole1 - whole0], fade);
+                for ([2][2]usize{ .{ from, @min(whole0, to) }, .{ @max(whole1, from), to } }) |part| for (part[0]..@max(part[0], part[1])) |x| {
+                    const k = color_mod.mul255(fade, color_mod.byte(coverage(shape.distance(@as(f32, @floatFromInt(x)) + 0.5, py))));
+                    const one = Premul.fromPixel(src[x - from]).scale(k);
+                    if (one.pixel() != 0) c.blendAt(x, y, one);
+                };
+            }
+        }
+    }
+
+    /// Draws `img` into the logical `rect`, its corners cut by a box shape, at `opacity`: copied when it is as big
+    /// as that in device pixels, scaled when it isn't. Made bigger, it is drawn smoothly between its pixels (bilinear,
+    /// in premultiplied space). Made smaller, each pixel is the mean of all it covers, so nothing thin goes missing;
+    /// that reads all of the picture that is redrawn, each time. `Fitted` does it once, and sharper.
     pub fn image(c: *Canvas, rect: Rect, radius: f32, exponent: f32, img: Image, opacity: f32) void {
         if (img.width == 0 or img.height == 0) return;
         const stride: usize = if (img.stride == 0) img.width else img.stride;
@@ -883,6 +1053,7 @@ pub const Canvas = struct {
         // A stretch of columns at a time: where each reads the picture is the same on every row.
         var columns: Columns = undefined;
         var x0: usize = @intCast(area.x0);
+        if (dest.width() < img.width or dest.height() < img.height) return c.shrunk(pixels, area, shape, fade);
         while (x0 < area.x1) : (x0 += Columns.most) {
             const x1 = @min(x0 + Columns.most, @as(usize, @intCast(area.x1)));
             if (!same) columns.prepare(pixels, x0, x1);
@@ -993,6 +1164,80 @@ const Columns = struct {
         for (out[i..], from + i..) |*o, at| {
             o.* = blend4(above[c.first[at]], above[c.second[at]], below[c.first[at]], below[c.second[at]], c.share[at], wy);
         }
+    }
+};
+
+/// The pixels of a picture that a stretch of columns covers, for one made smaller: each column is the mean of its
+/// own, the first and the last of them only in part.
+const Means = struct {
+    const most = 256;
+    spans: [most]Span,
+    each: f32,
+
+    const Sum = @Vector(4, f32);
+    const Whole = @Vector(4, u32);
+
+    const Span = struct {
+        from: u32,
+        /// How many lie between the first and the last.
+        between: u32,
+        first: f32,
+        /// 0 where the first is the only one.
+        last: f32,
+
+        /// What pixel `i` of `n` takes from `of` pixels. When there are fewer of those, the two it lies between.
+        fn at(i: usize, of: u32, n: u32) Span {
+            if (of < n) {
+                const place = Pixels.place(i, of, n);
+                const part = place - @floor(place);
+                return .{ .from = @intFromFloat(place), .between = 0, .first = 1 - part, .last = part };
+            }
+            const start = @as(u64, i) * of;
+            const end = start + of;
+            const from = start / n;
+            const to = (end - 1) / n;
+            const first = @as(f32, @floatFromInt(n - start % n)) / @as(f32, @floatFromInt(n));
+            if (to == from) return .{ .from = @intCast(from), .between = 0, .first = 1, .last = 0 };
+            return .{ .from = @intCast(from), .between = @intCast(to - from - 1), .first = first, .last = @as(f32, @floatFromInt(end - to * n)) / @as(f32, @floatFromInt(n)) };
+        }
+        fn share(of: u32, n: u32) f32 {
+            return if (of < n) 1 else @as(f32, @floatFromInt(n)) / @as(f32, @floatFromInt(of));
+        }
+    };
+
+    fn prepare(m: *Means, p: Pixels, x0: usize, x1: usize) void {
+        for (m.spans[0 .. x1 - x0], x0..) |*s, x| s.* = .at(p.across(x), p.img.width, p.dest.width());
+        m.each = Span.share(p.img.width, p.dest.width()) * Span.share(p.img.height, p.dest.height());
+    }
+
+    /// Row `y` of the canvas from column `from` of the stretch.
+    fn row(m: *const Means, p: Pixels, y: usize, from: usize, out: []u32) void {
+        var sums: [most]Sum = undefined;
+        @memset(sums[0..out.len], @splat(0));
+        const down: Span = .at(p.down(y), p.img.height, p.dest.height());
+        m.add(p, down.from, down.first, from, sums[0..out.len]);
+        for (0..down.between) |i| m.add(p, down.from + 1 + i, 1, from, sums[0..out.len]);
+        if (down.last > 0) m.add(p, down.from + 1 + down.between, down.last, from, sums[0..out.len]);
+        for (out, sums[0..out.len]) |*o, sum| {
+            const mean: @Vector(4, u8) = @intFromFloat(@round(@min(sum * @as(Sum, @splat(m.each)), @as(Sum, @splat(255)))));
+            o.* = @bitCast(mean);
+        }
+    }
+
+    fn add(m: *const Means, p: Pixels, y: usize, weight: f32, from: usize, sums: []Sum) void {
+        const line = p.img.pixels[y * p.stride ..][0..p.img.width];
+        for (sums, m.spans[from..][0..sums.len]) |*sum, s| {
+            var one = @as(Sum, @floatFromInt(channels(line[s.from]))) * @as(Sum, @splat(s.first));
+            var whole: Whole = @splat(0);
+            for (line[s.from + 1 ..][0..s.between]) |v| whole += channels(v);
+            one += @floatFromInt(whole);
+            if (s.last > 0) one += @as(Sum, @floatFromInt(channels(line[s.from + 1 + s.between]))) * @as(Sum, @splat(s.last));
+            sum.* += one * @as(Sum, @splat(weight));
+        }
+    }
+
+    fn channels(v: u32) Whole {
+        return @as(@Vector(4, u8), @bitCast(v));
     }
 };
 
@@ -1966,8 +2211,109 @@ const Mapping = struct {
     ox: f32,
     oy: f32,
 
-    fn apply(m: Mapping, p: [2]f32) [2]f32 {
-        return .{ m.ox + p[0] * m.sx, m.oy + p[1] * m.sy };
+    /// Where the lines of a sharp path go.
+    x: Grid = .{},
+    y: Grid = .{},
+
+    fn apply(m: *const Mapping, p: [2]f32) [2]f32 {
+        return .{ m.x.move(m.ox + p[0] * m.sx), m.y.move(m.oy + p[1] * m.sy) };
+    }
+
+    /// The same with its straight lines on whole pixels: `width` device pixels thick, or the edges of a fill
+    /// when 0. `closed` as in `PathStyle`, and true for a fill.
+    fn sharpened(from: Mapping, points: []const [2]f32, ends: []const u32, closed: bool, width: f32, sharp: f32) Mapping {
+        var m = from;
+        // First all of it, so that a symbol looks the same wherever it is.
+        m.ox += (@floor(m.ox + 0.5) - m.ox) * sharp;
+        m.oy += (@floor(m.oy + 0.5) - m.oy) * sharp;
+        var x: Grid = .{};
+        var y: Grid = .{};
+        var start: usize = 0;
+        for (ends) |end_raw| {
+            const end = @min(end_raw, points.len);
+            if (end <= start) continue;
+            const contour = points[start..end];
+            start = end;
+            const last = if (closed and contour.len > 2) contour.len else contour.len - 1;
+            for (0..last) |i| {
+                const a = m.apply(contour[i]);
+                const b = m.apply(contour[(i + 1) % contour.len]);
+                const dx = @abs(a[0] - b[0]);
+                const dy = @abs(a[1] - b[1]);
+                if (dx < Grid.straight and dy >= Grid.long) x.add((a[0] + b[0]) / 2);
+                if (dy < Grid.straight and dx >= Grid.long) y.add((a[1] + b[1]) / 2);
+            }
+        }
+        x.settle(width, sharp);
+        y.settle(width, sharp);
+        m.x = x;
+        m.y = y;
+        return m;
+    }
+};
+
+/// A stroke's width in whole pixels.
+fn wholeWidth(width: f32) f32 {
+    return @max(@floor(width + 0.5), 1);
+}
+
+/// Where a sharp path's straight lines are along one axis, and where they go. All else goes as far as the lines
+/// it is between. In device pixels.
+const Grid = struct {
+    from: [most]f32 = undefined,
+    to: [most]f32 = undefined,
+    n: usize = 0,
+
+    /// Symbols have fewer; further ones move along with their neighbours.
+    const most = 16;
+    /// How far off its axis a line may be, and how long it has to be. A curve's flat piece at its very top is a
+    /// line too: a circle's outermost pixels are as clear as a square's.
+    const straight = 0.02;
+    const long = 1.5;
+    /// The furthest anything moves, the whole symbol's own move and a stroke's added width included.
+    const most_moved = 2;
+
+    fn add(g: *Grid, at: f32) void {
+        // Not NaN either.
+        if (!(@abs(at) < 1 << 20)) return;
+        var i: usize = 0;
+        while (i < g.n and g.from[i] < at) i += 1;
+        if (i < g.n and g.from[i] - at < 0.25) return;
+        if (i > 0 and at - g.from[i - 1] < 0.25) return;
+        if (g.n == most) return;
+        std.mem.copyBackwards(f32, g.from[i + 1 .. g.n + 1], g.from[i..g.n]);
+        g.from[i] = at;
+        g.n += 1;
+    }
+
+    fn settle(g: *Grid, width: f32, sharp: f32) void {
+        const whole = if (width > 0) wholeWidth(width) else 0;
+        // An odd number of pixels has its middle in the middle of one.
+        const middle: f32 = if (@mod(whole, 2) == 1) 0.5 else 0;
+        var before: f32 = undefined;
+        for (g.from[0..g.n], g.to[0..g.n], 0..) |at, *to, i| {
+            var put = @floor(at - middle + 0.5) + middle;
+            if (i > 0) {
+                // Two lines with a gap between them keep one.
+                const gap = at - g.from[i - 1];
+                const least = if (gap >= width + 0.5) whole + 1 else 1;
+                if (put - before < least and before + least - at <= 1) put = before + least;
+                put = @max(put, before);
+            }
+            before = put;
+            to.* = at + (put - at) * sharp;
+        }
+    }
+
+    fn move(g: *const Grid, v: f32) f32 {
+        if (g.n == 0) return v;
+        if (!(v > g.from[0])) return v + (g.to[0] - g.from[0]);
+        const last = g.n - 1;
+        if (v >= g.from[last]) return v + (g.to[last] - g.from[last]);
+        var i: usize = 1;
+        while (v >= g.from[i]) i += 1;
+        const share = (v - g.from[i - 1]) / (g.from[i] - g.from[i - 1]);
+        return g.to[i - 1] + share * (g.to[i] - g.to[i - 1]);
     }
 };
 
@@ -2001,6 +2347,13 @@ const StrokeSegment = struct {
         const dx = b[0] - a[0];
         const dy = b[1] - a[1];
         return .{ .a = a, .dx = dx, .dy = dy, .len2 = dx * dx + dy * dy, .x0 = @min(a[0], b[0]), .x1 = @max(a[0], b[0]), .y0 = @min(a[1], b[1]), .y1 = @max(a[1], b[1]) };
+    }
+
+    /// NaN first: such a segment is never passed over.
+    fn leftOf(_: void, a: StrokeSegment, b: StrokeSegment) bool {
+        const nan_a = a.x0 != a.x0;
+        const nan_b = b.x0 != b.x0;
+        return if (nan_a or nan_b) nan_a and !nan_b else a.x0 < b.x0;
     }
 
     /// `segmentDistance` from (`px`, `py`), the same operations in the same order.
@@ -2398,6 +2751,13 @@ test "a stroke is solid on its line and empty away from it" {
     try testing.expectEqual(@as(u32, 0xff000000), px[5 * 20 + 10]);
 }
 
+fn plainStroke(c: *Canvas, rect: Rect, view: [2]f32, points: []const [2]f32, ends: []const u32, closed: bool, width: f32, color: Color) void {
+    if (!(view[0] > 0 and view[1] > 0) or !(width > 0)) return;
+    const half = width * c.scale.factor() / 2;
+    const full = rect.cover(c.scale, geom.toInt(@ceil(half)) + 1);
+    c.strokePlain(full, mapping(c, rect, view, full), points, ends, closed, half, color);
+}
+
 test "a stroke gives the plain stroke's pixels: random icons, scales, clips and NaN points" {
     var rng: std.Random.DefaultPrng = .init(41);
     const r = rng.random();
@@ -2405,10 +2765,11 @@ test "a stroke gives the plain stroke's pixels: random icons, scales, clips and 
     const h = 83;
     var a: [w * h]u32 = undefined;
     var b: [w * h]u32 = undefined;
-    var pts: [80][2]f32 = undefined;
+    var pts: [300][2]f32 = undefined;
     var ends: [6]u32 = undefined;
     for (0..3000) |round| {
-        const n_pts = 1 + r.uintLessThan(usize, if (round % 10 == 0) 80 else 16);
+        // A few with more segments than fit beside each other.
+        const n_pts = if (round % 200 == 0) 300 else 1 + r.uintLessThan(usize, if (round % 10 == 0) 80 else 16);
         for (pts[0..n_pts]) |*pt| pt.* = .{ r.float(f32) * 30 - 3, r.float(f32) * 30 - 3 };
         if (round % 97 == 0) pts[r.uintLessThan(usize, n_pts)][r.uintLessThan(usize, 2)] = std.math.nan(f32);
         if (round % 89 == 0) pts[r.uintLessThan(usize, n_pts)] = pts[0];
@@ -2434,7 +2795,7 @@ test "a stroke gives the plain stroke's pixels: random icons, scales, clips and 
             cb.clip = clip;
         }
         ca.stroke(rect, view, pts[0..n_pts], ends[0..n_ends], closed, width, color);
-        cb.strokePlain(rect, view, pts[0..n_pts], ends[0..n_ends], closed, width, color);
+        plainStroke(&cb, rect, view, pts[0..n_pts], ends[0..n_ends], closed, width, color);
         try testing.expectEqualSlices(u32, &b, &a);
     }
     // An end far off the canvas: culled, 1e8 came out 6 px short (a review, 2026-12-14).
@@ -2447,7 +2808,7 @@ test "a stroke gives the plain stroke's pixels: random icons, scales, clips and 
         var cb = testCanvas(&b, w, h, .argb8888, .one);
         const rect: Rect = .{ .x = 0, .y = 0, .w = 64, .h = 64 };
         ca.stroke(rect, .{ 64, 64 }, &seg, &.{2}, false, 2, .white);
-        cb.strokePlain(rect, .{ 64, 64 }, &seg, &.{2}, false, 2, .white);
+        plainStroke(&cb, rect, .{ 64, 64 }, &seg, &.{2}, false, 2, .white);
         try testing.expectEqualSlices(u32, &b, &a);
     }
 }
@@ -3150,9 +3511,16 @@ fn imagePlain(c: *Canvas, rect: Rect, radius: f32, exponent: f32, img: Image, op
     const same = dest.width() == img.width and dest.height() == img.height;
     const rx = @as(f32, @floatFromInt(img.width)) / @as(f32, @floatFromInt(dest.width()));
     const ry = @as(f32, @floatFromInt(img.height)) / @as(f32, @floatFromInt(dest.height()));
+    const shrunk = dest.width() < img.width or dest.height() < img.height;
     for (@intCast(area.y0)..@intCast(area.y1)) |y| for (@intCast(area.x0)..@intCast(area.x1)) |x| {
         const cover = coverage(shape.distance(@as(f32, @floatFromInt(x)) + 0.5, @as(f32, @floatFromInt(y)) + 0.5));
         if (cover <= 0) continue;
+        if (shrunk) {
+            const k = color_mod.mul255(fade, color_mod.byte(cover));
+            const mean = Premul.fromPixel(meanPlain(img, stride, dest, x, y)).scale(k);
+            if (mean.pixel() != 0) c.blendAt(x, y, mean);
+            continue;
+        }
         const lx: usize = @intCast(@as(i32, @intCast(x)) - dest.x0);
         const ly: usize = @intCast(@as(i32, @intCast(y)) - dest.y0);
         var src: Premul = if (same) .fromPixel(img.pixels[ly * stride + lx]) else blk: {
@@ -3206,8 +3574,41 @@ test "a picture paints what painting each pixel alone paints: scaled, faded, see
         const exponent = 2 + rng.float(f32) * 4;
         imagePlain(&plain, rect, radius, exponent, img, opacity);
         fast.image(rect, radius, exponent, img, opacity);
-        try testing.expect(std.mem.eql(u32, &a, &b));
+        // A mean is added up in another order here, so it may round the other way.
+        for (std.mem.asBytes(&a), std.mem.asBytes(&b)) |want, got| try testing.expect(@max(want, got) - @min(want, got) <= 1);
+        const dest = rect.snap(plain.scale);
+        if (dest.width() >= img.width and dest.height() >= img.height) try testing.expect(std.mem.eql(u32, &a, &b));
     }
+}
+
+/// What a pixel of a picture made smaller is: the mean of what it covers, one pixel of the picture after the other.
+fn meanPlain(img: Image, stride: usize, dest: DeviceRect, x: usize, y: usize) u32 {
+    const share = struct {
+        /// How much of pixel `at`'s length pixel `i` of `n` takes, of `of`.
+        fn f(i: usize, n: u32, of: u32, at: usize) f64 {
+            const ratio = @as(f64, @floatFromInt(of)) / @as(f64, @floatFromInt(n));
+            const p: f64 = @floatFromInt(at);
+            const from = @as(f64, @floatFromInt(i)) * ratio;
+            if (of >= n) return @max(0, @min(from + ratio, p + 1) - @max(from, p)) / ratio;
+            const middle = std.math.clamp(from + ratio / 2 - 0.5, 0, @as(f64, @floatFromInt(of - 1)));
+            return @max(0, 1 - @abs(middle - p));
+        }
+    }.f;
+    const lx: usize = @intCast(@as(i32, @intCast(x)) - dest.x0);
+    const ly: usize = @intCast(@as(i32, @intCast(y)) - dest.y0);
+    var sums: [4]f64 = @splat(0);
+    for (0..img.height) |py| {
+        const down = share(ly, dest.height(), img.height, py);
+        if (down == 0) continue;
+        for (0..img.width) |px| {
+            const part = down * share(lx, dest.width(), img.width, px);
+            const bytes: [4]u8 = @bitCast(img.pixels[py * stride + px]);
+            for (&sums, bytes) |*s, v| s.* += part * @as(f64, @floatFromInt(v));
+        }
+    }
+    var out: [4]u8 = undefined;
+    for (&out, sums) |*o, s| o.* = @intFromFloat(@min(255, @round(s)));
+    return @bitCast(out);
 }
 
 test "a letter paints what blending each of its pixels paints, at every width and at the canvas's edges" {
@@ -3273,4 +3674,162 @@ test "a screen of cards keeps all its shadows, and the one drawn longest ago mak
     draw(&c, 0);
     draw(&c, n);
     try testing.expect(has(&c, 0) and !has(&c, 1) and has(&c, 2) and has(&c, n));
+}
+
+test "a picture's thin line stays when it is drawn small" {
+    // One white row in 64, drawn 8 high: it was there or gone by where it lay.
+    for (0..64) |line| {
+        var from: [64 * 64]u32 = @splat(0xff000000);
+        @memset(from[line * 64 ..][0..64], 0xffffffff);
+        var px: [8 * 8]u32 = undefined;
+        var c = testCanvas(&px, 8, 8, .xrgb8888, .one);
+        c.image(.{ .w = 8, .h = 8 }, 0, 2, .{ .pixels = &from, .width = 64, .height = 64 }, 1);
+        try testing.expectEqual(32, px[line / 8 * 8] & 0xff);
+    }
+}
+
+test "a border goes from faint to sharp on any fill, and lets the fill through" {
+    var px: [40 * 40]u32 = undefined;
+    for ([_]u24{ 0x101116, 0x20222c, 0x000000, 0x3355cc, 0x888888, 0xffffff, 0xf1f3f8, 0xffcc00, 0x767676 }) |hex| {
+        const fill = Color.hex(hex);
+        try testing.expectEqual(Border{}, Border.on(fill, 0));
+        try testing.expectEqual(Border{}, Border.lit(fill, std.math.nan(f32)));
+        var before: f32 = 1;
+        for ([_]f32{ 0.1, 0.2, 0.5, 1, 7 }) |strength| {
+            // What is behind the box makes no difference.
+            for ([_]Color{ .black, .white }) |behind| {
+                var c = testCanvas(&px, 40, 40, .xrgb8888, .{ .per120 = 180 });
+                c.clear(c.clip, behind);
+                c.box(.{ .w = 26, .h = 26 }, .{ .radius = 6, .fill = fill, .border = .on(fill, strength) });
+                const edge = Premul.fromPixel(px[20 * 40]).straight();
+                const inside = Premul.fromPixel(px[20 * 40 + 1]).straight();
+                try testing.expect(inside.eql(fill));
+                const got = color_mod.contrast(edge, fill);
+                try testing.expectApproxEqAbs(std.math.pow(f32, 3, @min(strength, 1)), got, 0.12);
+                try testing.expect(got >= before - 0.001);
+                if (behind.r == 1) before = got;
+            }
+        }
+    }
+}
+
+test "a lit border shines most at the top of a dark box, and is darkest at the bottom of a light one" {
+    var px: [30 * 30]u32 = undefined;
+    for ([_]u24{ 0x20222c, 0xffffff }) |hex| {
+        const fill = Color.hex(hex);
+        const style: BoxStyle = .{ .radius = 7, .exponent = 2.378, .fill = fill, .border = .lit(fill, 0.6) };
+        var c = testCanvas(&px, 30, 30, .argb8888, .one);
+        c.box(.{ .w = 30, .h = 30 }, style);
+        var last: f32 = if (hex == 0xffffff) 1 else 100;
+        for ([_]usize{ 0, 10, 20, 29 }) |y| {
+            const at = if (y == 0 or y == 29) y * 30 + 15 else y * 30;
+            const now = color_mod.contrast(Premul.fromPixel(px[at]).straight(), fill);
+            try testing.expect(if (hex == 0xffffff) now > last else now < last);
+            last = now;
+        }
+        // Where it moves, it is drawn another way: the same at whole pixels.
+        var other: [30 * 30]u32 = undefined;
+        var b = testCanvas(&other, 30, 30, .argb8888, .one);
+        b.boxBetween(.{ .w = 30, .h = 30 }, style, null);
+        try testing.expectEqualSlices(u32, &px, &other);
+        // Cut to a part, the part is the same.
+        @memset(&other, 0);
+        b.clip = .sized(3, 0, 11, 29);
+        b.box(.{ .w = 30, .h = 30 }, style);
+        for (0..29) |y| try testing.expectEqualSlices(u32, px[y * 30 + 3 ..][0..11], other[y * 30 + 3 ..][0..11]);
+    }
+}
+
+/// A window with a bar in it, and a line under it, as a symbol on a field of 24.
+const test_symbol = [_][2]f32{ .{ 3, 4 }, .{ 21, 4 }, .{ 21, 17 }, .{ 3, 17 }, .{ 3, 4 }, .{ 9, 4 }, .{ 9, 17 }, .{ 6, 21 }, .{ 18, 21 } };
+const test_symbol_ends = [_]u32{ 5, 7, 9 };
+
+test "a sharp symbol has nothing between full and clear on its straight lines, at every scale and place" {
+    var px: [80 * 80]u32 = undefined;
+    var first: [80 * 80]u32 = undefined;
+    for ([_]u32{ 120, 135, 150, 165, 180, 210, 240, 300 }) |per| for ([_]f32{ 14, 16, 20, 24 }) |size| {
+        var places: usize = 0;
+        for ([_][2]f32{ .{ 4, 4 }, .{ 4.1, 3.93 }, .{ 4.3, 4.2 } }) |at| {
+            var c = testCanvas(&px, 80, 80, .argb8888, .{ .per120 = per });
+            @memset(&px, 0);
+            c.symbol(.{ .x = at[0], .y = at[1], .w = size, .h = size }, .{ 24, 24 }, &test_symbol, &test_symbol_ends, .{ .stroke = .white, .stroke_width = size / 24 * 1.75, .sharp = 1 });
+            // Along the middle of the left side, and up through the bar and the line below.
+            var lines: [2]usize = @splat(0);
+            const k = c.scale.factor() * size / 24;
+            const row: usize = @intFromFloat((at[1] * c.scale.factor()) + 10.5 * k);
+            const column: usize = @intFromFloat((at[0] * c.scale.factor()) + 15 * k);
+            for (0..80) |i| for ([_]u32{ px[row * 80 + i], px[i * 80 + column] }, &lines) |p, *n| {
+                try testing.expect(p == 0 or p == 0xffffffff);
+                n.* += @intFromBool(p != 0);
+            };
+            // Three upright lines and three level ones, equally thick.
+            const thick: usize = @intFromFloat(wholeWidth(size / 24 * 1.75 * c.scale.factor()));
+            try testing.expectEqual([2]usize{ 3 * thick, 3 * thick }, lines);
+            // A place that rounds to the same pixel gives the same picture.
+            const near = @round(at[0] * c.scale.factor()) == @round(4 * c.scale.factor()) and @round(at[1] * c.scale.factor()) == @round(4 * c.scale.factor());
+            if (places == 0) first = px else if (near) try testing.expectEqualSlices(u32, &first, &px);
+            places += 1;
+        }
+    };
+}
+
+test "a sharp path stays within its reach, is the same cut or whole, and as before when it isn't sharp" {
+    var prng: std.Random.DefaultPrng = .init(77);
+    const r = prng.random();
+    const w = 90;
+    var a: [w * w]u32 = undefined;
+    var b: [w * w]u32 = undefined;
+    var points: [24][2]f32 = undefined;
+    for (0..1500) |round| {
+        // Steps along one axis or the other: many lines close together, and more than a grid has room for.
+        const n = 2 + r.uintLessThan(usize, points.len - 1);
+        points[0] = .{ r.float(f32) * 24, r.float(f32) * 24 };
+        for (points[1..n], 0..) |*p, i| {
+            p.* = points[i];
+            p[r.uintLessThan(usize, 2)] = r.float(f32) * 24;
+            if (r.uintLessThan(u8, 5) == 0) p.* = .{ r.float(f32) * 24, r.float(f32) * 24 };
+        }
+        if (round % 50 == 0) points[r.uintLessThan(usize, n)][0] = std.math.nan(f32);
+        const ends = [_]u32{ @intCast(n / 2), @intCast(n) };
+        const rect: Rect = .{ .x = 8 + r.float(f32) * 9, .y = 8 + r.float(f32) * 9, .w = 6 + r.float(f32) * 24, .h = 6 + r.float(f32) * 24 };
+        var style: PathStyle = .{ .stroke = .white, .stroke_width = r.float(f32) * 3, .closed = r.boolean(), .sharp = r.float(f32) };
+        if (r.boolean()) style.fill = .hexAlpha(0xff8800, 0.7);
+        if (r.uintLessThan(u8, 4) == 0) style.stroke = .transparent;
+        var c = testCanvas(&a, w, w, .argb8888, .{ .per120 = 120 + r.uintLessThan(u32, 121) });
+        @memset(&a, 0);
+        c.symbol(rect, .{ 24, 24 }, points[0..n], &ends, style);
+        const reach = rect.cover(c.scale, style.reach(c.scale));
+        for (a, 0..) |p, i| if (p != 0) {
+            const x: i32 = @intCast(i % w);
+            const y: i32 = @intCast(i / w);
+            try testing.expect(x >= reach.x0 and x < reach.x1 and y >= reach.y0 and y < reach.y1);
+        };
+        // The canvas cuts there, so that says little. No point goes further than there is room for.
+        const from = mapping(&c, rect, .{ 24, 24 }, reach);
+        const to = from.sharpened(points[0..n], &ends, style.closed, style.stroke_width * c.scale.factor(), 1);
+        for (points[0..n]) |p| for (from.apply(p), to.apply(p)) |was, now| {
+            if (was == was) try testing.expect(@abs(now - was) <= 1.51);
+        };
+        // A part of it.
+        var part = c;
+        part.pixels = &b;
+        part.clip = .sized(r.intRangeLessThan(i32, 0, 40), r.intRangeLessThan(i32, 0, 40), 20, 20);
+        @memset(&b, 0);
+        part.symbol(rect, .{ 24, 24 }, points[0..n], &ends, style);
+        for (0..w * w) |i| {
+            const x: i32 = @intCast(i % w);
+            const y: i32 = @intCast(i / w);
+            const in = x >= part.clip.x0 and x < part.clip.x1 and y >= part.clip.y0 and y < part.clip.y1;
+            try testing.expectEqual(if (in) a[i] else 0, b[i]);
+        }
+        style.sharp = 0;
+        @memset(&a, 0);
+        c.symbol(rect, .{ 24, 24 }, points[0..n], &ends, style);
+        @memset(&b, 0);
+        var plain = c;
+        plain.pixels = &b;
+        if (!style.fill.isClear()) plain.path(rect, .{ 24, 24 }, points[0..n], &ends, style.fill);
+        if (!style.stroke.isClear()) plain.stroke(rect, .{ 24, 24 }, points[0..n], &ends, style.closed, style.stroke_width, style.stroke);
+        try testing.expectEqualSlices(u32, &b, &a);
+    }
 }

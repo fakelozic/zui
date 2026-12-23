@@ -12,8 +12,8 @@ with `fade`, `withAlpha`, `mix`, `brighter` and `darker`.
 
 Pixels in the buffer are **premultiplied**: each channel is already multiplied by alpha. This
 is what Wayland expects for `ARGB8888`, and it makes blending one multiply per channel.
-`zui.draw.Premul` is a premultiplied pixel. The multiply by alpha is exact (`mul255`), so a
-colour drawn twice over itself gives the same result as a full redraw.
+`zui.draw.Premul` is a premultiplied pixel. The multiply by alpha is rounded exactly (`mul255`),
+so a part drawn again gives the same pixels as the whole.
 
 ## Two formats
 
@@ -30,8 +30,9 @@ what can be drawn:
 - **box**: a rectangle with a radius, a corner exponent, a fill, a border and an optional shadow
 - **gradient**: a linear gradient in a rounded box, up to four stops, [without stripes](#gradients)
 - **text**: a run of UTF-8 text with a face, size and colour (see [Text](text.md))
-- **image**: premultiplied pixels, scaled with bilinear filtering, in a rounded box
-- **path**: an icon outline as polylines, filled or stroked
+- **image**: premultiplied pixels in a rounded box, scaled when their size differs (see [Sharpness](#sharp-pictures-symbols-and-edges))
+- **path**: an icon outline as polylines, filled or stroked, as sharp as you ask
+- **dither**: light drawn as dots
 - **clip push and pop**: limit drawing to a rectangle
 - **blur region**: where the compositor should blur behind a see-through window
 
@@ -45,6 +46,60 @@ Boxes have **squircle** corners by default: a superellipse with exponent 5
 (`draw.canvas.g2_exponent`). The curve leaves the straight side gently, so the corner looks
 smooth rather than stuck on. Set `BoxStyle.exponent = draw.canvas.circle_exponent` (2) for a
 plain round corner. Any value from 1 to 20 works.
+
+## Sharp pictures, symbols and edges
+
+Three things look soft unless they are drawn for the pixels they land on. For each there is a number from 0
+(faint or soft) to 1 (sharp).
+
+<!-- snippet: src/draw/tests.zig#sharp -->
+```zig
+const flat = Color.hex(0x20222c);
+// Lit from above, and faint: 0.2 of the way to a line anyone can point at.
+try l.box(card, .{ .radius = 10, .fill = flat, .border = .lit(flat, 0.2) }, null);
+// The icon as big as it is on this screen, made once and kept.
+const at: Rect = .{ .x = card.x + 8, .y = card.y + 8, .w = 24, .h = 24 };
+const size = at.snap(scale);
+try l.image(.{ .rect = at, .image = fitted.get(icon, size.width(), size.height()) });
+// A symbol on whole pixels.
+try l.path(.{ .x = card.x + 44, .y = card.y + 12, .w = 16, .h = 16 }, .{ 24, 24 }, &.{&line}, .{ .stroke = .white, .stroke_width = 1.2, .sharp = 1 });
+```
+
+**A box's edge.** `Border.on(fill, strength)` is a line one device pixel wide, lighter than a dark fill and darker
+than a light one. Its contrast with the fill is 3 to the power of `strength`:
+
+| Strength | Contrast | For |
+|---:|---:|---|
+| 0.1 | 1.1 : 1 | hardly there |
+| 0.2 | 1.25 : 1 | a card: you see where it ends, not that it has a line |
+| 0.5 | 1.7 : 1 | a menu, a field |
+| 1 | 3 : 1 | a control nobody may miss (WCAG 1.4.11) |
+
+`Border.lit` is the same with the light from above: strongest along the top of a dark box and along the bottom of a
+light one, half as strong at the other end. Use it for what is raised. Both lie over the box's fill (`Border.over`), so they
+look the same on any wallpaper. A border with only a `width` and a see-through `color` lies beside the fill, and
+shows what is behind the box. For a line of your own, `Border.hairline` is the width of one device pixel, and `bottom`
+is a second colour to run to.
+
+**A symbol.** At 1.25× the lines of a 16 px symbol fall between pixels, and each is drawn as two grey ones.
+`PathStyle.sharp` moves its upright and level lines onto the pixels, and all between them along. At 0.5 the lines keep
+their thickness; at 1 that is a whole number of pixels too, which is as clear as it gets, and a little lighter or bolder at
+1.25× and 1.5×. Slanted lines and curves stay smooth. Keep 0 for what moves. With a `Canvas` of your own, call `symbol`.
+
+**A picture.** Drawn smaller than it is, every pixel is the mean of all it covers, so nothing thin goes missing and no
+edge is jagged. That reads the whole picture each time. `draw.Fitted` makes it once, sharper, and keeps it while it is
+shown; `Fitted.sharp` says how sharp. Ask for the size of `rect.snap(scale)`, and call `end` after the frame is drawn.
+`draw.resize.resize` does one picture without keeping it. When an icon theme has the size you need, take that file.
+
+On one core of an i5-12400F (ReleaseFast, 2026-12-24, the best of several runs):
+
+| | Time |
+|---|---:|
+| 512 px icon drawn 48 px, each time | 0.11 ms |
+| The same made once by `resize` | 0.50 ms |
+| 4000 × 3000 photo drawn 1200 × 900, each time | 16 ms |
+| The same made once by `resize` | 34 ms |
+| 400 × 300 card with a plain border, `on`, `lit` | 25, 28, 53 µs |
 
 ## Shadows
 
@@ -83,7 +138,7 @@ join adds least area merge. So 64 small changes spread over a 2880×1800 frame r
 pixels in 0.82 ms, against about 25 ms for the whole frame. v0.0.1 kept 16 and folded each newcomer
 into its nearest rectangle; the joins snowballed to 87% of the frame and 20.9 ms (ReleaseSafe,
 zui-stress `draw.frame.partial.64`). `replay` walks the list once per rectangle, but works out
-where each command lands only once, for lists of up to 512 commands.
+where each command lands only once, for lists of up to 2,048 commands.
 
 <!-- snippet: src/draw/tests.zig#frame -->
 ```zig

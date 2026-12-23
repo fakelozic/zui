@@ -174,7 +174,7 @@ pub const Mark = struct {
                     const s = b.style;
                     const curve: i32 = if (s.radius > 0) geom.toInt(@ceil(scale.px(s.radius))) + 1 else 0;
                     const edge = curve + if (s.border.width > 0) geom.toInt(@ceil(scale.line(s.border.width))) + 1 else 0;
-                    if (at.y1 - at.y0 > 2 * edge) m.flat = .{ at.y0 + edge, at.y1 - edge };
+                    if (s.border.bottom == null and at.y1 - at.y0 > 2 * edge) m.flat = .{ at.y0 + edge, at.y1 - edge };
                 }
                 b.rect.y = 0;
                 b.rect.h = @floatFromInt(at.height());

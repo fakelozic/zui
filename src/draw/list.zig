@@ -74,15 +74,8 @@ pub const Image = struct {
     opacity: f32 = 1,
 };
 
-/// How a path is painted: filled, stroked, or both (fill first).
-pub const PathStyle = struct {
-    fill: Color = .transparent,
-    stroke: Color = .transparent,
-    /// Stroke width in logical pixels.
-    stroke_width: f32 = 0,
-    /// Whether the stroke joins each contour's end to its start.
-    closed: bool = false,
-};
+/// How a path is painted: filled, stroked, or both, and how sharp.
+pub const PathStyle = canvas.PathStyle;
 
 /// An icon or other shape made of straight-line contours in a `view` box drawn into `rect`.
 pub const Path = struct {
@@ -379,7 +372,7 @@ pub fn paintBounds(cmd: *const Command, scale: Scale) DeviceRect {
         .gradient => |g| g.rect.snap(scale),
         .text => |t| t.bounds.cover(scale, 1),
         .image => |i| i.rect.snap(scale),
-        .path => |p| p.rect.cover(scale, geom.toInt(@ceil(scale.px(@max(p.style.stroke_width, 0)) / 2)) + 1),
+        .path => |p| p.rect.cover(scale, p.style.reach(scale)),
         .dither => |*d| switch (d.effect) {
             .glow => d.glowArea(scale),
             else => d.rect.snap(scale),
