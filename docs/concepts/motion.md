@@ -1,13 +1,14 @@
 # Motion: `zui.motion`
 
-Things that move: a selection that slides and changes its mind, a list that is flung, a card whose parts
-come in one after the other. `zui.motion` is the maths, with no window and no drawing in it. `Ui` joins
-it to a view in a line or two. `examples/motion` shows all of it in one window, and `examples/curves`
-uses the maths alone.
+Use `zui.motion` to animate a selection, fling a list or stagger the parts of
+a card. Run the [motion example](../../examples/motion/main.zig) to try these
+interactions in a window. The [curves example](../../examples/curves/main.zig)
+uses the same calculations without the widget layer.
 
-One idea carries everything: **a value depends only on its last edit and the time you ask for.** Nothing
-steps from frame to frame. So a late frame shows where things really are, 60 Hz and 240 Hz end up in the
-same place, and a test can look at any instant.
+**A value depends only on its last edit and the time you ask for.** A late
+frame samples the motion at the current time. A 60 Hz display and a 240 Hz
+display show the same position at the same instant, and a test can jump
+straight to that instant without rendering the preceding frames.
 
 ## What to use
 

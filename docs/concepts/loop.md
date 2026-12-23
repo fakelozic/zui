@@ -1,9 +1,12 @@
 # The loop
 
-A zui app runs on one thread that sleeps in `poll` until something happens: a message from the
-compositor, one of the app's own descriptors, or a deadline. This page says how that loop runs,
-the two ways to run it, and the rules that keep it from missing a message or burning power.
-The code is `surface.Loop`, in `src/surface/loop.zig`.
+If you use [`zui.run`](ui.md#the-runner), the runner manages the Wayland event
+loop for you. Read on if you need to handle protocol messages yourself or
+integrate a window into an existing loop.
+
+[`surface.Loop`](../../src/surface/loop.zig) waits in `poll` for compositor
+messages, activity on your file descriptors or a deadline. The UI thread can
+sleep indefinitely when no work is pending.
 
 ## Two ways to run
 

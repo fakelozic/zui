@@ -1,27 +1,23 @@
 # zui documentation
 
-zui is a small Wayland UI library for Zig 0.17.1, for Linux 6.0 or newer (KDE Plasma first),
-with Android next. It is being built in phases (see [PLAN.md](../PLAN.md) §6); what comes next is
-in [NEXT_PLAN.md](../NEXT_PLAN.md). This page lists every document.
+These guides cover **0.2.0-dev** with Zig 0.17.1. For code pinned to the release,
+use the [v0.1.0 documentation](https://github.com/fakelozic/zui/tree/v0.1.0/docs).
+The [changelog](../CHANGELOG.md) lists API changes and migration steps.
 
 ## Start here
 
-- [Getting started](getting-started.md): what works today, what is coming, and how to add zui to an
-  app.
-- [Architecture](architecture.md): the layers, the module map, how the build keeps the layers
-  apart, and the rules every change follows.
-- [Motion](concepts/motion.md): animate something, replay any instant of it, and find out why it is
-  wrong. The [motion and agent tooling plan](motion-plan.md) covers the primitives, replay tools,
-  performance targets and acceptance tests for animation; the guide ends with the results.
-- [Porting an app onto zui](porting.md): moving an app with its own Wayland, D-Bus and font code
-  onto zui, in the order that worked for lull, and what caught us.
-- [Working at scale](working-at-scale.md): a proposal (2026-12-11) for keeping zui workable across
-  Linux, Android, Windows and iOS: one core and a backend per platform, a code map, testing four
-  platforms from one PC, one platform at a time. It says which parts exist.
+| I want to… | Start with |
+|---|---|
+| Open my first window | [Run the counter](getting-started.md#run-an-example) or [add zui to my build](getting-started.md#adding-zui-to-an-app) |
+| Build a settings view | [Widgets](concepts/ui.md), [layout](concepts/layout.md) and [controls](concepts/controls.md) |
+| Support keyboard layouts and Compose | [Text targets](concepts/ui.md#typing-into-a-text-target) and [typed input](concepts/input.md#typed-text-dead-keys-and-compose) |
+| Transfer files or text between apps | [Clipboard](concepts/input.md#the-clipboard), [drag out](concepts/input.md#dragging-files-and-text-into-other-apps) and [accept drops](concepts/input.md#files-and-text-dragged-in) |
+| Test a view without a display | [Headless harness](concepts/ui.md#testing-a-view-without-a-window) and [motion replay](concepts/motion.md) |
+| Keep my event loop | [Porting an app](porting.md), [surfaces](concepts/surfaces.md) and [event loop](concepts/loop.md) |
+| Share a view with Android | [Activity adapter](../src/android/root.zig) and [Kotlin host](../src/android/kotlin/) |
+| Change the library | [Architecture](architecture.md), [contributing](../CONTRIBUTING.md) and [roadmap](../NEXT_PLAN.md) |
 
 ## Concepts
-
-How zui thinks. One page per idea.
 
 | Page | About |
 |---|---|
@@ -37,7 +33,7 @@ How zui thinks. One page per idea.
 | [Widgets](concepts/ui.md) | `Ui` and `zui.run`: the counter app, a frame, ids, keys and scopes, the button, the theme, testing a view without a window |
 | [Controls](concepts/controls.md) | Toggles and segmented choices, keyboard navigation, disabled states, sizing and testing |
 | [Motion](concepts/motion.md) | Springs that turn round, flings, sequences, transforms, the event's time, reduced motion, replaying one instant, debugging, what it costs |
-| [Layout](concepts/layout.md) | Placed at once or flexible: regions, sizes and floors, alignment and baselines, clips and input, drawing your own thing in a box, what it costs |
+| [Layout](concepts/layout.md) | Immediate and flexible layout, minimum sizes, alignment, baselines, clipping, hit testing and custom drawing |
 
 Planned (PLAN.md §5.1): their own pages for focus and theming, as the phase 3a widgets grow.
 
@@ -72,6 +68,8 @@ One short page per big decision: the context, what was decided, and what follows
 
 ## Background
 
+- [Motion and tooling plan](motion-plan.md) covers animation primitives, replay tools and performance targets.
+- [Working at scale](working-at-scale.md) proposes a shared core and a backend for each platform.
 - [Plan, 2026-12-09](../PLAN.md): goals, rules, design, phases, testing and risks.
 - [Research, 2026-12-08](research-2026-12-08.md): where the code comes from, and the survey of
   other toolkits.

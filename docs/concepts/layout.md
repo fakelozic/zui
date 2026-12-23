@@ -1,18 +1,21 @@
 # Layout: placed at once, or flexible
 
-zui lays out in two ways, and one view can use both:
+Use **immediate layout** when a control can take its position as soon as you
+describe it. Use **flexible layout** when siblings need to share the available
+space, for example a button beside a paragraph that wraps. You can mix both
+approaches in the same view.
 
-- **Placed at once.** `column` and `row` place each child after the last, with padding and a gap,
-  as soon as it is built. `place`, `available` and `placeKey` give a custom control its box right
-  away. This is what every view written for zui 0.1.0 does, and it draws exactly as before.
-- **Flexible.** Inside `ui.flex`, nothing has a place until the outermost `flex` ends. Then the
-  whole region is sized together: fixed things keep their size, growing things share what is
-  left, paragraphs wrap at the width they got, and everything is placed and drawn. That is how a
-  row can give a paragraph what its button leaves, and how a narrow window shrinks a row instead
-  of cutting it.
+- `column` and `row` place children in order, with padding and a gap. Use
+  `place`, `available` and `placeKey` when custom drawing needs a rectangle
+  immediately. This is the layout API available in v0.1.0.
+- `ui.flex` records each child's sizing requirements. When the outermost flexible
+  region ends, fixed children keep their size, growing children share the
+  remaining space and paragraphs wrap to their assigned width. Use
+  [custom drawing](#drawing-your-own-thing-in-a-box) for content that needs
+  the final rectangle.
 
-The view is still called once a frame. Nothing is built twice to be measured: a flexible widget
-records how big it wants to be, takes its click at once, and is drawn when the region is placed.
+A flexible widget handles its click during the view call. Drawing waits until
+layout is complete. Measuring the region requires no second call to the view.
 
 ## A region
 

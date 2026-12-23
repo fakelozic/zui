@@ -1,22 +1,28 @@
 # Controls: toggles and segmented choices
 
-A **toggle** is a switch for a `bool`, and a **segmented control** picks one of a few choices
-for an index. Both keep no copy of the value: the app owns it, the control reads it every
-build, and only the person changes it.
+Use a **toggle** for a Boolean setting and a **segmented control** to select
+one option from a short list. Your app owns the value. Pass a pointer to the
+Boolean or selected index so the control can update it.
 
 ```zig
 _ = ui.toggle("Blur behind", &s.blur);
 ```
 
-Each call returns true only in the build where the person changed the value. A redraw never
-writes it. If the app changes the value itself, the control shows the new value at once and
-returns false.
+The return value answers **“Did the user change this setting?”** It is `true`
+when a user turns a switch off as well as when they turn it on. Read `s.blur`
+to get the current setting. Redrawing or assigning a value in app code does
+not trigger a change event.
 
 ## A settings page
 
-`examples/controls/main.zig` is a panel settings page. It shows a toggle and the panel position
-placed at once, then a flexible region with a disabled-when-irrelevant toggle beside a wrapping
-paragraph, and a segmented control without its label:
+Run `zig build examples`, then open `./zig-out/bin/controls` in a Wayland session.
+In the [panel example](../../examples/controls/main.zig), select **Left** and
+watch **Focus follows the mouse** become disabled. Choose **Bottom** to enable
+it again. **Top** stays disabled because its choice sets `.enabled = false`.
+
+The first toggle and position control use immediate layout. A flexible region
+below them contains a toggle, a wrapping description and a segmented control
+with its label hidden.
 
 <!-- snippet: examples/controls/main.zig#choices -->
 ```zig

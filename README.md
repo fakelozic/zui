@@ -5,53 +5,54 @@
   </picture>
 </h1>
 
-A small Zig UI library for Wayland desktop apps, built from code that already ships in
-[lull](https://github.com/fakelozic/lull) and [tape](https://github.com/fakelozic/tape).
+Build native Wayland apps in Zig. Describe your window in a `view` function and let
+`zui.run` handle input, redraws and frame timing. If you already have an event loop,
+you can use the [individual modules](docs/architecture.md#module-map) on their own.
 
-**[0.2.0-dev](CHANGELOG.md)** · Latest tag [v0.1.0](https://github.com/fakelozic/zui/tree/v0.1.0) · Read `zui.version` to check which version your app uses.
+**[Getting started](docs/getting-started.md)** · [Examples](examples) · [Guides and API](docs/README.md) · [Changelog](CHANGELOG.md)
 
-**Status: phases 0–2 built** (`os`, `wl`, `draw`, `text`, `surface`, `input`, `dbus`), with docs and more than 900 tests.
-Phase 3a includes buttons, [toggles and segmented controls](docs/concepts/controls.md).
-[`zui.motion`](docs/concepts/motion.md) moves things the same way at any frame rate (`examples/motion`). See [Getting started](docs/getting-started.md), the [plan](PLAN.md) and what comes next
-([NEXT_PLAN.md](NEXT_PLAN.md)).
+## Run the counter
 
-**Platforms:** Linux 6.0 or newer on Wayland today, KDE Plasma (KWin) first. Android is next: `zui.android` runs a zui
-app as an Android app (Android 12+), drawn on the CPU, and the phase 0–2 layers have passed their tests on a 64-bit
-ARM phone (`scripts/android-tests.sh`). The GPU layer is in design. Windows comes once everything
-works and is stable ([research](docs/research-2026-12-09-android.md)). Tempo and the other apps in
-[zroid-tools](https://github.com/fakelozic/zroid-tools) try out what that layer will need on real phones.
-
-## Try it
-
-zui is an early preview. The API will change before 1.0. The
-[changelog](CHANGELOG.md) lists each break and how to migrate. You need Linux on Wayland and exactly
-[Zig 0.17.1](https://ziglang.org/download/).
+Use **Zig 0.17.1** on Linux 6.0 or newer with glibc. Building and testing work without
+a display. To open the window, run the last command in a Wayland session.
 
 ```sh
-git clone https://github.com/fakelozic/zui && cd zui
-zig build test               # every test, no screen needed
-zig build && ./zig-out/bin/hello   # a themed window with text
-./zig-out/bin/counter        # PLAN.md's first app: a count and a button
-./zig-out/bin/typography     # one variable font, any weight and optical size
-./zig-out/bin/motion         # springs, a throw and a timeline
-./zig-out/bin/layout         # resize a flexible settings view
-./zig-out/bin/controls       # toggle settings and pick a panel position
+git clone https://github.com/fakelozic/zui
+cd zui
+zig build examples
+./zig-out/bin/counter
 ```
 
-The development checkout adds [flexible layout](docs/concepts/layout.md). Use `ui.flex`
-to share space between controls and wrap paragraphs as the window resizes. Existing
-`ui.row`, `ui.column` and `ui.place` calls continue to work outside a flexible region.
+Click **Add one**, or press Tab and then Enter. The [counter](examples/counter/main.zig)
+includes a headless test that drives the same view with both inputs. Run
+`zig build test-examples` to try the example tests or `zig build test` for the full suite.
 
-To measure [frame pacing](docs/concepts/ui.md#measuring-frame-pacing), run
-`zig build bench-counter -Doptimize=ReleaseSafe`. It uses a private 144 Hz virtual display.
-For CPU [drawing times](docs/concepts/drawing.md#frame-times), run
-`zig build bench-canvas -Doptimize=ReleaseSafe`. This works without a display.
+## Choose a version
 
-To add zui to an app, follow the [tested counter setup](docs/getting-started.md#adding-zui-to-an-app).
-It fetches `v0.1.0`, which includes widgets, motion and `zui.run`. If you're upgrading from
-`v0.0.1`, see the [migration notes](CHANGELOG.md#breaking).
+- **[v0.1.0](https://github.com/fakelozic/zui/tree/v0.1.0)** includes the window runner,
+  buttons, labels, rows, columns and motion. Follow the [app setup](docs/getting-started.md#adding-zui-to-an-app)
+  to start a project with the release.
+- **[0.2.0-dev](CHANGELOG.md)** is the development checkout. It adds flexible layout,
+  paragraphs, toggles, segmented controls, desktop fonts, clipboard support and drag and drop.
+  Pin a commit if your app uses these features.
 
-Two features are opt-in in `zui.run`.
+Check `zui.version` for the linked version. Before 1.0, minor releases can change the API.
+The [migration notes](CHANGELOG.md#breaking) cover the move from v0.0.1 to v0.1.0.
+
+## Explore the examples
+
+After `zig build examples`, run an example from `zig-out/bin/`.
+
+| Example | What to try |
+|---|---|
+| [counter](examples/counter/main.zig) | Change a value, move focus with Tab and [test the view](docs/concepts/ui.md#testing-a-view-without-a-window). |
+| [layout](examples/layout/main.zig) | Resize a settings window and watch [flexible regions](docs/concepts/layout.md) share space and wrap text. |
+| [controls](examples/controls/main.zig) | Toggle a setting and choose a panel position with the [keyboard or pointer](docs/concepts/controls.md). |
+| [typography](examples/typography/main.zig) | Change weight and optical size in a [variable font](docs/concepts/text.md#variable-fonts). |
+| [motion](examples/motion/main.zig) | Throw a puck, reverse a spring and [replay a frame](docs/concepts/motion.md). |
+| [hello](examples/hello/main.zig) | See how to draw into a Wayland window using the [surface API](docs/concepts/surfaces.md). |
+
+## Window options
 
 - **Typing.** Set `.text = true` to load libxkbcommon for keyboard layouts, dead keys and
   Compose. Use `Ui.textTarget` and `Ui.typed` for a field you draw yourself. By default,
@@ -62,79 +63,59 @@ Two features are opt-in in `zui.run`.
   Both default to off. See [Surfaces](docs/concepts/surfaces.md#interactive-resizing-experimental)
   for measurements and limitations.
 
+## Platforms
+
+On Linux, zui draws on the CPU into Wayland shared memory. It supports fractional
+scaling, layer surfaces, session locks and blur where the compositor provides them.
+See the [compositor notes](docs/compositors.md) for KWin, Mutter and Hyprland.
+
+On Android 12 and later, [`zui.android`](src/android/root.zig) renders the same view
+on the CPU through a small Kotlin host. See the
+[Android calculator](https://github.com/fakelozic/zroid-tools/tree/main/apps/calculator)
+for a complete app. The shared GPU renderer and Windows backend are planned.
+
 ## Made with zui
 
-- [lull](https://github.com/fakelozic/lull): a small, calm player for focus sounds. Its window, the focus timer's
-  floating glass, the tray and media keys all run on zui. Moving it over took about 5,000 lines out of lull, and
-  sped zui up on the way: a full frame went from 66 to 17.5 ms. [Porting an app](docs/porting.md) has the steps.
-- [tape](https://github.com/fakelozic/tape): YouTube videos to watch, downloaded and played in one window. Its OS
-  layer, keyboard and PNG code are zui's. Its window draws with OpenGL, because libmpv plays into it, so that part
-  stays its own until zui has a GPU layer.
-- [still](https://github.com/fakelozic/zroid-tools/tree/main/apps/still): a fast, no-processing camera for Android.
-  Its text comes from zui's font reader and rasteriser, baked per size so it stays sharp, and its threads hand work
-  over with `zui.os.sync`. Its camera, GPU drawing and Android glue are its own.
-- [Tempo](https://github.com/fakelozic/zroid-tools/tree/main/apps/tempo) is a focus timer and task list for Android.
-  It uses zui to read fonts and rasterise text and icons into a shared GPU atlas.
+- [RyOS](https://github.com/fakelozic/ryos/tree/main/apps) uses zui in six standalone
+  desktop apps, including Buzz, a file manager with previews, drag and drop and a
+  separate Details window. The desktop shell has its own rendering code.
+- [lull](https://github.com/fakelozic/lull) uses zui for its window, floating timer,
+  tray and media keys. The [porting guide](docs/porting.md) walks through the migration,
+  which removed about 5,000 lines from the app. Work on the port brought full-frame
+  rendering time down from 66 ms to 17.5 ms.
+- [tape](https://github.com/fakelozic/tape) uses the OS, keyboard and PNG modules.
+  It keeps its own OpenGL window so libmpv can render video into it.
+- [still](https://github.com/fakelozic/zroid-tools/tree/main/apps/still) uses zui to
+  rasterise text and coordinate threads in an Android camera app.
+- [Tempo](https://github.com/fakelozic/zroid-tools/tree/main/apps/tempo) uses zui to
+  prepare text and icons for a shared GPU atlas in its Android focus timer.
 
-## Why
+## Why zui exists
 
-Linux comes first. Apple has SwiftUI and Android has Compose, but a Linux app today picks between GTK with
-libadwaita, Qt or a web view, each large and each tied to one desktop's look. zui aims to be a small, native
-toolkit for Linux apps, and then for Android and the rest.
+lull and tape each had their own OS layer, Wayland scanner, logger and process
+management code. Fixes made in one app rarely reached the other. Moving those
+parts into a library gave both apps the same tested implementation.
 
-lull and tape were written separately, and each had its own copy of the same pieces: the OS layer, a Wayland protocol
-scanner, logging and process handling. The copies had already drifted, so a fix made in one app didn't reach the
-other. Future apps would have added more copies.
+For small windows we wanted low memory use, a sleeping event loop when idle and
+direct access to protocols such as layer-shell and background effects. We also
+wanted to test rendering without starting a desktop session. The
+[toolkit survey](docs/research-2026-12-08.md) records the alternatives and memory
+measurements behind those choices.
 
-We looked at the Zig UI toolkits that exist today (dvui, gooey, capy, mach and about 25 more). None of them fits:
+The Wayland client speaks the wire protocol directly. The desktop build needs no
+C development packages. Optional libraries such as libxkbcommon load at run time
+when a feature needs them. The [design](PLAN.md) describes the planned GPU path
+for video and larger views.
 
-- Most reach Wayland through SDL, GLFW or GTK, so they can't use **layer-shell** (floating overlays) or
-  **ext-background-effect** (KWin blur).
-- Their GPU paths load a GPU driver. tape measured that at about 88 MB, against 2–4 MB for our software-drawn windows.
-- The closest one, gooey, has no layer-shell, no blur and no Linux accessibility, and it needs system `-devel`
-  packages to build.
+## Development
 
-So zui extracts what we already have rather than adopting someone else's toolkit. The full comparison is in the
-research, §3 and §4.
+- [Architecture](docs/architecture.md) maps the modules, their imports and the boundary
+  between the portable widget layer and each platform.
+- [Contributing](CONTRIBUTING.md) explains the test suite, checked snippets and API reference.
+- [Original design](PLAN.md) and [current roadmap](NEXT_PLAN.md) cover the project goals,
+  planned features and milestones.
 
-## Goals
-
-- **Small:** a window should cost a few MB of RAM, and an idle app should use no CPU.
-- **Native Wayland, KDE first:** our own wire client, plus layer-shell, background blur, fractional scale, cursor
-  shapes and activation.
-- **Good-looking:** squircle corners, soft shadows, blur and text that stays sharp at fractional scales.
-- **No build-time C dependencies:** heavy libraries (libwayland, EGL, HarfBuzz, xkbcommon) are loaded with `dlopen`
-  only when an app uses them.
-- **Easy to test without a screen:** pixel goldens for the canvas, plus sandboxed KWin and Mutter runs.
-
-## Shape
-
-zui plans two drawing tiers that share types and tests, but not renderers. Only the CPU tier is built; the GPU
-tier is phase 7 of the plan:
-
-| Tier | For | How it draws | Comes from |
-|---|---|---|---|
-| CPU (default, built) | small apps, overlays | software canvas into `wl_shm`, damage-only redraws, own Wayland wire client | lull |
-| GPU (optional, planned) | video and large lists | EGL with GLES 3, one SDF shader, glyph atlas, on libwayland | tape |
-
-Built: `os`, `wl`, `surface` (toplevel, layer-shell, blur, a window's own frame), `input` (with the clipboard), `draw`, `text`, `dbus` (so far the wire, the
-portal's theme, the tray and its menu), `motion`, a `ui` layer (widgets, layout, focus, theme), `zui.run`, the
-one-call way to start an app, and `android`. Planned: `gpu`, HarfBuzz in `text`, `desktop` (KDE theme), the rest of `dbus` (MPRIS,
-notifications) and `split` (a host process with a window child). PLAN.md §4 has the design.
-
-## Rules and plan
-
-[PLAN.md](PLAN.md) is the plan: goals, rules (§3), the design, documentation, phases, testing and risks. It was
-approved on 2026-12-09 with the recommendations in its §11: MIT licence, ryos moves first, widget ids from labels
-plus scopes, Inter as an optional bundled font, zui's own tests in Zig only, CI and GitHub Pages later.
-
-## Docs
-
-- [Plan, 2026-12-09](PLAN.md): what zui is, how it is built, in which order, and how it is documented and tested.
-- [Next plan](NEXT_PLAN.md): what comes next, in order.
-- [Cleanup, 2026-12-13](docs/cleanup-2026-12-13.md): what the cleanup after `c4a9aae` removed or merged, and how
-  to bring any of it back.
-- [All docs](docs/README.md): the index.
-- [Research, 2026-12-08](docs/research-2026-12-08.md): an inventory of our own code and where it is duplicated, a
-  survey of about 30 Zig and non-Zig UI projects, the options compared, the proposed library, the testing strategy,
-  risks and sources.
+To measure [frame pacing](docs/concepts/ui.md#measuring-frame-pacing), run
+`zig build bench-counter -Doptimize=ReleaseSafe`. It uses a private 144 Hz virtual display.
+For CPU [drawing times](docs/concepts/drawing.md#frame-times), run
+`zig build bench-canvas -Doptimize=ReleaseSafe`. This works without a display.

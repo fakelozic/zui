@@ -1,7 +1,21 @@
 # Contributing to zui
 
-This is for people and agents changing zui. Read [docs/architecture.md](docs/architecture.md)
-first: it has the layers and the rules.
+Use Zig 0.17.1. Start with the [module map](docs/architecture.md#module-map) to
+find the layer you want to change and the modules it can import.
+
+## Check a change while you work
+
+| If you changed… | Run from the repository root |
+|---|---|
+| A widget or the Wayland runner | `zig build test-ui test-run test-examples` |
+| An individual layer | `zig build test-<layer>`, for example `zig build test-android` |
+| A guide or a code example | `zig build docsnip-check docs` |
+| A public declaration | `zig build doccheck api-check` |
+| The build or package manifest | `scripts/check-consumer.sh` to build a fresh counter offline |
+
+If a [snippet](#code-samples-in-the-docs-snippet-markers) is stale, edit its source
+and run `zig build docsnip`. If a public declaration in `motion`, `ui` or `run` changes
+or moves, refresh the API index with `zig build api`. Review the generated diff.
 
 ## Before every commit: the check
 
@@ -34,7 +48,7 @@ It runs each step even when an earlier one fails, and exits non-zero if any fail
 10. `zig build docs`: the API reference builds (into `zig-out/docs`).
 
 Other useful steps: `zig build test-<layer>` (one layer: `os`, `dbus`, `wl`, `draw`, `text`, `surface`,
-`input`, `motion`, `ui`, `run`, `zui`), `zig build test-examples`,
+`input`, `motion`, `ui`, `run`, `android`, `zui`), `zig build test-examples`,
 `zig build test-tools`, `zig build test -Dtest-filter=<name>` (repeat the option for several),
 `zig build test -Dfuzz-rounds=1000000` to run the fuzz tests in earnest (the default is 300
 rounds), `zig build fuzz-wl --fuzz=1M` and `zig build fuzz-text --fuzz=1M` for the coverage-guided
@@ -75,13 +89,15 @@ SELinux refuses; `/bin/sh` is `/system/bin/sh`) skip or adapt only on Android.
 
 ## Code samples in the docs: snippet markers
 
-No code block in `docs/` (or the README) is written by hand. Each one is copied from a region of a
-file the build compiles, usually under `examples/`, by `tools/docsnip.zig`.
+For Zig examples in `docs/` or the README, mark a region in a file the build
+compiles. [docsnip](tools/docsnip.zig) copies that region into the guide and
+checks it against the source. The [counter](examples/counter/main.zig) and
+[widget guide](docs/concepts/ui.md#the-first-app) show both sides.
 
 In the source file, mark the region with two comment lines:
 
 ```zig
-// snippet: main
+// snippet: counter
 pub fn main(init: std.process.Init) !void {
     ...
 }
@@ -92,7 +108,7 @@ In the Markdown, put a marker right above the code block; the block's contents a
 region:
 
 ````markdown
-<!-- snippet: examples/counter.zig#main -->
+<!-- snippet: examples/counter/main.zig#counter -->
 ```zig
 ```
 ````

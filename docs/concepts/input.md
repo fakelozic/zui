@@ -1,9 +1,12 @@
 # Input
 
-`zui.input` turns the compositor's seat into events an app can use: pointer frames, keys,
-modifiers and focus. It reads keys by their position on the keyboard, and by the person's
-layout when libxkbcommon is installed. It repeats held keys on the app's own loop and sets the
-cursor's shape. It also has the clipboard. The code is in `src/input/`.
+For a widget-based app, [`zui.run`](ui.md#the-runner) forwards pointer and
+keyboard events to your view. Enable `.text = true` for [typed text](ui.md#typing-into-a-text-target)
+that follows the user's keyboard layout, including dead keys and Compose.
+
+If you manage the Wayland connection yourself, [`zui.input`](../../src/input/root.zig)
+provides seat events, key repeat, cursor shapes, the [clipboard](#the-clipboard)
+and [drag and drop](#files-and-text-dragged-in).
 
 ## The seat
 

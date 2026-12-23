@@ -1,37 +1,26 @@
 # Architecture
 
-This page is for people (and agents) changing zui. It says how zui is split up, how the build
-keeps the parts apart, and the rules every change follows. The full design is in
-[PLAN.md](../PLAN.md) §4.
+Start with [`src/zui.zig`](../src/zui.zig) for the public API and
+[`build.zig`](../build.zig) for the import boundaries. The [design](../PLAN.md) explains
+the original plan. The map below describes the current checkout.
 
 ## Layers
 
-zui is a stack of layers. Each one works without the ones above it, so an app can stop at any
-level: a command-line tool can use only `os`, and lull's window process can use `surface`, `draw`
-and `ui` while keeping its own loop.
+Choose the highest layer your app needs. A command-line tool can use `zui.os` alone.
+A Wayland app can keep its own event loop, or use `zui.run` to manage a single window.
 
-```text
- app code
- ─────────────────────────────────────────────────────────────────────
- zui.run        one call opens windows, runs the loop, calls your view   (phase 3a: one
-                window on Wayland)
- zui.ui         ids and state, layout, widgets, focus, theme, animation  (phase 3a: the
-                core, immediate and flexible layout, button, heading, label,
-                paragraph, toggle and segmented control)
- zui.motion     springs, flings, curves, timelines, transforms: maths    (phase 3a: done)
-                only, imports nothing
- zui.draw       Color, Rect, the draw list, the CPU canvas               (phase 2: done)
- zui.text       TrueType, rasteriser, glyph cache, measure, wrap         (phase 2: done)
- zui.surface    toplevel, layer, lock, blur, shm buffers, scale, Loop    (phase 2: done;
-                popups in phase 4)
- zui.input      seat, pointer, keyboard, key repeat, cursor shapes,      (phase 2: done)
-                clipboard
- zui.wl         own wire client, one scanner, protocol XMLs              (phase 1: done)
- zui.desktop    theme sources, icon themes, .desktop files, images       (phase 5)
- zui.dbus       wire, connection, tray, menus, MPRIS, notifications      (phase 5; wire,
-                connection, portal theme, tray and menus done early)
- zui.os         sys, signals, spawn, private files, sync, why, load, log (phase 1: done)
-```
+| Responsibility | Entry points |
+|---|---|
+| Present a view | `zui.run` on Wayland, `zui.android.exportActivity` on Android |
+| Describe the interface | `zui.Ui` for layout, controls, focus and damage tracking |
+| Animate and draw | `zui.motion` for time-based values, `zui.draw` for the CPU canvas and `zui.text` for fonts |
+| Manage a Wayland connection | `zui.wl` for protocols, `zui.surface` for windows and buffers, `zui.input` for input and transfers |
+| Talk to the system | `zui.os` for Linux services and `zui.dbus` for the session bus |
+
+The view layer has no window-system dependency. Both platform adapters drive it,
+and the [test harness](concepts/ui.md#testing-a-view-without-a-window) can drive it
+without opening a window. The [roadmap](../NEXT_PLAN.md) covers planned desktop
+integration and GPU rendering.
 
 ## Module map
 
@@ -40,14 +29,14 @@ and `ui` while keeping its own loop.
 | `os` | `src/os/root.zig` | (none; `build_options` for the fuzz rounds) | `sys` (system calls, `Path`, `Environ`, file versions, clocks, `poll`), `signals`, `spawn`, `private_file`, `sync` (`Mutex`, `Queue`), `crew` (`Crew`: helper threads for a large piece of work), `why` (`Why`), `load` (`Library`), `log`, `fuzz` |
 | `dbus` | `src/dbus/root.zig` | `os` | the D-Bus wire format and connection, the bus helpers, the portal's theme, the tray item with its menu, a fake bus for tests |
 | `wl` | `src/wl/root.zig` | `os` | the Wayland wire client, interface descriptors, zui's generated protocols, `Globals`, a fake compositor for tests |
-| `draw` | `src/draw/root.zig` | (none) | colours, geometry, the draw list, damage, the CPU canvas, PNG and goldens |
+| `draw` | `src/draw/root.zig` | `draw_options` (generated) | colours, geometry, the draw list, damage, the CPU canvas, PNG and goldens |
 | `text` | `src/text/root.zig` | `os`, `draw` | fonts (static and variable), system fonts mapped from disk (`text.system`), the desktop's own fonts (`text.desktop`; the two are the only use of `os`), the glyph cache, measure, wrap, the "…" cut |
 | `surface` | `src/surface/root.zig` | `os`, `wl`, `draw` | `Display` and outputs, `Surface`, `Toplevel`, `Chrome` (the frame of a window without a title bar), layer surfaces and the catcher, `Lock`, shm buffers, `Loop`, a scripted compositor for tests |
-| `input` | `src/input/root.zig` | `os`, `wl` | `Seat`, pointer frames, keyboard (positional and xkb), key repeat, cursor shapes, the clipboard, a scripted seat for tests |
+| `input` | `src/input/root.zig` | `os`, `wl` | `Seat`, pointer frames, keyboard (positional and xkb), key repeat, cursor shapes, the clipboard, incoming and outgoing drags, a scripted seat for tests |
 | `motion` | `src/motion/root.zig` | (none) | `Track` (springs, flings, tweens), `Part`, `Timeline`, `Keyframes`, `Clock`, `mix`, `Transform` and `Pose`, `Grip`. Pure functions of state and time: no clock, no memory, no drawing |
-| `ui` | `src/ui/root.zig` | `draw`, `text`, `motion` | `Ui` (frames, input, focus, ids and scopes, layout, damage), the button (and its behaviour alone, `feel.zig`, for apps with their own renderer), the theme, fades, motion in a view (`Ui.animate` and the rest), drags, the embedded Inter fonts, the headless test harness with `Replay`. No window or platform code, so it ports as it is |
+| `ui` | `src/ui/root.zig` | `draw`, `text`, `motion` | `Ui` (frames, input, focus, ids and scopes, layout, damage), labels, paragraphs, toggles, segmented controls, buttons (including standalone behaviour in `feel.zig`, for apps with their own renderer), the theme, fades, motion in a view (`Ui.animate` and the rest), drags, the embedded Inter fonts, the headless test harness with `Replay`. No window or platform code, so it ports as it is |
 | `run` | `src/run/root.zig` | `os`, `wl`, `draw`, `text`, `surface`, `input`, `motion`, `ui` | `zui.run`: the Wayland adapter that feeds a `Ui` from the seat and presents its frames |
-| `android` | `src/android/root.zig` | `os`, `draw`, `text`, `ui` | `zui.android`: a zui app as an Android app, behind a small Kotlin activity (`src/android/kotlin/`) |
+| `android` | `src/android/root.zig` | `os`, `draw`, `text`, `ui` | `zui.android`: CPU rendering and input through a small Kotlin activity (`src/android/kotlin/`) |
 | `zui` | `src/zui.zig` | all of the above | re-exports each layer: `zui.os`, `zui.wl`, ..., `zui.ui`, `zui.Ui`, `zui.run` |
 
 Tools that run at build time live in `tools/`: `doccheck.zig`, `docsnip.zig` and `apidoc.zig` (see

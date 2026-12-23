@@ -9,7 +9,10 @@ The code is in `src/ui/` (portable: it imports only `draw`,
 
 ## The first app
 
-The counter in `examples/counter/main.zig` is the whole app:
+The [complete counter](../../examples/counter/main.zig) imports `std` and `zui` and
+includes a headless test. Here are its state, entry point and view. If you use
+v0.1.0, copy the [release source](https://github.com/fakelozic/zui/blob/v0.1.0/examples/counter/main.zig)
+when following the [build instructions](../getting-started.md#adding-zui-to-an-app).
 
 <!-- snippet: examples/counter/main.zig#counter -->
 ```zig
