@@ -5,11 +5,13 @@
 //   - insets and the system's gesture strips: edge-to-edge is enforced from target SDK 36, and
 //     the NDK has no insets call;
 //   - back: from target SDK 36 the back key never reaches the app; an OnBackInvokedCallback is
-//     registered only while the app asks for back, so the system's predictive back plays otherwise;
+//     registered only while the app asks for back, so the system's predictive back plays otherwise.
+//     Android 12 has no such callback, and calls `onBackPressed`;
 //   - haptics through the view (no permission; the person's touch-feedback setting applies);
 //   - the bars' icon colour, keeping the screen on, turning it, and the clipboard;
 //   - which way the panel lies, so frames can be laid out along it (present.zig);
-//   - the density, the dark theme and whether animations are off, again on every change.
+//   - the density, the dark theme and whether animations are off, again on every change. Nothing
+//     tells an app that animations were turned off, so that is asked each time it comes back.
 // The library asks for things through a pipe the main looper watches: two bytes each, an op and
 // a value (root.zig's `Op`), and for the clipboard the text's bytes. Nothing here holds a
 // reference the library could outlive.
@@ -17,6 +19,7 @@
 package io.github.fakelozic.zui
 
 import android.animation.ValueAnimator
+import android.app.Activity
 import android.app.NativeActivity
 import android.content.ClipData
 import android.content.ClipboardManager
@@ -45,7 +48,7 @@ open class ZuiActivity : NativeActivity() {
     private var piece = 0
     private val copying = ByteArrayOutputStream()
     private var backHeld = false
-    private val back = OnBackInvokedCallback { nativeBack() }
+    private var backCall: BackCall? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         // NativeActivity loads the library itself, but not where the JVM looks for `external`
@@ -78,6 +81,11 @@ open class ZuiActivity : NativeActivity() {
             nativePanel(it.bufferTransformHint)
             it.addOnBufferTransformHintChangedListener { hint -> nativePanel(hint) }
         }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        sendConfig(resources.configuration)
     }
 
     override fun onConfigurationChanged(newConfig: Configuration) {
@@ -165,10 +173,29 @@ open class ZuiActivity : NativeActivity() {
     private fun holdBack(on: Boolean) {
         if (on == backHeld) return
         backHeld = on
-        if (on) {
-            onBackInvokedDispatcher.registerOnBackInvokedCallback(OnBackInvokedDispatcher.PRIORITY_DEFAULT, back)
-        } else {
-            onBackInvokedDispatcher.unregisterOnBackInvokedCallback(back)
+        if (Build.VERSION.SDK_INT < 33) return
+        val call = backCall ?: BackCall(this) { nativeBack() }.also { backCall = it }
+        call.hold(on)
+    }
+
+    @Deprecated("Android 12 has only this")
+    override fun onBackPressed() {
+        @Suppress("DEPRECATION")
+        if (backHeld) nativeBack() else super.onBackPressed()
+    }
+
+    // Android 13 on. In a class of its own: Android 12 has no OnBackInvokedCallback, and an activity
+    // that names one in a field can't even be made there.
+    private class BackCall(private val activity: Activity, run: () -> Unit) {
+        private val callback = OnBackInvokedCallback { run() }
+
+        fun hold(on: Boolean) {
+            val to = activity.onBackInvokedDispatcher
+            if (on) {
+                to.registerOnBackInvokedCallback(OnBackInvokedDispatcher.PRIORITY_DEFAULT, callback)
+            } else {
+                to.unregisterOnBackInvokedCallback(callback)
+            }
         }
     }
 

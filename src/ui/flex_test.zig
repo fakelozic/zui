@@ -1170,3 +1170,40 @@ test "a failed frame disabling a held button cannot cancel the visible press" {
     _ = try h.settle(Page.view, &s);
     try testing.expectEqual(@as(u32, 1), s.clicks);
 }
+
+test "words with room to spare are never cut or wrapped, whatever the pads and the size" {
+    // A box is as wide as its words and pads; taking the pads off again rounds, in the last bit of an f32.
+    const Row = struct {
+        words: []const u8 = "",
+        pad: f32 = 0,
+        paragraph: bool = false,
+        fn view(ui: *Ui, s: *@This()) void {
+            ui.flex(.{ .dir = .row, .gap = 8, .pad = s.pad });
+            ui.flex(.{ .pad = s.pad });
+            if (s.paragraph) ui.paragraph("{s}", .{s.words}) else ui.label("{s}", .{s.words});
+            ui.end();
+            ui.label("x", .{});
+            ui.end();
+        }
+    };
+    var varied: text.Fonts = .{};
+    _ = try varied.addVariable(root.fonts.inter_variable, &.{ .{ .tag = "wght".*, .value = 450 }, .{ .tag = "opsz".*, .value = 15 } });
+    for ([_]struct { ?*const text.Fonts, f32 }{ .{ null, 14 }, .{ null, 13.3 }, .{ &varied, 14 } }) |how| {
+        var theme: root.Theme = .dark;
+        theme.body.size = how[1];
+        var h: Harness = undefined;
+        try h.init(testing.allocator, .{ .size = .{ 600, 100 }, .theme = theme, .fonts = how[0], .check_every_frame = false });
+        defer h.deinit();
+        for ([_][]const u8{ "Save", "Volume", "Reset all", "Show the date", "12:45" }) |words|
+            for ([_]f32{ 4, 5.3, 6.4, 7.1, 8, 9.6, 12.8, 16, 20 }) |pad| for ([_]bool{ false, true }) |paragraph| {
+                var s: Row = .{ .words = words, .pad = pad, .paragraph = paragraph };
+                _ = try h.frame(Row.view, &s);
+                var lines: [4]draw.list.Text = undefined;
+                try testing.expectEqual(1, linesOf(&h, words, &lines));
+                for (h.ui.list.commands.items) |*cmd| if (cmd.* == .text) {
+                    const shown = h.ui.list.textOf(&cmd.text);
+                    try testing.expect(std.mem.eql(u8, shown, words) or std.mem.eql(u8, shown, "x"));
+                };
+            };
+    }
+}

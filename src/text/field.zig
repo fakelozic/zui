@@ -7,6 +7,7 @@
 
 const std = @import("std");
 const Breaker = @import("unicode.zig").Breaker;
+const Chars = @import("layout.zig").Chars;
 
 /// Which way from the caret.
 pub const Way = enum {
@@ -84,15 +85,22 @@ pub const Field = struct {
     /// Puts `s` in place of what is selected. Nothing happens when it isn't UTF-8 or would make the
     /// line longer both than `most` and than it is.
     pub fn put(f: *Field, gpa: std.mem.Allocator, s: []const u8) void {
-        const r = f.range();
+        f.replace(gpa, f.range(), s);
+    }
+
+    /// `put` in place of the bytes `r`. The caret and the mark are still where the person left them:
+    /// that is what `undo` brings back.
+    fn replace(f: *Field, gpa: std.mem.Allocator, r: [2]usize, s: []const u8) void {
         const len = f.words.items.len - (r[1] - r[0]) + s.len;
         if (!std.unicode.utf8ValidateSlice(s) or len > @max(most, f.words.items.len)) return;
         if (s.len == 0 and r[0] == r[1]) return;
         // Letters typed one after the other are undone together, word by word.
         const letter = r[0] == r[1] and s.len > 0 and s.len <= 4 and s[0] != ' ';
+        // Room first: without it nothing changes, and there is nothing to undo.
+        f.words.ensureTotalCapacity(gpa, len) catch return;
         if (!(letter and f.typing)) f.past.add(gpa, f);
         f.undone.clear(gpa);
-        f.words.replaceRange(gpa, r[0], r[1] - r[0], s) catch return;
+        f.words.replaceRangeAssumeCapacity(r[0], r[1] - r[0], s);
         f.changes +%= 1;
         f.caret = r[0] + s.len;
         f.mark = f.caret;
@@ -142,8 +150,9 @@ pub const Field = struct {
 
     /// Takes away what is selected, or else what a `move` would go over.
     pub fn erase(f: *Field, gpa: std.mem.Allocator, way: Way, step: Step) void {
-        if (f.caret == f.mark) f.mark = f.from(way, step);
-        f.put(gpa, "");
+        const to = f.from(way, step);
+        const r: [2]usize = if (f.caret != f.mark) f.range() else .{ @min(f.caret, to), @max(f.caret, to) };
+        f.replace(gpa, r, "");
         f.typing = false;
     }
 
@@ -228,26 +237,23 @@ fn inWord(c: u8) bool {
     return std.ascii.isAlphanumeric(c) or c >= 0x80;
 }
 
-/// Where each letter ends, one after the other.
+/// Where each letter ends, one after the other. A byte that isn't UTF-8 (`set` takes any file's name)
+/// is a letter, as it is where text is drawn.
 const Letters = struct {
     s: []const u8,
     at: usize = 0,
     breaker: Breaker = .{},
 
     fn next(it: *Letters) ?usize {
-        while (it.at < it.s.len) {
-            const len = std.unicode.utf8ByteSequenceLength(it.s[it.at]) catch 1;
-            const all = it.s[it.at..@min(it.s.len, it.at + len)];
-            const c = std.unicode.utf8Decode(all) catch 0xfffd;
-            const was = it.at;
-            const ends = it.breaker.next(c);
-            it.at += all.len;
-            if (ends and was > 0) return was;
-        } else {
-            if (it.at > it.s.len or it.s.len == 0) return null;
-            it.at = it.s.len + 1;
-            return it.s.len;
+        var chars: Chars = .{ .bytes = it.s, .at = it.at };
+        while (chars.next()) |c| {
+            const ends = it.breaker.next(c.code);
+            it.at = c.end;
+            if (ends and c.start > 0) return c.start;
         }
+        if (it.at > it.s.len or it.s.len == 0) return null;
+        it.at = it.s.len + 1;
+        return it.s.len;
     }
 };
 
@@ -455,4 +461,61 @@ test "field: without memory nothing breaks" {
         var failing: testing.FailingAllocator = .init(testing.allocator, .{ .fail_index = at });
         Scene.run(failing.allocator()) catch |e| try testing.expectEqual(error.OutOfMemory, e);
     }
+}
+
+test "field: a name that isn't UTF-8 opens, and each bad byte is a letter" {
+    const gpa = testing.allocator;
+    // Latin-1, cut off at every place a letter of two, three or four bytes can be.
+    for ([_][]const u8{ "caf\xe9", "caf\xe9s", "fa\xe7ade.txt", "\xf0\x9f\x91", "\xf0", "\xc3", "a\x80\x80", "\xff\xfe" }) |name| {
+        var f: Field = .{};
+        defer f.deinit(gpa);
+        f.set(gpa, name, name.len);
+        try testing.expectEqualStrings(name, f.text());
+        try testing.expectEqual(name.len, f.caret);
+        // One step a character, as `Chars` draws them.
+        var chars: Chars = .{ .bytes = name };
+        var n: usize = 0;
+        while (chars.next()) |_| n += 1;
+        for (0..n) |_| f.erase(gpa, .back, .letter);
+        try testing.expectEqualStrings("", f.text());
+    }
+    var f: Field = .{};
+    defer f.deinit(gpa);
+    f.set(gpa, "fa\xe7ade.txt", 0);
+    f.place(3, false);
+    f.erase(gpa, .back, .letter);
+    try testing.expectEqualStrings("faade.txt", f.text());
+}
+
+test "field: undoing Backspace selects nothing, so typing goes on" {
+    const gpa = testing.allocator;
+    var f: Field = .{};
+    defer f.deinit(gpa);
+    for ("hello") |c| f.put(gpa, &.{c});
+    f.erase(gpa, .back, .letter);
+    try testing.expect(f.undo(gpa));
+    try testing.expectEqualStrings("", f.picked());
+    f.put(gpa, "!");
+    try testing.expectEqualStrings("hello!", f.text());
+    // What was selected before it was erased is selected again.
+    f.pickAll();
+    f.erase(gpa, .back, .letter);
+    try testing.expect(f.undo(gpa));
+    try testing.expectEqualStrings("hello!", f.picked());
+}
+
+test "field: without memory nothing changes, and what can be undone or made again stays" {
+    const gpa = testing.allocator;
+    var f: Field = .{};
+    defer f.deinit(gpa);
+    f.put(gpa, "abc");
+    f.put(gpa, " d");
+    try testing.expect(f.undo(gpa));
+    const past = f.past.len;
+    var none: testing.FailingAllocator = .init(gpa, .{ .fail_index = 0, .resize_fail_index = 0 });
+    f.put(none.allocator(), &@as([500]u8, @splat('x')));
+    try testing.expectEqualStrings("abc", f.text());
+    try testing.expectEqual(past, f.past.len);
+    try testing.expect(f.redo(gpa));
+    try testing.expectEqualStrings("abc d", f.text());
 }

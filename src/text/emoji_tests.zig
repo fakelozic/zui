@@ -752,3 +752,35 @@ fn fuzzOne(_: void, smith: *testing.Smith) anyerror!void {
 test "fuzz: emoji font tables (zig build test --fuzz)" {
     try testing.fuzz({}, fuzzOne, .{});
 }
+
+test "a glyph drawn by another, its own box moved out of the picture, paints nothing" {
+    // Found in a review (2026-12-23): the box was empty but its left edge lay past the end of the last row.
+    var data: [paints.len]u8 = undefined;
+    @memcpy(&data, paints);
+    const f = try font_mod.Font.init(&data);
+    const c = try colr.Colr.init(&data);
+    const p0 = f.glyphIndex(0x1f600);
+    // p0, which has a box of its own, becomes one plain colour.
+    var changed: usize = 0;
+    for (0..c.base_count) |i| {
+        const rec = c.bases + 4 + i * 6;
+        if (std.mem.readInt(u16, data[rec..][0..2], .big) != p0) continue;
+        const at = c.bases + std.mem.readInt(u32, data[rec + 2 ..][0..4], .big);
+        data[at..][0..5].* = .{ 2, 0, 0, 0x40, 0 };
+        changed += 1;
+    }
+    // Whoever draws p0 moved by (100, 100) moves it far to the right instead.
+    for (4..data.len - 4) |i| if (data[i - 4] == 14 and std.mem.eql(u8, data[i..][0..4], &.{ 0, 100, 0, 100 })) {
+        std.mem.writeInt(i16, data[i..][0..2], 1500, .big);
+        std.mem.writeInt(i16, data[i + 2 ..][0..2], 0, .big);
+        changed += 1;
+    };
+    try testing.expect(changed >= 2);
+    var font: EmojiFont = .init(&data);
+    var cache: cache_mod.GlyphCache = try .init(testing.allocator, .{});
+    defer cache.deinit();
+    for ([_]f32{ 14, 30, 64 }) |px| for (0..40) |k| {
+        const glyph = f.glyphIndex(@intCast(0x1f600 + k));
+        if (glyph != 0) _ = cache.picture(font.open().?, px, glyph, .white);
+    };
+}

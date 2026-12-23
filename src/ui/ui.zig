@@ -1525,7 +1525,7 @@ pub const Ui = struct {
                 },
                 .line => |ln| {
                     ui.list.element(item.key) catch ui.fail(error.OutOfMemory);
-                    _ = text.render.addMeasured(&ui.list, ui.fonts, ln.style, rect.x, rect.y, ln.color, r.bytesOf(ln.bytes), ln.width, rect.w) catch
+                    _ = text.render.addMeasured(&ui.list, ui.fonts, ln.style, rect.x, rect.y, ln.color, r.bytesOf(ln.bytes), ln.width, flex_mod.Region.most(ln.width, rect.w)) catch
                         ui.fail(error.OutOfMemory);
                 },
                 .paragraph => |p| {
@@ -1533,7 +1533,7 @@ pub const Ui = struct {
                     const lh = ui.fonts.get(p.style.face).lineHeight(p.style.size);
                     for (r.lines.items[p.lines.start..][0..p.lines.len], 0..) |ln, k| {
                         const top = rect.y + @as(f32, @floatFromInt(k)) * lh;
-                        _ = text.render.addMeasured(&ui.list, ui.fonts, p.style, rect.x, top, p.color, r.bytesOf(ln.bytes), ln.width, rect.w) catch
+                        _ = text.render.addMeasured(&ui.list, ui.fonts, p.style, rect.x, top, p.color, r.bytesOf(ln.bytes), ln.width, flex_mod.Region.most(ln.width, rect.w)) catch
                             ui.fail(error.OutOfMemory);
                     }
                 },

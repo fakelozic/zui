@@ -429,7 +429,6 @@ const Clip = struct {
     /// On every update.
     fn step(app: *Clip, loop: anytype, now: u64) !void {
         app.clipboard.step(now); // carries on with what other apps are reading
-        loop.wakeAt(app.clipboard.deadline());
         if (app.slot) |i| loop.remove(i);
         app.slot = null;
         const r = if (app.pasting) |*r| r else return;
@@ -444,8 +443,9 @@ const Clip = struct {
 };
 ```
 
-- **Give up after 2 s of silence** (`patience_ns`), in either direction. A slow app that keeps
-  sending is not given up on. A paste past the most bytes you allow fails: it is whole or nothing.
+- **A paste gives up after 2 s of silence** (`patience_ns`). A slow app that keeps sending is not
+  given up on. An app that reads what *you* copied may pause as long as it likes: cut off, it would take
+  the part it has for the whole. Only when 16 read at once does the one idle longest lose its place. A paste past the most bytes you allow fails: it is whole or nothing.
 - **A copy needs a serial**: `seat.lastSerial()`, from the key or click that asked for it. A
   compositor may ignore a copy without one.
 - **Files.** `Content` takes the same files in each form: `files` (GNOME's

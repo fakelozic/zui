@@ -53,9 +53,9 @@ pub const GlyphCache = struct {
         bytes: usize = 1 << 20,
         /// The biggest glyph box rasterised, in device pixels a side. Bigger glyphs aren't drawn.
         /// The scratch grows to the biggest box drawn so far (8 bytes a pixel), so a high limit
-        /// costs nothing until big text is drawn. A glyph's box is about 1.6 em tall, so 1024
-        /// takes text up to about 640 device pixels an em: a 78 px timer at 5x. It was 384, which
-        /// dropped a 78 px face from 3.1x up without a word (Tempo, a Galaxy S24 Ultra at 3.75x).
+        /// costs nothing until big text is drawn. The box is the glyph's own, so 1024 takes Inter's
+        /// widest letters up to about 900 device pixels an em. It was 384, which dropped a 78 px
+        /// face from 3.1x up without a word (Tempo, a Galaxy S24 Ultra at 3.75x).
         max_side: u32 = 1024,
         /// The most bytes of emoji kept, four for each pixel. Nothing until the first is drawn, and then
         /// as much as is drawn: 200 at 14 px and 2x are 1 MB.
@@ -275,24 +275,69 @@ pub const GlyphCache = struct {
     /// The least coverage that isn't rounded to none.
     const inked = 0.5 / 255.0;
 
-    /// Rasterises into a box sized from the font's height (lull), then keeps only the inked part.
+    /// How far an outline reaches, in font units: a sink for `Font.outline`. A curve stays between its
+    /// points, so they are enough. The box in the font's own header isn't asked: an instance's points
+    /// are elsewhere, and a font may say it wrong.
+    const Reach = struct {
+        lo: [2]f32 = @splat(std.math.inf(f32)),
+        hi: [2]f32 = @splat(-std.math.inf(f32)),
+
+        fn add(b: *Reach, x: f32, y: f32) void {
+            b.lo = .{ @min(b.lo[0], x), @min(b.lo[1], y) };
+            b.hi = .{ @max(b.hi[0], x), @max(b.hi[1], y) };
+        }
+        /// See `draw.Raster`.
+        pub fn moveTo(b: *Reach, x: f32, y: f32) void {
+            b.add(x, y);
+        }
+        /// See `draw.Raster`.
+        pub fn lineTo(b: *Reach, x: f32, y: f32) void {
+            b.add(x, y);
+        }
+        /// See `draw.Raster`.
+        pub fn quadTo(b: *Reach, x1: f32, y1: f32, x: f32, y: f32) void {
+            b.add(x1, y1);
+            b.add(x, y);
+        }
+        /// See `draw.Raster`.
+        pub fn close(_: *Reach) void {}
+    };
+
+    /// Rasterises into a box the outline fits in, then keeps only the inked part. The box used to be
+    /// guessed from the advance, which cut off accents: they have none, and lie left of the pen.
     fn raster(c: *GlyphCache, face: *const layout.Face, px_size: f32, id: u16, quarter: u2) ?Entry {
         c.rasterised += 1;
         const f = &face.font;
         const per_unit = px_size / f.units_per_em;
-        const above: usize = @intFromFloat(std.math.clamp(@ceil(f.ascender * per_unit * 1.3) + 2, 2, 8192));
-        const below: usize = @intFromFloat(std.math.clamp(@ceil(-f.descender * per_unit * 1.3) + 2, 2, 8192));
-        const box_w: usize = @intFromFloat(std.math.clamp(@ceil(f.advance(id) * per_unit * 1.6 + px_size * 0.5) + 4, 4, 16384));
-        const box_h = above + below;
-        if (box_w > c.max_side or box_h > c.max_side) return null;
+        const shift = @as(f32, @floatFromInt(quarter)) / 4;
+        var reach: Reach = .{};
+        f.outline(id, &reach, .identity) catch return null;
+        // No outline: a space.
+        if (reach.lo[0] > reach.hi[0]) {
+            c.raster_w = 0;
+            c.trim_x = 0;
+            c.trim_y = 0;
+            return .{ .w = 0, .h = 0, .left = 0, .top = 0 };
+        }
+        // From the pen to the box's left and top, whole pixels, with one to spare for rounding.
+        const lead_f = @ceil(-reach.lo[0] * per_unit - shift) + 1;
+        const above_f = @ceil(reach.hi[1] * per_unit) + 1;
+        const w_f = lead_f + @ceil(reach.hi[0] * per_unit + shift) + 1;
+        const h_f = above_f + @ceil(-reach.lo[1] * per_unit) + 1;
+        // Said so that a NaN is refused too.
+        const most: f32 = @floatFromInt(c.max_side);
+        if (!(w_f <= most and h_f <= most and @abs(lead_f) < 16384 and @abs(above_f) < 16384)) return null;
+        const lead: i32 = @intFromFloat(lead_f);
+        const above: i32 = @intFromFloat(above_f);
+        const box_w: usize = @intFromFloat(w_f);
+        const box_h: usize = @intFromFloat(h_f);
         if (!c.scratch(box_w, box_h)) return null;
         const m = c.mask[0 .. box_w * box_h];
         @memset(m, 0);
-        const lead: usize = box_w / 4;
         var r: draw.Raster = .init(c.acc, box_w, box_h);
         r.scale = per_unit;
-        r.origin_x = @as(f32, @floatFromInt(lead)) + @as(f32, @floatFromInt(quarter)) / 4;
-        r.origin_y = @floatFromInt(above);
+        r.origin_x = lead_f + shift;
+        r.origin_y = above_f;
         if (f.variation != null) r.fineness = varied_fineness;
         f.outline(id, &r, .identity) catch return null;
         r.finish(m);
@@ -325,8 +370,8 @@ pub const GlyphCache = struct {
         return .{
             .w = @intCast(x1 - x0),
             .h = @intCast(y1 - y0),
-            .left = @as(i16, @intCast(x0)) - @as(i16, @intCast(lead)),
-            .top = @as(i16, @intCast(y0)) - @as(i16, @intCast(above)),
+            .left = @intCast(@as(i32, @intCast(x0)) - lead),
+            .top = @intCast(@as(i32, @intCast(y0)) - above),
         };
     }
 };
@@ -500,4 +545,41 @@ test "a warm cache allocates nothing, and one out of memory skips the glyph" {
         _ = warm.get(0, face, 16, face.font.glyphIndex(ch), 0);
     };
     try std.testing.expectEqual(allocations, counting.allocations);
+}
+
+test "no ink is cut off: accents, which lie left of the pen, wide letters and big ones" {
+    const gpa = std.testing.allocator;
+    var fonts: layout.Fonts = .{};
+    _ = try fonts.add(@embedFile("inter_medium"));
+    _ = try fonts.add(@embedFile("inter_variable"));
+    try fonts.vary(1, &.{.{ .tag = "wght".*, .value = 650 }});
+    var cache: GlyphCache = try .init(gpa, .{});
+    defer cache.deinit();
+    const side = 1600;
+    const acc = try gpa.alloc(f32, (side + 2) * side);
+    defer gpa.free(acc);
+    const mask = try gpa.alloc(f32, side * side);
+    defer gpa.free(mask);
+    // Combining marks with no letter before them, from both ends of what Inter has.
+    const marks = [_]u21{ 0x300, 0x301, 0x302, 0x308, 0x315, 0x321, 0x323, 0x327, 0x335, 0x338, 0x342, 0x35c, 0x361, 'j', 'W', '@', 0x2014, 0x2030 };
+    for (0..2) |id| for ([_]f32{ 14, 33, 640 }) |px| for (marks) |code| {
+        const face = fonts.get(@intCast(id));
+        const glyph = face.font.glyphIndex(code);
+        if (glyph == 0) continue;
+        const got = cache.get(@intCast(id), face, px, glyph, 1).?;
+        var have: f64 = 0;
+        for (got.coverage) |v| have += @as(f64, @floatFromInt(v)) / 255;
+        // The same outline with room on every side.
+        @memset(mask, 0);
+        var r: draw.Raster = .init(acc, side, side);
+        r.scale = px / face.font.units_per_em;
+        r.origin_x = 700.25;
+        r.origin_y = 1000;
+        try face.font.outline(glyph, &r, .identity);
+        r.finish(mask);
+        var want: f64 = 0;
+        for (mask) |v| want += v;
+        try std.testing.expect(want > 0);
+        try std.testing.expectApproxEqRel(want, have, 0.03);
+    };
 }

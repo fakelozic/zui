@@ -819,6 +819,8 @@ const Painter = struct {
 
     fn pour(p: *Painter, through: ?Outline, clip: Clip, onto: Layer, source: anytype) Fault!void {
         if (through) |o| return p.shape(o.glyph, o.m, clip, onto, source);
+        // Cut to nothing it may lie outside the layer (`Rect.meet`): there is no row to begin.
+        if (clip.box.area() == 0) return;
         try p.spend(8 * clip.box.area());
         for (@intCast(clip.box.y0)..@intCast(clip.box.y1)) |y| spread(@intCast(y), clip.box, null, clip.mask, onto, &source);
     }

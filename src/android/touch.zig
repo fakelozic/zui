@@ -16,8 +16,9 @@ pub const Touch = struct {
     x: f32 = 0,
     y: f32 = 0,
 
-    /// A finger going down, moving, lifting, or taken away by the system (a cancel).
-    pub const Kind = enum { down, move, up, cancel };
+    /// A finger going down, moving, lifting, or found not to be one (`reject`: a palm). `cancel` is
+    /// the system taking all of them away, whatever `id` says.
+    pub const Kind = enum { down, move, up, reject, cancel };
 };
 
 /// The most events one touch becomes.
@@ -59,8 +60,8 @@ pub const Tracker = struct {
                 out[2] = .pointer_leave;
                 return out[0..3];
             },
-            .cancel => {
-                if (tr.finger == null) return out[0..0];
+            .reject, .cancel => {
+                if (tr.finger == null or (t.kind == .reject and tr.finger != t.id)) return out[0..0];
                 tr.finger = null;
                 out[0] = .pointer_cancel;
                 out[1] = .pointer_leave;
@@ -114,4 +115,19 @@ test "a cancel ends the press without a release, and only while a finger is down
     _ = tr.feed(.{ .kind = .down, .id = 0 }, &buf);
     const c = tr.feed(.{ .kind = .cancel }, &buf);
     try std.testing.expect(c[0] == .pointer_cancel and c[1] == .pointer_leave);
+}
+
+test "a palm found out beside a finger takes nothing from the finger" {
+    var tr: Tracker = .{};
+    var buf: [max_events]ui.Event = undefined;
+    // The palm lands first, then the finger, which is followed.
+    _ = tr.feed(.{ .kind = .down, .id = 0 }, &buf);
+    _ = tr.feed(.{ .kind = .down, .id = 1, .x = 5, .y = 6 }, &buf);
+    try std.testing.expectEqual(@as(usize, 0), tr.feed(.{ .kind = .reject, .id = 0 }, &buf).len);
+    const up = tr.feed(.{ .kind = .up, .id = 1, .x = 5, .y = 6 }, &buf);
+    try std.testing.expect(up.len == 3 and up[1] == .pointer_release);
+    // One that is followed itself: its press isn't a tap.
+    _ = tr.feed(.{ .kind = .down, .id = 2 }, &buf);
+    const c = tr.feed(.{ .kind = .reject, .id = 2 }, &buf);
+    try std.testing.expect(c.len == 2 and c[0] == .pointer_cancel);
 }

@@ -216,6 +216,16 @@ pub const Region = struct {
         return r.bytes.items[s.start..][0..s.len];
     }
 
+    /// Room for rounding. A box is as wide as its words and its pads, and taking the pads off again may
+    /// come out a hair (one step of an f32) under the words. Far less than any pixel.
+    pub const slack: f32 = 0.01;
+
+    /// The most a line `width` wide may take in a box `room` wide, for `text.render.addMeasured`: null
+    /// when it fits.
+    pub fn most(width: f32, room: f32) ?f32 {
+        return if (width <= room + slack) null else room;
+    }
+
     /// Sizes and places the recorded tree in `area`: widths, then each paragraph wrapped once at
     /// the width it got, then heights and places. Read `solver.boxes()` after.
     pub fn solve(r: *Region, gpa: std.mem.Allocator, fonts: *const text.Fonts) layout.Error!void {
@@ -225,7 +235,7 @@ pub const Region = struct {
             .paragraph => |*p| {
                 const i: u32 = @intCast(iu);
                 const words = r.bytesOf(p.bytes);
-                const n = wrapParagraph(fonts, p.style, words, r.solver.innerWidth(i), &r.wrapped);
+                const n = wrapParagraph(fonts, p.style, words, r.solver.innerWidth(i) + slack, &r.wrapped);
                 const first = r.lines.items.len;
                 try r.lines.ensureUnusedCapacity(gpa, n);
                 for (r.wrapped[0..n]) |line| {

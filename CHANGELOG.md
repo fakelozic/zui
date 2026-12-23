@@ -5,6 +5,19 @@ Every change an app might notice, newest first. Breaking changes say how to migr
 
 ## 0.2.0-dev (unreleased)
 
+- Fixed: `Field.set` stopped the app when given a file's name that isn't UTF-8; such a byte is now one letter, as
+  it is drawn. Undoing Backspace no longer leaves the letter selected, so typing goes on after it.
+- Fixed: accents drawn as a glyph of their own were cut off, in many fonts entirely (Noto Sans, Hack). A glyph's
+  box is now its outline's, so very big letters are drawn too: Inter's widest up to about 900 device pixels an em.
+- Fixed: in a `flex`, words with room to spare could end in "…" or wrap, with some fonts, sizes and pads.
+- Fixed: an emoji font may move a picture's part out of the picture; drawing it stopped the app.
+- Fixed: an app that paused for 2 s while reading a big copy of ours got a part of it that looked whole. It may now
+  take as long as it likes. A copy the compositor ignored no longer hides what other apps copy.
+- **Migration** — `Clipboard.deadline` is gone, since nothing waits for a time: delete
+  `loop.wakeAt(clipboard.deadline())`. `step` stays.
+- Fixed on Android: the app should start on Android 12 again, and gets back there; a palm no longer cancels the
+  finger beside it; `zui.android.host()` works in `pause` and `back`; a view that waits for a time no longer
+  keeps a core busy; "Remove animations" is noticed when the app comes back.
 - [The Glow look](docs/concepts/drawing.md#the-glow-look): `zui.draw.glow` has the colours our own apps share,
   dark and light, and their grained light.
 - [Search by name](docs/concepts/find.md): `zui.find.Question` finds "Wi-Fi" for "wifi" and "São Paulo" for

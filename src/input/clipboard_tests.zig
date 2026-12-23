@@ -72,11 +72,14 @@ const Bench = struct {
     }
 };
 
-/// Reads all there is until the end.
+/// Reads all there is until the end, which has to come: a test that waits for ever says nothing.
 fn readAll(fd: sys.fd_t) ![]u8 {
     var out: std.ArrayList(u8) = .empty;
     errdefer out.deinit(gpa);
     while (true) {
+        var fds = [_]linux.pollfd{.{ .fd = fd, .events = linux.POLL.IN, .revents = 0 }};
+        try sys.poll(&fds, 10 * std.time.ns_per_s);
+        if (fds[0].revents == 0) return error.NoEnd;
         try out.ensureUnusedCapacity(gpa, 4096);
         const n = try sys.read(fd, out.unusedCapacitySlice());
         if (n == 0) return out.toOwnedSlice(gpa);
@@ -172,7 +175,10 @@ test "copied text: what is offered, its serial, and any reader gets all of it" {
     defer b.deinit();
     try b.clip.copy(.{ .text = "3.14" }, 42);
     try b.pump();
-    try testing.expectEqualStrings("text/plain;charset=utf-8\nUTF8_STRING\ntext/plain\nTEXT\nSTRING\n", b.h.comp.sourceMimes());
+    const mimes = "text/plain;charset=utf-8\nUTF8_STRING\ntext/plain\nTEXT\nSTRING\n";
+    try testing.expectStringStartsWith(b.h.comp.sourceMimes(), mimes);
+    // And what we know our own by.
+    try testing.expectEqualStrings(&b.clip.mark, std.mem.trimEnd(u8, b.h.comp.sourceMimes()[mimes.len..], "\n"));
     try testing.expectEqual(42, b.h.comp.selected_serial);
     try testing.expect(b.h.comp.selected != 0);
     for ([_][]const u8{ "text/plain", "UTF8_STRING", "text/uri-list", "image/png" }, [_][]const u8{ "3.14", "3.14", "", "" }) |mime, want| {
@@ -182,7 +188,7 @@ test "copied text: what is offered, its serial, and any reader gets all of it" {
         defer gpa.free(got);
         try testing.expectEqualStrings(want, got);
     }
-    try testing.expectEqual(null, b.clip.deadline());
+    try testing.expectEqual(0, b.clip.sending());
     try testing.expect(!try b.ready());
 }
 
@@ -194,13 +200,13 @@ test "our own comes back at once, without asking anyone" {
     try testing.expect(b.clip.has(.text) and !b.clip.has(.files));
     // As a compositor does, our own is also offered to us: still ours, not read from the pipe.
     try b.send(struct {
-        fn go(comp: *Compositor) anyerror!void {
+        fn go(comp: *Compositor, mark: []const u8) anyerror!void {
             const keep = comp.selected;
             comp.selected = 0;
-            try comp.offerSelection(&.{"text/plain"});
+            try comp.offerSelection(&.{ "text/plain", mark });
             comp.selected = keep;
         }
-    }.go, .{});
+    }.go, .{&b.clip.mark});
     const s = (try b.clip.paste(.text, 1)).now;
     defer gpa.free(s);
     try testing.expectEqualStrings("mine", s);
@@ -249,7 +255,7 @@ test "a reader slower than we are gets all of it, a piece at a time, and nothing
     const start = sys.monoNs();
     const readers = [2]sys.fd_t{ try b.reader("text/plain", 4096), try b.reader("UTF8_STRING", 4096) };
     try testing.expect(sys.monoNs() - start < patience / 2);
-    try testing.expect(b.clip.deadline() != null);
+    try testing.expect(b.clip.sending() > 0);
     try testing.expect(!try b.ready());
     // What was copied is replaced meanwhile: they still get the old text, whole.
     try b.clip.copy(.{ .text = "new" }, 2);
@@ -269,15 +275,15 @@ test "a reader slower than we are gets all of it, a piece at a time, and nothing
                 sys.close(fd);
             }
         };
-        if (open > 0 and b.clip.deadline() != null) try testing.expect(try b.ready());
+        if (open > 0 and b.clip.sending() > 0) try testing.expect(try b.ready());
         b.clip.step(sys.monoNs());
     }
     for (got) |g| try testing.expectEqualSlices(u8, big, g.items);
-    try testing.expectEqual(null, b.clip.deadline());
+    try testing.expectEqual(0, b.clip.sending());
     try testing.expectEqual(fds, try openFds());
 }
 
-test "a reader that closes early doesn't end us, and one that stops reading is given up" {
+test "a reader that closes early doesn't end us, and one that stops reading keeps its place" {
     var b: Bench = undefined;
     try b.init(.{});
     defer b.deinit();
@@ -289,27 +295,92 @@ test "a reader that closes early doesn't end us, and one that stops reading is g
     const fds = try openFds();
     // Closed half-way: the write fails (EPIPE) instead of ending the test with SIGPIPE.
     const quitter = try b.reader("text/plain", 4096);
-    try testing.expect(b.clip.deadline() != null);
+    try testing.expect(b.clip.sending() > 0);
     sys.close(quitter);
     try testing.expect(try b.ready());
     b.clip.step(sys.monoNs());
-    try testing.expectEqual(null, b.clip.deadline());
+    try testing.expectEqual(0, b.clip.sending());
     // Closed before anything was written.
     var ends: [2]sys.fd_t = undefined;
     _ = try sys.check(linux.pipe2(&ends, .{ .CLOEXEC = true }));
     sys.close(ends[0]);
     try b.send(Compositor.askSource, .{ "text/plain", ends[1] });
-    try testing.expectEqual(null, b.clip.deadline());
-    // One that hangs.
-    const hung = try b.reader("text/plain", 4096);
-    defer sys.close(hung);
-    const until = b.clip.deadline().?;
-    b.clip.step(until - 1);
-    try testing.expectEqual(until, b.clip.deadline().?);
-    b.clip.step(until);
-    try testing.expectEqual(null, b.clip.deadline());
+    try testing.expectEqual(0, b.clip.sending());
+    // One that pauses, longer than any patience, and then reads on: it gets all of it.
+    const slow = try b.reader("text/plain", 4096);
+    b.clip.step(sys.monoNs() + 100 * patience);
+    try testing.expectEqual(1, b.clip.sending());
     try testing.expect(!try b.ready());
-    try testing.expectEqual(fds + 1, try openFds());
+    try testing.expectEqual(fds + 2, try openFds());
+    var got: std.ArrayList(u8) = .empty;
+    defer got.deinit(gpa);
+    while (true) {
+        try got.ensureUnusedCapacity(gpa, 4096);
+        const n = try sys.read(slow, got.unusedCapacitySlice());
+        if (n == 0) break;
+        got.items.len += n;
+        b.clip.step(sys.monoNs());
+    }
+    sys.close(slow);
+    try testing.expectEqualStrings(big, got.items);
+    try testing.expectEqual(fds, try openFds());
+}
+
+test "with every place taken, one more reader waits its turn, or takes that of one that hangs" {
+    var b: Bench = undefined;
+    try b.init(.{});
+    defer b.deinit();
+    const big = try gpa.alloc(u8, 20_000);
+    defer gpa.free(big);
+    @memset(big, 'x');
+    try b.clip.copy(.{ .text = big }, 1);
+    try b.pump();
+    var readers: [b.clip.sends.len]sys.fd_t = undefined;
+    for (&readers) |*r| r.* = try b.reader("text/plain", 4096);
+    defer for (readers) |r| sys.close(r);
+    try testing.expectEqual(readers.len, b.clip.sending());
+    // They all read lately, however slow this machine is: the next one gets nothing.
+    for (&b.clip.sends) |*s| s.moved = sys.monoNs();
+    const early = try b.reader("text/plain", 4096);
+    defer sys.close(early);
+    const none = try readAll(early);
+    defer gpa.free(none);
+    try testing.expectEqual(0, none.len);
+    // One of them has hung for long.
+    b.clip.sends[5].moved -|= 2 * patience;
+    const next = try b.reader("text/plain", null);
+    defer sys.close(next);
+    const whole = try readAll(next);
+    defer gpa.free(whole);
+    try testing.expectEqualStrings(big, whole);
+    try testing.expectEqual(readers.len - 1, b.clip.sending());
+}
+
+test "a copy the compositor ignores doesn't hide what another app copied" {
+    var b: Bench = undefined;
+    try b.init(.{});
+    defer b.deinit();
+    try b.clip.copy(.{ .text = "ours" }, 0);
+    try b.pump();
+    // It never became the selection, so nothing says it was replaced.
+    b.h.comp.selected = 0;
+    try b.send(Compositor.offerSelection, .{&[_][]const u8{"text/uri-list"}});
+    try testing.expect(b.clip.has(.uris) and !b.clip.has(.text));
+    try testing.expectEqual(Clipboard.Pasted.none, try b.clip.paste(.text, 100));
+    var r, const other = try b.begin(.uris, 100);
+    defer r.deinit();
+    sys.close(other);
+    try testing.expect(try r.step(0));
+    // Nor does clearing ours clear theirs.
+    b.h.comp.selected_serial = 7;
+    try b.clip.clear(9);
+    try b.pump();
+    try testing.expectEqual(7, b.h.comp.selected_serial);
+    // Ours again, once the compositor says so.
+    try b.send(Compositor.offerSelection, .{&[_][]const u8{ "text/plain", &b.clip.mark }});
+    const s2 = (try b.clip.paste(.text, 100)).now;
+    defer gpa.free(s2);
+    try testing.expectEqualStrings("ours", s2);
 }
 
 test "a writing end the other app keeps open leaves nothing behind in the loop" {
@@ -326,10 +397,10 @@ test "a writing end the other app keeps open leaves nothing behind in the loop" 
     const kept: sys.fd_t = @intCast(try sys.check(linux.fcntl(ends[1], linux.F.DUPFD_CLOEXEC, 3)));
     defer sys.close(kept);
     try b.send(Compositor.askSource, .{ "text/plain", ends[1] });
-    try testing.expect(b.clip.deadline() != null);
+    try testing.expect(b.clip.sending() > 0);
     sys.close(ends[0]);
     b.clip.step(sys.monoNs());
-    try testing.expectEqual(null, b.clip.deadline());
+    try testing.expectEqual(0, b.clip.sending());
     try testing.expect(!try b.ready());
 }
 
@@ -342,10 +413,10 @@ test "more readers than there is room for: the last gets nothing, not a part" {
     @memset(big, 'x');
     try b.clip.copy(.{ .text = big }, 1);
     try b.pump();
-    var readers: [9]sys.fd_t = undefined;
+    var readers: [b.clip.sends.len + 1]sys.fd_t = undefined;
     for (&readers) |*fd| fd.* = try b.reader("text/plain", 4096);
     defer for (readers) |fd| sys.close(fd);
-    const last = try readAll(readers[8]);
+    const last = try readAll(readers[readers.len - 1]);
     defer gpa.free(last);
     try testing.expectEqual(0, last.len);
 }

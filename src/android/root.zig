@@ -576,6 +576,8 @@ fn Runner(comptime State: type, comptime state: *State, comptime options: Option
         /// When the last frame shown was expected on screen, while frames run back to back.
         shown_at: ?u64 = null,
         frame_pending: bool = false,
+        /// The time the view was last built for.
+        built_at: u64 = 0,
         resumed: bool = false,
         started: bool = false,
         quit: bool = false,
@@ -583,6 +585,13 @@ fn Runner(comptime State: type, comptime state: *State, comptime options: Option
 
         fn visible(r: *const R) bool {
             return r.resumed and r.window.window != null;
+        }
+
+        /// Calls one of the app's own functions, with `host()` there for all it calls.
+        fn hook(r: *R, f: *const fn (*State, *Host) void) void {
+            host_now = &r.host;
+            defer host_now = null;
+            f(state, &r.host);
         }
 
         fn requestFrame(r: *R) void {
@@ -723,7 +732,7 @@ fn Runner(comptime State: type, comptime state: *State, comptime options: Option
                     r.resumed = false;
                     // A finger still down when the app goes away never lifts here.
                     r.feedTouch(.{ .kind = .cancel }, os.sys.monoNs());
-                    if (options.pause) |f| f(state, &r.host);
+                    if (options.pause) |f| r.hook(f);
                     r.stats.report();
                     r.stats = .{};
                 },
@@ -733,7 +742,7 @@ fn Runner(comptime State: type, comptime state: *State, comptime options: Option
                 },
                 .back => {
                     if (options.back) |f| if (r.host.back_on) {
-                        f(state, &r.host);
+                        r.hook(f);
                         r.ui.refresh();
                         r.requestFrame();
                     };
@@ -790,7 +799,7 @@ fn Runner(comptime State: type, comptime state: *State, comptime options: Option
                     const i = if (kind == ndk.motion_action_up) 0 else index;
                     // Android 13+ marks a rejected touch (a palm) canceled: not a tap.
                     const canceled = ndk.AMotionEvent_getFlags(e) & ndk.motion_flag_canceled != 0;
-                    r.feedTouch(.{ .kind = if (canceled) .cancel else .up, .id = ndk.AMotionEvent_getPointerId(e, i), .x = ndk.AMotionEvent_getX(e, i) / f, .y = ndk.AMotionEvent_getY(e, i) / f }, t);
+                    r.feedTouch(.{ .kind = if (canceled) .reject else .up, .id = ndk.AMotionEvent_getPointerId(e, i), .x = ndk.AMotionEvent_getX(e, i) / f, .y = ndk.AMotionEvent_getY(e, i) / f }, t);
                 },
                 ndk.motion_action_cancel => r.feedTouch(.{ .kind = .cancel }, t),
                 else => {},
@@ -814,6 +823,7 @@ fn Runner(comptime State: type, comptime state: *State, comptime options: Option
             if (fresh or r.redraw_all or r.ui.needsFrameAt(at)) {
                 host_now = &r.host;
                 defer host_now = null;
+                r.built_at = at;
                 for (0..r.ui.buildLimit()) |_| {
                     r.ui.beginFrame(.{ .size = size, .scale = r.scale, .now = at });
                     options.view(&r.ui, state);
@@ -891,15 +901,16 @@ fn Runner(comptime State: type, comptime state: *State, comptime options: Option
             _ = ndk.ALooper_addFd(looper, g.events.wake_fd, id_events, ndk.looper_event_input, null, null);
             defer _ = ndk.ALooper_removeFd(looper, g.events.wake_fd);
 
-            host_now = &r.host;
-            if (options.start) |f| f(state, &r.host);
-            host_now = null;
+            if (options.start) |f| r.hook(f);
 
             while (!r.quit) {
+                // A time the view waits for. Once it has passed, a frame is asked for and its vsync is
+                // what to wait for: waiting for the time too would keep the thread spinning until then.
+                // One the view was already built for (it asked for a time gone by) means nothing more.
                 var timeout: c_int = -1;
-                if (r.visible()) if (r.ui.deadline()) |t| {
+                if (r.visible() and !r.frame_pending) if (r.ui.deadline()) |t| if (t > r.built_at) {
                     const now = os.sys.monoNs();
-                    timeout = if (t <= now) 0 else @intCast(@min((t - now + std.time.ns_per_ms - 1) / std.time.ns_per_ms, std.math.maxInt(c_int)));
+                    if (t <= now) r.requestFrame() else timeout = @intCast(@min((t - now + std.time.ns_per_ms - 1) / std.time.ns_per_ms, std.math.maxInt(c_int)));
                 };
                 switch (ndk.ALooper_pollOnce(timeout, null, null, null)) {
                     id_events => {

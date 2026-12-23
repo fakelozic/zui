@@ -104,7 +104,6 @@ const Clip = struct {
     /// On every update.
     fn step(app: *Clip, loop: anytype, now: u64) !void {
         app.clipboard.step(now); // carries on with what other apps are reading
-        loop.wakeAt(app.clipboard.deadline());
         if (app.slot) |i| loop.remove(i);
         app.slot = null;
         const r = if (app.pasting) |*r| r else return;
