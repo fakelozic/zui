@@ -96,6 +96,24 @@ pub fn ignorable(c: u21) bool {
     return false;
 }
 
+/// Whether `c` could be an emoji: false for every letter and nearly all punctuation, at the price of
+/// one or two comparisons. The digits, "#" and "*" aren't: they are only with a keycap after them.
+pub inline fn maybeEmoji(c: u21) bool {
+    return c >= 0x203c or c == 0xa9 or c == 0xae;
+}
+
+/// What `c` is among emoji by itself, and whether it takes a skin tone. The digits, "#" and "*" are
+/// none here.
+pub fn emoji(c: u21) tables.EmojiRun {
+    var lo: usize = 0;
+    var hi: usize = tables.emoji_runs.len;
+    while (lo < hi) {
+        const mid = lo + (hi - lo) / 2;
+        if (tables.emoji_runs[mid].first <= c) lo = mid + 1 else hi = mid;
+    }
+    return if (lo == 0) .{ .first = 0, .kind = .none, .base = false } else tables.emoji_runs[lo - 1];
+}
+
 /// The ignorable characters that stand for a blank in fonts that have them: the Hangul fillers.
 /// HarfBuzz draws what the font has for them too.
 pub fn filler(c: u21) bool {
@@ -130,6 +148,15 @@ test "a class for every character: the table's runs are in order, and syllables 
     try std.testing.expectEqual(Class.t, class(0xac01));
     try std.testing.expectEqual(Class.t, class(0xd7a3));
     try std.testing.expectEqual(Class.other, class(0x10ffff));
+}
+
+test "emoji: what is shown as a picture, what is text, and nothing below the quick check" {
+    for ([_]u21{ 0x1f600, 0x231a, 0x1f1e6, 0x1f3fb, 0x1f468 }) |c| try std.testing.expectEqual(tables.Emoji.picture, emoji(c).kind);
+    for ([_]u21{ 0xa9, 0xae, 0x2122, 0x2764, 0x2600, 0x2640 }) |c| try std.testing.expectEqual(tables.Emoji.text, emoji(c).kind);
+    for ([_]u21{ '1', '#', 'a', 0x200d, 0xfe0f, 0x20e3, 0x2026, 0x4e00, 0xe0067, 0x10ffff }) |c| try std.testing.expectEqual(tables.Emoji.none, emoji(c).kind);
+    try std.testing.expect(emoji(0x1f44d).base and emoji(0x261d).base and !emoji(0x1f600).base);
+    var c: u21 = 0;
+    while (c < 0x3000) : (c += 1) if (!maybeEmoji(c)) try std.testing.expectEqual(tables.Emoji.none, emoji(c).kind);
 }
 
 test "compose and ignorable find every entry of their tables, and nothing beside them" {

@@ -26,6 +26,7 @@
 const std = @import("std");
 const draw = @import("draw");
 const layout = @import("layout.zig");
+const pictures_mod = @import("pictures.zig");
 
 /// A cached glyph's coverage: `w` × `h` bytes, its top-left `left`, `top` device pixels from the
 /// pen's whole-pixel position on the baseline. `coverage` is good until the next `get`, which may
@@ -56,6 +57,9 @@ pub const GlyphCache = struct {
         /// takes text up to about 640 device pixels an em: a 78 px timer at 5x. It was 384, which
         /// dropped a 78 px face from 3.1x up without a word (Tempo, a Galaxy S24 Ultra at 3.75x).
         max_side: u32 = 1024,
+        /// The most bytes of emoji kept, four for each pixel. Nothing until the first is drawn, and then
+        /// as much as is drawn: 200 at 14 px and 2x are 1 MB.
+        picture_bytes: usize = 8 << 20,
     };
 
     /// The smallest step the arena grows by.
@@ -85,6 +89,9 @@ pub const GlyphCache = struct {
     mask: []f32 = &.{},
     acc: []f32 = &.{},
     max_side: u32,
+    /// The emoji (pictures.zig).
+    pictures: pictures_mod.Pictures = .{},
+    max_picture_bytes: usize,
     /// How many glyphs were rasterised (not found): for tests and tuning.
     rasterised: u64 = 0,
     // Where the last `raster` put its trimmed box in the mask.
@@ -99,7 +106,7 @@ pub const GlyphCache = struct {
         const most = std.math.ceilPowerOfTwo(u32, @max(opts.max_slots, slots)) catch return error.OutOfMemory;
         const entries = try gpa.alloc(Entry, slots);
         @memset(entries, .{});
-        return .{ .gpa = gpa, .entries = entries, .max_slots = most, .max_bytes = opts.bytes, .max_side = opts.max_side };
+        return .{ .gpa = gpa, .entries = entries, .max_slots = most, .max_bytes = opts.bytes, .max_side = opts.max_side, .max_picture_bytes = opts.picture_bytes };
     }
 
     /// Doubles the slot table, keeping every glyph (their coverage stays where it is). False at
@@ -125,6 +132,7 @@ pub const GlyphCache = struct {
         c.gpa.free(c.arena);
         c.gpa.free(c.mask);
         c.gpa.free(c.acc);
+        c.pictures.deinit(c.gpa);
         c.* = undefined;
     }
 
@@ -159,8 +167,13 @@ pub const GlyphCache = struct {
         return true;
     }
 
-    /// Forgets every glyph (after fonts change).
+    /// Forgets every glyph and emoji (after fonts change).
     pub fn clear(c: *GlyphCache) void {
+        c.forget();
+        c.pictures.clear();
+    }
+
+    fn forget(c: *GlyphCache) void {
         @memset(c.entries, .{});
         c.arena_len = 0;
         c.count = 0;
@@ -174,6 +187,11 @@ pub const GlyphCache = struct {
 
     fn keyOf(face_id: layout.FaceId, size_key: u64, id: u16, quarter: u2) u64 {
         return (1 << 63) | (@as(u64, face_id) << 42) | (size_key << 18) | (@as(u64, id) << 2) | quarter;
+    }
+
+    /// The picture of an emoji (`pictures.Pictures.get`).
+    pub fn picture(c: *GlyphCache, font: *const layout.EmojiFont, size: f32, glyph: u16, ink: draw.Color) ?pictures_mod.Picture {
+        return c.pictures.get(.{ .gpa = c.gpa, .bytes = c.max_picture_bytes, .side = c.max_side }, font, size, glyph, ink);
     }
 
     /// Looks a glyph up and changes nothing: `get` for threads that share a cache nobody is adding
@@ -219,7 +237,7 @@ pub const GlyphCache = struct {
         }
         if (slots_full or !c.room(need)) {
             if (!slots_full and c.arena_len + need <= c.max_bytes) return null;
-            c.clear();
+            c.forget();
             if (!c.room(need)) return null;
             slot = c.slotOf(key, variation);
         }

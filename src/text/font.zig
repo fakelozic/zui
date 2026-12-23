@@ -34,7 +34,9 @@ pub const Error = read.Error;
 
 /// How many component parts one composite glyph may expand to (each nesting counts).
 const most_parts = 64;
-/// How many points a simple glyph may have; real ones have a few hundred.
+/// How many points a simple glyph of a variable font may have; real ones have a few hundred. Without
+/// variations there is no limit of its own, but this many count as one part more (`most_parts`): one
+/// flag in Noto's emoji has 13,667.
 const most_points = 1024;
 
 /// How deep composite glyphs may nest.
@@ -244,6 +246,16 @@ pub const Font = struct {
         return font.data[font.glyf + start .. font.glyf + end];
     }
 
+    /// The box the font says a glyph's outline stays in: least x and y, then most, in font units.
+    /// Null for one with no outline. Not of an instance: its points may be elsewhere.
+    pub fn box(font: *const Font, glyph: u16) Error!?[4]f32 {
+        const g = try font.glyphRange(glyph);
+        if (g.len == 0) return null;
+        var b: [4]f32 = undefined;
+        for (&b, 0..) |*v, i| v.* = @floatFromInt(try i16At(g, 2 + i * 2));
+        return b;
+    }
+
     /// Feeds a glyph's outline to `sink` (`moveTo`, `lineTo`, `quadTo`, `close`), in font units,
     /// moved and scaled by `transform`. `draw.Raster` is such a sink.
     pub fn outline(font: *const Font, glyph: u16, sink: anytype, transform: Transform) Error!void {
@@ -267,7 +279,8 @@ pub const Font = struct {
         const v = if (font.variation) |*v| v else null;
         if (contours >= 0) {
             if (v) |instance| return simpleVaried(font.data, instance, glyph, g, @intCast(contours), sink, transform);
-            return simple(g, @intCast(contours), sink, transform);
+            parts.* += try simple(g, @intCast(contours), sink, transform, most_parts - parts.*);
+            return;
         }
         // A composite: other glyphs, each moved (and maybe scaled).
         var dx: [most_parts + 4]f32 = @splat(0);
@@ -422,11 +435,127 @@ const Outline = struct {
     }
 };
 
-fn simple(g: []const u8, contours: usize, sink: anytype, t: Transform) Error!void {
-    if (contours == 0) return;
-    var o: Outline = .{};
-    const points = try o.load(g, contours);
-    return o.draw(g, contours, points, sink, t);
+/// Feeds a glyph's contours to `sink`, reading its points one by one. Returns how many parts it counts
+/// as beside its own: one for each 1024 points, at most `room`.
+fn simple(g: []const u8, contours: usize, sink: anytype, t: Transform, room: u32) Error!u32 {
+    if (contours == 0) return 0;
+    const total = (try u16At(g, 10 + (contours - 1) * 2)) + @as(usize, 1);
+    const more: u32 = @intCast((total - 1) / most_points);
+    if (more > room) return error.BadFont;
+    var points: Points = try .init(g, 10 + contours * 2 + 2 + try u16At(g, 10 + contours * 2), total);
+    var start: usize = 0;
+    for (0..contours) |c| {
+        const end = (try u16At(g, 10 + c * 2)) + @as(usize, 1);
+        if (end <= start or end > total) return error.BadFont;
+        try stream(&points, end - start, sink, t);
+        start = end;
+    }
+    return more;
+}
+
+/// Reads a simple glyph's points in order: its flags, x steps and y steps are three lists.
+const Points = struct {
+    g: []const u8,
+    flags: usize,
+    xs: usize,
+    ys: usize,
+    flag: u8 = 0,
+    /// How many more points have the same flag.
+    repeat: u8 = 0,
+    x: i32 = 0,
+    y: i32 = 0,
+
+    const Point = struct { on: bool, at: [2]f32 };
+
+    /// `total` points whose flags start at `at`. Checks that all of the lists are there.
+    fn init(g: []const u8, at: usize, total: usize) Error!Points {
+        // Where the x steps start, and how long they and the y steps are, is known once the flags
+        // have been read.
+        var flags = at;
+        var xs: usize = 0;
+        var ys: usize = 0;
+        var left = total;
+        while (left > 0) {
+            const flag = try byteAt(g, flags);
+            flags += 1;
+            var n: usize = 1;
+            if (flag & 8 != 0) {
+                n += try byteAt(g, flags);
+                flags += 1;
+            }
+            n = @min(n, left);
+            left -= n;
+            xs += n * @as(usize, if (flag & 2 != 0) 1 else if (flag & 16 == 0) 2 else 0);
+            ys += n * @as(usize, if (flag & 4 != 0) 1 else if (flag & 32 == 0) 2 else 0);
+        }
+        if (xs + ys > g.len - flags) return error.BadFont;
+        return .{ .g = g, .flags = at, .xs = flags, .ys = flags + xs };
+    }
+
+    fn step(g: []const u8, at: *usize, flag: u8, short: u8, same: u8) Error!i32 {
+        if (flag & short != 0) {
+            const delta: i32 = try byteAt(g, at.*);
+            at.* += 1;
+            return if (flag & same != 0) delta else -delta;
+        }
+        if (flag & same != 0) return 0;
+        const delta: i32 = try i16At(g, at.*);
+        at.* += 2;
+        return delta;
+    }
+
+    fn next(p: *Points) Error!Point {
+        if (p.repeat > 0) p.repeat -= 1 else {
+            p.flag = try byteAt(p.g, p.flags);
+            p.flags += 1;
+            if (p.flag & 8 != 0) {
+                p.repeat = try byteAt(p.g, p.flags);
+                p.flags += 1;
+            }
+        }
+        p.x += try step(p.g, &p.xs, p.flag, 2, 16);
+        p.y += try step(p.g, &p.ys, p.flag, 4, 32);
+        return .{ .on = p.flag & 1 != 0, .at = .{ @floatFromInt(p.x), @floatFromInt(p.y) } };
+    }
+};
+
+/// `contour` for points that are read as they come.
+fn stream(points: *Points, n: usize, sink: anytype, t: Transform) Error!void {
+    const first = try points.next();
+    // Start at an on-curve point, or between the first two off-curve ones.
+    var begin = first.at;
+    var control: ?[2]f32 = null;
+    // Points still to be drawn: not the last one when it is the start.
+    var left = n - 1;
+    if (!first.on) {
+        // Rare: the start is known only at the end.
+        var ahead = points.*;
+        var last = first;
+        for (0..left) |_| last = try ahead.next();
+        if (last.on) {
+            begin = last.at;
+            left -|= 1;
+        } else begin = .{ (first.at[0] + last.at[0]) / 2, (first.at[1] + last.at[1]) / 2 };
+        control = first.at;
+    }
+    const start = t.apply(begin[0], begin[1]);
+    sink.moveTo(start[0], start[1]);
+    for (0..left) |_| {
+        const p = try points.next();
+        const here = t.apply(p.at[0], p.at[1]);
+        if (control) |c| {
+            const q = t.apply(c[0], c[1]);
+            const to = if (p.on) here else t.apply((c[0] + p.at[0]) / 2, (c[1] + p.at[1]) / 2);
+            sink.quadTo(q[0], q[1], to[0], to[1]);
+        } else if (p.on) sink.lineTo(here[0], here[1]);
+        control = if (p.on) null else p.at;
+    }
+    if (left < n - 1) _ = try points.next();
+    if (control) |c| {
+        const q = t.apply(c[0], c[1]);
+        sink.quadTo(q[0], q[1], start[0], start[1]);
+    } else sink.lineTo(start[0], start[1]);
+    sink.close();
 }
 
 /// `simple`, with each point moved to where this instance has it.
@@ -638,7 +767,9 @@ pub const Kerning = struct {
         return null;
     }
 
-    fn coverage(d: []const u8, at: usize, glyph: u16) Error!?usize {
+    /// Which of the glyphs a coverage table lists `glyph` is, or null when it isn't there. Every
+    /// OpenType layout table has these, not only kerning.
+    pub fn coverage(d: []const u8, at: usize, glyph: u16) Error!?usize {
         const format = try u16At(d, at);
         if (format == 1) {
             const count = try u16At(d, at + 2);
@@ -911,4 +1042,59 @@ fn buildSelfComposite(buf: []u8) ![]const u8 {
         std.mem.writeInt(u32, rec[8..12], @intCast(offsets[i]), .big);
     }
     return buf[0..at];
+}
+
+test "reading points one by one gives the lines and curves reading them all first gives" {
+    const Log = struct {
+        hash: std.hash.Wyhash = .init(0),
+        fn add(l: *@This(), kind: u8, v: []const f32) void {
+            l.hash.update(&.{kind});
+            l.hash.update(std.mem.sliceAsBytes(v));
+        }
+        pub fn moveTo(l: *@This(), x: f32, y: f32) void {
+            l.add(0, &.{ x, y });
+        }
+        pub fn lineTo(l: *@This(), x: f32, y: f32) void {
+            l.add(1, &.{ x, y });
+        }
+        pub fn quadTo(l: *@This(), cx: f32, cy: f32, x: f32, y: f32) void {
+            l.add(2, &.{ cx, cy, x, y });
+        }
+        pub fn close(l: *@This()) void {
+            l.add(3, &.{});
+        }
+    };
+    // InterVariable's defaults have contours that start off the curve.
+    for ([_][]const u8{ @embedFile("inter_medium"), @embedFile("inter_variable") }) |data| {
+        const inter = try Font.init(data);
+        var seen: usize = 0;
+        for (0..inter.glyph_count) |i| {
+            const g = try inter.glyphRange(@intCast(i));
+            if (g.len == 0) continue;
+            const contours = std.math.cast(usize, try i16At(g, 0)) orelse continue;
+            if (contours == 0) continue;
+            const t: Transform = .{ .m = .{ 0.7, 0.1, -0.2, 1.1 }, .dx = 3, .dy = 0.3 };
+            var one: Log = .{};
+            var all: Log = .{};
+            try testing.expectEqual(0, try simple(g, contours, &one, t, 0));
+            var o: Outline = .{};
+            try o.draw(g, contours, try o.load(g, contours), &all, t);
+            try testing.expectEqual(all.hash.final(), one.hash.final());
+            seen += 1;
+        }
+        try testing.expect(seen > 1000);
+    }
+    // Contours that start off the curve, with the last point on it, and with none on it at all.
+    const tail = [_]u8{ 10, 0, 10, 0, 246, 10, 10, 246 };
+    for ([_]u8{ 0x00, 0x01 }) |last| {
+        const g = [_]u8{ 0, 1 } ++ @as([8]u8, @splat(0)) ++ [_]u8{ 0, 3, 0, 0, 0x36, 0x36, 0x36, 0x36 | last } ++ tail;
+        var one: Log = .{};
+        var all: Log = .{};
+        _ = try simple(&g, 1, &one, .identity, 0);
+        var o: Outline = .{};
+        try o.draw(&g, 1, try o.load(&g, 1), &all, .identity);
+        try testing.expectEqual(all.hash.final(), one.hash.final());
+        // Cut short anywhere, it isn't drawn.
+        for (0..g.len) |n| try testing.expectError(error.BadFont, simple(g[0..n], 1, &one, .identity, 0));
+    }
 }

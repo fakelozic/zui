@@ -32,6 +32,18 @@ licences. Each is listed here with where it lives in this repository and what wa
 - **Licence:** SIL Open Font License, Version 1.1. The full text is in
   `assets/fonts/OFL-Inter.txt`, next to the fonts.
 
+## Noto Color Emoji, for tests only (SIL Open Font License 1.1)
+
+- **Where:** `src/text/testing/NotoEmoji-subset.ttf`, which zui's tests draw from. No app holds it:
+  apps use the emoji font of the system they run on.
+- **From:** Noto Color Emoji, <https://github.com/googlefonts/noto-emoji>, version 2.057, file
+  `Noto-COLRv1.ttf` as Fedora's `google-noto-color-emoji-fonts` package ships it.
+- **Copyright:** Copyright 2013 Google LLC (the licence), Copyright 2022 Google Inc. (the font).
+- **Licence:** SIL Open Font License, Version 1.1. The full text is in
+  `src/text/testing/OFL-NotoEmoji.txt`, next to the font.
+- **Changes:** only some 60 characters are left in it and the family has another name.
+  `src/text/testing/emoji_fonts.py` makes it, and beside it `ColorPaints.ttf`, which is zui's own.
+
 ## Unicode Character Database (Unicode License V3)
 
 - **Where:** `src/text/unicode_tables.zig` (tables made from the data) and
@@ -43,7 +55,8 @@ licences. Each is listed here with where it lives in this repository and what wa
 - **Copyright:** Copyright © 1991-2026 Unicode, Inc.
 - **Licence:** Unicode License V3. The full text is at the end of this file.
 - **Changes:** the tables keep only what zui's layout needs (grapheme cluster classes, default
-  ignorable characters, compositions with a mark from U+0300 to U+036F), in Zig.
+  ignorable characters, compositions with a mark from U+0300 to U+036F, and which characters are
+  emoji), in Zig.
   `src/text/testing/unicode.py` makes them, and checks them and the test file with `--check`.
 
 ## Ideas used, no code copied
@@ -51,6 +64,13 @@ licences. Each is listed here with where it lives in this repository and what wa
 - **Whole characters in text layout** (`src/text/unicode.zig`, `src/text/layout.zig`): cutting text
   only between grapheme clusters and never drawing default ignorable characters follow Ghostty,
   <https://github.com/ghostty-org/ghostty> (MIT). zui's code is its own, written from UAX #29.
+
+- **Which characters are emoji, and how big** (`src/text/emoji.zig`): the rules are Unicode's UTS #51;
+  reading them in one pass over the text follows Pango's scanner, drawing a sequence the font lacks as
+  its parts follows HarfBuzz, and the size follows Skia and Pango.
+- **Colour glyphs** (`src/text/colr.zig`) are written from the OpenType specification of `COLR` and the
+  W3C's Compositing and Blending; Skia's FreeType port was read for how it treats gradients whose
+  ends fall outside their stops.
 
 - **Analytic box shadows** (`src/draw/canvas.zig`, `Canvas.shadow`): the idea of blurring a
   rounded box with the error function across rows and a few summed steps down them is Evan

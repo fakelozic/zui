@@ -3,10 +3,10 @@
 //! static font and 225 in a variable one, for every measure, cut, wrap and draw of the same words
 //! (zui-stress, 2026-12-22). Remembered, a character takes about 5.
 //!
-//! One pair of fixed tables serves every face in the program. They are statics: they allocate nothing
-//! and cost no memory until used, and then at most 76 KB. A face is known by its serial number,
-//! which is never given twice, so an entry can't outlive what it was worked out from: a face moved
-//! to another instance (`Fonts.vary`) gets a new number and starts again.
+//! One set of fixed tables serves every face in the program. They are statics: they allocate nothing
+//! and cost no memory until used, and then at most 76 KB (6 more once there are emoji). A face is
+//! known by its serial number, which is never given twice, so an entry can't outlive what it was
+//! worked out from: a face moved to another instance (`Fonts.vary`) gets a new number and starts again.
 //!
 //! Any thread may read and write. Each entry is guarded by a counter that is odd while it is being
 //! written (a sequence lock): a reader that meets a writer finds nothing, a writer that meets another
@@ -70,6 +70,7 @@ fn Table(comptime V: type, comptime slots: usize) type {
 pub const Letter = struct { glyph: u16, advance: f32 };
 
 var letters: Table(u64, 512) = .{};
+var sequences: Table(u32, 256) = .{};
 var pairs: Table(u32, 4096) = .{};
 
 /// The glyph and advance of `code` in the face `face`, if known.
@@ -81,6 +82,17 @@ pub inline fn letter(face: Serial, code: u21) ?Letter {
 /// Remembers `letter`.
 pub fn putLetter(face: Serial, code: u21, l: Letter) void {
     if (face != 0) letters.put(@as(u64, face) << 32 | code, @as(u64, l.glyph) << 32 | @as(u32, @bitCast(l.advance)));
+}
+
+/// What a run of characters that may be one emoji stands for, if known. `key` is a hash of the font's
+/// number and the characters, not 0.
+pub inline fn sequence(key: u64) ?u32 {
+    return sequences.get(key);
+}
+
+/// Remembers `sequence`.
+pub fn putSequence(key: u64, value: u32) void {
+    sequences.put(key, value);
 }
 
 fn pairKey(face: Serial, left: u16, right: u16) u64 {
@@ -179,4 +191,5 @@ test "threads that write and read the same entries never get a mixed answer" {
 
 test "the tables are as small as the top of this file says" {
     try testing.expect(@sizeOf(@TypeOf(letters)) + @sizeOf(@TypeOf(pairs)) <= 78 * 1024);
+    try testing.expect(@sizeOf(@TypeOf(sequences)) <= 6 * 1024);
 }

@@ -2,8 +2,9 @@
 //!
 //! The default text tier is our own: `glyf` outlines, `cmap` 4 and 12, advances, GPOS pair kerning
 //! and the font-rs rasteriser (in `zui.draw`). It keeps grapheme clusters together when cutting
-//! text and combines common accents when the font has the corresponding letter. Complex shaping
-//! (Arabic, Indic), emoji rendering and font fallback await the optional HarfBuzz tier (phase 7).
+//! text and combines common accents when the font has the corresponding letter. Emoji are drawn from a
+//! colour font (`Fonts.emoji`). Complex shaping (Arabic, Indic) and font fallback await the optional
+//! HarfBuzz tier (phase 7).
 //! docs/concepts/text.md says what that means for an app.
 
 const std = @import("std");
@@ -22,6 +23,12 @@ pub const render = @import("render.zig");
 pub const system = @import("system.zig");
 /// The desktop's own fonts: KDE's settings, found through fontconfig.
 pub const desktop = @import("desktop.zig");
+/// Emoji: which characters are one, and a colour font's pictures for them.
+pub const emoji = @import("emoji.zig");
+/// The colour glyphs of a font: reading and painting them.
+pub const colr = @import("colr.zig");
+/// The cache of painted emoji, part of the glyph cache.
+pub const pictures = @import("pictures.zig");
 /// A font's family name from its own file.
 pub const name = @import("name.zig");
 
@@ -41,6 +48,8 @@ pub const Face = layout.Face;
 pub const FaceId = layout.FaceId;
 /// An app's faces.
 pub const Fonts = layout.Fonts;
+/// A colour font for emoji: see `Fonts.emoji`.
+pub const EmojiFont = emoji.EmojiFont;
 /// Face, size, spacing and tabular digits.
 pub const Style = layout.Style;
 /// Text cut to fit, and whether "…" follows.
@@ -88,7 +97,11 @@ test {
     _ = @import("kept.zig");
     _ = @import("memo.zig");
     std.testing.refAllDecls(name);
+    std.testing.refAllDecls(emoji.EmojiFont);
+    std.testing.refAllDecls(colr.Colr);
+    std.testing.refAllDecls(pictures.Pictures);
     _ = @import("tests.zig");
+    _ = @import("emoji_tests.zig");
     _ = @import("variable_tests.zig");
     _ = @import("docs_test.zig");
 }

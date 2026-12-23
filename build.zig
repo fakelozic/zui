@@ -101,7 +101,7 @@ pub fn build(b: *std.Build) void {
     text.addAnonymousImport("inter_variable", .{ .root_source_file = b.path("assets/fonts/InterVariable.ttf") });
     // `zig build fuzz-text --fuzz=1M`: the TrueType parser's coverage-guided fuzz test, on the
     // LLVM backend for the same reason as `fuzz-wl`.
-    const fuzz_text = b.addTest(.{ .name = "fuzz-text", .root_module = text, .filters = &.{ "fuzz: TrueType parser", "fuzz: variable font tables" }, .use_llvm = true });
+    const fuzz_text = b.addTest(.{ .name = "fuzz-text", .root_module = text, .filters = &.{ "fuzz: TrueType parser", "fuzz: variable font tables", "fuzz: emoji font tables" }, .use_llvm = true });
     b.step("fuzz-text", "Fuzz the TrueType parser (add --fuzz=1M)").dependOn(&b.addRunArtifact(fuzz_text).step);
 
     // ── surface (and Loop) ───────────────────────────────────────────────────────────────────────

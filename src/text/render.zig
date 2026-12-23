@@ -9,6 +9,7 @@ const std = @import("std");
 const draw = @import("draw");
 const layout = @import("layout.zig");
 const cache_mod = @import("cache.zig");
+const Picture = @import("pictures.zig").Picture;
 
 /// Adds one line of text whose line box's top-left is (`x`, `top`), in logical pixels. With
 /// `max_width`, text that doesn't fit is cut and ends in "…". Returns the width drawn.
@@ -153,6 +154,10 @@ pub const Renderer = struct {
         const face = fonts.get(run.face);
         var pen: layout.Pen = .init(fonts, style, words);
         while (pen.next()) |p| {
+            if (p.emoji) {
+                if (!paintEmoji(pen.emoji.?.open().?, cache, face, canvas, run, &p, baseline, part)) return null;
+                continue;
+            }
             const at = (run.x + p.x) * s;
             const whole = @floor(at);
             const quarter: u2 = @intFromFloat(std.math.clamp(@floor((at - whole) * 4), 0, 3));
@@ -168,6 +173,23 @@ pub const Renderer = struct {
             canvas.mask(draw.geom.toInt(whole) + g.left, baseline + g.top, g.w, g.h, g.coverage, g.w, color);
         }
         return pen.x;
+    }
+
+    /// Draws the emoji `p` of a run. False when the cache is one that is only looked at and hasn't got
+    /// it. Apart from `paint`, so that letters don't pay for it.
+    noinline fn paintEmoji(font: *const layout.EmojiFont, cache: anytype, face: *const layout.Face, canvas: *draw.Canvas, run: *const draw.list.Text, p: *const layout.Placed, baseline: i32, part: u8) bool {
+        const s = canvas.scale.factor();
+        const place = font.place(face, run.size, p.glyph);
+        const picture = if (@TypeOf(cache) == *const cache_mod.GlyphCache)
+            cache.pictures.find(font, place.size * s, p.glyph, run.color) orelse return false
+        else
+            // One that can't be painted is left out.
+            cache.picture(font, place.size * s, p.glyph, run.color) orelse return true;
+        // On whole pixels both ways, so it is the same picture everywhere.
+        const x = draw.geom.toInt(@round((run.x + p.x + place.left) * s));
+        const down = draw.geom.toInt(@round(place.down * s));
+        drawPicture(canvas, x + picture.left, baseline + down + picture.top, &picture, part, run.color.premultiplied().a);
+        return true;
     }
 };
 
@@ -200,6 +222,40 @@ fn drawBetween(canvas: *draw.Canvas, x: i32, y: i32, g: *const cache_mod.Glyph, 
         }
         canvas.mask(x, y + @as(i32, @intCast(top)), g.w, @intCast(n), buf[0 .. n * w], w, color);
     }
+}
+
+/// Draws an emoji at `alpha` / 255, and `part` / 256 of a pixel lower than `y` as `drawBetween` does.
+fn drawPicture(canvas: *draw.Canvas, x: i32, y: i32, p: *const Picture, part: u8, alpha: u8) void {
+    const dest: draw.DeviceRect = .sized(x, y, @intCast(p.w), @intCast(p.h + @intFromBool(part != 0)));
+    const area = canvas.bounds(dest);
+    if (area.isEmpty()) return;
+    const n: usize = area.width();
+    const from: usize = @intCast(area.x0 - x);
+    var row: usize = @intCast(area.y0 - y);
+    for (@intCast(area.y0)..@as(usize, @intCast(area.y1))) |py| {
+        const dst = canvas.pixels[py * canvas.stride + @as(usize, @intCast(area.x0)) ..][0..n];
+        const here: ?[]const u32 = if (row < p.h) p.pixels[row * p.w + from ..][0..n] else null;
+        const above: ?[]const u32 = if (part != 0 and row > 0) p.pixels[(row - 1) * p.w + from ..][0..n] else null;
+        row += 1;
+        if (part == 0 and alpha == 255) {
+            draw.canvas.overRow(canvas.format, dst, here.?);
+            continue;
+        }
+        for (dst, 0..) |*d, i| {
+            var px = if (here) |r| r[i] else 0;
+            if (part != 0) px = between(px, if (above) |r| r[i] else 0, part);
+            if (px != 0) d.* = draw.canvas.over(canvas.format, d.*, draw.Premul.fromPixel(px).scale(alpha));
+        }
+    }
+}
+
+/// `up` / 256 of the pixel above and the rest of the one here, in each channel.
+fn between(here: u32, above: u32, up: u8) u32 {
+    const V = @Vector(4, u16);
+    const a: V = @as(@Vector(4, u8), @bitCast(here));
+    const b: V = @as(@Vector(4, u8), @bitCast(above));
+    const k: u16 = up;
+    return @bitCast(@as(@Vector(4, u8), @truncate((a *% @as(V, @splat(256 - k)) +% b *% @as(V, @splat(k)) +% @as(V, @splat(128))) >> @splat(8))));
 }
 
 test "a glyph drawn between two rows keeps its ink, and its middle is where it should be" {

@@ -91,6 +91,25 @@ for c in range(0x110000):
         runs.append((c, now))
         last = now
 
+# ── Emoji: how each is shown when nothing after it says ──────────────────────────────────────
+
+emoji = {}
+for f in lines("emoji/emoji-data.txt"):
+    if f[1] in ("Emoji", "Emoji_Presentation", "Emoji_Modifier_Base"):
+        for c in span(f[0]):
+            emoji.setdefault(c, set()).add(f[1])
+# The digits, "#" and "*" are only ever keycaps, which `emoji.zig` knows by themselves.
+emoji = {c: kinds for c, kinds in emoji.items() if c >= 0x80}
+assert all("Emoji" in kinds for kinds in emoji.values())
+assert min(c for c in emoji if c > 0xAE) == 0x203C, "unicode.maybeEmoji"
+emoji_runs, last = [], (False, "none")
+for c in range(0x110000):
+    kinds = emoji.get(c, ())
+    now = ("Emoji_Modifier_Base" in kinds, "picture" if "Emoji_Presentation" in kinds else "text" if kinds else "none")
+    if now != last:
+        emoji_runs.append((c, *now))
+        last = now
+
 # ── Characters that are never drawn ──────────────────────────────────────────────────────────
 
 # HarfBuzz leaves these four to the font (hb-unicode.hh): fonts give the Hangul fillers a width,
@@ -174,6 +193,20 @@ for c, name in runs:
     p(f"    .{{ .first = 0x{c:X}, .class = .{name} }},")
 p("""};
 
+/// What a character is among emoji: none, one that is shown as text unless a selector or what it is
+/// joined with says otherwise, or one that is shown as a picture (Emoji_Presentation).
+pub const Emoji = enum(u2) { none, text, picture };
+
+/// The first of a run of characters that are the same among emoji, and whether they take a skin
+/// tone (Emoji_Modifier_Base). The run goes on to the next entry.
+pub const EmojiRun = packed struct(u32) { first: u21, kind: Emoji, base: bool, _: u8 = 0 };
+
+/// Every run of the characters above ASCII, in order.
+pub const emoji_runs = [_]EmojiRun{""")
+for c, base, kind in emoji_runs:
+    p(f"    .{{ .first = 0x{c:X}, .kind = .{kind}, .base = {str(base).lower()} }},")
+p("""};
+
 /// Default_Ignorable_Code_Point: the first and last of each range, in order.
 pub const ignorable = [_][2]u21{""")
 for a, b in hidden:
@@ -186,7 +219,7 @@ pub const pairs = [_]Pair{""")
 for a, b, c in pairs:
     p(f"    .{{ .base = 0x{a:X}, .mark = 0x{b:X}, .whole = 0x{c:X} }},")
 p("};")
-print(f"{len(runs)} runs ({len(runs) * 4} bytes), {len(hidden)} ignorable ranges ({len(hidden) * 8}), {len(pairs)} pairs ({len(pairs) * 6})", file=sys.stderr)
+print(f"{len(runs)} runs ({len(runs) * 4} bytes), {len(emoji_runs)} emoji runs ({len(emoji_runs) * 4}), {len(hidden)} ignorable ranges ({len(hidden) * 8}), {len(pairs)} pairs ({len(pairs) * 6})", file=sys.stderr)
 
 if check:
     stale = []

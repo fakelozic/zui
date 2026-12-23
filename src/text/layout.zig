@@ -16,12 +16,16 @@ const font_mod = @import("font.zig");
 const variable = @import("variable.zig");
 const unicode = @import("unicode.zig");
 const memo = @import("memo.zig");
+const emoji_mod = @import("emoji.zig");
 
 const Font = font_mod.Font;
 const Kerning = font_mod.Kerning;
 
 /// The "…" put after cut text.
 pub const ellipsis = "\u{2026}";
+
+/// A colour font for emoji.
+pub const EmojiFont = emoji_mod.EmojiFont;
 
 /// Which face in `Fonts`.
 pub const FaceId = u8;
@@ -115,6 +119,9 @@ pub const Fonts = struct {
     pub const max_faces = 16;
     faces: [max_faces]Face = undefined,
     count: u8 = 0,
+    /// The colour font emoji are drawn from, whatever the face: `text.desktop.emoji(environ)` for the
+    /// desktop's. Null: an emoji is a character like any other, and the face has no letter for it.
+    emoji: ?*emoji_mod.EmojiFont = null,
 
     /// Adds a face from font bytes (which must outlive `Fonts`) and returns its id.
     pub fn add(f: *Fonts, data: []const u8) (font_mod.Error || error{TooManyFaces})!FaceId {
@@ -219,6 +226,9 @@ pub const Placed = struct {
     glyph: u16,
     x: f32,
     char: Char,
+    /// `glyph` is a picture of `Fonts.emoji`, not a letter of the face. How it is drawn at `x` is
+    /// `EmojiFont.place`.
+    emoji: bool = false,
 };
 
 /// How many glyphs pens have placed on this thread. Tests count `wrap`'s work with it, which says
@@ -229,7 +239,8 @@ threadlocal var placed_in_tests: if (builtin.is_test) usize else void = if (buil
 ///
 /// A letter and the marks after it are one glyph when the font has the one character for them.
 /// Characters that are never drawn (joiners, selectors, soft hyphens) are a space with no width,
-/// and the letters on either side kern as if they weren't there, as HarfBuzz has it.
+/// and the letters on either side kern as if they weren't there, as HarfBuzz has it. With
+/// `Fonts.emoji`, all the characters of an emoji are one glyph too, and nothing kerns with it.
 pub const Pen = struct {
     face: *const Face,
     style: Style,
@@ -239,11 +250,15 @@ pub const Pen = struct {
     x: f32 = 0,
     prev: ?u16 = null,
     prev_tabular: bool = false,
+    emoji: ?*emoji_mod.EmojiFont = null,
+    /// Where the last emoji ended, and where what is joined to it starts: byte offsets.
+    emoji_end: usize = std.math.maxInt(usize),
+    joined_at: usize = std.math.maxInt(usize),
 
     /// A pen at the start of `words`.
     pub fn init(fonts: *const Fonts, style: Style, words: []const u8) Pen {
         const face = fonts.get(style.face);
-        return .{ .face = face, .style = style, .per_unit = face.perUnit(style.size), .chars = .{ .bytes = words } };
+        return .{ .face = face, .style = style, .per_unit = face.perUnit(style.size), .chars = .{ .bytes = words }, .emoji = fonts.emoji };
     }
 
     /// How far glyph `id` would move by kerning against the glyph before it, in logical pixels.
@@ -265,11 +280,26 @@ pub const Pen = struct {
     inline fn move(p: *Pen) ?Move {
         var c = p.chars.next() orelse return null;
         if (builtin.is_test) placed_in_tests += 1;
-        if (unicode.ignorable(c.code)) if (p.hidden(c)) |placed| return .{ .placed = placed, .kerning = 0, .advance = 0 };
-        var known = p.face.letter(c.code);
-        // U+0300 to U+037F start with byte 0xcc or 0xcd.
         const at = p.chars.at;
-        if (at < p.chars.bytes.len and p.chars.bytes[at] & 0xfe == 0xcc) p.join(&c, &known);
+        // Nothing before "©" is an emoji by itself or never drawn.
+        if (c.code >= 0xa9) {
+            if (p.emoji) |font| if (unicode.maybeEmoji(c.code)) if (p.picture(font, c)) |m| return m;
+            if (unicode.ignorable(c.code)) if (p.hidden(c)) |placed| {
+                if (c.code == 0x200d and c.start == p.emoji_end) p.joined_at = c.end;
+                return .{ .placed = placed, .kerning = 0, .advance = 0 };
+            };
+        }
+        var known = p.face.letter(c.code);
+        // What may change a letter starts with a byte from 0xcc up.
+        if (at < p.chars.bytes.len and p.chars.bytes[at] >= 0xcc) {
+            const then = p.chars.bytes[at];
+            if (then & 0xfe == 0xcc) {
+                p.join(&c, &known); // U+0300 to U+037F
+            } else if (c.code < 0x80 and (then == 0xef or then == 0xe2)) {
+                // A selector or a keycap: "1" and U+FE0F, U+20E3.
+                if (p.emoji) |font| if (p.picture(font, c)) |m| return m;
+            }
+        }
         const tab = p.style.tabular and c.code >= '0' and c.code <= '9';
         const id = known.glyph;
         const kerning = p.kern(id, tab);
@@ -282,6 +312,28 @@ pub const Pen = struct {
         p.prev = id;
         p.prev_tabular = tab;
         return .{ .placed = placed, .kerning = kerning, .advance = advance };
+    }
+
+    /// The emoji that starts at `c`, if one does and the font has it.
+    noinline fn picture(p: *Pen, font: *emoji_mod.EmojiFont, c: Char) ?Move {
+        const joined = c.start == p.joined_at;
+        if (!emoji_mod.maybe(p.face, p.chars.bytes, c, joined)) return null;
+        const open = font.open() orelse return null;
+        const found = open.find(p.face, p.chars.bytes, c, joined) orelse return null;
+        const place = open.place(p.face, p.style.size, found.glyph);
+        const placed: Placed = .{
+            .glyph = found.glyph,
+            .x = p.x,
+            .char = .{ .code = c.code, .start = c.start, .end = found.end },
+            .emoji = true,
+        };
+        p.chars.at = found.end;
+        p.emoji_end = found.end;
+        const advance = place.advance + p.style.spacing;
+        p.x += advance;
+        p.prev = null;
+        p.prev_tabular = false;
+        return .{ .placed = placed, .kerning = 0, .advance = advance };
     }
 
     /// What stands for a character that is never drawn: a space where the pen is. Null for a
@@ -406,6 +458,17 @@ pub fn ink(fonts: *const Fonts, style: Style, words: []const u8) ?Ink {
     var pen: Pen = .init(fonts, style, words);
     var box: Box = .{ .per_unit = pen.per_unit };
     while (pen.next()) |p| {
+        if (p.emoji) {
+            const font = pen.emoji.?.open().?;
+            const place = font.place(pen.face, style.size, p.glyph);
+            const b = font.box(p.glyph);
+            const per_unit = place.size / font.font.units_per_em;
+            // `add` counts in the face's units, up from the baseline.
+            box.x = p.x + place.left;
+            for ([2][2]f32{ .{ b.x0, b.y0 }, .{ b.x1, b.y1 } }) |corner|
+                box.add(corner[0] * per_unit / box.per_unit, (corner[1] * per_unit - place.down) / box.per_unit);
+            continue;
+        }
         box.x = p.x;
         pen.face.font.outline(p.glyph, &box, .identity) catch continue;
     }

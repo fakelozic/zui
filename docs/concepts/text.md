@@ -9,9 +9,10 @@ plainly, what it can't do.
 - **No complex scripts.** Arabic, Hebrew, Devanagari, Thai and others need shaping: letters
   change form and order. zui places one glyph per character, left to right. Text in these
   scripts will look wrong.
-- **No emoji.** Colour fonts (COLR, CBDT, SVG) aren't read.
-- **No font fallback.** A character missing from the font draws as the font's "missing" glyph.
-  Nothing looks in other fonts.
+- **No emoji until you ask for them**, and then only from a font with `COLR` pictures: see
+  [Emoji](#emoji).
+- **No font fallback**, apart from emoji. A character missing from the font draws as the font's
+  "missing" glyph. Nothing looks in other fonts.
 - **No ligatures or other OpenType features**, apart from kerning.
 - **Marks are placed only through the font's own letters.** "e" and a separate U+0301 draw as
   the font's "é", but a mark with no such letter (the stress in Russian "а́", "x̣") is drawn
@@ -197,6 +198,80 @@ lays out slower, because each advance is then worked out from the glyph's outlin
 Each instance a moving axis passes through leaves its glyphs in the cache until it is full and
 starts again; that is inside the cache's fixed limit (1 MB by default).
 
+## Emoji
+
+An emoji is boxes until the app says which font has pictures for them. One line does, where the
+fonts are loaded:
+
+<!-- snippet: src/text/docs_test.zig#emoji -->
+```zig
+/// The app's fonts, with the desktop's emoji.
+fn withEmoji(bytes: []const u8, environ: os.Environ) !text.Fonts {
+    var fonts: text.Fonts = .{};
+    _ = try fonts.add(bytes);
+    fonts.emoji = text.desktop.emoji(environ);
+    return fonts;
+}
+```
+
+From then on everything that takes the fonts knows emoji: `measure`, `fit`, `wrap`, `ink`, `Pen`,
+drawing, and `Ui` with its text fields. The line itself looks for nothing and reads nothing. The
+first emoji does, once in the program's life: `text.desktop.emoji` asks fontconfig for its `emoji`
+font and keeps the answer, like the [desktop's own fonts](#the-desktops-own-fonts). An app may bring a
+font instead: `var font: text.EmojiFont = .init(bytes);` and `fonts.emoji = &font;`. Both must stay
+where they are as long as the fonts do.
+
+![Emoji beside Inter and a monospace font: a pizza, faces, a family, skin tones, flags and keycaps](../../tests/golden/text-emoji-2x.png)
+
+**What is an emoji** is what Unicode says (UTS #51), as in a browser:
+
+| Text | Drawn as |
+|---|---|
+| 😀, and others that are pictures by themselves | a picture |
+| ❤, ☀ and others that are text by themselves | the font's letter; a picture if it has none |
+| the same, followed by U+FE0F | a picture |
+| anything followed by U+FE0E | the font's letter, if it has one |
+| `1`, `#`, `©`, `™` | always letters; `1` with U+20E3 is a keycap, `©` with U+FE0F a picture |
+| skin tones, families and professions joined with U+200D, flags | one picture |
+| a sequence the font has no picture for | its parts: the people of the family side by side |
+
+Each is one glyph and one [whole character](#whole-characters): no cut or line break falls inside it.
+
+**How big.** As the font has it at the text's size, which in Noto is about 1.25 em wide, but never
+higher than the line box of the letters, so a line is as high with emoji as without. Beside a
+monospace font an emoji is exactly two cells wide. Emoji fade with the text's alpha; its colour
+doesn't touch them. They sit on whole pixels, so one looks the same wherever it stands.
+
+**What can be drawn:** fonts with `COLR` pictures over TrueType outlines, version 1 (every paint and
+blend mode) and version 0 (flat layers). Noto Color Emoji is one in the form Fedora installs, as
+`Noto-COLRv1.ttf`. What can't:
+
+- **Bitmap and SVG fonts** (`CBDT`, `sbix`, `SVG`). Several distributions install Noto in its `CBDT`
+  form, `NotoColorEmoji.ttf`. If there is no other, emoji stay boxes there; an app that must have them
+  ships a font.
+- **Variable colour fonts** are drawn at their defaults, and with their first palette.
+- **Contextual rules** of the font's `GSUB` table: only its ligatures are used, which hold all of
+  Unicode's sequences. A pair of flag letters that is no flag is two letters, where Noto would like a
+  flag with a question mark.
+
+**What it costs.** Text with no emoji in it has the same pixels as before and takes the same time, with
+the line above or without; only text full of curly quotes and dashes is measured 5% slower with it.
+Measured with Noto on a Core i5-12400F, one thread, ReleaseSafe, 2026-12-23:
+
+| | |
+|---|---|
+| the line that asks for them, at start-up | 0.3 µs |
+| the first emoji: find, map and read the font, then measure | 0.2 to 1 ms; some 12 ms when fontconfig must be asked |
+| 200 different emoji at 14 px, first drawn | 12 to 18 ms |
+| the same again | 0.12 ms at 1×, 0.20 ms at 2×; laying them out, 0.06 ms |
+| their pixels in the cache | 175 KB at 1×, 657 KB at 2× |
+| memory for all of it | 4.4 MB at 1×, 5 MB at 2×; 1.5 MB with one emoji |
+
+Pictures are painted once for each size and kept as pixels in the glyph cache, in a block of their
+own that grows to what is drawn, up to 8 MB (`GlyphCache.Options.picture_bytes`). When it is full it
+starts again. Drawing them again copies them and allocates nothing. The font is mapped, not read
+into memory: only the pages of the emoji that were drawn count.
+
 ## Measuring and fitting
 
 | Need | Call |
@@ -266,8 +341,8 @@ What it doesn't do:
   is too long for a line. A zero-width space is no break either.
 - A mark with no letter for it in the font, and marks out of Unicode's order, stay glyphs of their
   own, drawn where the pen is ([What it can't do](#what-it-cant-do)).
-- One font draws a run: a character the font lacks is still its "missing" box, one box for each
-  code point. An emoji is boxes, kept together.
+- One font draws a run, and one more its emoji: a character the font lacks is still its "missing"
+  box, one box for each code point.
 - Letter spacing still goes after every code point that is drawn, so a letter with a mark the
   font has no letter for gets it twice.
 
@@ -307,6 +382,8 @@ Draw lists store text as plain bytes. `text.Renderer` is the bridge: pass
 The font reader treats every font as hostile. Every offset is checked, composite glyphs have a
 depth and part limit, and kerning lookups have a work budget. A fuzz test feeds it broken fonts
 on every test run (`-Dfuzz-rounds` sets how many), and `zig build fuzz-text --fuzz=1M` runs the
-coverage-guided fuzzer. Both also damage the tables of a variable font. A range table out of order, cut short or with a count past the end of the
+coverage-guided fuzzer. Both also damage the tables of a variable font, and those of two emoji fonts: painting a picture
+has a limit on how deep its paints nest, how many layers it keeps and how much work it is, and one that
+goes past it isn't drawn. A range table out of order, cut short or with a count past the end of the
 font loses kerning and nothing else: the binary search reads through the same checked reads, and a
 test damages every range table of Inter to prove it.

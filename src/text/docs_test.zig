@@ -40,3 +40,20 @@ comptime {
     // Compiled, never run: it would ask this machine's fontconfig.
     _ = &desktopFonts;
 }
+
+// snippet: emoji
+/// The app's fonts, with the desktop's emoji.
+fn withEmoji(bytes: []const u8, environ: os.Environ) !text.Fonts {
+    var fonts: text.Fonts = .{};
+    _ = try fonts.add(bytes);
+    fonts.emoji = text.desktop.emoji(environ);
+    return fonts;
+}
+// end-snippet
+
+test "docs: the desktop's emoji in one line" {
+    const fonts = try withEmoji(@embedFile("inter_medium"), .empty);
+    // No emoji, so no font is looked for.
+    try std.testing.expect(text.measure(&fonts, .{ .size = 13 }, "Pizza at 8") > 0);
+    try std.testing.expectEqual(null, fonts.emoji.?.data);
+}

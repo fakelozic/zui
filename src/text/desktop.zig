@@ -176,6 +176,62 @@ fn loadWith(kept: *const kept_mod.Kept, fonts: *layout.Fonts, env: sys.Environ, 
     return loaded;
 }
 
+var emoji_font: layout.EmojiFont = .{ .data = null, .ask = findEmoji };
+var emoji_environ: sys.Environ = .empty;
+
+/// The desktop's emoji font, for `Fonts.emoji`: the one fontconfig answers `emoji` with, or else a
+/// colour font from the usual folders. There is one for the whole program.
+///
+/// ```zig
+/// fonts.emoji = text.desktop.emoji(environ);
+/// ```
+///
+/// This looks for nothing yet. The first emoji does: some 10 ms for the first zui app to ask, and less
+/// than one for the others, as the answer is kept with those of `load`. Without a font that can be used
+/// (see docs/concepts/text.md) emoji stay what they are without one. `environ` must last as long as the
+/// program, as the one from `main` does.
+pub fn emoji(environ: sys.Environ) *layout.EmojiFont {
+    emoji_font.lock.lock();
+    defer emoji_font.lock.unlock();
+    if (emoji_font.state.load(.monotonic) == .unread) emoji_environ = environ;
+    return &emoji_font;
+}
+
+/// The longest the first emoji waits for fontconfig: a line of text is being laid out meanwhile.
+const emoji_limit_ns = 300 * std.time.ns_per_ms;
+
+fn findEmoji() ?[]const u8 {
+    var kept: kept_mod.Kept = undefined;
+    kept.open(emoji_environ, sys.wallNs());
+    return findEmojiWith(&kept, emoji_environ, emoji_limit_ns, &system.color);
+}
+
+fn findEmojiWith(kept: *const kept_mod.Kept, env: sys.Environ, limit: u64, common: []const [*:0]const u8) ?[]const u8 {
+    // The generic family alone: the desktop's settings name no emoji font.
+    const pat = "emoji";
+    const question = kept.question(pat);
+    var found: ?Found = recall(kept, question);
+    if (found == null) {
+        var loaded: Loaded = .{};
+        var room: [linux.PATH_MAX + 1]u8 = undefined;
+        var paths: std.Io.Writer = .fixed(&room);
+        found = Ask.start(env, pat).finish(sys.monoNs() + limit, &loaded, &paths);
+        // Kept also when its pictures are of a kind this can't draw, so that it isn't asked for each
+        // time. (A file with no TrueType outlines at all is no answer, here as in `load`.)
+        remember(kept, &.{question}, &.{null}, &.{found});
+    }
+    if (found) |f| {
+        if (layout.EmojiFont.usable(f.mapped.data)) return f.mapped.data;
+        f.mapped.unmap();
+    }
+    for (common) |path| {
+        const mapped = system.map(path) orelse continue;
+        if (layout.EmojiFont.usable(mapped.data)) return mapped.data;
+        mapped.unmap();
+    }
+    return null;
+}
+
 /// The font a kept answer names, if its file is still the one it was.
 fn recall(kept: *const kept_mod.Kept, question: u64) ?Found {
     const a = kept.find(question) orelse return null;
@@ -880,6 +936,50 @@ test "answers that can't be used: a failure, a collection's second face, a file 
         try testing.expect(!loaded.unsure);
         try testing.expectEqual(0, try f.mappings("R.ttf"));
     }
+}
+
+test "the emoji font: fontconfig's answer, kept, or else a common file with pictures that can be drawn" {
+    const noto = @embedFile("testing/NotoEmoji-subset.ttf");
+    var f: Fake = undefined;
+    // It answers Inter, which has no pictures, until there is an "E.ttf".
+    try f.init("echo x >> \"$D/asked\"; [ \"$3\" = emoji ] || exit 1; e=R; [ -f \"$D/E.ttf\" ] && e=E; printf '0:Emoji:%s' \"$D/$e.ttf\"");
+    defer f.deinit();
+    try f.setVar("XDG_CACHE_HOME", "/cache");
+    const find = struct {
+        fn find(fake: *Fake, common: []const [*:0]const u8) ?[]const u8 {
+            var kept: kept_mod.Kept = undefined;
+            kept.open(fake.env(), sys.wallNs());
+            return findEmojiWith(&kept, fake.env(), 10 * std.time.ns_per_s, common);
+        }
+    }.find;
+    const fds = try openFds();
+    try testing.expectEqual(null, find(&f, &.{}));
+    try testing.expectEqual(0, try f.mappings("R.ttf"));
+    // Of the common files the first that can be used.
+    try f.tmp.dir.writeFile(testing.io, .{ .sub_path = "C.ttf", .data = noto });
+    var common: [2][4200]u8 = undefined;
+    const bold = try std.fmt.bufPrintSentinel(&common[0], "{s}/B.ttf", .{f.dir()}, 0);
+    const colour = try std.fmt.bufPrintSentinel(&common[1], "{s}/C.ttf", .{f.dir()}, 0);
+    try testing.expectEqualSlices(u8, noto, find(&f, &.{ "/none", bold, colour }).?);
+    try testing.expectEqual(0, try f.mappings("B.ttf"));
+    var buf: [64]u8 = undefined;
+    // The useless answer was kept, so it was asked for once.
+    try testing.expectEqual(2, (try f.tmp.dir.readFile(testing.io, "asked", &buf)).len);
+    // Fonts were installed: it is asked again, and once more only.
+    try f.tmp.dir.writeFile(testing.io, .{ .sub_path = "E.ttf", .data = noto });
+    try f.tmp.dir.createDirPath(testing.io, "cache/fontconfig");
+    for (0..2) |_| {
+        try testing.expectEqualSlices(u8, noto, find(&f, &.{}).?);
+        try testing.expectEqual(4, (try f.tmp.dir.readFile(testing.io, "asked", &buf)).len);
+    }
+    try testing.expectEqual(2, try f.mappings("E.ttf"));
+    try testing.expectEqual(fds, try openFds());
+}
+
+test "the program has one emoji font, and asking for it looks for nothing" {
+    const font = emoji(.empty);
+    try testing.expectEqual(font, emoji(.empty));
+    try testing.expectEqual(null, font.data);
 }
 
 test "no room for the roles: nothing is started, and nothing stays mapped" {

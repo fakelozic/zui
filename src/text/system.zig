@@ -51,6 +51,16 @@ pub const mono = [_][*:0]const u8{
     "/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf",
 };
 
+/// Where fonts of colour pictures that zui can draw (`COLR`) are found, best first. Many systems have
+/// Noto's emoji in another form at a path like these, which is then passed over.
+pub const color = [_][*:0]const u8{
+    "/usr/share/fonts/google-noto-color-emoji-fonts/Noto-COLRv1.ttf",
+    "/usr/share/fonts/noto/Noto-COLRv1.ttf",
+    "/usr/share/fonts/truetype/noto/Noto-COLRv1.ttf",
+    "/usr/share/fonts/noto/NotoColorEmoji.ttf",
+    "/usr/share/fonts/truetype/noto/NotoColorEmoji.ttf",
+};
+
 /// A file mapped read-only. Keep it mapped while any face reads from it.
 pub const Mapped = struct {
     data: []const u8,

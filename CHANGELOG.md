@@ -23,6 +23,10 @@ Every change an app might notice, newest first. Breaking changes say how to migr
   half as long, and replay works out once where each command lands.
 - **Migration** — `draw.list.Box` and `draw.list.Text` have a new field `moving`; an app that calls
   `Ui.endFrame` leaves it alone. `draw.list.hashValue` is gone; `hashCommand` stays.
+- [Colour emoji](docs/concepts/text.md#emoji): `fonts.emoji = text.desktop.emoji(environ);` draws them
+  from the desktop's font, with skin tones, families, flags and keycaps, in every call that measures
+  or draws text. It needs a font with `COLR` pictures, as Fedora's Noto is. Text without emoji is as it
+  was. `text.Pen` gives one glyph for a whole emoji (`Placed.emoji`).
 - Drawing is faster, with the same pixels. On an i5-12400F at 2560 × 1440, a full repaint of cards
   and text went from 5.2 to 2.6 ms, and from 12.3 to 2.7 at 4/3 scale; a scaled picture takes a
   tenth of the time, and 200 lines of text a sixth. Building a view is 3 to 12 times faster: what
