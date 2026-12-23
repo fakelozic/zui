@@ -231,9 +231,8 @@ a configure to answer. Then:
 `begin` returns null when a frame callback is still out or every buffer is busy. Nothing is
 lost: the callback or the buffer's release arrives as a message and wakes the loop.
 
-Nothing is recorded until `present`. If drawing fails halfway (an allocation in the draw list),
-drop the frame and try again later: the next `begin` asks for the same redraw, so no pixel is
-left stale. A frame's pixels are the app's until `present`, the next `begin` or `deinit`.
+If drawing fails halfway (an allocation in the draw list), drop the frame and try again later:
+until `present`, the next `begin` asks for the same redraw, so no pixel is left stale. A frame's pixels are the app's until `present`, the next `begin` or `deinit`.
 
 ## A whole program
 
@@ -276,6 +275,10 @@ frames in between missing. zui remembers what changed since each buffer was last
 
 Mark changes with `surface.damageRect`, `damageRegion` or `damageAll` (a theme change). A
 resize or a scale change damages everything by itself.
+
+`damageChange(&out.change, edges)` marks what a `Ui` frame changed, and where a list scrolled, `begin`
+moves the pixels that only went up or down ([Scrolling](drawing.md#scrolling)). `frame.redraw` is
+then what is left to draw.
 
 ## Scale
 

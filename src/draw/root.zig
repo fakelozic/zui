@@ -4,6 +4,7 @@
 //!   in, device pixels out; box edges and 1 px borders snap to whole device pixels.
 //! - `List`: one frame's drawing commands as plain data (list.zig).
 //! - `Damage`, `Region`, `BufferAge`: what changed and what each buffer must redraw (damage.zig).
+//! - `Change`, `Todo`, `Move`: a scrolled list's pixels are moved, not drawn again (shift.zig).
 //! - `Glide`: what moved since the last frame, to be drawn between pixels (glide.zig).
 //! - `Canvas`, `replay`: the CPU canvas and the replay of a list into dirty rectangles, in XRGB8888
 //!   or premultiplied ARGB8888 (canvas.zig, replay.zig).
@@ -28,6 +29,8 @@ pub const canvas = @import("canvas.zig");
 pub const list = @import("list.zig");
 /// Damage tracking: regions, fingerprints, buffer age.
 pub const damage = @import("damage.zig");
+/// Scrolling: moving the pixels that only went up or down.
+pub const shift = @import("shift.zig");
 /// Text and boxes that move, drawn between pixels.
 pub const glide = @import("glide.zig");
 /// Replaying a draw list into dirty rectangles.
@@ -79,6 +82,16 @@ pub const Command = list.Command;
 pub const Region = damage.Region;
 /// The damage tracker.
 pub const Damage = damage.Damage;
+/// What a frame changed, and the cheapest way to draw it.
+pub const Change = damage.Change;
+/// What a buffer needs: a move, then a redraw.
+pub const Todo = shift.Todo;
+/// Pixels that go up or down.
+pub const Move = shift.Move;
+/// What a window's frame paints over its edges.
+pub const Edges = shift.Edges;
+/// Moves the pixels of a buffer.
+pub const movePixels = shift.movePixels;
 /// Finds what moves from frame to frame, to draw it between pixels.
 pub const Glide = glide.Glide;
 /// Per-buffer catch-up damage.

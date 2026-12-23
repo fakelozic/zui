@@ -157,6 +157,8 @@ pub const Output = struct {
     /// What changed since the last frame, in device pixels of a buffer of the frame's size and
     /// scale. Add it to the surface's damage before taking a buffer.
     damage: draw.Region,
+    /// The same, with the cheapest way to draw it: what scrolled is moved (`Surface.damageChange`).
+    change: draw.Change,
     /// Something is still moving or fading: build another frame when the display is ready for one
     /// (`Surface.animate(true)`), until this is false.
     animating: bool,
@@ -922,11 +924,11 @@ pub const Ui = struct {
         for (ui.states.items) |*st| {
             if (st.seen == frame and (st.feel.moving(now) or st.slide.moving(now))) fading = true;
         }
-        var region: draw.Region = .{};
+        var change: draw.Change = .{ .region = .{}, .todo = .{} };
         if (ui.glides) ui.glide.mark(&ui.list, ui.info.scale, fading or ui.asked == .frame);
-        if (ui.err == null) region = ui.damage.compute(&ui.list, ui.info.scale, buffer[0], buffer[1]) catch |e| blk: {
+        if (ui.err == null) change = ui.damage.changes(&ui.list, ui.info.scale, buffer[0], buffer[1]) catch |e| blk: {
             ui.fail(e);
-            break :blk .{};
+            break :blk change;
         };
         if (ui.err) |e| {
             ui.damage.invalidate();
@@ -998,7 +1000,7 @@ pub const Ui = struct {
         // The layout may have moved a widget under a still pointer: one more frame shows the
         // new hover (research 2026-12-09 §2).
         ui.rehover();
-        return .{ .list = &ui.list, .damage = region, .animating = ui.animating, .next = next };
+        return .{ .list = &ui.list, .damage = change.region, .change = change, .animating = ui.animating, .next = next };
     }
 
     /// Gives each widget `drawn` this build the clip in force where it was drawn: one walk of the

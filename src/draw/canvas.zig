@@ -523,15 +523,21 @@ pub const Canvas = struct {
         return moved.cover(c.scale, 1);
     }
 
+    /// The device row in the middle of a box's shadow.
+    pub fn shadowMiddle(c: *const Canvas, rect: Rect, sh: Shadow) f32 {
+        const s = c.scale.factor();
+        const spread = sh.spread * s;
+        return rect.y * s + sh.dy * s - spread + (rect.h * s + 2 * spread) / 2;
+    }
+
     fn shadowShapes(c: *const Canvas, rect: Rect, radius: f32, exponent: f32, sh: Shadow) struct { Shape, Blurred } {
         const s = c.scale.factor();
         const owner = Shape.init(rect.snap(c.scale), c.scale.px(radius), exponent);
         const spread = sh.spread * s;
         const sx0 = rect.x * s + sh.dx * s - spread;
-        const sy0 = rect.y * s + sh.dy * s - spread;
         const blurred: Blurred = .{
             .cx = sx0 + (rect.w * s + 2 * spread) / 2,
-            .cy = sy0 + (rect.h * s + 2 * spread) / 2,
+            .cy = c.shadowMiddle(rect, sh),
             .hw = @max(rect.w * s / 2 + spread, 0),
             .hh = @max(rect.h * s / 2 + spread, 0),
             .r = std.math.clamp((radius + sh.spread) * s, 0, @max(@min(rect.w * s / 2 + spread, rect.h * s / 2 + spread), 0)),
@@ -722,7 +728,8 @@ pub const Canvas = struct {
         const full = rect.cover(c.scale, geom.toInt(@ceil(half)) + 1);
         const area = c.bounds(full);
         if (area.isEmpty()) return;
-        const m = mapping(c, rect, view, .{});
+        // From the shape's own corner, so that its pixels are the same wherever it is.
+        const m = mapping(c, rect, view, full);
         // The segments in device pixels, once per call rather than once per pixel: the same
         // floats `segmentDistance` worked out from the mapped ends, in the same order.
         var buf: [max_stroke_segments]StrokeSegment = undefined;
@@ -733,7 +740,7 @@ pub const Canvas = struct {
         const reach = half + 1.5;
         var near: [max_stroke_segments]u8 = undefined;
         for (@intCast(area.y0)..@intCast(area.y1)) |y| {
-            const py = @as(f32, @floatFromInt(y)) + 0.5;
+            const py = @as(f32, @floatFromInt(@as(i32, @intCast(y)) - full.y0)) + 0.5;
             // The segments this row can reach, in their order, and the columns they span.
             var n: usize = 0;
             var lo: f32 = std.math.inf(f32);
@@ -752,10 +759,13 @@ pub const Canvas = struct {
             }
             if (n == 0) continue;
             // Columns whose centres lie within `reach` of [lo, hi].
-            const first: usize = @intFromFloat(std.math.clamp(@floor(lo - reach - 0.5), @as(f32, @floatFromInt(area.x0)), @as(f32, @floatFromInt(area.x1))));
-            const last: usize = @intFromFloat(std.math.clamp(@ceil(hi + reach + 0.5), @as(f32, @floatFromInt(area.x0)), @as(f32, @floatFromInt(area.x1))));
-            for (first..last) |x| {
-                const px = @as(f32, @floatFromInt(x)) + 0.5;
+            const left: f32 = @floatFromInt(area.x0 - full.x0);
+            const right: f32 = @floatFromInt(area.x1 - full.x0);
+            const first: usize = @intFromFloat(std.math.clamp(@floor(lo - reach - 0.5), left, right));
+            const last: usize = @intFromFloat(std.math.clamp(@ceil(hi + reach + 0.5), left, right));
+            for (first..last) |at| {
+                const px = @as(f32, @floatFromInt(at)) + 0.5;
+                const x: usize = @intCast(@as(i32, @intCast(at)) + full.x0);
                 var nearest: f32 = std.math.inf(f32);
                 for (near[0..n]) |i| {
                     const sg = &segs[i];
@@ -777,9 +787,12 @@ pub const Canvas = struct {
         const full = rect.cover(c.scale, geom.toInt(@ceil(half)) + 1);
         const area = c.bounds(full);
         if (area.isEmpty()) return;
-        const m = mapping(c, rect, view, .{});
+        const m = mapping(c, rect, view, full);
         for (@intCast(area.y0)..@intCast(area.y1)) |y| for (@intCast(area.x0)..@intCast(area.x1)) |x| {
-            const q = [2]f32{ @as(f32, @floatFromInt(x)) + 0.5, @as(f32, @floatFromInt(y)) + 0.5 };
+            const q = [2]f32{
+                @as(f32, @floatFromInt(@as(i32, @intCast(x)) - full.x0)) + 0.5,
+                @as(f32, @floatFromInt(@as(i32, @intCast(y)) - full.y0)) + 0.5,
+            };
             var nearest: f32 = std.math.inf(f32);
             var start: usize = 0;
             for (ends) |end_raw| {

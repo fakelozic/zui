@@ -118,41 +118,48 @@ pub const Pool = struct {
     /// frees one). Of the free ones, the one with least to catch up on.
     pub fn acquire(pool: *const Pool) ?u8 {
         var best: ?u8 = null;
-        var best_area: u64 = std.math.maxInt(u64);
+        var least: u64 = std.math.maxInt(u64);
         for (pool.buffers[0..pool.count], 0..) |b, i| {
             if (b.busy) continue;
-            const area: u64 = if (pool.age.fresh[i]) std.math.maxInt(u64) - 1 else pool.age.pending[i].area();
-            if (area < best_area) {
+            const work: u64 = if (pool.age.fresh[i]) std.math.maxInt(u64) - 1 else pool.age.pending[i].work();
+            if (work < least) {
                 best = @intCast(i);
-                best_area = area;
+                least = work;
             }
         }
         return best;
     }
 
-    /// What buffer `index` must redraw before it is shown, if `changed` (device pixels) is this
-    /// frame's damage: everything that changed since it was last shown, or the whole buffer the
-    /// first time. Changes nothing, so a frame given up on can ask again; `shown` records it.
-    pub fn needs(pool: *const Pool, index: u8, changed: *const draw.Region) draw.Region {
-        if (pool.age.fresh[index]) return .of(.whole(pool.width, pool.height));
-        var out = pool.age.pending[index];
-        out.addRegion(changed);
-        return out;
+    /// Records what `changed` (device pixels) since the last call, for every buffer.
+    pub fn record(pool: *Pool, changed: *const draw.Todo) void {
+        pool.age.frame(changed);
     }
 
-    /// Records that buffer `index` was shown with `changed` redrawn: every other buffer missed
-    /// `changed`, and this one is caught up.
-    pub fn shown(pool: *Pool, index: u8, changed: *const draw.Region) void {
+    /// Readies buffer `index` to be drawn: moves the pixels that only scrolled since it was last
+    /// shown, and returns what must be redrawn, the whole buffer the first time. Until `shown` it
+    /// goes on asking for that, so a frame given up on loses nothing.
+    pub fn ready(pool: *Pool, index: u8) draw.Region {
+        if (pool.age.fresh[index]) return .of(.whole(pool.width, pool.height));
+        const todo = &pool.age.pending[index];
+        if (todo.move) |m| draw.movePixels(pool.pixels(index), pool.width, m);
+        todo.move = null;
+        return todo.redraw;
+    }
+
+    /// Records that buffer `index` was shown, with what `changed` since `ready` drawn too: every
+    /// other buffer missed that, and this one is caught up.
+    pub fn shown(pool: *Pool, index: u8, changed: *const draw.Todo) void {
         pool.age.frame(changed);
         _ = pool.age.take(index, pool.width, pool.height);
         pool.last_shown = index;
         pool.drawing = null;
     }
 
-    /// `needs` and `shown` at once, for a frame that is sure to be shown.
-    pub fn take(pool: *Pool, index: u8, changed: *const draw.Region) draw.Region {
-        const out = pool.needs(index, changed);
-        pool.shown(index, changed);
+    /// `record`, `ready` and `shown` at once, for a frame that is sure to be shown.
+    pub fn take(pool: *Pool, index: u8, changed: *const draw.Todo) draw.Region {
+        pool.record(changed);
+        const out = pool.ready(index);
+        pool.shown(index, &.{});
         return out;
     }
 
@@ -234,7 +241,7 @@ test "a pool's buffers are made, released by id, and caught up by age" {
     pool.markBusy(first);
     const second = pool.acquire().?;
     try std.testing.expect(second != first);
-    const small: draw.Region = .of(.{ .x0 = 0, .y0 = 0, .x1 = 2, .y1 = 2 });
+    const small: draw.Todo = .{ .redraw = .of(.{ .x0 = 0, .y0 = 0, .x1 = 2, .y1 = 2 }) };
     try std.testing.expectEqual(@as(u64, 32), pool.take(second, &small).area());
     pool.markBusy(second);
     try std.testing.expect(pool.acquire() == null);
@@ -252,6 +259,20 @@ test "a pool's buffers are made, released by id, and caught up by age" {
     // The first buffer missed the small change while the second was drawn: it catches up on it.
     const catch_up = pool.take(first, &.{});
     try std.testing.expectEqual(@as(u64, 4), catch_up.area());
+
+    // A scroll by one row, in a frame that is given up on twice: its pixels move once, and what is
+    // left to draw is asked for until the buffer is shown.
+    const px = pool.pixels(first);
+    for (px, 0..) |*q, i| q.* = @intCast(i);
+    const last_row: draw.DeviceRect = .{ .x0 = 0, .y0 = 3, .x1 = 8, .y1 = 4 };
+    pool.record(&.{ .move = .{ .area = .whole(8, 4), .dy = -1 }, .redraw = .of(last_row) });
+    for (0..3) |_| {
+        const left = pool.ready(first);
+        try std.testing.expectEqualSlices(draw.DeviceRect, &.{last_row}, left.items());
+        for (px[0..24], 8..) |q, i| try std.testing.expectEqual(@as(u32, @intCast(i)), q);
+    }
+    pool.shown(first, &.{});
+    try std.testing.expect(pool.ready(first).isEmpty());
 }
 
 /// How many pages of `memory` hold something (shared memory's pages go when a hole is made in them).
@@ -279,7 +300,7 @@ test "reclaim empties only whole pages of spare buffers, at odd sizes, and never
         // All four shown in turn; 3 last. 0 is with the compositor and 1 handed out again.
         for (0..4) |i| {
             @memset(pool.pixels(@intCast(i)), 0xff000001 + @as(u32, @intCast(i)));
-            pool.shown(@intCast(i), &.of(.whole(size[0], size[1])));
+            pool.shown(@intCast(i), &.{ .redraw = .of(.whole(size[0], size[1])) });
         }
         pool.markBusy(0);
         pool.drawing = 1;
@@ -301,7 +322,7 @@ test "reclaim empties only whole pages of spare buffers, at odd sizes, and never
         try std.testing.expect(!pool.reclaimable());
         try std.testing.expectEqual(@as(usize, 0), pool.reclaim());
         try std.testing.expectEqual(expected > 0, pool.age.fresh[2]);
-        if (expected > 0) try std.testing.expectEqual(@as(u64, size[0]) * size[1], pool.needs(2, &.{}).area());
+        if (expected > 0) try std.testing.expectEqual(@as(u64, size[0]) * size[1], pool.ready(2).area());
 
         // Shown, a buffer is no longer being drawn; another one shown makes it spare in turn.
         pool.shown(1, &.{});

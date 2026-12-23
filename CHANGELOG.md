@@ -5,6 +5,13 @@ Every change an app might notice, newest first. Breaking changes say how to migr
 
 ## 0.2.0-dev (unreleased)
 
+- [Scrolling](docs/concepts/drawing.md#scrolling) a page of text takes about half the time: pixels
+  that only go up or down are moved, not drawn again. `zui.run` does it. In a window of your own, call
+  `surface.damageChange(&out.change, chrome.edges(&window))` instead of `damageRegion`, and scroll by
+  whole device pixels.
+- **Migration** — `draw.BufferAge.frame` takes, and `take` returns, a `draw.Todo`: a move, then what
+  to redraw. If you use it yourself with `Damage.compute`, pass `&.{ .redraw = changed }` and read
+  `todo.redraw`. `shm.Pool.needs` is now `record` and `ready`.
 - [Gradients show no stripes](docs/concepts/drawing.md#gradients): each pixel's rounding follows a
   fixed 8 × 8 pattern. Every pixel is within one step (of 255) of what it was, so an app's own
   reference pictures may need updating. The strong and see-through ones take a third of the time.

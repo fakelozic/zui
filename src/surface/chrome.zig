@@ -191,6 +191,22 @@ pub const Chrome = struct {
         return out[0..n];
     }
 
+    /// What `finish` paints over, for `Surface.damageChange`: a scrolled list takes its pixels along,
+    /// but not the window's corners and outline.
+    pub fn edges(c: *const Chrome, t: *const Toplevel) draw.Edges {
+        if (!rounded(t)) return .{};
+        return c.edgesAt(t.surface.wanted());
+    }
+
+    fn edgesAt(c: *const Chrome, scale: draw.Scale) draw.Edges {
+        return .{ .corner = c.reach(scale), .line = if (c.outline == null) 0 else @intFromFloat(@ceil(scale.line(1))) };
+    }
+
+    /// How far a corner's curve stays within both sides, in device pixels.
+    fn reach(c: *const Chrome, scale: draw.Scale) i32 {
+        return @intFromFloat(@ceil(scale.px(c.radius)) + 1);
+    }
+
     /// After the app has painted: clears what lies outside the corners, smooths the curve, and draws
     /// the outline. Only inside `redraw`, the pixels painted this frame, so none is cut twice.
     /// `scale` is the window's own scale (not an app's zoom).
@@ -203,21 +219,20 @@ pub const Chrome = struct {
         const box: draw.Rect = .{ .x = 0, .y = 0, .w = @floatFromInt(size[0]), .h = @floatFromInt(size[1]) };
         var canvas: draw.Canvas = .init(pixels, width, height, .argb8888, scale);
         const shape = canvas.shapeOf(box, c.radius, c.exponent);
-        // A corner's curve stays within its radius of both sides.
-        const reach: i32 = @intFromFloat(@ceil(scale.px(c.radius)) + 1);
+        const k = c.reach(scale);
         const w: i32 = @intCast(width);
         const h: i32 = @intCast(height);
         const corners = [4]draw.DeviceRect{
-            .{ .x0 = 0, .y0 = 0, .x1 = reach, .y1 = reach },
-            .{ .x0 = w - reach, .y0 = 0, .x1 = w, .y1 = reach },
-            .{ .x0 = 0, .y0 = h - reach, .x1 = reach, .y1 = h },
-            .{ .x0 = w - reach, .y0 = h - reach, .x1 = w, .y1 = h },
+            .{ .x0 = 0, .y0 = 0, .x1 = k, .y1 = k },
+            .{ .x0 = w - k, .y0 = 0, .x1 = w, .y1 = k },
+            .{ .x0 = 0, .y0 = h - k, .x1 = k, .y1 = h },
+            .{ .x0 = w - k, .y0 = h - k, .x1 = w, .y1 = h },
         };
-        const table = c.table.get(&shape, reach);
+        const table = c.table.get(&shape, k);
         for (redraw) |r| {
             const area = r.meet(draw.DeviceRect.whole(width, height));
             if (area.isEmpty()) continue;
-            for (corners) |k| cut(pixels, width, &shape, area.meet(k), table);
+            for (corners) |corner| cut(pixels, width, &shape, area.meet(corner), table);
             canvas.clip = area;
             if (c.outline) |color| canvas.box(box, .{ .radius = c.radius, .exponent = c.exponent, .border = .{ .width = 1, .color = color } });
         }
@@ -571,6 +586,33 @@ test "the opaque region holds only pixels drawn whole, and all of them it can" {
             if (coverAt(&shape, dx, dy) == 0) try testing.expectEqual(@as(u32, 0), alpha);
         };
     };
+}
+
+test "what `finish` paints lies within `edges`, and is alike down the sides" {
+    for (region_scales) |per| {
+        const scale: draw.Scale = .{ .per120 = per };
+        const size = [2]u32{ 64, 48 };
+        const buffer = scale.bufferSize(size[0], size[1]);
+        const w: usize = buffer[0];
+        const h: usize = buffer[1];
+        const pixels = try std.testing.allocator.alloc(u32, w * h);
+        defer std.testing.allocator.free(pixels);
+        const plain: u32 = 0xff406080;
+        @memset(pixels, plain);
+        var c: Chrome = .{};
+        c.cutCorners(pixels, w, h, scale, size, &.{.whole(w, h)});
+        const e = c.edgesAt(scale);
+        const k: usize = @intCast(e.corner);
+        const line: usize = @intCast(e.line);
+        for (0..h) |y| for (0..w) |x| {
+            const in_x = @min(x, w - 1 - x);
+            const in_y = @min(y, h - 1 - y);
+            const got = pixels[y * w + x];
+            if (in_x < k and in_y < k) continue;
+            if (in_x >= line and in_y >= line) try std.testing.expectEqual(plain, got);
+            if (in_y >= k) try std.testing.expectEqual(pixels[h / 2 * w + x], got);
+        };
+    }
 }
 
 test "maximized, tiled and full screen, both regions are the whole window" {

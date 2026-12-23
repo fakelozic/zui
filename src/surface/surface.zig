@@ -145,8 +145,8 @@ pub const Frame = struct {
     /// What must be redrawn in this buffer before it is shown (device pixels): the surface's
     /// damage plus whatever this buffer missed. Redraw exactly this.
     ///
-    /// A frame you give up on (drawing failed halfway) needs no undoing: nothing is recorded
-    /// until `present`, so the next `begin` asks for the same again. The pixels are yours until
+    /// A frame you give up on (drawing failed halfway) needs no undoing: until `present`, the next
+    /// `begin` asks for the same again. The pixels are yours until
     /// `present`, the next `begin` (which may make new buffers) or `deinit`.
     redraw: draw.Region,
     /// Which buffer of the pool.
@@ -197,8 +197,10 @@ pub const Surface = struct {
     /// That configure came during an interactive resize, under `Options.pace_resize`: its frame
     /// waits for the callback after all (`waiting`). The role sets it.
     paced: bool = false,
-    /// Device rectangles changed since the last present.
+    /// Device rectangles changed since the last present, for the compositor.
     damage: draw.Region = .{},
+    /// What the buffers must do for them, until the next `begin` hands it to the pool.
+    todo: draw.Todo = .{},
     /// Everything changed (a resize, a scale change, the first frame).
     damage_all: bool = true,
     /// The frame callback asked for with the last present, until it comes; 0 for none.
@@ -430,11 +432,27 @@ pub const Surface = struct {
     /// Marks a device rectangle as changed since the last present.
     pub fn damageRect(s: *Surface, r: draw.DeviceRect) void {
         s.damage.add(r);
+        s.todo.redraw.add(r);
     }
 
     /// Marks every rectangle of `region` as changed.
     pub fn damageRegion(s: *Surface, region: *const draw.Region) void {
         s.damage.addRegion(region);
+        s.todo.redraw.addRegion(region);
+    }
+
+    /// `damageRegion` for what `ui.Output.change` (or `draw.Damage.changes`) says: where a list
+    /// scrolled, `begin` moves the pixels that only went up or down, and `Frame.redraw` is what is
+    /// left to draw. `edges` is what is painted onto the frame after the replay, such as
+    /// `Chrome.edges`; anything else painted there would move along, so then use `damageRegion`.
+    pub fn damageChange(s: *Surface, change: *const draw.Change, edges: draw.Edges) void {
+        s.damage.addRegion(&change.region);
+        var todo = change.todo;
+        if (todo.move != null) {
+            const size = s.wanted().bufferSize(s.size[0], s.size[1]);
+            todo.stands(edges, size[0], size[1]);
+        }
+        s.todo.then(&todo);
     }
 
     /// Marks the whole surface as changed (a theme change).
@@ -486,10 +504,11 @@ pub const Surface = struct {
         if (scale.per120 != s.scale.per120) s.damage_all = true;
         s.scale = scale;
         const index = s.pool.acquire() orelse return null;
-        const changed: draw.Region = if (s.damage_all) .of(.whole(size[0], size[1])) else s.damage;
-        // Only looked at: `present` records it, so a frame given up on loses nothing (zui review
-        // 2026-12-11, ZUI-06).
-        const redraw = s.pool.needs(index, &changed);
+        // The pool keeps it until the buffer is shown, so a frame given up on loses nothing (zui
+        // review 2026-12-11, ZUI-06).
+        s.pool.record(&s.changed(size[0], size[1]));
+        s.todo.clear();
+        const redraw = s.pool.ready(index);
         s.pool.drawing = index;
         return .{
             .pixels = s.pool.pixels(index),
@@ -500,6 +519,11 @@ pub const Surface = struct {
             .redraw = redraw,
             .index = index,
         };
+    }
+
+    /// What the pool hasn't been told yet, for buffers of this size.
+    fn changed(s: *const Surface, width: usize, height: usize) draw.Todo {
+        return if (s.damage_all) .{ .redraw = .of(.whole(width, height)) } else s.todo;
     }
 
     /// Shows a frame from `begin`: asks for a frame callback, attaches the buffer, damages what
@@ -532,10 +556,10 @@ pub const Surface = struct {
             s.frame_asked = os.sys.monoNs();
         }
         if (s.hidden_since != null) s.hidden_since = os.sys.monoNs();
-        const changed: draw.Region = if (s.damage_all) .of(.whole(f.width, f.height)) else s.damage;
-        s.pool.shown(f.index, &changed);
+        s.pool.shown(f.index, &s.changed(f.width, f.height));
         s.pool.markBusy(f.index);
         s.damage.clear();
+        s.todo.clear();
         s.damage_all = false;
         s.must_commit = false;
         // What starting up needed isn't needed again: some 100 KB.

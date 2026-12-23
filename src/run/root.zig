@@ -27,7 +27,7 @@
 //!    nothing.
 //!
 //! An app with its own loop does the same with the pieces: `ui.Ui.input`, `beginFrame`,
-//! `endFrame`, `Surface.damageRegion`, `draw.replay`.
+//! `endFrame`, `Surface.damageChange`, `draw.replay`.
 
 const std = @import("std");
 const os = @import("os");
@@ -254,7 +254,7 @@ pub fn Runner(comptime State: type) type {
                     if (err == error.DuplicateId) std.log.err("zui: two widgets have the id of \"{s}\"; give one a .key, or put each in a ui.scope", .{r.ui.duplicate()});
                     return err;
                 };
-                r.window.surface.damageRegion(&out.damage);
+                r.window.surface.damageChange(&out.change, .{});
                 r.builds += 1;
                 // A click changed the app's state: show a frame that agrees with it.
                 if (!r.ui.needs) break;

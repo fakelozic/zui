@@ -59,7 +59,7 @@ rounds to nothing is not touched at all.
 Redrawing a whole window every frame wastes power. zui redraws only what changed.
 
 You start each element with `list.element(key)`, where the key is the element's id. At the end
-of the frame, `Damage.compute` compares each element with last frame's element of the same
+of the frame, `Damage.changes` compares each element with last frame's element of the same
 key. It follows four rules:
 
 1. **A changed element** damages its old and new paint rectangles.
@@ -77,7 +77,8 @@ each buffer is told what it is missing. Then `replay` clears each dirty rectangl
 the commands that touch it. When the first command is an opaque rectangular gradient covering
 that rectangle, its pixels replace the clear.
 
-The damage is a `Region` of up to 64 rectangles that never overlap. Past 64, the two whose
+The damage is a `Region` of up to 64 rectangles that never overlap. Two that do are joined, or cut
+apart when the join would take in more than 32,768 pixels that neither covers. Past 64, the two whose
 join adds least area merge. So 64 small changes spread over a 2880×1800 frame redraw 40,724
 pixels in 0.82 ms, against about 25 ms for the whole frame. v0.0.1 kept 16 and folded each newcomer
 into its nearest rectangle; the joins snowballed to 87% of the frame and 20.9 ms (ReleaseSafe,
@@ -87,13 +88,45 @@ where each command lands only once, for lists of up to 512 commands.
 <!-- snippet: src/draw/tests.zig#frame -->
 ```zig
 try scene(&l, v); // build this frame's list: l.reset(), l.element(key), l.box(...)
-const changed = try d.compute(&l, s, w, h); // what changed since the last frame
-age.frame(&changed);
+const changed = try d.changes(&l, s, w, h); // what changed since the last frame
+age.frame(&changed.todo);
 const i = n % 2; // the buffer the compositor gave back
 const todo = age.take(i, w, h); // what that buffer is missing
 var c: Canvas = .init(&bufs[i], w, h, .argb8888, s);
-replay_mod.replay(&c, &l, todo.items(), .{});
+if (todo.move) |m| shift.movePixels(&bufs[i], w, m); // what only scrolled
+replay_mod.replay(&c, &l, todo.redraw.items(), .{});
 ```
+
+### Scrolling
+
+When a list scrolls, most of its pixels only go up or down. `Damage.changes` finds that by itself:
+it says which area moves and by how much (`Todo.move`), and what is left to draw (`Todo.redraw`):
+the rows that came in, what changed, and what stood still over the list, such as its scroll bar.
+`movePixels` moves the pixels in the buffer. In the example above, `todo` holds both.
+
+`zui.run` does this. With a window of your own, one line does:
+`surface.damageChange(&out.change, .{})` instead of `damageRegion(&out.damage)`. What you paint onto
+a frame after the replay would move along with the list. For the window's round corners and outline,
+pass `chrome.edges(&window)` instead of `.{}`. If you paint anything else there, keep `damageRegion`.
+
+**Scroll by whole device pixels.** Then every line moves by as many, and all of them can be moved.
+By 84.33 pixels, some lines move 84 and others 85, and those are drawn again. Round where the list
+is, not where each line is: `scale.snap(at) / scale.factor()`.
+
+Folio, a page of text at 1920 × 1080 with 7 ms between scrolls (i5-12400F, ReleaseSafe,
+2026-12-23), from the wheel's turn to the finished pixels:
+
+| | Median | 95% are under | Pixels drawn |
+|---|---:|---:|---:|
+| Drawn again | 4.6 ms | 5.1 ms | 1.87 million |
+| Moved | 2.7 ms | 3.1 ms | 0.31 million |
+
+A page full of text gains the most. Rows of plain boxes are quick to draw anyway: Watchtower's table
+draws 12% of the window instead of 42%, in about the same time.
+
+- Gradients and dithered light are drawn again, as their pattern stays on the screen.
+- A change of less than 65,536 pixels isn't looked at (`Damage.least_move`): drawing it is as quick.
+- If moving would save less than a fifth, everything is drawn as before.
 
 Partial redraws give the very same pixels as a full redraw. Each pixel's value depends only on
 the command, never on the clip, and the tests check this byte for byte.

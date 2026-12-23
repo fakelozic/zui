@@ -20,6 +20,7 @@
 const std = @import("std");
 const geom = @import("geom.zig");
 const list_mod = @import("list.zig");
+const shift = @import("shift.zig");
 
 const DeviceRect = geom.DeviceRect;
 const Scale = geom.Scale;
@@ -63,14 +64,34 @@ pub const Region = struct {
         r.len = 0;
     }
 
-    /// Adds a rectangle, merging it with any it overlaps.
+    /// Adds what of `rect` lies outside `hole`.
+    pub fn addOutside(r: *Region, rect: DeviceRect, hole: DeviceRect) void {
+        const in = rect.meet(hole);
+        if (in.isEmpty()) return r.add(rect);
+        r.add(.{ .x0 = rect.x0, .y0 = rect.y0, .x1 = rect.x1, .y1 = in.y0 });
+        r.add(.{ .x0 = rect.x0, .y0 = in.y1, .x1 = rect.x1, .y1 = rect.y1 });
+        r.add(.{ .x0 = rect.x0, .y0 = in.y0, .x1 = in.x0, .y1 = in.y1 });
+        r.add(.{ .x0 = in.x1, .y0 = in.y0, .x1 = rect.x1, .y1 = in.y1 });
+    }
+
+    /// The most pixels a join may take in that neither rectangle covers, while there is room to
+    /// keep them apart. A scroll bar and the row that came in at its foot would otherwise join to
+    /// the whole list.
+    const most_waste = 32 * 1024;
+
+    /// Adds a rectangle. One it overlaps is joined with it, or, where that would take in a lot that
+    /// neither covers, only what it adds is kept.
     pub fn add(r: *Region, rect: DeviceRect) void {
         if (rect.isEmpty()) return;
         var cur = rect;
         var i: usize = 0;
         while (i < r.len) {
-            if (r.rects[i].overlaps(cur) or r.rects[i].holds(cur)) {
-                cur = cur.join(r.rects[i]);
+            if (r.rects[i].overlaps(cur)) {
+                const other = r.rects[i];
+                if (other.holds(cur)) return;
+                const waste = cur.join(other).area() + cur.meet(other).area() - cur.area() - other.area();
+                if (waste > most_waste and r.len < capacity / 2) return r.addOutside(cur, other);
+                cur = cur.join(other);
                 r.len -= 1;
                 r.rects[i] = r.rects[r.len];
                 i = 0; // the grown rectangle may now overlap one already passed
@@ -126,6 +147,19 @@ pub const Region = struct {
     }
 };
 
+/// What a frame changed.
+pub const Change = struct {
+    /// Everything that may look different, for the compositor.
+    region: Region,
+    /// How a buffer that showed the last frame comes to show this one.
+    todo: shift.Todo,
+
+    /// Nothing moved: all of `region` is drawn again.
+    pub fn of(region: Region) Change {
+        return .{ .region = region, .todo = .{ .redraw = region } };
+    }
+};
+
 /// One element's fingerprint.
 pub const Summary = struct {
     key: u64,
@@ -148,6 +182,10 @@ pub const Damage = struct {
     kept: std.ArrayList(Kept) = .empty,
     /// Scratch for the paint-order check: the longest run already in order.
     tails: std.ArrayList(u32) = .empty,
+    /// What `changes` compares to find what scrolled.
+    shift: shift.Shift,
+    /// The smallest change worth looking for a move in, in device pixels.
+    least_move: u64 = 64 * 1024,
     have_prev: bool = false,
     everything: bool = true,
     scale: Scale = .one,
@@ -156,7 +194,7 @@ pub const Damage = struct {
 
     /// A tracker whose memory comes from `gpa`. Its first frame damages everything.
     pub fn init(gpa: std.mem.Allocator) Damage {
-        return .{ .gpa = gpa };
+        return .{ .gpa = gpa, .shift = .init(gpa) };
     }
 
     /// Frees its memory.
@@ -165,6 +203,7 @@ pub const Damage = struct {
         d.cur.deinit(d.gpa);
         d.kept.deinit(d.gpa);
         d.tails.deinit(d.gpa);
+        d.shift.deinit();
         d.* = undefined;
     }
 
@@ -176,12 +215,25 @@ pub const Damage = struct {
     /// The device rectangles that changed since the last call, for a `width` × `height` buffer at
     /// `scale`. Allocates only while the number of elements grows past its high-water mark.
     pub fn compute(d: *Damage, l: *const List, scale: Scale, width: usize, height: usize) error{OutOfMemory}!Region {
+        const c = try d.compare(l, scale, width, height, false);
+        return c.region;
+    }
+
+    /// `compute`, and the cheapest way to bring a buffer up to date: when a list scrolled, the
+    /// pixels that only moved are moved. For a window that hands it on (`Surface.damageChange`, or
+    /// `BufferAge` and `movePixels`).
+    pub fn changes(d: *Damage, l: *const List, scale: Scale, width: usize, height: usize) error{OutOfMemory}!Change {
+        return d.compare(l, scale, width, height, true);
+    }
+
+    fn compare(d: *Damage, l: *const List, scale: Scale, width: usize, height: usize, may_move: bool) error{OutOfMemory}!Change {
         const whole: DeviceRect = .whole(width, height);
-        try fingerprints(l, scale, whole, d.gpa, &d.cur);
-        std.mem.sort(Summary, d.cur.items, {}, Summary.lessThan);
         // Declared before the `defer`, so it runs after it: a frame whose damage ran out of
         // memory part way is followed by a whole one, not a diff against it.
-        errdefer d.everything = true;
+        errdefer {
+            d.everything = true;
+            d.shift.forget();
+        }
         defer {
             std.mem.swap(std.ArrayList(Summary), &d.prev, &d.cur);
             d.have_prev = true;
@@ -190,9 +242,25 @@ pub const Damage = struct {
             d.width = width;
             d.height = height;
         }
+        try fingerprints(l, scale, whole, d.gpa, &d.cur, &d.shift);
+        defer d.shift.keep();
+        std.mem.sort(Summary, d.cur.items, {}, Summary.lessThan);
         if (!d.have_prev or d.everything or d.scale.per120 != scale.per120 or d.width != width or d.height != height) {
-            return .of(whole);
+            return .of(.of(whole));
         }
+        var out: Change = .of(try d.differs(whole, .{}));
+        if (!may_move or out.region.area() < d.least_move) return out;
+        if (try d.shift.find()) |todo| {
+            // Inside the area that moved it is known what to draw; outside it is as always.
+            const outside = try d.differs(whole, todo.move.?.area);
+            out.todo = todo;
+            out.todo.redraw.addRegion(&outside);
+        }
+        return out;
+    }
+
+    /// Where the elements differ from the last frame's, but for what lies in `hole`.
+    fn differs(d: *Damage, whole: DeviceRect, hole: DeviceRect) error{OutOfMemory}!Region {
         var out: Region = .{};
         const old = d.prev.items;
         const new = d.cur.items;
@@ -201,15 +269,15 @@ pub const Damage = struct {
         var j: usize = 0;
         while (i < old.len or j < new.len) {
             if (j == new.len or (i < old.len and old[i].key < new[j].key)) {
-                out.add(old[i].bounds.meet(whole)); // removed
+                out.addOutside(old[i].bounds.meet(whole), hole); // removed
                 i += 1;
             } else if (i == old.len or new[j].key < old[i].key) {
-                out.add(new[j].bounds.meet(whole)); // added
+                out.addOutside(new[j].bounds.meet(whole), hole); // added
                 j += 1;
             } else {
                 if (old[i].hash != new[j].hash or !old[i].bounds.eql(new[j].bounds)) {
-                    out.add(old[i].bounds.meet(whole));
-                    out.add(new[j].bounds.meet(whole));
+                    out.addOutside(old[i].bounds.meet(whole), hole);
+                    out.addOutside(new[j].bounds.meet(whole), hole);
                 } else {
                     try d.kept.append(d.gpa, .{ .old = old[i].order, .new = new[j].order, .bounds = new[j].bounds.meet(whole) });
                 }
@@ -217,7 +285,7 @@ pub const Damage = struct {
                 j += 1;
             }
         }
-        try d.reordered(&out);
+        try d.reordered(&out, hole);
         return out;
     }
 
@@ -228,7 +296,7 @@ pub const Damage = struct {
     /// The usual frame keeps its order, and that is one pass. Otherwise the longest run of elements
     /// still in their old order stays put; every swapped pair has at least one element outside it,
     /// so only those are checked against the rest.
-    fn reordered(d: *Damage, out: *Region) error{OutOfMemory}!void {
+    fn reordered(d: *Damage, out: *Region, hole: DeviceRect) error{OutOfMemory}!void {
         const kept = d.kept.items;
         std.mem.sort(Kept, kept, {}, Kept.byNew);
         var in_order = true;
@@ -255,7 +323,7 @@ pub const Damage = struct {
             if (m.still) continue;
             for (kept) |k| {
                 if ((m.old < k.old) == (m.new < k.new)) continue; // same order (or itself)
-                out.add(m.bounds.meet(k.bounds));
+                out.addOutside(m.bounds.meet(k.bounds), hole);
             }
         }
     }
@@ -278,9 +346,12 @@ const Kept = struct {
     }
 };
 
-/// Every element's fingerprint, in list order, into `out` (cleared first).
-pub fn fingerprints(l: *const List, scale: Scale, whole: DeviceRect, gpa: std.mem.Allocator, out: *std.ArrayList(Summary)) error{OutOfMemory}!void {
+/// Every element's fingerprint, in list order, into `out` (cleared first), and every command's
+/// mark into `marks`. A command's pixels follow from its mark and its clip, so one look at the
+/// command serves both.
+fn fingerprints(l: *const List, scale: Scale, whole: DeviceRect, gpa: std.mem.Allocator, out: *std.ArrayList(Summary), marks: *shift.Shift) error{OutOfMemory}!void {
     out.clearRetainingCapacity();
+    try marks.start(l.commands.items.len);
     var clips: list_mod.ClipStack = .init(whole);
     var groups = l.groups();
     while (groups.next()) |g| {
@@ -295,9 +366,12 @@ pub fn fingerprints(l: *const List, scale: Scale, whole: DeviceRect, gpa: std.me
                 .blur_region => continue,
                 else => {},
             }
-            list_mod.hashCommand(l, cmd, &h);
-            h.update(std.mem.asBytes(&clips.top));
-            bounds = bounds.join(list_mod.paintBounds(cmd, scale).meet(clips.top));
+            const m = marks.take(l, cmd, scale, clips.top);
+            if (m.seen.isEmpty()) continue;
+            h.update(std.mem.asBytes(&m.shape));
+            h.update(std.mem.asBytes(&m.y));
+            h.update(std.mem.asBytes(&m.clip));
+            bounds = bounds.join(m.seen);
         }
         try out.append(gpa, .{ .key = g.key, .hash = h.final(), .bounds = bounds, .order = @intCast(out.items.len) });
     }
@@ -308,23 +382,23 @@ pub fn fingerprints(l: *const List, scale: Scale, whole: DeviceRect, gpa: std.me
 pub const BufferAge = struct {
     /// The most buffers tracked.
     pub const max_buffers = 4;
-    pending: [max_buffers]Region = @splat(.{}),
+    pending: [max_buffers]shift.Todo = @splat(.{}),
     /// A buffer never drawn (or invalidated) is redrawn whole.
     fresh: [max_buffers]bool = @splat(true),
 
-    /// Records one frame's damage against every buffer.
-    pub fn frame(b: *BufferAge, changed: *const Region) void {
-        for (&b.pending) |*p| p.addRegion(changed);
+    /// Records what one frame changed against every buffer (`Change.todo`).
+    pub fn frame(b: *BufferAge, changed: *const shift.Todo) void {
+        for (&b.pending, b.fresh) |*p, fresh| if (!fresh) p.then(changed);
     }
 
-    /// What must be redrawn in buffer `index` (a `width` × `height` buffer) before it is shown, and
-    /// marks it caught up.
-    pub fn take(b: *BufferAge, index: usize, width: usize, height: usize) Region {
+    /// What buffer `index` (a `width` × `height` buffer) needs before it is shown: its move first
+    /// (`movePixels`), then the redraw. Marks it caught up.
+    pub fn take(b: *BufferAge, index: usize, width: usize, height: usize) shift.Todo {
         defer {
             b.pending[index].clear();
             b.fresh[index] = false;
         }
-        if (b.fresh[index]) return .of(.whole(width, height));
+        if (b.fresh[index]) return .{ .redraw = .of(.whole(width, height)) };
         return b.pending[index];
     }
 
@@ -390,20 +464,20 @@ test "a region past its capacity merges the closest pair, not whatever the newco
 
 test "buffer age: each buffer catches up on what it missed" {
     var age: BufferAge = .{};
-    const a: Region = .of(.{ .x0 = 0, .y0 = 0, .x1 = 4, .y1 = 4 });
-    const b: Region = .of(.{ .x0 = 50, .y0 = 50, .x1 = 54, .y1 = 54 });
+    const a: shift.Todo = .{ .redraw = .of(.{ .x0 = 0, .y0 = 0, .x1 = 4, .y1 = 4 }) };
+    const b: shift.Todo = .{ .redraw = .of(.{ .x0 = 50, .y0 = 50, .x1 = 54, .y1 = 54 }) };
     // First use of each buffer: whole.
     age.frame(&a);
-    try testing.expectEqual(@as(u64, 100 * 100), age.take(0, 100, 100).area());
+    try testing.expectEqual(@as(u64, 100 * 100), age.take(0, 100, 100).redraw.area());
     age.frame(&b);
-    try testing.expectEqual(@as(u64, 100 * 100), age.take(1, 100, 100).area());
+    try testing.expectEqual(@as(u64, 100 * 100), age.take(1, 100, 100).redraw.area());
     // Buffer 0 last drew before `b`: it needs `b` too; then buffer 1 needs only what came after.
     age.frame(&a);
     const zero = age.take(0, 100, 100);
-    try testing.expectEqual(@as(u64, 32), zero.area());
+    try testing.expectEqual(@as(u64, 32), zero.redraw.area());
     age.frame(&b);
     const one = age.take(1, 100, 100);
-    try testing.expectEqual(@as(u64, 32), one.area());
+    try testing.expectEqual(@as(u64, 32), one.redraw.area());
     age.invalidate();
-    try testing.expectEqual(@as(u64, 100 * 100), age.take(1, 100, 100).area());
+    try testing.expectEqual(@as(u64, 100 * 100), age.take(1, 100, 100).redraw.area());
 }

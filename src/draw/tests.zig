@@ -9,6 +9,7 @@ const geom = @import("geom.zig");
 const canvas_mod = @import("canvas.zig");
 const list_mod = @import("list.zig");
 const damage_mod = @import("damage.zig");
+const shift = @import("shift.zig");
 const replay_mod = @import("replay.zig");
 const golden = @import("golden.zig");
 
@@ -190,12 +191,13 @@ test "replay: two buffers drawn from their buffer age match a full redraw" {
     for (frames, 0..) |v, n| {
         // snippet: frame
         try scene(&l, v); // build this frame's list: l.reset(), l.element(key), l.box(...)
-        const changed = try d.compute(&l, s, w, h); // what changed since the last frame
-        age.frame(&changed);
+        const changed = try d.changes(&l, s, w, h); // what changed since the last frame
+        age.frame(&changed.todo);
         const i = n % 2; // the buffer the compositor gave back
         const todo = age.take(i, w, h); // what that buffer is missing
         var c: Canvas = .init(&bufs[i], w, h, .argb8888, s);
-        replay_mod.replay(&c, &l, todo.items(), .{});
+        if (todo.move) |m| shift.movePixels(&bufs[i], w, m); // what only scrolled
+        replay_mod.replay(&c, &l, todo.redraw.items(), .{});
         // end-snippet
         var f: Canvas = .init(&full, w, h, .argb8888, s);
         replay_mod.replayAll(&f, &l, .{});
@@ -290,11 +292,11 @@ test "damage: random reorders, changes and removals give a full redraw's pixels"
             l.commands.items[l.commands.items.len - 1].box.moving = b.moving;
         };
         const changed = try d.compute(&l, .one, w, h);
-        age.frame(&changed);
+        age.frame(&.{ .redraw = changed });
         const i = n % 2;
         const todo = age.take(i, w, h);
         var c: Canvas = .init(&bufs[i], w, h, .argb8888, .one);
-        replay_mod.replay(&c, &l, todo.items(), .{});
+        replay_mod.replay(&c, &l, todo.redraw.items(), .{});
         var f: Canvas = .init(&full, w, h, .argb8888, .one);
         replay_mod.replayAll(&f, &l, .{});
         try testing.expectEqualSlices(u32, &full, &bufs[i]);
@@ -349,6 +351,194 @@ test "steady frames allocate nothing" {
     }
     try testing.expect(at_ten > 0);
     try testing.expectEqual(at_ten, counting.allocations);
+}
+
+/// One thing in a scrolled list of the test below.
+const Item = struct {
+    kind: enum { plain, card, shaded, icon, picture, words, blend, dots },
+    x: f32,
+    y: f32,
+    w: f32,
+    h: f32,
+    color: Color,
+};
+
+/// Draws a run as stripes that depend on where it is to the part of a pixel, like glyphs.
+fn stripes(_: *anyopaque, c: *Canvas, run: *const list_mod.Text, words: []const u8) void {
+    const y = c.scale.snap(run.baseline);
+    for (words, 0..) |b, i| {
+        const x = run.x + @as(f32, @floatFromInt(i)) * run.size;
+        const top = c.scale.fromDevice(geom.toInt(y)) - run.size * (0.4 + @as(f32, @floatFromInt(b % 8)) / 16);
+        c.box(.{ .x = x, .y = top, .w = run.size * 0.7, .h = c.scale.fromDevice(geom.toInt(y)) - top }, .{ .fill = run.color });
+    }
+}
+
+test "scrolling: moving what moved and drawing the rest gives a full redraw's pixels" {
+    // Two lists that scroll by any amount under and over things that stand still, on 3 buffers of
+    // which any may be next, with frames that are never shown and a frame painted over the edges.
+    var picture: [16 * 12]u32 = undefined;
+    for (&picture, 0..) |*q, i| q.* = 0xff000000 | @as(u32, @truncate(i *% 2654435761));
+    var ctx: u8 = 0;
+    const options: replay_mod.Options = .{ .text = .{ .ctx = &ctx, .drawRun = stripes } };
+    var moved: usize = 0;
+    for ([_]u32{ 120, 150, 180, 240 }, 0..) |per, round| {
+        const s: Scale = .{ .per120 = per };
+        const size = s.bufferSize(100, 80);
+        const w: usize = size[0];
+        const h: usize = size[1];
+        const memory = try testing.allocator.alloc(u32, w * h * 4);
+        defer testing.allocator.free(memory);
+        @memset(memory, 0);
+        const full = memory[w * h * 3 ..];
+        var l: List = .init(testing.allocator);
+        defer l.deinit();
+        var d: damage_mod.Damage = .init(testing.allocator);
+        defer d.deinit();
+        d.least_move = 0;
+        var age: damage_mod.BufferAge = .{};
+        var prng: std.Random.DefaultPrng = .init(2026_12_23 + round);
+        const r = prng.random();
+        var items: [40]Item = undefined;
+        for (&items) |*it| it.* = randomItem(r);
+        const edges: shift.Edges = if (round % 2 == 0) .{ .corner = 9, .line = 2 } else .{};
+        // Round once, square once: its curves would have the window's corners drawn again.
+        const panel: canvas_mod.BoxStyle = if (round < 2) .{ .fill = Color.hex(0x202028) } else .{ .radius = 6, .fill = Color.hex(0x202028).withAlpha(0.8), .border = .{ .width = 1, .color = Color.white.withAlpha(0.2) } };
+        var at: [2]f32 = .{ 0, 0 };
+        var hover: usize = 0;
+        for (0..400) |_| {
+            switch (r.uintLessThan(u8, 10)) {
+                0 => items[r.uintLessThan(usize, items.len)] = randomItem(r), // one changes
+                1 => hover = r.uintLessThan(usize, items.len),
+                2 => at[1] = r.float(f32) * 200,
+                3 => at[0] += (r.float(f32) - 0.5) * 6,
+                4 => std.mem.swap(Item, &items[r.uintLessThan(usize, 14)], &items[r.uintLessThan(usize, 14)]),
+                else => {},
+            }
+            at[0] += s.fromDevice(r.intRangeAtMost(i32, -8, 8));
+            l.reset();
+            try l.element(1);
+            try l.box(.{ .x = 0, .y = 0, .w = 100, .h = 80 }, panel, null);
+            for (at, [_]Rect{ .{ .x = 1, .y = 2, .w = 67, .h = 73 }, .{ .x = 72, .y = 9, .w = 28, .h = 71 } }, 0..) |offset, area, k| {
+                try l.pushClip(area);
+                for (items[k * 20 ..][0..14], 0..) |it, i| {
+                    try l.element(100 + k * 100 + i);
+                    if (k * 20 + i == hover) try l.box(.{ .x = area.x, .y = area.y + it.y - offset, .w = area.w, .h = it.h }, .{ .radius = 3, .fill = Color.white.withAlpha(0.1) }, null);
+                    try drawItem(&l, it, area.x, area.y - offset, &picture);
+                }
+                try l.element(90 + k);
+                try l.box(.{ .x = area.right() - 4, .y = area.y + @mod(offset, 40), .w = 3, .h = 20 }, .{ .radius = 1.5, .fill = Color.white.withAlpha(0.4) }, null);
+                try l.popClip();
+            }
+            try l.element(2);
+            try l.box(.{ .x = 8, .y = 60, .w = 14, .h = 8 }, .{ .radius = 3, .fill = Color.hex(0x4060a0).withAlpha(0.7) }, .{ .dy = 1, .blur = 2, .color = Color.black.withAlpha(0.5) });
+
+            var changed = (try d.changes(&l, s, w, h)).todo;
+            if (changed.move != null) moved += 1;
+            changed.stands(edges, w, h);
+            age.frame(&changed);
+            if (r.uintLessThan(u8, 4) == 0) continue;
+            const i = r.uintLessThan(usize, 3);
+            const buf = memory[w * h * i ..][0 .. w * h];
+            const todo = age.take(i, w, h);
+            if (todo.move) |m| shift.movePixels(buf, w, m);
+            var c: Canvas = .init(buf, w, h, .argb8888, s);
+            replay_mod.replay(&c, &l, todo.redraw.items(), options);
+            paintEdges(buf, w, h, edges, todo.redraw.items());
+            var f: Canvas = .init(full, w, h, .argb8888, s);
+            replay_mod.replayAll(&f, &l, options);
+            paintEdges(full, w, h, edges, &.{.whole(w, h)});
+            for (full, buf, 0..) |want, got, n| if (want != got) {
+                std.debug.print("scale {d}: pixel ({d}, {d}) is {x:0>8}, not {x:0>8}\n", .{ per, n % w, n / w, got, want });
+                return error.WrongPixel;
+            };
+        }
+    }
+    // Else it proves nothing.
+    if (moved < 400) std.debug.print("only {d} frames moved\n", .{moved});
+    try testing.expect(moved >= 400);
+}
+
+fn randomItem(r: std.Random) Item {
+    return .{
+        .kind = switch (r.uintLessThan(u8, 6)) {
+            0, 1 => r.enumValue(@FieldType(Item, "kind")),
+            2 => .icon,
+            else => .words,
+        },
+        .x = r.float(f32) * 30,
+        .y = r.float(f32) * 260 - 60,
+        .w = 8 + r.float(f32) * 40,
+        .h = 4 + r.float(f32) * 12,
+        .color = Color.hex(r.int(u24)).withAlpha(0.3 + r.float(f32) * 0.7),
+    };
+}
+
+fn drawItem(l: *List, it: Item, x: f32, y: f32, picture: []const u32) !void {
+    const rect: Rect = .{ .x = x + it.x, .y = y + it.y, .w = it.w, .h = it.h };
+    switch (it.kind) {
+        .plain => try l.box(rect, .{ .fill = it.color }, null),
+        .card => try l.box(rect, .{ .radius = 4, .fill = it.color, .border = .{ .width = 1, .color = Color.white.withAlpha(0.3) } }, null),
+        .shaded => try l.box(rect, .{ .radius = 3, .fill = it.color }, .{ .dy = 1, .blur = 5, .color = Color.black.withAlpha(0.6) }),
+        .icon => try l.path(rect, .{ 24, 24 }, &.{&.{ .{ 4, 4 }, .{ 20, 12 }, .{ 4, 20 } }}, .{ .fill = it.color, .stroke = Color.white.withAlpha(0.5), .stroke_width = 1.5, .closed = true }),
+        .picture => try l.image(.{ .rect = rect, .radius = 3, .image = .{ .pixels = picture, .width = 16, .height = 12 } }),
+        .words => try l.text(.{ .bounds = rect.inset(-1), .x = rect.x, .baseline = rect.bottom() - 1, .face = 0, .size = 5, .color = it.color }, "scrolled"),
+        .blend => {
+            var g: canvas_mod.Gradient = .{ .rect = rect, .radius = 3, .angle = 30, .stop_count = 2 };
+            g.stops[0] = .{ .at = 0, .color = it.color };
+            g.stops[1] = .{ .at = 1, .color = Color.hex(0x203040).withAlpha(0.8) };
+            try l.gradient(g);
+        },
+        .dots => try l.dithered(rect, .{ .wipe = .{ .t = 0.4, .under = it.color, .edge = Color.white } }),
+    }
+}
+
+/// As a window's frame does: the corners cleared, a faint line along the sides.
+fn paintEdges(pixels: []u32, w: usize, h: usize, e: shift.Edges, redraw: []const DeviceRect) void {
+    const k: usize = @intCast(e.corner);
+    const line: usize = @intCast(e.line);
+    for (redraw) |part| {
+        const q = part.meet(.whole(w, h));
+        for (@intCast(q.y0)..@intCast(q.y1)) |y| for (@intCast(q.x0)..@intCast(q.x1)) |x| {
+            const in_x = @min(x, w - 1 - x);
+            const in_y = @min(y, h - 1 - y);
+            const p = &pixels[y * w + x];
+            if (in_x < k and in_y < k and in_x + in_y < k) p.* = 0 else if (in_x < line or in_y < line) p.* = p.* / 2 & 0x7f7f7f7f;
+        };
+    }
+}
+
+test "scrolling: rows that look alike, each full of dots, leave few rectangles and one area" {
+    // The mark on the row under the pointer stands still, and rows scroll past below it. Taken for
+    // the mark of another row, it would have every dot of the rows between drawn on its own.
+    var l: List = .init(testing.allocator);
+    defer l.deinit();
+    var d: damage_mod.Damage = .init(testing.allocator);
+    defer d.deinit();
+    const area: Rect = .{ .x = 0, .y = 50, .w = 600, .h = 447 };
+    var both: shift.Todo = .{};
+    for ([_]f32{ 0, 40, 47, 7, 87 }, 0..) |offset, frame| {
+        l.reset();
+        try l.element(1);
+        try l.box(.{ .x = 0, .y = 0, .w = 600, .h = 500 }, .{ .fill = Color.hex(0x202028) }, null);
+        try l.pushClip(area);
+        for (0..40) |row| {
+            const y = area.y + @as(f32, @floatFromInt(row)) * 20 - offset;
+            try l.element(10 + row);
+            if (y <= 300 and 300 < y + 20) try l.box(.{ .x = 0, .y = y, .w = 600, .h = 20 }, .{ .fill = Color.white.withAlpha(0.1) }, null);
+            // Its name, which no other row has.
+            try l.box(.{ .x = 8, .y = y + 4, .w = 180, .h = 12 }, .{ .fill = Color.hex(@intCast(0x406000 + row)) }, null);
+            for (0..60) |i| try l.box(.{ .x = 200 + @as(f32, @floatFromInt(i % 20)) * 4, .y = y + 4 + @as(f32, @floatFromInt(i / 20)) * 4, .w = 2, .h = 2 }, .{ .fill = Color.hex(0x4060a0) }, null);
+        }
+        try l.popClip();
+        const c = try d.changes(&l, .one, 600, 500);
+        if (frame == 0) continue;
+        try testing.expectEqual(DeviceRect{ .x0 = 0, .y0 = 50, .x1 = 600, .y1 = 497 }, c.todo.move.?.area);
+        try testing.expect(c.todo.redraw.len <= 4);
+        try testing.expect(c.todo.redraw.area() < 600 * 160);
+        if (frame > 2) continue;
+        both.then(&c.todo);
+        try testing.expectEqual(@as(i32, if (frame == 1) -40 else -47), both.move.?.dy);
+    }
 }
 
 test "blur region: the list's glass shape as region rectangles" {

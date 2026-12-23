@@ -148,7 +148,8 @@ pub const Harness = struct {
         };
     }
 
-    /// Builds one frame of `view(&ui, state)` at the fake clock's time and redraws the damage.
+    /// Builds one frame of `view(&ui, state)` at the fake clock's time, moves what scrolled and
+    /// redraws the rest.
     pub fn frame(h: *Harness, view: anytype, state: anytype) !ui_mod.Output {
         h.ui.beginFrame(.{ .size = h.size, .scale = h.scale, .now = h.now });
         view(&h.ui, state);
@@ -157,7 +158,8 @@ pub const Harness = struct {
         h.damage = out.damage;
         h.damage_total.addRegion(&out.damage);
         var c = h.canvas();
-        draw.replay(&c, out.list, out.damage.items(), h.replayOptions());
+        if (out.change.todo.move) |m| draw.movePixels(h.pixels, h.width, m);
+        draw.replay(&c, out.list, out.change.todo.redraw.items(), h.replayOptions());
         if (h.check_every_frame) try h.expectFullRedraw();
         return out;
     }

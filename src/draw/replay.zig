@@ -102,7 +102,7 @@ pub fn replay(c: *Canvas, l: *const List, dirty: []const DeviceRect, opts: Optio
     const saved = c.clip;
     defer c.clip = saved;
     // Several rectangles walk the list several times: where each command lands is worked out once.
-    var buf: [512]DeviceRect = undefined;
+    var buf: [2048]DeviceRect = undefined;
     const lands: ?[]const DeviceRect = if (dirty.len > 1 and l.commands.items.len <= buf.len) placesOf(l, c, &buf) else null;
     for (dirty) |raw| {
         const area = raw.meet(saved).meet(c.whole());
