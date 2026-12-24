@@ -149,15 +149,19 @@ fn listen(path: []const u8) !sys.fd_t {
     return fd;
 }
 
-/// A maker with one box and one letter in it, as `Maker.make` would leave it.
-fn simple() !gpu.Maker {
+/// Hands over a box and a letter for a window of 100 × 50, as an app does after `Maker.make`.
+fn simple(l: *gpu.Link, window: u32, buffer: u32) !bool {
     var m: gpu.Maker = .init(gpa);
-    errdefer m.deinit();
-    try m.marks.append(gpa, .{ .mark = 3, .depth = 1, .width = 4, .height = 5 });
-    try m.bytes.appendNTimes(gpa, 200, 20);
-    try m.shapes.append(gpa, .{ .rect = .{ 1, 1, 30, 20 }, .clip = .{ 0, 0, 100, 50 }, .kind = 0 });
-    try m.shapes.append(gpa, .{ .rect = .{ 7, 8, 0, 0 }, .clip = .{ 0, 0, 100, 50 }, .kind = 2, .mark = 3 });
-    return m;
+    defer m.deinit();
+    const room = l.room() orelse return false;
+    m.shapes = .initBuffer(room.shapes);
+    m.marks = .initBuffer(room.marks);
+    m.bytes = .initBuffer(room.bytes);
+    m.marks.appendAssumeCapacity(.{ .mark = 3, .depth = 1, .width = 4, .height = 5 });
+    m.bytes.appendNTimesAssumeCapacity(200, 20);
+    m.shapes.appendAssumeCapacity(.{ .rect = .{ 1, 1, 30, 20 }, .clip = .{ 0, 0, 100, 50 }, .kind = 0 });
+    m.shapes.appendAssumeCapacity(.{ .rect = .{ 7, 8, 0, 0 }, .clip = .{ 0, 0, 100, 50 }, .kind = 2, .mark = 3 });
+    return l.frame(window, buffer, &m, .whole(100, 50));
 }
 
 fn openFiles() usize {
@@ -184,9 +188,7 @@ test "an app gets its pictures and its frames, and nothing is left behind" {
         try testing.expectEqual(22, b.each[1].layout);
         try testing.expectEqual(400, b.each[2].stride);
 
-        var m = try simple();
-        defer m.deinit();
-        try testing.expect(l.frame(2, 1, &m, .whole(100, 50)));
+        try testing.expect(try simple(&l, 2, 1));
         const d = (try h.next(&l)).done;
         sys.close(d.fence);
         try testing.expectEqual(l.serial, d.serial);
@@ -213,21 +215,18 @@ test "an app isn't heard before the card has done its last frame, and holds up n
     const h = try House.open();
     var a = try h.app();
     var b = try h.app();
-    var m = try simple();
-    defer m.deinit();
     for ([_]*gpu.Link{ &a, &b }) |l| {
         try testing.expect(l.window(0, 100, 50, 1, 1));
         (try h.next(l)).buffers.close();
     }
     h.paper.slow = true;
-    try testing.expect(a.frame(0, 0, &m, .whole(100, 50)));
+    try testing.expect(try simple(&a, 0, 0));
     const first = (try h.next(&a)).done;
     h.paper.slow = false;
-    try testing.expect(a.frame(0, 0, &m, .whole(100, 50)));
+    try testing.expect(try simple(&a, 0, 0));
     // The other app's frames go on.
     for (0..5) |_| {
-        m.afresh = true;
-        try testing.expect(b.frame(0, 0, &m, .whole(100, 50)));
+        try testing.expect(try simple(&b, 0, 0));
         sys.close((try h.next(&b)).done.fence);
     }
     try testing.expectEqual(null, a.next());
@@ -244,8 +243,6 @@ test "what no working app says ends the conversation, and only that one" {
     const h = try House.open();
     var honest = try h.app();
     defer honest.close();
-    var m = try simple();
-    defer m.deinit();
     try testing.expect(honest.window(0, 100, 50, 1, 1));
     (try h.next(&honest)).buffers.close();
 
@@ -292,8 +289,7 @@ test "what no working app says ends the conversation, and only that one" {
         try testing.expectEqual(talk.Answer.Kind.goodbye, std.enums.fromInt(talk.Answer.Kind, last.kind).?);
         try testing.expectEqual(said, std.enums.fromInt(talk.Answer.Reason, last.count).?);
 
-        m.afresh = true;
-        try testing.expect(honest.frame(0, 0, &m, .whole(100, 50)));
+        try testing.expect(try simple(&honest, 0, 0));
         sys.close((try h.next(&honest)).done.fence);
     }
     try testing.expectEqual(1, h.painter.count());
@@ -317,7 +313,8 @@ test "an app that wants too much is refused, and may go on with less" {
     // Work.
     var m: gpu.Maker = .init(gpa);
     defer m.deinit();
-    try m.shapes.appendNTimes(gpa, .{ .rect = .{ 0, 0, 3840, 2160 }, .clip = .{ 0, 0, 3840, 2160 }, .kind = 1, .width = 90 }, 400);
+    m.shapes = .initBuffer(l.room().?.shapes);
+    m.shapes.appendNTimesAssumeCapacity(.{ .rect = .{ 0, 0, 3840, 2160 }, .clip = .{ 0, 0, 3840, 2160 }, .kind = 1, .width = 90 }, 400);
     try testing.expect(l.frame(0, 0, &m, .whole(3840, 2160)));
     try testing.expectEqual(.too_much_work, (try h.next(&l)).refused.why.?);
     try testing.expectEqual(0, h.paper.frames);
@@ -342,9 +339,7 @@ test "no process can take every seat, and a lost card is told to all" {
     try testing.expect(some[1].window(0, 100, 50, 1, 1));
     (try h.next(&some[1])).buffers.close();
     h.paper.lost = true;
-    var m = try simple();
-    defer m.deinit();
-    try testing.expect(some[1].frame(0, 0, &m, .whole(100, 50)));
+    try testing.expect(try simple(&some[1], 0, 0));
     try testing.expectError(error.Lost, h.next(&some[1]));
     const path = h.path;
     try h.close();
@@ -411,8 +406,6 @@ test "fuzz: the painter, with an app that writes and says anything" {
     h.painter.rest_window_ns = 0;
     var honest = try h.app();
     defer honest.close();
-    var m = try simple();
-    defer m.deinit();
     try testing.expect(honest.window(0, 100, 50, 1, 1));
     (try h.next(&honest)).buffers.close();
 
@@ -476,8 +469,7 @@ test "fuzz: the painter, with an app that writes and says anything" {
             .ready => return error.TestUnexpectedResult,
         };
         if (round % 8 == 0) {
-            m.afresh = true;
-            try testing.expect(honest.frame(0, 0, &m, .whole(100, 50)));
+            try testing.expect(try simple(&honest, 0, 0));
             sys.close((try h.next(&honest)).done.fence);
             try testing.expectEqual([4]f32{ 7, 8, 4, 5 }, h.paper.last.?.rect);
         }

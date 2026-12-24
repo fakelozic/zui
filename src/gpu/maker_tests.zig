@@ -4,6 +4,7 @@ const std = @import("std");
 const draw = @import("draw");
 const text = @import("text");
 const Maker = @import("maker.zig").Maker;
+const Room = @import("maker.zig").Room;
 const Gate = @import("gate.zig").Gate;
 const shape_mod = @import("shape.zig");
 const Shape = shape_mod.Shape;
@@ -17,12 +18,20 @@ const Desk = struct {
     maker: Maker,
     gate: Gate = .{},
     list: draw.List,
+    /// What lies in shared memory between an app and the painter.
+    shapes: [2048]Shape = undefined,
+    marks: [Limits.marks]shape_mod.Mark = undefined,
+    bytes: [1 << 20]u8 = undefined,
     checked: [2048]Shape = undefined,
 
     fn init(d: *Desk) !void {
         d.* = .{ .fonts = .{}, .cache = try .init(testing.allocator, .{}), .words = undefined, .maker = .init(testing.allocator), .list = .init(testing.allocator) };
         _ = try d.fonts.add(@embedFile("inter_medium"));
         d.words = .{ .fonts = &d.fonts, .cache = &d.cache };
+    }
+
+    fn room(d: *Desk) Room {
+        return .{ .shapes = &d.shapes, .marks = &d.marks, .bytes = &d.bytes };
     }
 
     fn deinit(d: *Desk) void {
@@ -53,7 +62,7 @@ const Desk = struct {
     /// Makes the page's shapes and puts them through the gate, as the painter would.
     fn cross(d: *Desk, scale: draw.Scale) !void {
         const size = scale.bufferSize(320, 180);
-        try testing.expectEqual(.yes, try d.maker.make(&d.list, scale, size, .whole(size[0], size[1]), &d.words, .black));
+        try testing.expectEqual(.yes, try d.maker.make(d.room(), &d.list, scale, size, .whole(size[0], size[1]), &d.words, .black));
         if (d.maker.afresh) d.gate.forget();
         var bytes: usize = 0;
         for (d.maker.marks.items) |m| {
@@ -128,7 +137,7 @@ test "an atlas that is full of old letters starts afresh, and too much at once g
     var g: draw.canvas.Gradient = .{ .rect = .{ .w = 2000, .h = 10 }, .stop_count = 1 };
     g.stops[0] = .{ .at = 0, .color = .white };
     try d.list.gradient(g);
-    try testing.expectEqual(.cannot, try d.maker.make(&d.list, .one, .{ 2000, 100 }, .whole(2000, 100), &d.words, .black));
+    try testing.expectEqual(.cannot, try d.maker.make(d.room(), &d.list, .one, .{ 2000, 100 }, .whole(2000, 100), &d.words, .black));
     // The next frame that can go sends everything again.
     try d.page(0);
     try d.cross(.one);
@@ -188,7 +197,7 @@ test "what lies on two things is drawn in two parts, each told what is under it"
     try d.list.box(.{ .x = 0, .y = 0, .w = 100, .h = 100 }, .{ .fill = dark }, null);
     // An icon that reaches over the box's right edge.
     try d.list.path(.{ .x = 92, .y = 20, .w = 16, .h = 16 }, .{ 16, 16 }, &.{&.{ .{ 2, 2 }, .{ 14, 8 }, .{ 2, 14 } }}, .{ .fill = .white });
-    try testing.expectEqual(.yes, try d.maker.make(&d.list, .one, .{ 320, 180 }, .whole(320, 180), &d.words, .hex(0x3060c0)));
+    try testing.expectEqual(.yes, try d.maker.make(d.room(), &d.list, .one, .{ 320, 180 }, .whole(320, 180), &d.words, .hex(0x3060c0)));
     const all = d.maker.shapes.items;
     try testing.expectEqual(3, all.len);
     try testing.expectEqual(all[1].mark, all[2].mark);
@@ -204,7 +213,7 @@ test "what lies on two things is drawn in two parts, each told what is under it"
     try testing.expectEqual([2]bool{ true, true }, seen);
 
     // Painting only a part doesn't change what a thing is said to lie on.
-    try testing.expectEqual(.yes, try d.maker.make(&d.list, .one, .{ 320, 180 }, .{ .x0 = 94, .y0 = 22, .x1 = 99, .y1 = 30 }, &d.words, .hex(0x3060c0)));
+    try testing.expectEqual(.yes, try d.maker.make(d.room(), &d.list, .one, .{ 320, 180 }, .{ .x0 = 94, .y0 = 22, .x1 = 99, .y1 = 30 }, &d.words, .hex(0x3060c0)));
     const last = d.maker.shapes.items[d.maker.shapes.items.len - 1];
     try testing.expectEqual([4]u8{ 0x20, 0x21, 0x24, 255 }, last.ground);
     try testing.expectEqual([4]i16{ 94, 22, 99, 30 }, last.clip);

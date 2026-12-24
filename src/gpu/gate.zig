@@ -16,7 +16,6 @@ const Shape = shape_mod.Shape;
 const Kind = shape_mod.Kind;
 const Mark = shape_mod.Mark;
 const Limits = shape_mod.Limits;
-const far = shape_mod.far;
 
 /// Why a frame was refused. The app has a fault or means harm; either way its frame isn't painted.
 pub const Fault = error{
@@ -72,25 +71,35 @@ pub const Gate = struct {
         const most = allowed(width, height);
         var work: u64 = 0;
         for (from, into[0..from.len]) |*theirs, *ours| {
-            // A volatile read: the compiler may not go back to their memory for it later.
-            ours.* = theirs.*;
+            copy(ours, theirs);
             work += try g.check(ours, width, height);
             if (work > most) return error.TooMuchWork;
         }
         return work;
     }
 
+    /// Reads each byte of `from` once: a volatile read, so the compiler may not go back to their memory for it later.
+    inline fn copy(into: *Shape, from: *const volatile Shape) void {
+        const theirs: *align(@alignOf(Shape)) const volatile Shape.Halves = @ptrCast(from);
+        for (into.halves(), theirs) |*to, *half| to.* = half.*;
+    }
+
     /// Checks one shape, which nobody else can reach any more, and fills in its mark's place.
     fn check(g: *const Gate, s: *Shape, width: u32, height: u32) Fault!u64 {
         const kind = std.enums.fromInt(Kind, s.kind) orelse return error.UnknownKind;
-        const c = s.clip;
-        if (c[0] < 0 or c[1] < 0 or c[2] < c[0] or c[3] < c[1] or c[2] > width or c[3] > height) return error.OutsideWindow;
-        for (s.rect ++ [3]f32{ s.radius, s.exponent, s.width }) |v| if (!(@abs(v) <= far)) return error.BadNumber;
+        const Four = @Vector(4, i32);
+        const c: Four = @as(@Vector(4, i16), s.clip);
+        // Left and top from 0, right and bottom from there, and up to the window's.
+        const from: Four = @shuffle(i32, c, @as(Four, @splat(0)), Four{ -1, -1, 0, 1 });
+        const to: Four = .{ @intCast(width), @intCast(height), @intCast(width), @intCast(height) };
+        if (@reduce(.Or, c < from) or @reduce(.Or, c > to)) return error.OutsideWindow;
+        if (!s.sane()) return error.BadNumber;
         if (s.radius < 0 or s.width < 0 or !(s.exponent >= 1 and s.exponent <= 20)) return error.BadNumber;
+        var rect: @Vector(4, f32) = s.rect;
         var reach: f32 = 0;
         switch (kind) {
             .box, .shadow => {
-                if (s.rect[2] < 0 or s.rect[3] < 0) return error.BadNumber;
+                if (rect[2] < 0 or rect[3] < 0) return error.BadNumber;
                 if (kind == .shadow) {
                     if (s.own[2] < s.own[0] or s.own[3] < s.own[1]) return error.BadNumber;
                     reach = @ceil(3 * s.width) + 1;
@@ -99,20 +108,28 @@ pub const Gate = struct {
             .letter, .picture => {
                 if (s.mark >= Limits.marks) return error.UnknownMark;
                 if (s.width >= 1) return error.BadNumber;
-                const at = g.places[s.mark];
+                const at = &g.places[s.mark];
                 if (at.width == 0 or at.picture != (kind == .picture)) return error.UnknownMark;
                 // On whole pixels, so the shader reads this mark and never the one beside it. One that moves reaches a
                 // row further, for which the shader reads nothing.
                 const lower: f32 = if (s.width > 0) 1 else 0;
-                s.rect = .{ @round(s.rect[0]), @round(s.rect[1]), @floatFromInt(at.width), @as(f32, @floatFromInt(at.height)) + lower };
+                rect = @floor(rect + @as(@Vector(4, f32), @splat(0.5)));
+                rect[2] = @floatFromInt(at.width);
+                rect[3] = @as(f32, @floatFromInt(at.height)) + lower;
+                s.rect = rect;
                 s.own = .{ @intCast(at.x), @intCast(at.y), 0, 0 };
             },
         }
-        const x0 = @max(s.rect[0] - reach, @as(f32, @floatFromInt(c[0])));
-        const y0 = @max(s.rect[1] - reach, @as(f32, @floatFromInt(c[1])));
-        const x1 = @min(s.rect[0] + s.rect[2] + reach, @as(f32, @floatFromInt(c[2])));
-        const y1 = @min(s.rect[1] + s.rect[3] + reach, @as(f32, @floatFromInt(c[3])));
-        const pixels = @as(u64, @intFromFloat(@max(x1 - x0, 0))) * @as(u64, @intFromFloat(@max(y1 - y0, 0)));
+        const Pair = @Vector(2, f32);
+        const corner = @shuffle(f32, rect, undefined, @Vector(2, i32){ 0, 1 });
+        const size = @shuffle(f32, rect, undefined, @Vector(2, i32){ 2, 3 });
+        const limits: @Vector(4, f32) = @floatFromInt(c);
+        const low = @shuffle(f32, limits, undefined, @Vector(2, i32){ 0, 1 });
+        const high = @shuffle(f32, limits, undefined, @Vector(2, i32){ 2, 3 });
+        const more: Pair = @splat(reach);
+        // Within the window, so at most 2²⁸ pixels.
+        const shown = @max(@min(corner + size + more, high) - @max(corner - more, low), @as(Pair, @splat(0)));
+        const pixels: u64 = @as(u32, @intFromFloat(shown[0] * shown[1]));
         return pixels * cost(kind, s) + shape_cost;
     }
 
@@ -248,7 +265,7 @@ test "a frame that would hold up the card is refused, and a full page isn't" {
 /// What is true of every shape that has passed, whatever it was before: for tests.
 pub fn sound(s: *const Shape, w: u32, h: u32) bool {
     if (s.kind > 3) return false;
-    for (s.rect ++ [3]f32{ s.radius, s.exponent, s.width }) |v| if (!(@abs(v) <= far)) return false;
+    for (s.rect ++ [3]f32{ s.radius, s.exponent, s.width }) |v| if (!(@abs(v) <= shape_mod.far)) return false;
     if (s.rect[2] < 0 or s.rect[3] < 0) return false;
     if (s.clip[0] < 0 or s.clip[1] < 0 or s.clip[2] > w or s.clip[3] > h) return false;
     if (!(s.exponent >= 1 and s.exponent <= 20 and s.radius >= 0 and s.width >= 0)) return false;
@@ -265,7 +282,7 @@ test "fuzz: the gate" {
     const g = try gpa.create(Gate);
     defer gpa.destroy(g);
     g.* = .{};
-    const odd = [_]f32{ std.math.nan(f32), std.math.inf(f32), -std.math.inf(f32), far, -far, far * 1.0001, 1e38, 1e-45, -0.0, 0.5, -1, 20, 20.001 };
+    const odd = [_]f32{ std.math.nan(f32), std.math.inf(f32), -std.math.inf(f32), shape_mod.far, -shape_mod.far, shape_mod.far * 1.0001, 1e38, 1e-45, -0.0, 0.5, -1, 20, 20.001 };
     var passed: usize = 0;
     for (0..fuzz.rounds * 20) |_| {
         const w: u32 = @intCast(rng.below(Limits.window + 1));

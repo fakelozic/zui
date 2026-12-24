@@ -124,7 +124,7 @@ const App = struct {
 
     fn paint(a: *App, index: u32, buffer: u32, l: *const draw.List, scale: draw.Scale, size: [2]u32, background: draw.Color) !void {
         const whole: draw.DeviceRect = .whole(size[0], size[1]);
-        try testing.expectEqual(.yes, try a.maker.make(l, scale, size, whole, &a.words, background));
+        try testing.expectEqual(.yes, try a.maker.make(a.link.room().?, l, scale, size, whole, &a.words, background));
         try testing.expect(a.link.frame(index, buffer, &a.maker, whole));
         try common.finish((try a.next()).done.fence);
     }

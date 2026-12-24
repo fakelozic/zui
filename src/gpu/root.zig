@@ -39,6 +39,8 @@ pub const Gate = gate.Gate;
 pub const Fault = gate.Fault;
 /// Makes shapes from draw lists.
 pub const Maker = maker.Maker;
+/// Where a frame is written.
+pub const Room = maker.Room;
 /// The GPU context.
 pub const Card = card.Card;
 /// One window's picture on the card.

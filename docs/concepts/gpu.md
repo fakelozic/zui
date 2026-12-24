@@ -52,9 +52,11 @@ while (link.next()) |event| switch (event) {
     },
 };
 
-// A frame. One at a time: ask `free` before `make`.
-if (link.free() and try maker.make(&list, scale, size, damage, &words, background) == .yes)
-    _ = link.frame(0, buffer, &maker, damage);
+// A frame. One at a time: there is no room while the painter still reads the last one.
+if (link.room()) |room| {
+    if (try maker.make(room, &list, scale, size, damage, &words, background) == .yes)
+        _ = link.frame(0, buffer, &maker, damage);
+}
 ```
 
 ## The painter's side

@@ -22,6 +22,10 @@ const App = struct {
     maker: gpu.Maker,
     gate: gpu.Gate = .{},
     guest: gpu.Guest,
+    /// What lies in shared memory between an app and the painter.
+    shapes: [gpu.Limits.shapes]gpu.Shape = undefined,
+    marks: [gpu.Limits.marks]gpu.Mark = undefined,
+    bytes: [gpu.Limits.bytes]u8 = undefined,
     checked: [gpu.Limits.shapes]gpu.Shape = undefined,
 
     fn open(card: *gpu.Card) !*App {
@@ -39,7 +43,7 @@ const App = struct {
     }
 
     fn paint(a: *App, card: *gpu.Card, sheet: *const gpu.Sheet, l: *const draw.List, scale: draw.Scale, area: draw.DeviceRect, background: draw.Color) !void {
-        try testing.expectEqual(.yes, try a.maker.make(l, scale, .{ sheet.width, sheet.height }, area, &a.words, background));
+        try testing.expectEqual(.yes, try a.maker.make(.{ .shapes = &a.shapes, .marks = &a.marks, .bytes = &a.bytes }, l, scale, .{ sheet.width, sheet.height }, area, &a.words, background));
         if (a.maker.afresh) a.gate.forget();
         var at: usize = 0;
         for (a.maker.marks.items) |m| {

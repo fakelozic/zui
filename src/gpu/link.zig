@@ -105,16 +105,19 @@ pub const Link = struct {
         return true;
     }
 
-    /// Hands over what `m` made last, to be painted into `area` of one of the window's pictures. `done`
-    /// answers, with this frame's `serial`. False when not `free`; so ask that before `Maker.make`, which counts on what it
-    /// makes being sent.
+    /// Where `Maker.make` writes the next frame, or null when not `free`. Good until something is asked.
+    pub fn room(l: *const Link) ?maker_mod.Room {
+        if (!l.free()) return null;
+        const d = l.desk.?;
+        // The painter reads it only after it was asked to.
+        return .{ .shapes = @volatileCast(d.shapes()), .marks = @volatileCast(d.marks()), .bytes = @volatileCast(d.pixels()) };
+    }
+
+    /// Hands over what `m` made last, in this link's `room`, to be painted into `area` of one of the window's pictures.
+    /// `done` answers, with this frame's `serial`. False when not `free`.
     pub fn frame(l: *Link, index: u32, buffer: u32, m: *const maker_mod.Maker, area: draw.DeviceRect) bool {
         if (!l.free()) return false;
-        const d = l.desk.?;
-        // The maker keeps to the same limits.
-        @memcpy(d.shapes()[0..m.shapes.items.len], m.shapes.items);
-        @memcpy(d.marks()[0..m.marks.items.len], m.marks.items);
-        @memcpy(d.pixels()[0..m.bytes.items.len], m.bytes.items);
+        std.debug.assert(m.shapes.items.ptr == @volatileCast(l.desk.?.shapes().ptr));
         l.say(.{
             .kind = @backingInt(talk.Ask.Kind.frame),
             .window = index,

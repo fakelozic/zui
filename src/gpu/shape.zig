@@ -49,9 +49,25 @@ pub const Shape = extern struct {
     /// Which mark, for a letter or a picture.
     mark: u16 = 0,
 
+    /// A shape as the processor moves it best: written in small pieces and read again as large ones, each costs it some ten
+    /// cycles of waiting.
+    pub const Halves = [2]@Vector(8, u32);
+
+    /// Its halves, where it lies.
+    pub inline fn halves(s: *Shape) *align(@alignOf(Shape)) Halves {
+        return @ptrCast(s);
+    }
+
+    /// Whether every number is one the shader can work with, and none is far outside any window.
+    pub inline fn sane(s: *const Shape) bool {
+        const all: @Vector(8, f32) = s.rect ++ [4]f32{ s.radius, s.exponent, s.width, 0 };
+        // Not a number is not within anything.
+        return @reduce(.And, @abs(all) <= @as(@Vector(8, f32), @splat(far)));
+    }
+
     comptime {
         // The shader reads it as it lies (card.zig).
-        std.debug.assert(@sizeOf(Shape) == 64);
+        std.debug.assert(@sizeOf(Shape) == 64 and @sizeOf(Halves) == 64);
         std.debug.assert(@offsetOf(Shape, "clip") == 16 and @offsetOf(Shape, "fill") == 24 and @offsetOf(Shape, "edge") == 28);
         std.debug.assert(@offsetOf(Shape, "low") == 32 and @offsetOf(Shape, "ground") == 36 and @offsetOf(Shape, "own") == 40 and @offsetOf(Shape, "radius") == 48 and @offsetOf(Shape, "kind") == 60);
     }
