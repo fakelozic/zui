@@ -24,7 +24,6 @@ pub const Egl = os.Library(struct {
 /// libGLESv2, which has GL ES 3 too.
 pub const Gles = os.Library(struct {
     glGetString: *const fn (name: u32) callconv(.c) ?[*:0]const u8,
-    glGetIntegerv: *const fn (name: u32, out: *c_int) callconv(.c) void,
     glGetError: *const fn () callconv(.c) u32,
     glCreateShader: *const fn (kind: u32) callconv(.c) u32,
     glShaderSource: *const fn (u32, count: c_int, text: *const [*:0]const u8, len: ?*const c_int) callconv(.c) void,
@@ -74,7 +73,6 @@ pub const Gles = os.Library(struct {
     glViewport: *const fn (c_int, c_int, c_int, c_int) callconv(.c) void,
     glScissor: *const fn (c_int, c_int, c_int, c_int) callconv(.c) void,
     glEnable: *const fn (u32) callconv(.c) void,
-    glDisable: *const fn (u32) callconv(.c) void,
     glBlendFunc: *const fn (u32, u32) callconv(.c) void,
     glClearColor: *const fn (f32, f32, f32, f32) callconv(.c) void,
     glClear: *const fn (u32) callconv(.c) void,

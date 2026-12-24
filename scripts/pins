@@ -2,8 +2,9 @@
 # Which zui each app is built on: scripts/pins DIR...
 #
 # Looks in every DIR for projects whose build.zig.zon fetches zui, prints the commit each is
-# pinned to, and exits 1 when they aren't all the same. Fetched packages, build caches and git
-# worktrees elsewhere aren't looked at. Move a project with:
+# pinned to, and exits 1 when they aren't all the same. A project that uses a folder on this
+# computer (`.path`) is listed with that folder: it has whatever is there. Fetched packages, build
+# caches and git worktrees elsewhere aren't looked at. Move a project with:
 #
 #   zig fetch --save=zui "git+https://github.com/fakelozic/zui#COMMIT"
 set -u
@@ -15,9 +16,13 @@ found=$(find "$@" \( -name zig-pkg -o -name .zig-cache -o -name .git \) -prune -
     while read -r zon; do
         # Comments may name another version or a path; only the dependency's own line counts.
         # From git ("zui#COMMIT"), or an archive of it ("zui/archive/COMMIT.tar.gz", or a tag's).
-        pin=$(sed 's|^ *//.*||' "$zon" | grep -oE '/zui((\.git)?(\?[^#"]*)?#[0-9a-f]+|/archive/[^"]+)' |
+        lines=$(sed 's|^ *//.*||' "$zon")
+        pin=$(grep -oE '/zui((\.git)?(\?[^#"]*)?#[0-9a-f]+|/archive/[^"]+)' <<<"$lines" |
             sed -E 's/.*#//; s|.*/||; s/\.(tar\.gz|tgz|zip)$//' | head -1)
         [ -n "$pin" ] && printf '%s  %s\n' "$(sed -E 's/^([0-9a-f]{7})[0-9a-f]+$/\1/' <<<"$pin")" "$(dirname "$zon")"
+        [ -n "$pin" ] && continue
+        folder=$(tr -d '\n' <<<"$lines" | grep -oE '\.zui *= *\.\{[^}]*\.path *= *"[^"]+"' | sed -E 's/.*"([^"]+)"$/\1/' | head -1)
+        [ -n "$folder" ] && printf '%s  %s\n' "$folder" "$(dirname "$zon")"
     done)
 if [ -z "$found" ]; then
     echo "no project here fetches zui" >&2

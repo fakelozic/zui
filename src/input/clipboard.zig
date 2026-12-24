@@ -609,8 +609,9 @@ pub const Clipboard = struct {
     }
 
     /// Writes what the other app has room for. False once it is over: all written, or the app
-    /// gone. One that only waits (a pager, a slow remote desktop) is never cut off for it: it would take
-    /// the part it has for the whole. It costs a descriptor, and `fd` says when it goes.
+    /// gone. One that only waits (a pager, a slow remote desktop) isn't cut off for it: it would take
+    /// the part it has for the whole. It costs a descriptor, and `fd` says when it goes. Only when
+    /// every place is taken does the one that waited longest give up its own (`freeSend`).
     fn write(c: *Clipboard, s: *Send, now: u64) bool {
         while (s.done < s.blob.bytes.len) {
             const n = sys.write(s.fd, s.blob.bytes[s.done..]) catch |err| switch (err) {

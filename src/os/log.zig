@@ -209,7 +209,7 @@ fn save(l: *Log, files: *const Files, level: record.Level, name: []const u8, det
         var out: std.Io.Writer = .fixed(&buf);
         const text = std.fmt.bufPrint(&what, "event={s} lines={d}", .{ name[0..@min(name.len, 40)], dropped }) catch "";
         l.writer.line(&out, millis, .warn, "log.suppressed", text) catch {};
-        if (append(files, day, out.buffered(), false)) |_| {} else |problem| sayfLocked("log.write_failed {s}", .{sys.describe(problem)});
+        if (append(files, day, out.buffered(), false)) |_| {} else |problem| broken(problem);
     }
     const vital = level != .info or std.mem.startsWith(u8, name, "shutdown.") or std.mem.eql(u8, name, "app.start");
     var out: std.Io.Writer = .fixed(&buf);
@@ -221,11 +221,15 @@ fn save(l: *Log, files: *const Files, level: record.Level, name: []const u8, det
             sayfLocked("log.full today's log is full", .{});
         }
         return true;
-    } else |problem| if (!said_broken) {
-        said_broken = true;
-        sayfLocked("log.write_failed {s}", .{sys.describe(problem)});
-    }
+    } else |problem| broken(problem);
     return false;
+}
+
+/// Says on stderr that the log can't be written: once, until a line is written again.
+fn broken(problem: anyerror) void {
+    if (said_broken) return;
+    said_broken = true;
+    sayfLocked("log.write_failed {s}", .{sys.describe(problem)});
 }
 
 /// `Files.append`, which makes the folder again if it has gone (someone cleaned up while the app ran).
@@ -375,7 +379,9 @@ const echo = struct {
     }
 
     /// What stderr gets for `text`: after the app's name, over a progress line on a terminal.
-    fn shown(out: *[printed]u8, terminal: bool, text: []const u8) ![]const u8 {
+    fn shown(out: *[printed]u8, terminal: bool, words: []const u8) ![]const u8 {
+        // The line's own end comes below.
+        const text = if (std.mem.endsWith(u8, words, "\n")) words[0 .. words.len - 1] else words;
         const clear = if (terminal) "\r\x1b[K" else "";
         const sep = if (app_len > 0) ": " else "";
         const head = try std.fmt.bufPrint(out, "{s}{s}{s}", .{ clear, app_buf[0..app_len], sep });
@@ -453,6 +459,7 @@ test "lines before start carry the app's name once it is set" {
     var out: [echo.printed]u8 = undefined;
     app_len = 0;
     try std.testing.expectEqualStrings("odd\n", try echo.shown(&out, false, "odd"));
+    try std.testing.expectEqualStrings("odd\n", try echo.shown(&out, false, "odd\n"));
     setApp("tape");
     try std.testing.expectEqualStrings("tape: odd\n", try echo.shown(&out, false, "odd"));
     try std.testing.expectEqualStrings("\r\x1b[Ktape: a?[2Jb\tc?\n", try echo.shown(&out, true, "a\x1b[2Jb\tc\r"));

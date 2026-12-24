@@ -323,10 +323,12 @@ pub const Caller = struct {
         if (c.waiting()) connection.failTo(c.sender(), c.serial, name, text);
     }
 
-    /// Starts a reply with a body. Write it, then `connection.send`.
+    /// Starts a reply with a body. Write it, then `connection.send`, which sends nothing when nobody
+    /// waits (`waiting`).
     pub fn reply(c: *const Caller, connection: *Conn, signature: []const u8) wire.Writer {
         var w = connection.writer();
         wire.begin(&w, .reply, wire.no_reply, connection.nextSerial(), .{ .reply_serial = c.serial, .destination = if (c.len > 0) c.sender() else null, .signature = signature });
+        if (!c.waiting()) w.overflow = true;
         return w;
     }
 };

@@ -54,7 +54,7 @@ pub fn readAlloc(a: std.mem.Allocator, path: [*:0]const u8, most: usize, seen: ?
     while (true) {
         if (len == buf.len) {
             if (len > most) return error.TooLarge;
-            buf = try a.realloc(buf, @min(most + 1, buf.len * 2));
+            buf = try a.realloc(buf, @min(most +| 1, buf.len *| 2));
         }
         const got = sys.read(fd, buf[len..]) catch |err| switch (err) {
             error.Interrupted => continue,

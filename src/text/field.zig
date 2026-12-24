@@ -8,6 +8,7 @@
 const std = @import("std");
 const Breaker = @import("unicode.zig").Breaker;
 const Chars = @import("layout.zig").Chars;
+const Class = @import("find.zig").Class;
 
 /// Which way from the caret.
 pub const Way = enum {
@@ -125,7 +126,10 @@ pub const Field = struct {
             }
             i += one.len;
             if (one[0] == '\n' and i > 1 and t[i - 2] == '\r') continue;
-            const letter = if (one.len == 1 and std.ascii.isControl(one[0])) " " else one;
+            const letter = switch (std.unicode.utf8Decode(one) catch unreachable) {
+                0...0x1f, 0x7f...0x9f, 0x2028, 0x2029 => " ",
+                else => one,
+            };
             if (n + letter.len > room) {
                 // Not half of a letter: an emoji may be several characters.
                 var breaker: Breaker = .{};
@@ -214,12 +218,24 @@ pub const Field = struct {
         var i = f.caret;
         switch (step) {
             .all => return if (way == .back) 0 else s.len,
-            .word => if (way == .back) {
-                while (i > 0 and !inWord(s[i - 1])) i -= 1;
-                while (i > 0 and inWord(s[i - 1])) i -= 1;
-            } else {
-                while (i < s.len and !inWord(s[i])) i += 1;
-                while (i < s.len and inWord(s[i])) i += 1;
+            .word => {
+                // Back to the start of the last word that starts before the caret, on to the end of
+                // the first one that ends after it.
+                var it: Chars = .{ .bytes = s };
+                var start: usize = 0;
+                var in = false;
+                i = while (it.next()) |c| {
+                    if (way == .back and c.start >= f.caret) break start;
+                    // An accent of its own goes on with what it is on.
+                    const word = switch (Class.of(c.code)) {
+                        .mark => in,
+                        .sign => false,
+                        else => true,
+                    };
+                    if (way == .on and in and !word and c.start > f.caret) break c.start;
+                    if (word and !in) start = c.start;
+                    in = word;
+                } else if (way == .back) start else s.len;
             },
             .letter => {
                 var it: Letters = .{ .s = s };
@@ -248,10 +264,6 @@ pub const Field = struct {
         return last;
     }
 };
-
-fn inWord(c: u8) bool {
-    return std.ascii.isAlphanumeric(c) or c >= 0x80;
-}
 
 /// Where each letter ends, one after the other. A byte that isn't UTF-8 (`set` takes any file's name)
 /// is a letter, as it is where text is drawn.
@@ -583,4 +595,34 @@ test "field: without memory nothing changes, and what can be undone or made agai
     try testing.expectEqual(past, f.past.len);
     try testing.expect(f.redo(gpa));
     try testing.expectEqualStrings("abc d", f.text());
+}
+
+test "field: a step by word stops at every language's signs and blanks" {
+    const gpa = testing.allocator;
+    var f: Field = .{};
+    defer f.deinit(gpa);
+    // A no-break space, an em dash, curly quotes, an Arabic comma, a Chinese full stop, and an accent of its own.
+    const words = "Très\u{a0}bien\u{2014}\u{201c}Čau\u{201d} e\u{301}te\u{301}\u{3000}日本\u{3002}終";
+    const starts = [_][]const u8{ "終", "日本", "e\u{301}te", "Čau", "bien", "Très" };
+    f.set(gpa, words, words.len);
+    for (starts) |w| {
+        f.move(.back, .word, false);
+        try testing.expect(std.mem.startsWith(u8, words[f.caret..], w));
+    }
+    f.move(.back, .word, false);
+    try testing.expectEqual(@as(usize, 0), f.caret);
+    const ends = [_][]const u8{ "Très", "bien", "Čau", "te\u{301}", "日本", "終" };
+    for (ends) |w| {
+        f.move(.on, .word, false);
+        try testing.expect(std.mem.endsWith(u8, words[0..f.caret], w));
+    }
+    try testing.expectEqual(words.len, f.caret);
+}
+
+test "field: a paste turns every kind of line break and control character into a space" {
+    const gpa = testing.allocator;
+    var f: Field = .{};
+    defer f.deinit(gpa);
+    f.paste(gpa, "a\u{85}b\u{2028}c\u{2029}d\u{9b}e\u{7f}f\u{a0}g");
+    try testing.expectEqualStrings("a b c d e f\u{a0}g", f.words.items);
 }

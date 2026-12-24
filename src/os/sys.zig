@@ -70,22 +70,23 @@ pub const Path = struct {
     buf: [4096]u8 = undefined,
     len: usize = 0,
 
-    /// `text` as a path.
+    /// `text` as a path. `error.NameTooLong` also for one with a NUL in it: a system call would
+    /// stop reading there, and work on another file than the one named.
     pub fn from(text: []const u8) error{NameTooLong}!Path {
         var p: Path = .{};
-        if (text.len >= p.buf.len) return error.NameTooLong;
+        if (text.len >= p.buf.len or std.mem.findScalar(u8, text, 0) != null) return error.NameTooLong;
         @memcpy(p.buf[0..text.len], text);
         p.buf[text.len] = 0;
         p.len = text.len;
         return p;
     }
 
-    /// `parts` joined with "/".
+    /// `parts` joined with "/". Fails as `from` does.
     pub fn join(parts: []const []const u8) error{NameTooLong}!Path {
         var p: Path = .{};
         for (parts, 0..) |part, i| {
             const sep: usize = if (i == 0) 0 else 1;
-            if (p.len + sep + part.len >= p.buf.len) return error.NameTooLong;
+            if (p.len + sep + part.len >= p.buf.len or std.mem.findScalar(u8, part, 0) != null) return error.NameTooLong;
             if (sep == 1) {
                 p.buf[p.len] = '/';
                 p.len += 1;
@@ -513,6 +514,11 @@ test "paths join and know their folder" {
     try std.testing.expectEqualStrings("/a/b/c", p.slice());
     try std.testing.expectEqualStrings("/a/b", p.parent().?);
     try std.testing.expectEqual(@as(u8, 0), p.buf[p.len]);
+}
+
+test "a path with a NUL in it is refused, not cut short" {
+    try std.testing.expectError(error.NameTooLong, Path.from("/keep\x00.txt"));
+    try std.testing.expectError(error.NameTooLong, Path.join(&.{ "/a", "b\x00c" }));
 }
 
 test "a socket address in a folder joins the two and leaves room for the NUL" {

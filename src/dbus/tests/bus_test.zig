@@ -431,6 +431,13 @@ test "the server runs methods by path and interface, and answers the wrong ones 
     var lr = late_body.body();
     try testing.expectEqual(@as(u32, 9), try lr.uint32());
 
+    // Kept, but nobody waits: an answer with a body isn't sent either.
+    try testing.expect(try roundTrip(&c, path, iface, "Later", "", .{}, wire.no_reply) == null);
+    try testing.expect(!served.counter.kept.waiting());
+    var none = served.counter.kept.reply(&c, "u");
+    none.uint32(9);
+    try testing.expect(!c.send(&none));
+
     // Not a call: left to the app.
     var s = fake.signal(":1.50", path, iface, "Changed", "i");
     s.int32(1);

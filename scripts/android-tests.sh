@@ -15,7 +15,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 
 sdk=${ANDROID_HOME:-$HOME/Android/Sdk}
-ndk=${ANDROID_NDK_VERSION:-$(ls "$sdk/ndk" 2>/dev/null | sort -V | tail -n 1)}
+ndk=${ANDROID_NDK_VERSION:-$(ls "$sdk/ndk" 2>/dev/null | sort -V | tail -n 1 || true)}
 [ -n "$ndk" ] || { echo "No NDK in $sdk/ndk" >&2; exit 1; }
 api=31
 sysroot=$sdk/ndk/$ndk/toolchains/llvm/prebuilt/linux-x86_64/sysroot

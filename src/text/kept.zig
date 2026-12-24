@@ -155,6 +155,7 @@ fn stampOf(env: sys.Environ) u64 {
         "/etc/fonts",            "/etc/fonts/fonts.conf",     "/etc/fonts/local.conf", "/etc/fonts/conf.d",
         "/var/cache/fontconfig", "/usr/lib/fontconfig/cache", "/usr/share/fonts",      "/usr/local/share/fonts",
     }) |path| look(&h, &.{path});
+    if (env.get("FONTCONFIG_FILE")) |file| look(&h, &.{file});
     if (env.folder("HOME")) |home| for ([_][]const u8{ ".fonts", ".fonts.conf", ".fonts.conf.d", ".fontconfig" }) |rest| look(&h, &.{ home, rest });
     inline for (.{
         .{ "XDG_CONFIG_HOME", ".config", .{ "fontconfig", "fontconfig/fonts.conf", "fontconfig/conf.d" } },
@@ -253,6 +254,20 @@ test "answers go when a font, a setting or a day has come, and when the file is 
     k.open(env, 1000);
     try testing.expect(k.find(5) == null);
 
+    // Settings of the person's own, named by the environment.
+    const own = home.path("own.conf");
+    var said: [4200]u8 = undefined;
+    const named = [_:null]?[*:0]const u8{ home.block[0], home.block[1], try std.fmt.bufPrintSentinel(&said, "FONTCONFIG_FILE={s}", .{own.slice()}, 0) };
+    const own_env: sys.Environ = .{ .block = &named };
+    k.open(own_env, 1000);
+    k.add(&.{keep});
+    k.open(own_env, 1000);
+    try testing.expect(k.find(5) != null);
+    try os.private_file.replace(own.slice(), "x");
+    k.open(own_env, 1000);
+    try testing.expect(k.find(5) == null);
+
+    k.open(env, 1000);
     k.add(&.{keep});
     k.open(env, 1000 + day_ns);
     try testing.expect(k.find(5) != null);

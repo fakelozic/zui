@@ -15,10 +15,12 @@
 # scripts/window-sandbox.sh, where this comes from).
 set -eu
 root=$(cd "$(dirname "$0")/.." && pwd)
+usage() { echo "usage: $0 mutter|kwin OUT_DIR COMMAND [ARGS...]" >&2; exit 2; }
+[ $# -ge 3 ] || usage
 which=$1
 out=$2
 shift 2
-case $which in mutter | kwin) ;; *) echo "usage: $0 mutter|kwin OUT_DIR COMMAND [ARGS...]" >&2; exit 2 ;; esac
+case $which in mutter | kwin) ;; *) usage ;; esac
 mkdir -p "$out/run"
 chmod 0700 "$out/run"
 out=$(realpath "$out")

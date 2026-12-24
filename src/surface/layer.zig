@@ -318,6 +318,7 @@ pub const LayerSurface = struct {
     /// Shows a frame from `begin`, with any settings changed since the last commit (a staged
     /// size and anchors too: `error.BadSize` as `apply`, and nothing is shown).
     pub fn present(l: *LayerSurface, f: *const Frame) Error!void {
+        if (l.closed) return;
         try l.sendPlacement();
         try l.surface.present(f);
     }

@@ -19,7 +19,7 @@
 //!
 //! **Kept answers.** The next start doesn't ask again: the answers are kept in the person's cache
 //! folder, for every zui app, as long as nothing they came from has changed (kept.zig). Then a
-//! `load` takes 0.1 ms.
+//! `load` takes 0.2 ms.
 //!
 //! From ryos's tally (roles, display cuts) and folio (the shared limit, families of the app's
 //! own); buzz and glance had the same file.
@@ -333,9 +333,9 @@ pub const Settings = struct {
             }
             if (!in_general) continue;
             const eq = std.mem.findScalar(u8, line, '=') orelse continue;
-            // A key may carry flags, as in `font[$e]=`.
+            // A key may carry flags, as in `font[$e]=`. `font[de]=` is for one language, which a font never is.
             var key = std.mem.trim(u8, line[0..eq], " \t");
-            if (std.mem.findScalar(u8, key, '[')) |b| key = key[0..b];
+            if (std.mem.find(u8, key, "[$")) |b| key = key[0..b];
             const kind: Kind = if (std.mem.eql(u8, key, "font")) .sans else if (std.mem.eql(u8, key, "fixed")) .mono else continue;
             s.set(kind, qtFont(line[eq + 1 ..]) orelse continue);
         }
@@ -535,7 +535,10 @@ const Ask = struct {
         // The low half is the face in a collection, and only the first is read. The high half names a variable font's
         // instance (its Bold, say); the font is set to the role's weight in any case.
         if ((std.fmt.parseInt(u32, index, 10) catch return null) & 0xffff != 0) return null;
-        const got, const file = std.mem.cutScalar(u8, rest, ':') orelse return null;
+        // A family may hold a colon; the path starts at the root.
+        const end = std.mem.find(u8, rest, ":/") orelse return null;
+        const got = rest[0..end];
+        const file = rest[end + 1 ..];
         const path = sys.Path.from(file) catch return null;
         var found: Found = .of(mapFont(path.z()) orelse return null, got);
         const at = paths.end;
@@ -677,6 +680,7 @@ test "KDE's font and fixed keys, Qt 6 and Qt 5 weights, only in [General]" {
         \\[General]
         \\fixed=JetBrainsMono Nerd Font,12,-1,5,400,0,0,0,0,0,0,0,0,0,0,1
         \\font[$e]=Inter,10,-1,5,57,0,0,0,0,0
+        \\font[de]=Wrong,10,-1,5,700,0,0,0,0,0
         \\
         \\[KDE]
         \\fixed=Also Wrong,9
@@ -926,6 +930,16 @@ test "a named instance of a variable font is taken: its number is in the high ha
         defer stopAll(&loaded.late);
         try testing.expectEqualStrings("Some", loaded.family(0));
     }
+}
+
+test "a family's name may hold a colon" {
+    var f: Fake = undefined;
+    try f.init("printf '0:Some: Sans:%s' \"$D/R.ttf\"");
+    defer f.deinit();
+    var fonts: layout.Fonts = .{};
+    var loaded = try load(&fonts, f.env(), &.{.{}}, limit_ns);
+    defer stopAll(&loaded.late);
+    try testing.expectEqualStrings("Some: Sans", loaded.family(0));
 }
 
 test "answers that can't be used: a failure, a collection's second face, a file that isn't a font, no file" {

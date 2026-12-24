@@ -332,13 +332,7 @@ pub fn translate(ev: input.Event, window: u32, out: *[max_events]ui.Event) []ui.
         },
         .key => |k| {
             if (k.surface != window) return out[0..0];
-            const key: ui.event.Key = switch (k.key) {
-                .tab => .tab,
-                .enter, .kp_enter => .enter,
-                .space => .space,
-                .escape => .escape,
-                else => editKey(&k) orelse return out[0..0],
-            };
+            const key = keyOf(&k) orelse return out[0..0];
             push(out, &n, .{ .key = .{
                 .key = key,
                 .down = k.state != .released,
@@ -357,6 +351,26 @@ pub fn translate(ev: input.Event, window: u32, out: *[max_events]ui.Event) []ui.
         .modifiers, .keymap => {},
     }
     return out[0..n];
+}
+
+/// What `k` is to a widget. With a keysym it goes by that: Escape is where the person put it (a
+/// swapped Caps Lock).
+fn keyOf(k: *const input.KeyEvent) ?ui.event.Key {
+    const sym = input.keys.keysym;
+    if (k.sym != sym.none) switch (k.sym) {
+        sym.tab, sym.left_tab => return .tab,
+        sym.enter, sym.kp_enter => return .enter,
+        sym.space, 0xff80 => return .space, // KP_Space
+        sym.escape => return .escape,
+        else => {},
+    } else switch (k.key) {
+        .tab => return .tab,
+        .enter, .kp_enter => return .enter,
+        .space => return .space,
+        .escape => return .escape,
+        else => {},
+    }
+    return editKey(k);
 }
 
 /// The editing key `k` is for a text target. With a keysym it goes by that, so the keypad's 4 is

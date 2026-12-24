@@ -253,7 +253,8 @@ pub const Display = struct {
 
     /// Takes the display's own messages: registry changes (outputs coming and going), output
     /// descriptions, the blur capability and pings. Null for anything else, and for messages that
-    /// need nothing from the app. Pass every message here, as well as to each surface.
+    /// need nothing from the app. Pass every message here first, then to each surface: a surface asks
+    /// the display about outputs and blur.
     pub fn handle(d: *Display, m: wl.Message) Error!?Event {
         const c = &d.conn;
         if (m.id == d.globals.registry) {
@@ -369,6 +370,7 @@ pub const Display = struct {
         if (d.output_count == max_outputs) return null;
         const c = &d.conn;
         const id = try p.wl_registry.bind(c, d.globals.registry, p.wl_output, @min(version, 4), global);
+        errdefer if (version >= 3) p.wl_output.release(c, id) catch {};
         const info = if (d.output_manager != 0) try p.zxdg_output_manager_v1.get_xdg_output(c, d.output_manager, id) else 0;
         // Version 1 never says `done`: take it as described at once.
         const ready = version < 2;

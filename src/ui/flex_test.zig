@@ -13,6 +13,7 @@ const Ui = root.Ui;
 const Area = root.Area;
 const Harness = root.testing.Harness;
 const helpers = @import("test_helpers.zig");
+const max_depth = @import("ui.zig").max_depth;
 const ms = std.time.ns_per_ms;
 
 const resize = helpers.resize;
@@ -899,6 +900,54 @@ test "flex: place inside a region, a region inside a custom painting, and an ext
         _ = try h.settle(Misuse.view, &s);
     }
     try testing.expectEqual(@as(u32, 4), s.clicks);
+}
+
+test "flex: boxes nested too deep fail their frame only, and leave nothing open" {
+    const Deep = struct {
+        boxes: u32 = 0,
+        cell: bool = false,
+        clicks: u32 = 0,
+        painted: u32 = 0,
+        fn inner(s: *@This(), _: *Ui, _: Area) void {
+            s.painted += 1;
+        }
+        fn view(ui: *Ui, s: *@This()) void {
+            ui.column(.{ .pad = 12 });
+            defer ui.end();
+            for (0..s.boxes) |_| ui.flex(.{ .w = .grow });
+            ui.label("inside", .{});
+            for (0..s.boxes) |_| ui.end();
+            // Full to the brim: the custom painting has no room for its own box.
+            for (0..max_depth - 2) |i| if (s.cell) ui.scope(i);
+            if (s.cell) ui.custom(.{ .w = .fixed(10), .h = .fixed(10) }, s, inner);
+            for (0..max_depth - 2) |_| if (s.cell) ui.end();
+            if (ui.button("Go", .{})) s.clicks += 1;
+        }
+    };
+    var h: Harness = undefined;
+    try h.init(testing.allocator, .{ .size = .{ 200, 200 }, .motion = false });
+    defer h.deinit();
+    var s: Deep = .{};
+    _ = try h.settle(Deep.view, &s);
+    var clicks: u32 = 0;
+    for ([_]u32{ 30, 31, 32, 33, 60 }) |boxes| {
+        s.boxes = boxes;
+        // The window and the column take two of the places.
+        if (boxes <= max_depth - 2) _ = try h.frame(Deep.view, &s) else try testing.expectError(error.TooDeep, h.frame(Deep.view, &s));
+        s.boxes = 0;
+        try h.click("Go");
+        _ = try h.settle(Deep.view, &s);
+        clicks += 1;
+        try testing.expectEqual(clicks, s.clicks);
+    }
+    s.cell = true;
+    try testing.expectError(error.TooDeep, h.frame(Deep.view, &s));
+    try testing.expectEqual(@as(u32, 0), s.painted);
+    try testing.expectEqual(@as(u32, 0), h.ui.overflow);
+    s.cell = false;
+    try h.click("Go");
+    _ = try h.settle(Deep.view, &s);
+    try testing.expectEqual(clicks + 1, s.clicks);
 }
 
 // ── text and custom drawing outside a region ──────────────────────────────────────────────────

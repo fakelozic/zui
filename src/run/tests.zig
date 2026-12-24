@@ -580,6 +580,27 @@ test "editing keys for text targets: by keysym when there is one, so the keypad 
     try testing.expectEqual(@as(usize, 0), translated(.{ .key = .{ .key = .backspace, .state = .pressed, .surface = 99 } }).len);
 }
 
+test "Tab, Enter, Space and Escape go by what the key types, so a swapped Caps Lock works" {
+    const k = struct {
+        fn of(key: input.Key, sym: input.keys.Keysym) []const ui.Event {
+            return translated(.{ .key = .{ .key = key, .sym = sym, .state = .pressed, .surface = window } });
+        }
+    };
+    const sym = input.keys.keysym;
+    // xkb's caps:swapescape: Escape is where Caps Lock was, and Caps Lock where Escape was.
+    try testing.expectEqual(ui.event.Key.escape, k.of(.caps_lock, sym.escape)[0].key.key);
+    try testing.expectEqual(@as(usize, 0), k.of(.escape, 0xffe5).len);
+    // Shift+Tab types a keysym of its own.
+    try testing.expectEqual(ui.event.Key.tab, k.of(.tab, sym.left_tab)[0].key.key);
+    try testing.expectEqual(ui.event.Key.tab, k.of(.tab, sym.tab)[0].key.key);
+    try testing.expectEqual(ui.event.Key.enter, k.of(.enter, sym.enter)[0].key.key);
+    try testing.expectEqual(ui.event.Key.enter, k.of(.kp_enter, sym.kp_enter)[0].key.key);
+    try testing.expectEqual(ui.event.Key.space, k.of(.space, sym.space)[0].key.key);
+    // By position without a keymap.
+    try testing.expectEqual(ui.event.Key.escape, k.of(.escape, sym.none)[0].key.key);
+    try testing.expectEqual(ui.event.Key.space, k.of(.space, sym.none)[0].key.key);
+}
+
 test "a commit's time is stamped like an event's" {
     const ms = std.time.ns_per_ms;
     const now: u64 = 5_000_000 * ms + 123;

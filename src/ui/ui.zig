@@ -1004,7 +1004,8 @@ pub const Ui = struct {
             if (st.seen == frame and (st.feel.moving(now) or st.slide.moving(now))) fading = true;
         }
         var change: draw.Change = .{ .region = .{}, .todo = .{} };
-        if (ui.glides) ui.glide.mark(&ui.list, ui.info.scale, fading or ui.asked == .frame);
+        // A frame that failed is never shown, so nothing glides from it.
+        if (ui.glides and ui.err == null) ui.glide.mark(&ui.list, ui.info.scale, fading or ui.asked == .frame);
         if (ui.err == null) change = ui.damage.changes(&ui.list, ui.info.scale, buffer[0], buffer[1]) catch |e| blk: {
             ui.fail(e);
             break :blk change;
@@ -1337,8 +1338,9 @@ pub const Ui = struct {
             const parent = ui.container();
             const key = ui.childKey(parent);
             parent.count += 1;
-            const index = r.open(ui.gpa, style.node(), .{ .key = key, .what = .{ .box = .{ .clip = style.clip } } });
+            // No room, no box: `end` closes only what has a place on the stack.
             if (!ui.push()) return;
+            const index = r.open(ui.gpa, style.node(), .{ .key = key, .what = .{ .box = .{ .clip = style.clip } } });
             ui.stack[ui.depth - 1] = .{ .kind = .flex, .scope = ui.stack[ui.depth - 2].scope, .key = key, .node = index orelse 0 };
             return;
         }
@@ -1650,7 +1652,11 @@ pub const Ui = struct {
 
     /// Runs a `custom` paint function in `rect`, with a column there for what it places.
     fn paintCell(ui: *Ui, rect: draw.Rect, key: u64, c: flex_mod.Custom) void {
-        if (!ui.push()) return;
+        if (!ui.push()) {
+            // The app writes no `end` for this one.
+            ui.overflow -= 1;
+            return;
+        }
         const depth = ui.depth;
         const overflow = ui.overflow;
         ui.stack[depth - 1] = .{ .kind = .cell, .scope = c.scope, .key = key, .x = rect.x, .y = rect.y, .avail = rect.w };

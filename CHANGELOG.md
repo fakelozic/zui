@@ -37,6 +37,12 @@ Every change an app might notice, newest first. Breaking changes say how to migr
 - `Chrome.blur` asks again when a request failed, when someone else cleared the region, on a new window, and when the
   compositor's blur comes back. `Chrome.glass` turns it off and on, `Chrome.glassy` says whether to paint see-through.
   A window fixed in one direction only still resizes in the other.
+- Tab, Enter, Space and Escape reach widgets by what the key types, not by where it is: a Caps Lock swapped with Escape works.
+- `text.Field` steps by word (Ctrl with an arrow, Backspace or Delete) as every language parts them: it stops at a no-break
+  space, a dash, curly quotes and Chinese punctuation. Pasted control characters and line breaks of every kind become spaces.
+- A drag ends (`pointer_cancel`) also when the window under it was destroyed.
+- `os.sys.Path.from` and `join` refuse a path with a NUL in it, with `error.NameTooLong`: system calls stop reading there.
+- `scripts/pins` lists projects that use zui from a folder too.
 - `draw.dither.blurAlpha` follows sigma without steps: below 1.5 pixels every sigma gave the same blur, up to 238 of 255
   off. It takes any sigma, infinite too.
 - Drawing takes less time and gives the same pictures: a page of text a third less, one with icons and boxes that move

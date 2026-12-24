@@ -172,7 +172,7 @@ const Squeezed = struct {
 };
 
 /// What a letter is, for finding where words start.
-const Class = enum {
+pub const Class = enum {
     /// Belongs to the letter before it, or isn't drawn: as if it weren't there.
     mark,
     /// Signs, blanks and what isn't UTF-8: they part words.
@@ -183,7 +183,8 @@ const Class = enum {
     /// A word by itself: pictures, and the letters of languages written without blanks.
     alone,
 
-    fn of(u: u21) Class {
+    /// `u`'s own.
+    pub fn of(u: u21) Class {
         return switch (u) {
             'a'...'z' => .small,
             'A'...'Z', 0xc0...0xd6, 0xd8...0xde, 0x391...0x3a9, 0x400...0x42f, 0x531...0x556 => .capital,

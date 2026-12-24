@@ -198,6 +198,8 @@ pub const Wipe = struct {
 /// of `edge` dots along its front.
 pub fn wipe(c: *Canvas, rect: Rect, w: Wipe) void {
     if (!(w.t > 0)) return;
+    // No depth: every row goes at once, as the front passes it.
+    const band = if (w.band > 0) w.band else 1e-6;
     const box = rect.snap(c.scale);
     const area = c.bounds(box);
     if (area.isEmpty()) return;
@@ -212,7 +214,7 @@ pub fn wipe(c: *Canvas, rect: Rect, w: Wipe) void {
     while (it.next()) |cl| {
         if (cl.rect.y0 != row_y) {
             row_y = cl.rect.y0;
-            row_d = (t * (1 + w.band) - (cl.cy - top) / height) / w.band;
+            row_d = (t * (1 + band) - (cl.cy - top) / height) / band;
             // A whole row behind the band: one span.
             if (row_d >= 1) {
                 c.fillRect(area.meet(.{ .x0 = area.x0, .y0 = cl.rect.y0, .x1 = area.x1, .y1 = cl.rect.y1 }), w.under);
@@ -510,6 +512,15 @@ test "a wipe covers nothing at the start, all at the end, and the top first" {
     try testing.expectEqual(@as(usize, w * 5), top);
     try testing.expect(middle > 0 and middle < w * (24 - 5));
     try testing.expectEqual(@as(usize, 0), below);
+
+    // Without a depth, a straight edge: a row is all covered or not at all.
+    for ([_]f32{ 0, -1, std.math.nan(f32) }) |band| {
+        c = testCanvas(&px, w, h, .one);
+        wipe(&c, rect, .{ .t = 0.5, .under = under, .edge = .hex(0xff8000), .band = band });
+        for (0..h) |y| for (0..w) |x| {
+            try testing.expectEqual(y < h / 2, px[y * w + x] == under.pixel());
+        };
+    }
 }
 
 test "a wipe stays inside its rectangle, where that cuts through the dots" {

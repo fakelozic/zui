@@ -291,6 +291,8 @@ pub const Pointer = struct {
                 ptr.x = fixed(e.surface_x);
                 ptr.y = fixed(e.surface_y);
                 ptr.enter_serial = e.serial;
+                // No leave came for a surface destroyed under the pointer: its drag is over too.
+                if (ptr.held_len > 0) f.cancelled = true;
                 ptr.held_len = 0;
                 ptr.capture = 0;
                 f.entered = true;
@@ -555,6 +557,18 @@ test "a press that opens a popup under the pointer: the popup's enter is the pop
     try testing.expect(popup.entered and !popup.cancelled);
     try testing.expectEqual(@as(u32, 20), popup.target());
     try testing.expectEqual(@as(f32, 1), popup.x);
+}
+
+test "a surface that went under a held button sends no leave: the drag is over all the same" {
+    var ptr: Pointer = .{ .id = 1, .version = 9 };
+    _ = ptr.take(.{ .enter = .{ .serial = 1, .surface = 10, .surface_x = at(5), .surface_y = at(5) } });
+    _ = ptr.take(.{ .frame = .{} });
+    _ = ptr.take(.{ .button = .{ .serial = 2, .time = 1, .button = button.left, .state = 1 } });
+    _ = ptr.take(.{ .frame = .{} });
+    _ = ptr.take(.{ .enter = .{ .serial = 3, .surface = 20, .surface_x = at(1), .surface_y = at(1) } });
+    const f = ptr.take(.{ .frame = .{} }).frame.?;
+    try testing.expect(f.entered and f.cancelled);
+    try testing.expectEqual(@as(u32, 20), f.target());
 }
 
 test "release, leave and enter in one frame: the release goes to the surface that had the press (review B)" {

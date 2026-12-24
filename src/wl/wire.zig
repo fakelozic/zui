@@ -582,7 +582,7 @@ pub const Conn = struct {
                     }
                 }
             }
-            at += cmsgAlign(header.len);
+            at += @min(cmsgAlign(header.len), msg.controllen - at);
         }
         if (lost) return error.BadMessage;
         return true;
