@@ -118,5 +118,6 @@ test {
     _ = @import("layout_compat.zig");
     _ = @import("flex_test.zig");
     _ = @import("controls_test.zig");
+    _ = @import("contrast_test.zig");
     _ = @import("slider.zig");
 }

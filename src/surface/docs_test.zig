@@ -38,11 +38,17 @@ const App = struct {
     window: surface.Toplevel = undefined,
     background: draw.Color = .hex(0x20242c),
     accent: draw.Color = .hex(0x6aa0ff),
+    /// Shows what is behind the window, blurred, while the compositor does that.
+    glass: bool = false,
     closing: bool = false,
 
     /// Every Wayland message: the display's own (outputs, pings), then the window's.
     pub fn handle(app: *App, m: wl.Message) !void {
-        _ = try app.display.handle(m);
+        if (try app.display.handle(m)) |event| switch (event) {
+            // Blur came or went while the window is open: its background is another now (`update`).
+            .blur => if (app.glass) app.window.surface.damageAll(),
+            else => {},
+        };
         if (try app.window.handle(m)) |event| switch (event) {
             .close => app.closing = true,
             // configure, scale, frame, visible: `wantsFrame` already knows what they mean.
@@ -57,9 +63,11 @@ const App = struct {
         if (app.window.wantsFrame()) {
             if (try app.window.begin()) |frame| {
                 var canvas = frame.canvas(); // logical pixels in, device pixels out
+                // Without blur, what is behind would show sharp through the text: solid then.
+                const background = if (app.glass and app.display.blur) app.background.withAlpha(0.88) else app.background;
                 for (frame.redraw.items()) |dirty| {
                     canvas.clip = dirty;
-                    canvas.clear(dirty, app.background);
+                    canvas.clear(dirty, background);
                     canvas.box(.{ .x = 16, .y = 16, .w = 120, .h = 40 }, .{ .radius = 10, .fill = app.accent });
                 }
                 try app.window.present(&frame); // asks for the next frame callback too
@@ -272,8 +280,8 @@ test "the docs' example: see-through glass with blur behind it" {
         // Blur what is behind the window, whatever its size: the compositor cuts the region to it
         // (logical pixels; nothing happens without the protocol).
         try app.window.setBlur(&.{.{ 0, 0, 1 << 15, 1 << 15 }});
-        // Without blur, what is behind would show sharp through the text: solid then.
-        app.background = if (display.blur) .hexAlpha(0x20242c, 0.88) else .hex(0x20242c);
+        // `update` paints see-through only while there is blur.
+        app.glass = true;
         // end-snippet
         var loop = surface.Loop.init(&display.conn);
         try loop.run(&app);
@@ -283,6 +291,37 @@ test "the docs' example: see-through glass with blur behind it" {
         // Premultiplied: 88% of the background colour, alpha 0.88.
         const px = comp.pixel(app.window.surface.id, 2, 2).?;
         try testing.expectEqual(@as(u32, 224), px >> 24);
+    }
+    try finish(&comp, &display);
+}
+
+test "the docs' example: glass turns solid while the compositor doesn't blur, and nothing is drawn in between" {
+    var comp: surface.testing.Compositor = .{};
+    var display: surface.Display = undefined;
+    try startDisplay(&comp, &display);
+    var app: App = .{ .display = &display, .glass = true };
+    {
+        errdefer {
+            display.deinit();
+            comp.join() catch {};
+        }
+        try app.window.init(&display, .{ .size = .{ 320, 200 }, .surface = .{ .format = .argb8888 } });
+        defer app.window.deinit();
+        try app.window.setBlur(&.{.{ 0, 0, 1 << 15, 1 << 15 }});
+        var loop = surface.Loop.init(&display.conn);
+        for ([_]bool{ true, false, true, false }, 0..) |blurs, n| {
+            if (n > 0) try comp.send(&display.conn, surface.testing.Compositor.switchBlur, .{blurs});
+            for (0..6) |_| {
+                try comp.sync(&display.conn);
+                try loop.dispatch(&app);
+                try app.update(&loop);
+            }
+            try comp.sync(&display.conn);
+            const s = comp.surface(app.window.surface.id).?;
+            try testing.expectEqual(@as(i32, 1), s.blur_rects);
+            for ([_]usize{ 2, 317 }) |x| try testing.expectEqual(@as(u32, if (blurs) 224 else 255), comp.pixel(app.window.surface.id, x, 190).? >> 24);
+            try testing.expect(!app.window.wantsFrame());
+        }
     }
     try finish(&comp, &display);
 }

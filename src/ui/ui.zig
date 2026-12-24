@@ -47,6 +47,7 @@ const draw = @import("draw");
 const text = @import("text");
 const id_mod = @import("id.zig");
 const theme_mod = @import("theme.zig");
+const ring_mod = @import("ring.zig");
 const event_mod = @import("event.zig");
 const feel_mod = @import("feel.zig");
 const button_mod = @import("button.zig");
@@ -599,7 +600,16 @@ pub const Ui = struct {
         ui.needs = true;
     }
 
-    /// Draws everything again next frame (a theme change, or new fonts).
+    /// Draws with another theme from the next frame on, all of it. It is kept by reference: it must live as
+    /// long as the `Ui`. Nothing happens when it already is this one (after changing its tokens in place, call
+    /// `invalidate`).
+    pub fn setTheme(ui: *Ui, theme: *const Theme) void {
+        if (ui.theme == theme) return;
+        ui.theme = theme;
+        ui.invalidate();
+    }
+
+    /// Draws everything again next frame (new fonts, or a theme changed in place).
     pub fn invalidate(ui: *Ui) void {
         ui.damage.invalidate();
         ui.needs = true;
@@ -1088,6 +1098,23 @@ pub const Ui = struct {
         // new hover (research 2026-12-09 §2).
         ui.rehover();
         return .{ .list = &ui.list, .damage = change.region, .change = change, .animating = ui.animating, .next = next };
+    }
+
+    /// The clip in force at this point of the build, in device pixels, never past the window: what of the
+    /// next thing drawn would show. It walks what was drawn so far. In a flexible region it is known once
+    /// the region is placed (in a `custom` leaf's `draw`).
+    pub fn clipNow(ui: *const Ui) draw.DeviceRect {
+        const buffer = ui.info.scale.bufferSize(ui.info.size[0], ui.info.size[1]);
+        var clips: draw.list.ClipStack = .init(.whole(buffer[0], buffer[1]));
+        for (ui.list.commands.items) |*cmd| clips.apply(cmd, ui.info.scale);
+        return clips.top;
+    }
+
+    /// Draws the ring of a control the app draws itself, when the keyboard is on it: outside `rect`, or as
+    /// far inside as the window and the clips make it (ring.zig). `radius` and the theme's exponent are the
+    /// control's own corners. Last, over the control.
+    pub fn focusRing(ui: *Ui, rect: draw.Rect, radius: f32) void {
+        ring_mod.paint(ui, rect, radius, ui.theme.exponent) catch ui.fail(error.OutOfMemory);
     }
 
     /// Gives each widget `drawn` this build the clip in force where it was drawn: one walk of the

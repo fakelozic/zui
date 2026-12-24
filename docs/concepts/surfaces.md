@@ -62,11 +62,17 @@ const App = struct {
     window: surface.Toplevel = undefined,
     background: draw.Color = .hex(0x20242c),
     accent: draw.Color = .hex(0x6aa0ff),
+    /// Shows what is behind the window, blurred, while the compositor does that.
+    glass: bool = false,
     closing: bool = false,
 
     /// Every Wayland message: the display's own (outputs, pings), then the window's.
     pub fn handle(app: *App, m: wl.Message) !void {
-        _ = try app.display.handle(m);
+        if (try app.display.handle(m)) |event| switch (event) {
+            // Blur came or went while the window is open: its background is another now (`update`).
+            .blur => if (app.glass) app.window.surface.damageAll(),
+            else => {},
+        };
         if (try app.window.handle(m)) |event| switch (event) {
             .close => app.closing = true,
             // configure, scale, frame, visible: `wantsFrame` already knows what they mean.
@@ -81,9 +87,11 @@ const App = struct {
         if (app.window.wantsFrame()) {
             if (try app.window.begin()) |frame| {
                 var canvas = frame.canvas(); // logical pixels in, device pixels out
+                // Without blur, what is behind would show sharp through the text: solid then.
+                const background = if (app.glass and app.display.blur) app.background.withAlpha(0.88) else app.background;
                 for (frame.redraw.items()) |dirty| {
                     canvas.clip = dirty;
-                    canvas.clear(dirty, app.background);
+                    canvas.clear(dirty, background);
                     canvas.box(.{ .x = 16, .y = 16, .w = 120, .h = 40 }, .{ .radius = 10, .fill = app.accent });
                 }
                 try app.window.present(&frame); // asks for the next frame callback too
@@ -441,16 +449,17 @@ defer app.window.deinit();
 // Blur what is behind the window, whatever its size: the compositor cuts the region to it
 // (logical pixels; nothing happens without the protocol).
 try app.window.setBlur(&.{.{ 0, 0, 1 << 15, 1 << 15 }});
-// Without blur, what is behind would show sharp through the text: solid then.
-app.background = if (display.blur) .hexAlpha(0x20242c, 0.88) else .hex(0x20242c);
+// `update` paints see-through only while there is blur.
+app.glass = true;
 ```
 
 - **`.argb8888`** makes a see-through surface with premultiplied alpha. The default,
   `.xrgb8888`, is opaque.
 - **`setBlur(rects)`** asks the compositor to blur what is behind those rectangles (logical
   pixels), through `ext-background-effect`. Without the protocol it does nothing, and
-  `display.blur` says whether the compositor blurs at all; it can change while the app runs
-  (`.blur` from `Display.handle`), so draw again with the other background then. The region is
+  `display.blur` says whether the compositor blurs at all. Ask it at every frame, not once: it can
+  change while the app runs. `.blur` from `Display.handle` tells you, and all is drawn again with the
+  other background then (as `App` [above](#every-message-goes-to-everyone) does). The region stays set meanwhile. It is
   the surface's one region: a second call replaces the first.
 - **Glass shapes in a draw list** (`List.blurRegion`): `draw.replay_mod.blurRegion` gives what
   shows of them, cut by the clips around them, as rectangles, and `surface.rectsOf` converts

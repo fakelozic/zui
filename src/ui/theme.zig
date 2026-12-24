@@ -3,7 +3,8 @@
 //! A theme is plain data. zui has a dark one and a light one; an app can copy either and change
 //! any token. Widget states (hover, pressed, focus, disabled) are their own tokens rather than
 //! being worked out at draw time, so each can be checked: the tests below hold every button
-//! state's text to WCAG's 4.5:1 contrast and the focus ring to 3:1 against the window.
+//! state's text to WCAG's 4.5:1 contrast and the focus ring to 3:1 against the window, on the
+//! theme's own background. contrast_test.zig measures the controls' pixels, also as they move.
 //!
 //! The dark palette is hello's (examples/hello); the accent is darker than hello's so white text
 //! on a primary button stays legible (white on hello's 0x6aa0ff is 2.6:1).
@@ -80,6 +81,9 @@ pub const Theme = struct {
     track: ButtonColors = dark_track,
     /// The knob of a switch that is off (on, it is `primary.text`). The default is the dark theme's.
     thumb: Color = .hex(0xc9cdd5),
+    /// The edge of what is on or chosen: a switch that is on, the picked choice. For a theme whose accent is
+    /// too close to the track to be told from it in grey, as the dark one's. Transparent for none.
+    chosen_edge: Color = .transparent,
     /// A switch's track, logical pixels: width and height.
     switch_size: [2]f32 = .{ 44, 24 },
     /// Space between a track's edge and its knob, or a segmented control's selected choice.
@@ -106,6 +110,51 @@ pub const Theme = struct {
     /// How long a switch's knob, or a segmented control's selection, takes to slide to its new
     /// place, in ns. Reduced motion jumps.
     slide_ns: u64 = 150 * std.time.ns_per_ms,
+
+    /// What someone wants to look at.
+    pub const Taste = struct {
+        light: bool = false,
+        /// More contrast than usual (`stronger`): the desktop's setting, or the app's own.
+        strong: bool = false,
+    };
+
+    /// zui's theme for a taste. The two are asked apart: more contrast isn't darker or lighter.
+    pub fn of(taste: Taste) *const Theme {
+        const Kept = struct {
+            const dark_strong: Theme = dark.stronger();
+            const light_strong: Theme = light.stronger();
+        };
+        if (taste.light) return if (taste.strong) &Kept.light_strong else &light;
+        return if (taste.strong) &Kept.dark_strong else &dark;
+    }
+
+    /// The theme for someone who asked for more contrast. What tells a control or its state is stronger:
+    /// every button and track has an edge (4.5:1), what is on or chosen too, the focus ring is wider, and quiet
+    /// words are clearer, also those of what can't be used now. The fills stay, so it is the same theme.
+    pub fn stronger(t: Theme) Theme {
+        var s = t;
+        const edge = t.track.border.mix(t.text, 0.4);
+        s.dim = t.dim.mix(t.text, 0.5);
+        s.disabled_text = t.disabled_text.mix(t.text, 0.5);
+        for ([_]*ButtonColors{ &s.normal, &s.plain, &s.track }) |b| b.border = edge;
+        s.primary.border = t.primary.fill.mix(t.text, 0.5);
+        s.chosen_edge = t.primary.fill.mix(t.text, 0.7);
+        s.focus_width = t.focus_width + 1;
+        return s;
+    }
+
+    /// The theme for a window that shows what is behind it, blurred: its background is `cover` opaque (0.88
+    /// keeps text legible over anything). The words of plain buttons are the text's, as an accent isn't clear
+    /// enough on every backdrop once the pointer is on them, and the edges of tracks are stronger. Only while
+    /// the compositor blurs (`Chrome.glassy`): solid otherwise, and for someone who asked for more contrast.
+    pub fn glass(t: Theme, cover: f32) Theme {
+        var s = t;
+        s.background = t.background.withAlpha(cover);
+        s.plain.text = t.text;
+        s.track.border = t.track.border.mix(t.text, 0.3);
+        if (!t.chosen_edge.isClear()) s.chosen_edge = t.chosen_edge.mix(t.text, 0.3);
+        return s;
+    }
 
     const dark_track: ButtonColors = .{
         .fill = .hex(0x2f343e),
@@ -142,6 +191,7 @@ pub const Theme = struct {
             .text = .hex(0x8ab4ff),
         },
         .disabled_text = .hex(0x7d8390),
+        .chosen_edge = .hex(0x5a80e2),
     };
 
     /// zui's light theme.
@@ -197,8 +247,10 @@ pub fn over(top: Color, under: Color) Color {
     };
 }
 
+const every = [_]*const Theme{ .of(.{}), .of(.{ .light = true }), .of(.{ .strong = true }), .of(.{ .light = true, .strong = true }) };
+
 test "every button state's label is legible: 4.5:1 or more (WCAG AA)" {
-    for ([_]Theme{ .dark, .light }) |t| {
+    for (every) |t| {
         for ([_]ButtonColors{ t.primary, t.normal, t.plain }) |b| {
             for ([_]Color{ b.fill, b.hover, b.pressed }) |fill| {
                 const shown = over(fill, t.background);
@@ -211,11 +263,11 @@ test "every button state's label is legible: 4.5:1 or more (WCAG AA)" {
 }
 
 test "the focus ring stands out from the window: 3:1 or more (WCAG 1.4.11)" {
-    for ([_]Theme{ .dark, .light }) |t| try std.testing.expect(contrast(t.focus, t.background) >= 3);
+    for (every) |t| try std.testing.expect(contrast(t.focus, t.background) >= 3);
 }
 
 test "switches and segmented controls are legible in every state (WCAG 1.4.3 and 1.4.11)" {
-    for ([_]Theme{ .dark, .light }) |t| {
+    for (every) |t| {
         for ([_]Color{ t.track.fill, t.track.hover, t.track.pressed }) |fill| {
             const shown = over(fill, t.background);
             // A choice's label on the track, and an off knob against its track.
@@ -240,6 +292,45 @@ test "switches and segmented controls are legible in every state (WCAG 1.4.3 and
     };
     try std.testing.expectEqual(Theme.dark.track, plain.track);
     try std.testing.expect(plain.thumb.eql(Theme.dark.thumb));
+}
+
+test "the stronger themes: every control has an edge that shows, and words that can't be used read" {
+    for ([_]*const Theme{ .of(.{ .strong = true }), .of(.{ .light = true, .strong = true }) }) |t| {
+        for ([_]ButtonColors{ t.normal, t.plain, t.track }) |b| {
+            try std.testing.expect(contrast(b.border, t.background) >= 4.5);
+            for ([_]Color{ b.fill, b.hover, b.pressed }) |fill| try std.testing.expect(contrast(b.border, over(fill, t.background)) >= 3);
+        }
+        for ([_]Color{ t.background, t.track.fill }) |under| {
+            try std.testing.expect(contrast(t.chosen_edge, under) >= 4.5);
+            try std.testing.expect(contrast(t.disabled_text, under) >= 4.5);
+        }
+        try std.testing.expect(contrast(t.primary.border, t.background) >= 4.5);
+        try std.testing.expect(contrast(t.dim, t.background) >= 7);
+    }
+}
+
+test "on glass, over black or white: words read, and edges and the focus ring show" {
+    for (every) |solid| {
+        const t = solid.glass(0.88);
+        for ([_]Color{ .black, .white }) |behind| {
+            const panel = t.background.premultiplied();
+            const shown = struct {
+                /// What is seen of `c` on the window, once the compositor has laid that over `back`.
+                fn on(window: draw.color.Premul, c: Color, back: Color) Color {
+                    return c.premultiplied().on(window).on(back.premultiplied()).straight();
+                }
+            }.on;
+            const bare = shown(panel, .transparent, behind);
+            try std.testing.expect(contrast(t.text, bare) >= 7);
+            try std.testing.expect(contrast(t.dim, bare) >= 4.5);
+            for ([_]Color{ t.focus, t.track.border, if (t.chosen_edge.isClear()) t.primary.fill else t.chosen_edge }) |c| try std.testing.expect(contrast(c, bare) >= 3);
+            for (0..101) |i| {
+                const k = @as(f32, @floatFromInt(i)) / 100;
+                for ([_]Color{ t.plain.hover.fade(k), t.plain.hover.mix(t.plain.pressed, k) }) |fill|
+                    try std.testing.expect(contrast(t.plain.text, shown(panel, fill, behind)) >= 4.5);
+            }
+        }
+    }
 }
 
 test "contrast of black and white is 21" {

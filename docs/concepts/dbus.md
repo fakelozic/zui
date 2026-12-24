@@ -183,6 +183,8 @@ The server does the rest:
 `accent-color` (sRGB, 0 to 1) and `contrast`. Call `start` once, then pass it every message; it
 returns which values changed, so the app restyles only then.
 
+- Hand the two to `ui.Theme.of` and `Ui.setTheme` ([Theme](ui.md#theme)): light when
+  `color_scheme` is `.prefer_light`, strong when `contrast` is `.high`.
 - It asks with `ReadOne`, and falls back to the older `Read` on a portal that lacks it
   (unwrapping the extra variant some portals put around the answer).
 - It follows `SettingChanged`, but only from the portal's current owner: any program can send

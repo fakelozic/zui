@@ -138,6 +138,11 @@ pub const Premul = struct {
         return .{ .r = p.r +| q.r, .g = p.g +| q.g, .b = p.b +| q.b, .a = p.a +| q.a };
     }
 
+    /// Laid over `under`, byte for byte as the canvas blends a colour that isn't an edge.
+    pub fn on(p: Premul, under: Premul) Premul {
+        return under.scale(255 - p.a).plus(p);
+    }
+
     /// Back to straight channels. Fully transparent gives transparent black.
     pub fn straight(p: Premul) Color {
         if (p.a == 0) return .transparent;
@@ -151,7 +156,8 @@ pub const Premul = struct {
     }
 };
 
-/// WCAG 2's contrast ratio of two opaque colours, 1 to 21.
+/// WCAG 2's contrast ratio of two opaque colours, 1 to 21. Alpha is not looked at: lay what is see-through over
+/// what is under it first (`Premul.on`).
 pub fn contrast(a: Color, b: Color) f32 {
     const la = luminance(a);
     const lb = luminance(b);
@@ -165,7 +171,7 @@ pub fn luminance(c: Color) f32 {
 
 /// How light one channel is, 0 to 1: sRGB's curve as WCAG 2 has it.
 pub fn linear(v: f32) f32 {
-    return if (v <= 0.03928) v / 12.92 else std.math.pow(f32, (v + 0.055) / 1.055, 2.4);
+    return if (v <= 0.04045) v / 12.92 else std.math.pow(f32, (v + 0.055) / 1.055, 2.4);
 }
 
 /// `a * b / 255`, rounded, exact for every pair of bytes.

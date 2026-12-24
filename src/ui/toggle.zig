@@ -10,7 +10,7 @@
 //! window's focus or a cancel flip nothing. Its states are distinct:
 //!
 //! - **on** (checked): the accent track (`theme.primary`) with the knob at the end. The knob
-//!   slides there and the track's colour follows it (`theme.slide_ns`; reduced motion jumps). A
+//!   slides there and the track's colour follows it (`look`; `theme.slide_ns`; reduced motion jumps). A
 //!   change while it slides turns it round from where it is.
 //! - **hover** and **held**: the track's hover and pressed colours, faded as a button's are.
 //! - **focus**: a ring around the switch when the keyboard is on it.
@@ -30,6 +30,7 @@ const theme_mod = @import("theme.zig");
 const feel_mod = @import("feel.zig");
 const flex_mod = @import("flex.zig");
 const button_mod = @import("button.zig");
+const ring_mod = @import("ring.zig");
 const layout = @import("layout.zig");
 
 const Ui = ui_mod.Ui;
@@ -171,15 +172,21 @@ pub const Look = struct {
 
 /// The look of a switch whose knob is `knob` of the way on (0 to 1), hovered and pressed as far
 /// as `shown` says: off and on mixed by where the knob is, so the colour follows the slide.
+///
+/// Not where the knob is darker than its track off and lighter on, as in the light theme: mixed, the two
+/// would be equally light on the way, and the knob gone. There the colours change halfway, at once.
 pub fn look(t: *const theme_mod.Theme, enabled: bool, knob: f32, shown: feel_mod.Shown) Look {
     const k = std.math.clamp(knob, 0, 1);
     const s: feel_mod.Shown = if (enabled) shown else .{};
     const off = button_mod.shade(t.track, s).fill;
     const on = button_mod.shade(t.primary, s).fill;
+    const light = theme_mod.luminance;
+    const crosses = k > 0 and k < 1 and (light(t.thumb) > light(off)) != (light(t.primary.text) > light(on));
+    const c: f32 = if (!crosses) k else if (k < 0.5) 0 else 1;
     const l: Look = .{
-        .track = blend(off, on, k),
-        .border = blend(t.track.border, on, k),
-        .knob = blend(t.thumb, t.primary.text, k),
+        .track = blend(off, on, c),
+        .border = blend(t.track.border, if (t.chosen_edge.isClear()) on else t.chosen_edge, c),
+        .knob = blend(t.thumb, t.primary.text, c),
         .text = if (enabled) t.text else t.disabled_text,
     };
     if (enabled) return l;
@@ -225,14 +232,7 @@ fn paint(ui: *Ui, rect: draw.Rect, label: []const u8, label_w: f32, knob: f32, e
     const knob_rect: draw.Rect = .{ .x = sw.x + t.track_inset + travel * k, .y = sw.y + t.track_inset, .w = d, .h = d };
     const shadow: ?draw.Shadow = if (enabled) .{ .dy = 1, .blur = 2, .color = .hexAlpha(0x000000, 0.25) } else null;
     try ui.list.box(knob_rect, .{ .radius = d / 2, .exponent = 2, .fill = l.knob }, shadow);
-    if (ring) {
-        const out = t.focus_gap + t.focus_width;
-        try ui.list.box(.{ .x = sw.x - out, .y = sw.y - out, .w = sw.w + 2 * out, .h = sw.h + 2 * out }, .{
-            .radius = round + out,
-            .exponent = 2,
-            .border = .{ .width = t.focus_width, .color = t.focus },
-        }, null);
-    }
+    if (ring) try ring_mod.paint(ui, sw, round, 2);
 }
 
 test "a toggle's look: off and on are the theme's track and accent, and a disabled one is faded" {

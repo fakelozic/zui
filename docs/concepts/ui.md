@@ -243,10 +243,48 @@ itself has them all in [`zui.Field`](find.md#the-line-people-type-in).
 ## Theme
 
 `Theme.dark` (the default) and `Theme.light` give every colour, per kind and per state, plus
-sizes, radii and timings. Tests check the label against every fill it can sit on for 4.5:1
-contrast (WCAG AA) and the focus ring for 3:1. `zui.run` takes `.theme`; without one it uses
-`ZUI_THEME=light` or the dark theme. Following the desktop's own light or dark setting (the
-portal, see [D-Bus](dbus.md)) is not wired in yet.
+sizes, radii and timings. `zui.run` takes `.theme`; without one it uses `ZUI_THEME=light` or the
+dark theme, and with `ZUI_CONTRAST=more` the stronger one of it.
+
+`Theme.of` picks by two separate questions, light or dark and more contrast or not, and
+`Ui.setTheme` changes to another theme while the app runs:
+
+<!-- snippet: src/ui/docs_test.zig#theme -->
+```zig
+/// The person's own choice first, then the desktop's: dark or light, and more contrast, each by itself.
+const Look = struct {
+    choice: ?bool = null,
+    desktop_light: bool = false,
+    desktop_strong: bool = false,
+
+    fn theme(l: Look) *const root.Theme {
+        return .of(.{ .light = l.choice orelse l.desktop_light, .strong = l.desktop_strong });
+    }
+};
+
+fn themed(ui: *Ui, look: *const Look) void {
+    ui.setTheme(look.theme()); // the next frame is drawn whole in it; nothing happens while it is the same
+    ui.column(.{ .pad = 16 });
+    defer ui.end();
+    ui.heading("Settings");
+}
+```
+
+- **More contrast** is `theme.stronger()`, of any theme. Every control gets an edge of 4.5:1, the
+  focus ring is wider, and quiet and disabled words are clearer. The fills stay.
+- **On glass** use `theme.glass(0.88)`: a see-through background, and clearer words and edges where an
+  accent isn't enough over any wallpaper. Only while there is blur
+  ([Glass and blur](surfaces.md#glass-and-blur)), and solid for someone who asked for more contrast.
+- **What is checked.** On the theme's own background and tracks, tests hold letters to 4.5:1 and what
+  tells a control or its state to 3:1 (WCAG AA), in every state, at four scales, and in each frame of
+  a slide. Your own colours, and a control on another background, are yours to check: `draw.color.contrast`
+  takes two opaque colours, and `Premul.on` lays a see-through one over another first.
+- **The focus ring** lies around a control. Where the window or a clip leaves no room it moves inside,
+  with a line of the background next to it, so it is always seen. For a control you draw yourself, call
+  `ui.focusRing(rect, radius)` last.
+
+`zui.run` doesn't ask the desktop itself: `dbus.portal.Appearance` has its colour scheme and contrast
+([D-Bus](dbus.md#following-the-desktops-theme)).
 
 Text comes from `.fonts`, or Inter Medium and Bold without it. The fonts are borrowed: keep them
 as long as the window. A theme's `body`, `button` and `heading` each ask for a size and a weight,

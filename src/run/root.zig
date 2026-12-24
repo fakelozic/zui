@@ -97,10 +97,13 @@ pub fn run(init: std.process.Init, comptime State: type, state: *State, options:
     try runOn(init.gpa, &display, State, state, with_locale, theme);
 }
 
-/// The theme `ZUI_THEME` names: `light`, or dark for anything else.
+/// The theme the environment asks for: `ZUI_THEME=light`, or dark for anything else, and `ZUI_CONTRAST=more` for
+/// the stronger one of it.
 pub fn themeFrom(environ: os.Environ) *const ui.Theme {
-    const name = environ.get("ZUI_THEME") orelse return &ui.Theme.dark;
-    return if (std.mem.eql(u8, name, "light")) &ui.Theme.light else &ui.Theme.dark;
+    return .of(.{
+        .light = std.mem.eql(u8, environ.get("ZUI_THEME") orelse "", "light"),
+        .strong = std.mem.eql(u8, environ.get("ZUI_CONTRAST") orelse "", "more"),
+    });
 }
 
 /// `run` on a display you already have (the scripted compositor's, in tests), with `theme`
@@ -138,7 +141,6 @@ pub fn Runner(comptime State: type) type {
         tone: draw.Tone,
         /// Big pictures at the small size they are shown at.
         smaller: draw.Smaller,
-        theme: *const ui.Theme,
         state: *State,
         view: *const fn (*ui.Ui, *State) void,
         /// The window was asked to close.
@@ -164,13 +166,12 @@ pub fn Runner(comptime State: type) type {
                 .renderer = undefined,
                 .tone = options.tone,
                 .smaller = .{ .gpa = gpa },
-                .theme = options.theme orelse theme,
                 .state = state,
                 .view = options.view,
             };
             errdefer r.cache.deinit();
             r.renderer = .{ .fonts = r.fonts, .cache = &r.cache };
-            r.ui = .init(gpa, .{ .fonts = r.fonts, .theme = r.theme, .motion = options.motion });
+            r.ui = .init(gpa, .{ .fonts = r.fonts, .theme = options.theme orelse theme, .motion = options.motion });
             errdefer r.ui.deinit();
             // Keys by position are all buttons and focus need (Tab, Enter, Space, Escape), so
             // libxkbcommon is loaded only for typing.
@@ -247,7 +248,7 @@ pub fn Runner(comptime State: type) type {
                 var canvas = frame.canvas();
                 canvas.tone = r.tone;
                 draw.replay(&canvas, &r.ui.list, frame.redraw.items(), .{
-                    .background = r.theme.background,
+                    .background = r.ui.theme.background,
                     .text = r.renderer.textRenderer(),
                     .smaller = &r.smaller,
                 });

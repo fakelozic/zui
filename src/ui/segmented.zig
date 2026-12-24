@@ -47,6 +47,7 @@ const feel_mod = @import("feel.zig");
 const flex_mod = @import("flex.zig");
 const button_mod = @import("button.zig");
 const toggle_mod = @import("toggle.zig");
+const ring_mod = @import("ring.zig");
 const layout = @import("layout.zig");
 
 const Ui = ui_mod.Ui;
@@ -402,33 +403,49 @@ fn paint(ui: *Ui, rect: draw.Rect, sg: *const flex_mod.Segmented) error{OutOfMem
         if (s.h <= 2 * margin) continue;
         try ui.list.box(.{ .x = s.x - 0.5, .y = s.y + margin, .w = 1, .h = s.h - 2 * margin }, .{ .fill = t.track.border.fade(0.6 * quiet * fade) }, null);
     }
-    // The selection.
+    // The selection. On its way it lies over a part of a label, so the letters under it have its ink and the
+    // rest the track's, cut along its edge: one colour for a whole word reads on neither side of it.
+    const chosen: ?flex_mod.Segment = if (pill) |p| for (segs) |seg| {
+        if (seg.picked) break seg;
+    } else segs[@intFromFloat(@round(p))] else null;
+    const fill = if (chosen) |c| (if (c.enabled) button_mod.shade(t.primary, c.shown).fill else t.primary.fill.fade(t.disabled_fill)) else draw.Color.transparent;
+    // Letters can only be hidden by what can't be seen through.
+    const hides = fill.a >= 1;
+    if (hides) for (segs, 0..) |seg, i| if (cover(pill, i) < 1) try name(ui, a, seg, i, if (seg.enabled) t.track.text else t.disabled_text);
     if (pill) |p| {
-        const chosen = for (segs) |seg| {
-            if (seg.picked) break seg;
-        } else segs[@intFromFloat(@round(p))];
-        const fill = if (chosen.enabled) button_mod.shade(t.primary, chosen.shown).fill else t.primary.fill.fade(t.disabled_fill);
-        try ui.list.box(a.at(p).inset(t.track_inset), .{ .radius = inner, .exponent = t.exponent, .fill = fill }, null);
-    }
-    // The labels, centred; cut with "…" only below the floor.
-    const style = choiceStyle(ui);
-    const top = rect.y + (rect.h - ui.fonts.get(style.face).lineHeight(style.size)) / 2;
-    const room = @max(a.choice_w - 2 * floorPad(t), 0);
-    for (segs, 0..) |seg, i| {
-        const s = a.slice(i);
-        const whole = seg.label_w <= room + slack;
-        const w = if (whole) seg.label_w else room;
-        const color = if (seg.enabled) toggle_mod.blend(t.track.text, t.primary.text, cover(pill, i)) else t.disabled_text;
-        _ = try text.render.addMeasured(&ui.list, ui.fonts, style, s.x + (s.w - w) / 2, top, color, r.bytesOf(seg.label), seg.label_w, if (whole) null else room);
-    }
-    // Focus: a ring just inside the focused choice's edge, clear of the selection.
-    for (segs, 0..) |seg, i| if (seg.ring) {
-        try ui.list.box(a.slice(i), .{
-            .radius = t.radius,
+        const at = a.at(p).inset(t.track_inset);
+        try ui.list.box(at, .{
+            .radius = inner,
             .exponent = t.exponent,
-            .border = .{ .width = t.focus_width, .color = t.focus },
+            .fill = fill,
+            .border = .{ .width = if (t.chosen_edge.isClear()) 0 else 1, .color = t.chosen_edge.fade(if (chosen.?.enabled) 1 else t.disabled_fill) },
         }, null);
+        if (hides) {
+            const moving = p != @round(p);
+            if (moving) try ui.list.pushClip(at);
+            for (segs, 0..) |seg, i| if (cover(pill, i) > 0) try name(ui, a, seg, i, if (seg.enabled) t.primary.text else t.primary.text.fade(t.disabled_fill));
+            if (moving) try ui.list.popClip();
+        }
+    }
+    if (!hides) for (segs, 0..) |seg, i| {
+        const own = if (chosen) |c| c.enabled else false;
+        // On the faded accent the grey of disabled words is lost: halfway to the text it is as clear as elsewhere.
+        const quiet = if (seg.picked) toggle_mod.blend(t.disabled_text, t.text, 0.5) else t.disabled_text;
+        try name(ui, a, seg, i, if (!seg.enabled) quiet else if (own) toggle_mod.blend(t.track.text, t.primary.text, cover(pill, i)) else t.track.text);
     };
+    // Focus: a ring just inside the focused choice's edge, and the track between it and the selection.
+    for (segs, 0..) |seg, i| if (seg.ring) try ring_mod.within(ui, a.slice(i), t.radius, t.exponent, t.track_inset - t.focus_width, t.track.fill);
+}
+
+/// A choice's label, centred; cut with "…" only below the floor.
+fn name(ui: *Ui, a: Arranged, seg: flex_mod.Segment, i: usize, ink: draw.Color) error{OutOfMemory}!void {
+    const style = choiceStyle(ui);
+    const s = a.slice(i);
+    const room = @max(a.choice_w - 2 * floorPad(ui.theme), 0);
+    const whole = seg.label_w <= room + slack;
+    const w = if (whole) seg.label_w else room;
+    const top = s.y + (s.h - ui.fonts.get(style.face).lineHeight(style.size)) / 2;
+    _ = try text.render.addMeasured(&ui.list, ui.fonts, style, s.x + (s.w - w) / 2, top, ink, ui.region.bytesOf(seg.label), seg.label_w, if (whole) null else room);
 }
 
 fn tint(seg: flex_mod.Segment) f32 {

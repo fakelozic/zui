@@ -231,3 +231,39 @@ test "docs: a search box takes a click, typing, Backspace and Enter" {
     try testing.expectEqualStrings("cafe!", s.query[0..s.len]);
     try testing.expectEqual(@as(u32, 1), s.searched);
 }
+
+// snippet: theme
+/// The person's own choice first, then the desktop's: dark or light, and more contrast, each by itself.
+const Look = struct {
+    choice: ?bool = null,
+    desktop_light: bool = false,
+    desktop_strong: bool = false,
+
+    fn theme(l: Look) *const root.Theme {
+        return .of(.{ .light = l.choice orelse l.desktop_light, .strong = l.desktop_strong });
+    }
+};
+
+fn themed(ui: *Ui, look: *const Look) void {
+    ui.setTheme(look.theme()); // the next frame is drawn whole in it; nothing happens while it is the same
+    ui.column(.{ .pad = 16 });
+    defer ui.end();
+    ui.heading("Settings");
+}
+// end-snippet
+
+test "the docs' example: a view that follows how the desktop looks" {
+    var look: Look = .{};
+    var h: root.testing.Harness = undefined;
+    try h.init(testing.allocator, .{});
+    defer h.deinit();
+    _ = try h.settle(themed, &look);
+    look.desktop_strong = true;
+    for ([_]?bool{ null, true, false }) |choice| {
+        look.choice = choice;
+        h.ui.refresh();
+        _ = try h.settle(themed, &look);
+        try testing.expectEqual(look.theme().background.pixel(), h.pixel(0, 0));
+        try testing.expect(h.ui.theme.focus_width == 3 and !h.ui.needsFrame());
+    }
+}

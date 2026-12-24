@@ -7,7 +7,7 @@
 //! - **hover**: the pointer is over it (and no other press is held). Fades in and out.
 //! - **pressed**: held by the pointer while over it, or by Space. Shows on the next frame and
 //!   fades only on release, so the press never feels late.
-//! - **focus**: a ring around it, outside a small gap, when the keyboard is on it.
+//! - **focus**: a ring around it, outside a small gap, when the keyboard is on it (ring.zig).
 //! - **disabled** (`.enabled = false`): faded, no hover or press, skipped by Tab, and a click on
 //!   it does nothing (it still takes the click, so nothing behind it gets one).
 //!
@@ -28,6 +28,7 @@ const id_mod = @import("id.zig");
 const theme_mod = @import("theme.zig");
 const feel_mod = @import("feel.zig");
 const flex_mod = @import("flex.zig");
+const ring_mod = @import("ring.zig");
 const layout = @import("layout.zig");
 
 const Ui = ui_mod.Ui;
@@ -171,7 +172,8 @@ pub const Look = struct {
 /// The look of a button of `kind` at `hover` and `press` (each 0 to 1).
 pub fn look(t: *const theme_mod.Theme, kind: Kind, enabled: bool, hover: f32, press: f32) Look {
     const c = switch (kind) {
-        .primary => t.primary,
+        // A main action that can't be done yet is as quiet as the rest: grey letters don't read on a faded accent.
+        .primary => if (enabled) t.primary else t.normal,
         .normal => t.normal,
         .plain => t.plain,
     };
@@ -224,14 +226,7 @@ fn paint(ui: *Ui, rect: draw.Rect, label: []const u8, label_w: f32, options: Opt
     const top = rect.y + (rect.h - face.lineHeight(style.size)) / 2;
     _ = try text.render.addMeasured(&ui.list, ui.fonts, style, x, top, l.text, label, label_w, if (whole) null else room);
 
-    if (ring) {
-        const out = t.focus_gap + t.focus_width;
-        try ui.list.box(.{ .x = rect.x - out, .y = rect.y - out, .w = rect.w + 2 * out, .h = rect.h + 2 * out }, .{
-            .radius = t.radius + out,
-            .exponent = t.exponent,
-            .border = .{ .width = t.focus_width, .color = t.focus },
-        }, null);
-    }
+    if (ring) try ring_mod.paint(ui, rect, t.radius, t.exponent);
 }
 
 test "a disabled button's look is faded, with no shadow" {

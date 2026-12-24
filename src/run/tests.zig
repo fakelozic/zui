@@ -424,6 +424,47 @@ fn setState(comp: *Compositor, state: ?u32) anyerror!void {
     comp.state_count = @intFromBool(state != null);
 }
 
+test "a theme the view changes is the one the window is cleared to, and then nothing is drawn" {
+    const Themed = struct {
+        theme: ui.Theme = .dark,
+        fn view(u: *ui.Ui, s: *@This()) void {
+            u.setTheme(&s.theme);
+            u.column(.{ .pad = 8 });
+            u.end();
+        }
+    };
+    var comp: Compositor = .{ .watchdog_ns = 10 * std.time.ns_per_s };
+    var display: surface.Display = undefined;
+    display.initConn(try comp.start()) catch |err| {
+        comp.join() catch {};
+        return err;
+    };
+    var state: Themed = .{};
+    {
+        errdefer {
+            display.deinit();
+            comp.join() catch {};
+        }
+        var r: run.Runner(Themed) = undefined;
+        try r.init(testing.allocator, &display, &state, .{ .size = .{ 40, 30 }, .view = Themed.view }, .of(.{ .light = true }));
+        defer r.deinit();
+        var loop = surface.Loop.init(&display.conn);
+        try runTurns(&r, &comp, &loop, 8);
+        const id = r.window.surface.id;
+        for ([_]u24{ 0x1b1e24, 0x402010, 0x104020 }) |rgb| {
+            state.theme.background = .hex(rgb);
+            r.ui.invalidate();
+            try runTurns(&r, &comp, &loop, 6);
+            for ([_]usize{ 0, 39 }) |x| try testing.expectEqual(@as(?u32, state.theme.background.pixel()), comp.pixel(id, x, 29));
+            const presents = r.presents;
+            try runTurns(&r, &comp, &loop, 4);
+            try testing.expectEqual(presents, r.presents);
+        }
+    }
+    display.deinit();
+    try comp.join();
+}
+
 test "a suspended window builds nothing, gives its spare buffer back, and catches up in one build" {
     const suspended = wl.protocol.xdg_toplevel.State.suspended;
     var l: Live = undefined;

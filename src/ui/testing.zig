@@ -147,7 +147,7 @@ pub const Harness = struct {
 
     fn replayOptions(h: *Harness) draw.ReplayOptions {
         return .{
-            .background = if (h.format == .xrgb8888) h.theme.background else .transparent,
+            .background = if (h.format == .xrgb8888) h.ui.theme.background else .transparent,
             .text = h.renderer.textRenderer(),
             .smaller = &h.smaller,
         };

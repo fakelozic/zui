@@ -81,75 +81,47 @@ pub const Border = struct {
 
     /// The edges a fill can have.
     const Edges = struct {
-        solid: Color,
+        solid: Premul,
         light: f32,
         ink: Color,
 
         fn of(fill: Color) Edges {
-            const solid = fill.withAlpha(1);
-            const light = color_mod.luminance(solid);
+            const solid = fill.withAlpha(1).premultiplied();
+            const light = luminance(solid);
             // Up to here white reaches 3:1, and from 0.1 black does.
             return .{ .solid = solid, .light = light, .ink = if (light < 0.18) .white else .black };
         }
 
         /// White or black, as see-through as it takes for a contrast of 3 to the power of `strength`: the least of
-        /// 4096 steps that does.
+        /// the 255 there are that does, in the bytes it is drawn with.
         fn at(e: Edges, strength: f32) Color {
             const wanted = std.math.pow(f32, 3, @min(strength, 1));
-            var step = e.guess(wanted);
-            // The guess is hardly ever more than a step off. Halving finds it where it is.
-            for (0..3) |_| {
-                if (step < steps and !e.reaches(step, wanted)) {
-                    step += 1;
-                } else if (step > 1 and e.reaches(step - 1, wanted)) {
-                    step -= 1;
-                } else break;
-            } else step = e.halved(wanted);
-            return e.ink.withAlpha(@as(f32, @floatFromInt(step)) / steps);
-        }
-
-        const steps = 4096;
-
-        fn reaches(e: Edges, step: u32, wanted: f32) bool {
-            const there = color_mod.luminance(e.solid.mix(e.ink, @as(f32, @floatFromInt(step)) / steps));
-            return !((@max(there, e.light) + 0.05) / (@min(there, e.light) + 0.05) < wanted);
-        }
-
-        fn halved(e: Edges, wanted: f32) u32 {
-            var low: u32 = 0;
-            var high: u32 = steps;
+            var low: u8 = 0;
+            var high: u8 = 255;
             while (high - low > 1) {
-                const middle = (low + high) / 2;
-                if (e.reaches(middle, wanted)) high = middle else low = middle;
+                const middle = low + (high - low) / 2;
+                if (e.contrast(middle) >= wanted) high = middle else low = middle;
             }
-            return high;
+            return e.ink.withAlpha(@as(f32, @floatFromInt(high)) / 255);
         }
 
-        /// Right for a grey; two steps of Newton's method bring any other colour there.
-        fn guess(e: Edges, wanted: f32) u32 {
-            const aim = if (e.ink.r > 0.5) wanted * (e.light + 0.05) - 0.05 else (e.light + 0.05) / wanted - 0.05;
-            const from = grey(e.light);
-            var t = (grey(aim) - from) / (e.ink.r - from);
-            for (0..2) |_| {
-                var there: f32 = 0;
-                var slope: f32 = 0;
-                for ([_]f32{ e.solid.r, e.solid.g, e.solid.b }, [_]f32{ 0.2126, 0.7152, 0.0722 }) |v, share| {
-                    const mixed = v + (e.ink.r - v) * t;
-                    const one = color_mod.linear(mixed);
-                    there += share * one;
-                    slope += share * (e.ink.r - v) * (if (mixed <= 0.03928) 1.0 / 12.92 else 2.4 * one / (mixed + 0.055));
-                }
-                t -= (there - aim) / slope;
-            }
-            // Also where a colour isn't one (NaN): `halved` then has the last word.
-            if (!(t > 0)) return 1;
-            return if (t >= 1) steps else @intFromFloat(@max(@ceil(t * steps), 1));
+        /// Of the fill with `a` / 255 of the ink over it, as `Inks.put` mixes them, against the fill.
+        fn contrast(e: Edges, a: u8) f32 {
+            const there = luminance(e.solid.scale(255 - a).plus(e.ink.withAlpha(@as(f32, @floatFromInt(a)) / 255).premultiplied()));
+            return (@max(there, e.light) + 0.05) / (@min(there, e.light) + 0.05);
         }
 
-        /// The grey as light as `light`.
-        fn grey(light: f32) f32 {
-            return if (light <= 0.03928 / 12.92) light * 12.92 else 1.055 * std.math.pow(f32, light, 1.0 / 2.4) - 0.055;
+        fn luminance(p: Premul) f32 {
+            return 0.2126 * lights[p.r] + 0.7152 * lights[p.g] + 0.0722 * lights[p.b];
         }
+
+        /// `color.linear` of every byte.
+        const lights: [256]f32 = made: {
+            @setEvalBranchQuota(200_000);
+            var t: [256]f32 = undefined;
+            for (&t, 0..) |*v, i| v.* = color_mod.linear(@as(f32, @floatFromInt(i)) / 255);
+            break :made t;
+        };
     };
 
     fn shows(b: Border) bool {
@@ -5469,23 +5441,26 @@ test "a border goes from faint to sharp on any fill, and lets the fill through" 
     }
 }
 
-test "an edge's strength is found quickly, and is the one halving finds" {
+test "an edge has the contrast it is asked for in the pixels, and no more than it takes" {
     var prng: std.Random.DefaultPrng = .init(24);
     const r = prng.random();
-    for (0..6000) |n| {
-        const fill: Color = if (n < 256) .hex(@intCast(n * 0x010101)) else if (n % 2 == 0) .hex(r.int(u24)) else .{ .r = r.float(f32), .g = r.float(f32), .b = r.float(f32), .a = r.float(f32) };
-        const strength = if (n % 7 == 0) 1 else r.float(f32) * r.float(f32) * 1.2;
-        // As it was found at first: 12 halvings of the way from 0 to 1.
-        const solid = fill.withAlpha(1);
-        const ink: Color = if (color_mod.luminance(solid) < 0.18) .white else .black;
+    var px: [6 * 6]u32 = undefined;
+    for (0..3000) |n| {
+        const fill: Color = if (n < 256) .hex(@intCast(n * 0x010101)) else .hex(r.int(u24));
+        const strength = if (n < 256 or n % 7 == 0) 1 else 0.05 + r.float(f32);
         const wanted = std.math.pow(f32, 3, @min(strength, 1));
-        var low: f32 = 0;
-        var high: f32 = 1;
-        for (0..12) |_| {
-            const middle = (low + high) / 2;
-            if (color_mod.contrast(solid.mix(ink, middle), solid) < wanted) low = middle else high = middle;
-        }
-        try testing.expectEqual(ink.withAlpha(high), Border.Edges.of(fill).at(strength));
+        const edge: Border = .on(fill, strength);
+        var c = testCanvas(&px, 6, 6, .xrgb8888, .one);
+        c.clear(c.clip, .black);
+        c.box(.{ .w = 6, .h = 6 }, .{ .fill = fill, .border = edge });
+        const inside = Premul.fromPixel(px[3 * 6 + 3]).straight();
+        try testing.expectEqual(fill.pixel(), px[3 * 6 + 3]);
+        try testing.expect(color_mod.contrast(Premul.fromPixel(px[3 * 6]).straight(), inside) >= wanted - 1e-4);
+        // One step fainter falls short.
+        var fainter = edge;
+        fainter.color.a -= 1.0 / 255.0;
+        c.box(.{ .w = 6, .h = 6 }, .{ .fill = fill, .border = fainter });
+        try testing.expect(color_mod.contrast(Premul.fromPixel(px[3 * 6]).straight(), inside) < wanted);
     }
     // Not a colour, or not on the scale: something is drawn, and nothing stops.
     for ([_]f32{ std.math.nan(f32), std.math.inf(f32), -3, 9 }) |odd| {

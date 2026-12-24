@@ -98,10 +98,15 @@ and stop at the ends without wrapping, so a held arrow never cycles the setting.
 go to the first and last available choices. Up and Down are left for moving between rows.
 With `zui.run`, all these keys work without `.text`: the seat reads them by position.
 
-States stay distinct. The picked choice and an on switch use the accent. Hover and held tint
-the control like a button. Focus draws a ring, and a disabled control is faded. The knob and
-selection slide in `theme.slide_ns`. With reduced motion they move at once. A change during
-a slide reverses from the current position.
+States stay distinct. The picked choice and an on switch use the accent, with an edge of its own
+where the accent is as dark as the track (`theme.chosen_edge`), so they are told apart without
+colour. Hover and held tint the control like a button. Focus draws a ring, and a disabled control is
+faded. The knob and selection slide in `theme.slide_ns`. With reduced motion they move at once. A
+change during a slide reverses from the current position.
+
+Both can be read all the way. A word that the selection is halfway over is drawn in two inks, cut
+along its edge. A switch whose knob is darker than the track when off and lighter when on (the light
+theme's) changes its colours at once, halfway: mixed, knob and track would be the same grey for a moment.
 
 ## Layout
 
@@ -119,6 +124,7 @@ Both use theme tokens:
 - `track`: off switch and segmented track colours, plus labels on the track
 - `thumb`: the knob of an off switch
 - `primary`: the on switch and the picked choice
+- `chosen_edge`: their edge; transparent for none
 - `focus`, `focus_width`, `disabled_text`, `disabled_fill`
 - Sizes: `switch_size`, `track_inset`, `segment_pad`, `label_gap`, `control_height`
 - Motion: `slide_ns`

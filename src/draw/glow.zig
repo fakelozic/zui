@@ -28,9 +28,9 @@ pub const Colors = struct {
     elev: Color,
     /// A menu or a dialog.
     pop: Color,
-    /// Under the pointer, over anything.
+    /// Under the pointer, over any of the surfaces. Not over `sel`: what is chosen stays as it is.
     fade: Color,
-    /// Behind what is chosen, over anything. A `hot` line goes in front.
+    /// Behind what is chosen, over any of the surfaces. A `hot` line goes in front.
     sel: Color,
     /// The orange, and the letters on it.
     hot: Color,
@@ -49,7 +49,7 @@ pub const dark: Colors = .{
     .ink = .hex(0xf4f5fb),
     .txt = .hex(0xc9cbd7),
     .sub = .hex(0xa1a5b6),
-    .dim = .hex(0x858a9e),
+    .dim = .hex(0x8f94a8),
     .hair = .hex(0x272931),
     .flat = .hex(0x1a1c24),
     .elev = .hex(0x20222c),
@@ -69,19 +69,19 @@ pub const light: Colors = .{
     .bg = .hex(0xf1f3f8),
     .ink = .hex(0x151720),
     .txt = .hex(0x353945),
-    .sub = .hex(0x5d6476),
-    .dim = .hex(0x606879),
+    .sub = .hex(0x535a6b),
+    .dim = .hex(0x5a6273),
     .hair = .hex(0xd9dde6),
     .flat = .hex(0xe5e8f0),
     .elev = .hex(0xffffff),
     .pop = .hex(0xfcfdff),
     .fade = .hexAlpha(0x101632, 0.04),
     .sel = .hexAlpha(0xff6b25, 0.10),
-    .hot = .hex(0xbb3d0e),
+    .hot = .hex(0xb33500),
     .hot_ink = .hex(0xffffff),
     .cool = .hex(0x364ddc),
     .bad = .hex(0xb82236),
-    .good = .hex(0x007657),
+    .good = .hex(0x007053),
     .track = .hex(0xd0d6e2),
 };
 
@@ -307,10 +307,16 @@ test "every column has the height of its own middle, so nothing breaks between o
     }
 }
 
-test "every colour of letters reads at 4.5:1 or better on the window, a card, a menu and a chosen row" {
+test "every colour of letters reads at 4.5:1 or better on every surface, under the pointer and chosen" {
     for ([_]*const Colors{ &dark, &light }) |c| {
-        for ([_]Color{ c.bg, c.flat, c.elev, c.pop, c.bg.mix(c.sel.withAlpha(1), c.sel.a) }) |under| {
-            for ([_]Color{ c.ink, c.txt, c.sub, c.dim, c.hot, c.cool, c.bad, c.good }) |over| try testing.expect(color.contrast(over, under) >= 4.5);
+        for ([_]Color{ c.bg, c.flat, c.elev, c.pop }) |surface| {
+            for ([_]Color{ .transparent, c.fade, c.sel }) |over| {
+                const under = over.premultiplied().on(surface.premultiplied()).straight();
+                for ([_]Color{ c.ink, c.txt, c.sub, c.dim, c.hot, c.cool, c.bad, c.good }) |letters| try testing.expect(color.contrast(letters, under) >= 4.5);
+                // One stands out from the next, so that what is quieter looks it.
+                try testing.expect(color.contrast(c.sub, under) > 1.1 * color.contrast(c.dim, under));
+            }
+            // Both at once is more than the palette is made for: what is chosen stays as it is under the pointer.
         }
         try testing.expect(color.contrast(c.hot_ink, c.hot) >= 4.5);
     }

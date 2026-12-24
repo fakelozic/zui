@@ -124,7 +124,8 @@ try l.path(.{ .x = card.x + 44, .y = card.y + 12, .w = 16, .h = 16 }, .{ 24, 24 
 ```
 
 **A box's edge.** `Border.on(fill, strength)` is a line one device pixel wide, lighter than a dark fill and darker
-than a light one. Its contrast with the fill is 3 to the power of `strength`:
+than a light one. Its contrast with the fill is 3 to the power of `strength`, at least, in the pixels as
+they are drawn:
 
 | Strength | Contrast | For |
 |---:|---:|---|
@@ -134,7 +135,8 @@ than a light one. Its contrast with the fill is 3 to the power of `strength`:
 | 1 | 3 : 1 | a control nobody may miss (WCAG 1.4.11) |
 
 `Border.lit` is the same with the light from above: strongest along the top of a dark box and along the bottom of a
-light one, half as strong at the other end. Use it for what is raised. Both lie over the box's fill (`Border.over`), so they
+light one, half as strong at the other end. Use it for what is raised, not as the only sign of where a control
+is. Both lie over the box's fill (`Border.over`), so they
 look the same on any wallpaper. A border with only a `width` and a see-through `color` lies beside the fill, and
 shows what is behind the box. For a line of your own, `Border.hairline` is the width of one device pixel, and `bottom`
 is a second colour to run to.
@@ -298,6 +300,10 @@ should look like them; nothing in zui depends on it.
 
 `glow.colors(is_dark)` gives the dark or the light set: greys with a little blue, one blue, and one orange
 (`hot`) for what is chosen. A chosen row has `sel` behind it and a 2 px line of `hot` in front.
+
+All its colours for letters read at 4.5:1 or better on all four surfaces (`bg`, `flat`, `elev`, `pop`), and there under
+the pointer (`fade`) and when chosen (`sel`). Lay one of the two over a surface, not both: a chosen row stays as it is
+under the pointer.
 
 `glow.Painter` paints the light: blue with orange low in it, breaking into fine grain.
 
