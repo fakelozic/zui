@@ -3934,6 +3934,33 @@ test "erf is close to the real one, the same many at a time, and 1 from 4 on" {
     }
 }
 
+test "a row's pixels lie from the edge as each does alone, at any exponent and far away too" {
+    // 2, 4 and 5 are worked out side by side; a window's 2^1.25 and the others take `nearEach`.
+    for ([_]f32{ 2, 2.378, 2.6, 4, 5, 20 }) |exponent| {
+        for ([_]f32{ 0, 3.25, 10, 24 }) |radius| {
+            const shape: Shape = .init(.{ .x0 = 5, .y0 = 7, .x1 = 66, .y1 = 58 }, radius, exponent);
+            for ([_]f32{ 0, 1.5, 6 }) |inset| {
+                // From a shadow's reach outside the box to its middle.
+                var y: f32 = -40.5;
+                while (y < 34) : (y += 1) {
+                    var x: i32 = -48;
+                    while (x < 120) : (x += lanes) {
+                        const columns = @as(@Vector(lanes, i32), @splat(x)) + std.simd.iota(i32, lanes);
+                        const px = @as(Floats, @floatFromInt(columns)) + every(Floats, 0.5);
+                        const row = shape.nearRow(px, y, inset);
+                        const covers: [lanes]f32 = row.cover(inset);
+                        for (@as([lanes]f32, px), @as([lanes]f32, row.d), covers) |one, d, cover| {
+                            const alone = shape.near(one, y, inset);
+                            try testing.expectApproxEqAbs(alone.d, d, 1e-4);
+                            try testing.expectApproxEqAbs(alone.cover(inset), cover, 1e-4);
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
 test "boxes off the canvas draw nothing and don't trip" {
     var px: [8 * 8]u32 = undefined;
     var c = testCanvas(&px, 8, 8, .argb8888, .one);
