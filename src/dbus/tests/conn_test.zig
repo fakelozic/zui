@@ -301,6 +301,54 @@ test "a message too big for the buffer is dropped unread, and the next one still
     try testing.expect(m.is("org.example.I", "Small"));
 }
 
+test "an answer too big for the buffer is an error for its call, and the next message still comes" {
+    var c: Conn = undefined;
+    try startFake(&c);
+    defer fake.stop(&c);
+    _ = try fake_bus.nextOf(&c); // NameAcquired
+    const serial = c.call(":1.40", "/", "org.example.I", "Everything", "", .{}).?;
+    var pending: bus.Pending(u8, 4) = .{};
+    try testing.expect(pending.expect(serial, 'e'));
+    var big: [120 * 1024]u8 align(8) = undefined;
+    // From someone else, too: what is too big is still believed only from the program that was asked.
+    for ([_][]const u8{ ":1.66", ":1.40" }, 0..) |sender, round| {
+        var w: wire.Writer = .{ .buf = &big };
+        wire.begin(&w, .reply, wire.no_reply, 50, .{ .reply_serial = serial, .sender = sender, .destination = fake.unique_name, .signature = "ay" });
+        const a = w.beginArray(1);
+        var chunk: [1024]u8 = @splat(7);
+        for (0..100) |_| w.raw(&chunk);
+        w.endArray(a);
+        wire.finish(&w);
+        try testing.expect(!w.overflow);
+        // The first piece ends inside the header.
+        var sent: usize = 0;
+        var answers: usize = 0;
+        while (sent < w.len) {
+            const piece = @min(w.len - sent, @as(usize, if (sent == 0) 24 else 16 * 1024));
+            try fake.writeAll(big[sent..][0..piece]);
+            sent += piece;
+            var fds = [_]linux.pollfd{c.pollfd()};
+            try sys.poll(&fds, fake_bus.timeout_ns);
+            try c.pump(fds[0].revents);
+            while (try c.next()) |m| {
+                answers += 1;
+                try testing.expect(sent > 24);
+                try testing.expectEqual(wire.Kind.failure, m.kind);
+                try testing.expectEqualStrings(conn.too_big, m.error_name);
+                try testing.expectEqualStrings(sender, m.sender);
+                try testing.expectEqualStrings("", m.signature);
+                try testing.expectEqual(if (round == 0) null else @as(?u8, 'e'), pending.takeFrom(&m, ":1.40"));
+            }
+        }
+        try testing.expectEqual(1, answers);
+    }
+    try testing.expectEqual(0, pending.len());
+    var s = fake.signal(":1.40", "/", "org.example.I", "Small", "");
+    fake.send(&s);
+    const m = try fake_bus.nextOf(&c);
+    try testing.expect(m.is("org.example.I", "Small"));
+}
+
 test "a message that arrives in pieces comes out whole" {
     var c: Conn = undefined;
     try startFake(&c);

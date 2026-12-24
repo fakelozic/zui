@@ -452,7 +452,7 @@ const ColorLine = struct {
     extend: enum { pad, repeat, reflect } = .pad,
 
     /// Reads it, with `more` bytes after each stop (a variable one's). False when nothing is drawn.
-    fn load(l: *ColorLine, p: *Painter, at: usize, more: usize) Error!bool {
+    fn load(l: *ColorLine, p: *Painter, at: usize, more: usize) (Error || error{Spent})!bool {
         const d = p.colr.data;
         l.extend = switch (try byteAt(d, at)) {
             1 => .repeat,
@@ -461,6 +461,8 @@ const ColorLine = struct {
         };
         l.count = @min(try u16At(d, at + 1), most_stops);
         if (l.count == 0) return false;
+        // Reading them, and the most that putting them in order can take.
+        try p.spend(l.count * (10 + l.count));
         for (0..l.count) |i| {
             const s = at + 3 + i * (6 + more);
             const where = try f2dot14(d, s);
@@ -621,10 +623,12 @@ const Painter = struct {
 
     /// Paints the paint at `first` and all below it.
     fn paint(p: *Painter, first: usize, m_in: Affine, clip: Clip, onto: Layer, depth: u8) Fault!void {
+        // Before anything can be refused: a graph that runs in circles is mostly paints that are too deep,
+        // and for free they took ten times the budget (178 ms at 28 px).
+        try p.spend(60);
         if (depth > most_depth) return error.BadFont;
         const d = p.colr.data;
         const at, const m = try p.unwrap(first, m_in);
-        try p.spend(60);
         switch (try byteAt(d, at)) {
             1 => { // PaintColrLayers
                 const count = try byteAt(d, at + 1);

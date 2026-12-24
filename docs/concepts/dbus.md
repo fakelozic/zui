@@ -28,13 +28,16 @@ passes in (`conn.Buffers`), or allocates once with its own allocator (`Buffers.a
 
 | Buffer | Default | What it holds |
 |---|---|---|
-| `in` | 36 KiB | incoming bytes. A message longer than this is read and dropped, never kept |
+| `in` | 36 KiB | incoming bytes. A message longer than this is read and dropped, never kept (of an answer, an error is left) |
 | `out` | 512 KiB | messages the socket hasn't taken yet |
 | `scratch` | 192 KiB | the one message being built |
 
 The read buffer is also the biggest message the app accepts. lull's 36 KiB is plenty for a tray
 and media keys. A notification server wants more: a notification's picture can be hundreds of
 KiB, and with a small buffer the whole notification is dropped (lesson 2026-12-08).
+
+An answer to a call of the app's that is too big comes out of `next` as an error, `conn.too_big`, so that
+whatever waits for it goes on.
 
 ## Connecting
 

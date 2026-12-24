@@ -477,6 +477,42 @@ test "emoji: threads draw from the cache only what is in it, and the same" {
     }
 }
 
+test "emoji: what can't be drawn is tried once, and threads that only look don't wait for it" {
+    var font: EmojiFont = .init(noto);
+    var fonts: layout.Fonts = .{};
+    _ = try fonts.add(inter_medium);
+    fonts.emoji = &font;
+    const f = font.open().?;
+    // Too big for the cache's sides: the letters and the emoji.
+    var cache: cache_mod.GlyphCache = try .init(testing.allocator, .{ .max_side = 48 });
+    defer cache.deinit();
+    var r: render.Renderer = .{ .fonts = &fonts, .cache = &cache };
+    var px: [200 * 100]u32 = @splat(0);
+    var c: draw.Canvas = .init(&px, 200, 100, .argb8888, .one);
+    const words = "W😀";
+    const run: draw.list.Text = .{ .bounds = .{ .w = 200, .h = 100 }, .x = 0, .baseline = 90, .face = 0, .size = 90, .color = .white };
+    try testing.expect(!r.drawKnown(&c, &run, words));
+    r.drawRun(&c, &run, words);
+    const tried = cache.rasterised;
+    try testing.expect(r.drawKnown(&c, &run, words));
+    r.drawRun(&c, &run, words);
+    try testing.expectEqual(tried, cache.rasterised);
+    try testing.expect(std.mem.allEqual(u32, &px, 0));
+    // Nor is one the font hasn't got, one bigger than the cache may be, or one at no size.
+    const smile = f.font.glyphIndex(0x1f600);
+    for ([_]struct { f32, u16 }{ .{ 20, 0xffff }, .{ 200, smile }, .{ 5000, smile }, .{ 0, smile } }) |ask| {
+        for (0..2) |_| try testing.expectEqual(null, cache.picture(f, ask[0], ask[1], .white));
+        try testing.expectEqual(0, cache.pictures.find(f, ask[0], ask[1], .black).?.w);
+    }
+    try testing.expectEqual(0, cache.pictures.painted);
+    try testing.expect(cache.picture(f, 20, smile, .white) != null);
+    // More of them than the table holds push nothing out.
+    for (0..20_000) |i| _ = cache.picture(f, 200 + @as(f32, @floatFromInt(i)) / 16, smile, .white);
+    try testing.expect(cache.pictures.find(f, 20, smile, .white).?.w > 0);
+    cache.clear();
+    try testing.expectEqual(null, cache.pictures.find(f, 200, smile, .white));
+}
+
 // ── The cache of painted pictures ───────────────────────────────────────────────────────────
 
 test "emoji: the cache keeps to its limit, and forgets what it must" {
@@ -628,6 +664,28 @@ test "a picture that holds itself ends" {
     // Each time round is moved on by a tenth, until it is outside or too deep.
     _ = cache.picture(font.open().?, 30, holder, .white);
     try testing.expect(cache.picture(font.open().?, 30, held, .white) != null);
+}
+
+test "a paint too deep to be painted is still counted as work" {
+    // Found in a review (2026-12-23): in a font that runs in circles these are most of what there is.
+    var data = paints.*;
+    const f: font_mod.Font = try .init(&data);
+    const c: colr.Colr = try .init(&data);
+    const glyph = f.glyphIndex(0x1f600);
+    // The glyph's own paint becomes "paint this glyph": one inside the other, until it is too deep.
+    for (0..c.base_count) |i| {
+        const rec = c.bases + 4 + i * 6;
+        if (std.mem.readInt(u16, data[rec..][0..2], .big) != glyph) continue;
+        const at = c.bases + std.mem.readInt(u32, data[rec + 2 ..][0..4], .big);
+        data[at] = 11;
+        std.mem.writeInt(u16, data[at + 1 ..][0..2], glyph, .big);
+        break;
+    } else return error.TestUnexpectedResult;
+    var px: [16]u32 = undefined;
+    var job: colr.Colr.Job = .{ .scale = 0.01, .left = 0, .top = 0, .w = 4, .h = 4 };
+    try c.paint(testing.allocator, &f, glyph, &job, &px);
+    // From 0 to 48 deep, and the one after them.
+    try testing.expectEqual(50 * 60, job.work);
 }
 
 // ── Fuzzing ─────────────────────────────────────────────────────────────────────────────────

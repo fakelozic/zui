@@ -33,6 +33,7 @@
 //! so the view always covers the window (the last fraction of a logical pixel is cut off).
 
 const std = @import("std");
+const builtin = @import("builtin");
 const os = @import("os");
 const draw = @import("draw");
 const text = @import("text");
@@ -272,6 +273,10 @@ const Shared = struct {
 /// The two threads' meeting point.
 pub const Glue = struct {
     activity: *ndk.ANativeActivity,
+    /// The next in `glues`.
+    next: ?*Glue = null,
+    /// Between `onResume` and `onPause`.
+    resumed: bool = false,
     events: os.Queue(Event, 32) = .{},
     posted: u32 = 0,
     handled: os.sync.Counter = .{},
@@ -298,6 +303,15 @@ pub const Glue = struct {
         }
         g.posted +%= 1;
         if (wait) _ = g.handled.waitUnless(g.posted, &g.ended);
+    }
+
+    /// Ends the app thread, after it has paused if it hadn't. Then nothing more is posted.
+    fn stop(g: *Glue) void {
+        const thread = g.thread orelse return;
+        if (g.resumed) g.post(.paused, true);
+        g.post(.destroy, true);
+        thread.join();
+        g.thread = null;
     }
 
     /// The app thread's last word: whoever waits for it, now or later, goes on.
@@ -330,9 +344,27 @@ pub const Glue = struct {
     }
 };
 
-/// The activity on the main thread; null before `onCreate` and after `onDestroy`. JNI calls come
-/// on the main thread too, so they need no lock to read it.
-var current: ?*Glue = null;
+/// The activities between `onCreate` and `onDestroy`, newest first. For a while there may be two: one
+/// that closes is destroyed only after the next has been made. JNI calls come on the main thread too,
+/// so they need no lock to read it.
+var glues: ?*Glue = null;
+
+/// The activity a JNI call comes from: `this` is the Java object itself.
+fn glueFrom(env: ndk.JniEnv, this: JObject) ?*Glue {
+    var at = glues;
+    while (at) |g| : (at = g.next) {
+        if (env.*.IsSameObject(env, g.activity.clazz, this) != 0) return g;
+    }
+    return null;
+}
+
+fn forget(gone: *Glue) void {
+    var at = &glues;
+    while (at.*) |g| : (at = &g.next) if (g == gone) {
+        at.* = g.next;
+        return;
+    };
+}
 
 fn glueOf(activity: *ndk.ANativeActivity) *Glue {
     return @ptrCast(@alignCast(activity.instance.?));
@@ -357,7 +389,15 @@ fn Activity(comptime State: type, comptime state: *State, comptime options: Opti
                 os.sys.setNonblocking(fds[1], true) catch {};
             } else log(.warn, "zui: no command pipe; haptics, back and the bars won't work", .{});
             activity.instance = g;
-            current = g;
+            // There is one `state`, and the app thread of an older activity may still be at it: that one
+            // ends first, and what is left of its activity closes.
+            var older = glues;
+            while (older) |o| : (older = o.next) if (o.thread != null) {
+                o.stop();
+                ndk.ANativeActivity_finish(o.activity);
+            };
+            g.next = glues;
+            glues = g;
 
             const cb = activity.callbacks;
             cb.onResume = onResume;
@@ -378,23 +418,27 @@ fn Activity(comptime State: type, comptime state: *State, comptime options: Opti
         }
 
         fn onResume(activity: *ndk.ANativeActivity) callconv(.c) void {
-            glueOf(activity).post(.resumed, false);
+            const g = glueOf(activity);
+            g.resumed = true;
+            g.post(.resumed, false);
         }
 
         fn onPause(activity: *ndk.ANativeActivity) callconv(.c) void {
             // Waits, so the app has saved before the activity can be killed.
-            glueOf(activity).post(.paused, true);
+            const g = glueOf(activity);
+            g.resumed = false;
+            g.post(.paused, true);
         }
 
         fn onDestroy(activity: *ndk.ANativeActivity) callconv(.c) void {
             const g = glueOf(activity);
-            g.post(.destroy, true);
-            if (g.thread) |t| t.join();
+            g.resumed = false;
+            g.stop();
             g.events.closeWake();
             // The read end is ZuiActivity's: it closes it after this returns.
             if (g.commands[1] >= 0) os.sys.close(g.commands[1]);
             activity.instance = null;
-            if (current == g) current = null;
+            forget(g);
             std.heap.c_allocator.destroy(g);
         }
 
@@ -431,13 +475,10 @@ fn Activity(comptime State: type, comptime state: *State, comptime options: Opti
 
 // ── what ZuiActivity calls (main thread) ─────────────────────────────────────────────────────
 
-const JniEnv = ?*anyopaque;
 const JObject = ?*anyopaque;
 
-fn nativeConfig(env: JniEnv, this: JObject, density: f32, night: u8, motion: u8) callconv(.c) void {
-    _ = env;
-    _ = this;
-    const g = current orelse return;
+fn nativeConfig(env: ndk.JniEnv, this: JObject, density: f32, night: u8, motion: u8) callconv(.c) void {
+    const g = glueFrom(env, this) orelse return;
     g.lock.lock();
     g.shared.density = density;
     g.shared.night = night != 0;
@@ -446,35 +487,27 @@ fn nativeConfig(env: JniEnv, this: JObject, density: f32, night: u8, motion: u8)
     g.post(.config, false);
 }
 
-fn nativeInsets(env: JniEnv, this: JObject, left: i32, top: i32, right: i32, bottom: i32, g_left: i32, g_top: i32, g_right: i32, g_bottom: i32) callconv(.c) void {
-    _ = env;
-    _ = this;
-    const g = current orelse return;
+fn nativeInsets(env: ndk.JniEnv, this: JObject, left: i32, top: i32, right: i32, bottom: i32, g_left: i32, g_top: i32, g_right: i32, g_bottom: i32) callconv(.c) void {
+    const g = glueFrom(env, this) orelse return;
     g.update("insets", @as(?[8]i32, .{ left, top, right, bottom, g_left, g_top, g_right, g_bottom }));
     g.post(.config, false);
 }
 
 /// The turn the display makes to show this window (`AttachedSurfaceControl.getBufferTransformHint`).
-fn nativePanel(env: JniEnv, this: JObject, hint: i32) callconv(.c) void {
-    _ = env;
-    _ = this;
-    const g = current orelse return;
+fn nativePanel(env: ndk.JniEnv, this: JObject, hint: i32) callconv(.c) void {
+    const g = glueFrom(env, this) orelse return;
     // Read at the next present; a frame in between is right all the same, only slower to show.
     g.update("quarter", present.Quarter.fromHint(hint));
 }
 
-fn nativeBack(env: JniEnv, this: JObject) callconv(.c) void {
-    _ = env;
-    _ = this;
-    const g = current orelse return;
+fn nativeBack(env: ndk.JniEnv, this: JObject) callconv(.c) void {
+    const g = glueFrom(env, this) orelse return;
     g.post(.back, false);
 }
 
 /// The pipe's read end, for ZuiActivity to watch; it owns it from then on. -1: none.
-fn nativeCommands(env: JniEnv, this: JObject) callconv(.c) i32 {
-    _ = env;
-    _ = this;
-    const g = current orelse return -1;
+fn nativeCommands(env: ndk.JniEnv, this: JObject) callconv(.c) i32 {
+    const g = glueFrom(env, this) orelse return -1;
     const fd = g.commands[0];
     g.commands[0] = -1;
     return fd;
@@ -1012,6 +1045,75 @@ test "text for the clipboard goes in pieces, read back whole" {
         try std.testing.expectEqualSlices(u8, words[0..len], got[0..n]);
     }
     try std.testing.expect(copyMessage(&buf, &words) == null);
+}
+
+/// The part of Android that the test below needs, where there is none.
+const mock = struct {
+    fn write(_: c_int, _: [*:0]const u8, _: [*:0]const u8) callconv(.c) c_int {
+        return 0;
+    }
+
+    fn same(_: ndk.JniEnv, a: ?*anyopaque, b: ?*anyopaque) callconv(.c) u8 {
+        return @intFromBool(a == b);
+    }
+
+    comptime {
+        if (builtin.is_test and !builtin.abi.isAndroid()) @export(&write, .{ .name = "__android_log_write" });
+    }
+};
+
+test "with two activities, each hears its own Java side, and the older one's thread can end first" {
+    const App = struct {
+        var got: [8]std.meta.Tag(Event) = undefined;
+        var len: usize = 0;
+
+        fn run(g: *Glue) void {
+            defer g.over();
+            while (true) {
+                const e = g.events.pop() orelse {
+                    os.sys.sleepNs(std.time.ns_per_ms);
+                    continue;
+                };
+                got[len] = e;
+                len += 1;
+                g.handled.add();
+                if (e == .destroy) return;
+            }
+        }
+    };
+    const table: ndk.JniTable = .{ .before = @splat(null), .IsSameObject = &mock.same };
+    const env: ndk.JniEnv = &&table;
+    var java: [3]u8 = undefined;
+    var activities: [2]ndk.ANativeActivity = undefined;
+    var both: [2]Glue = undefined;
+    for (&activities, &both, java[0..2]) |*a, *g, *object| {
+        a.clazz = object;
+        g.* = .{ .activity = a, .next = glues };
+        glues = g;
+    }
+    defer glues = null;
+    nativePanel(env, &java[0], 4);
+    nativeInsets(env, &java[0], 1, 2, 3, 4, 5, 6, 7, 8);
+    nativeConfig(env, &java[1], 2, 1, 0);
+    nativeConfig(env, &java[2], 9, 0, 0); // one that has gone
+    try std.testing.expectEqual(present.Quarter.fromHint(4), both[0].read().quarter);
+    try std.testing.expectEqual(8, both[0].read().insets.?[7]);
+    try std.testing.expectEqual(0, both[0].read().density);
+    try std.testing.expectEqual(null, both[1].read().insets);
+    try std.testing.expectEqual(2, both[1].read().density);
+
+    // The older one, still resumed: it pauses, so that the app saves, and then nothing reaches it.
+    both[0].resumed = true;
+    both[0].thread = try std.Thread.spawn(.{}, App.run, .{&both[0]});
+    both[0].stop();
+    both[0].post(.paused, true);
+    both[0].stop();
+    try std.testing.expectEqualSlices(std.meta.Tag(Event), &.{ .paused, .destroy }, App.got[0..App.len]);
+    forget(&both[0]);
+    try std.testing.expectEqual(null, glueFrom(env, &java[0]));
+    try std.testing.expectEqual(&both[1], glueFrom(env, &java[1]).?);
+    forget(&both[1]);
+    try std.testing.expectEqual(null, glues);
 }
 
 test {

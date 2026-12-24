@@ -203,6 +203,10 @@ input order even if they share a timestamp or the widgets appear in a different 
 Consecutive moves can merge, but a click between two moves
 keeps them separate.
 
+Ask with `dragged` in every build that has the handle. What a build doesn't ask for is thrown away, so that it
+holds up nothing else, and the drag is over. A view that had taken its beginning gets a `.cancel` when it asks
+again.
+
 Past an end, the fling becomes a spring from the exact moment and speed it passed it, even if no frame
 was there to see it. The same without a `Ui`:
 

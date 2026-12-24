@@ -14,7 +14,9 @@
 //! 960 glyphs (240 characters at four offsets) took 4.2 ms a pass, every one a miss; growing
 //! from the same start, 3 µs, all found (ReleaseSafe; zui review 2026-12-11, ZUI-14). A glyph that emptying can't help (bigger than
 //! the whole arena, or an arena that can't grow for lack of memory) is skipped instead, and the
-//! cache keeps what it has.
+//! cache keeps what it has. One that can never be drawn is remembered as that, so that it isn't tried
+//! again each frame, and `find` has an answer: without one, a repaint shared between threads was done
+//! twice, every time.
 //!
 //! Two instances of a variable font are told apart by the face's variation as well as its number, so
 //! a face that moves to another instance (`Fonts.vary`) finds nothing of the old one, and all of it
@@ -64,6 +66,10 @@ pub const GlyphCache = struct {
 
     /// The smallest step the arena grows by.
     const min_arena = 4096;
+    /// `Entry.at` of a glyph that can't be drawn.
+    const refused = std.math.maxInt(u32);
+    /// What `find` gives for one.
+    const nothing: Glyph = .{ .left = 0, .top = 0, .w = 0, .h = 0, .coverage = &.{} };
 
     const Entry = struct {
         key: u64 = 0,
@@ -195,19 +201,25 @@ pub const GlyphCache = struct {
     }
 
     /// Looks a glyph up and changes nothing: `get` for threads that share a cache nobody is adding
-    /// to. Null when it isn't there.
+    /// to. Null when it isn't there; an empty one when it is known that it can't be drawn.
     pub fn find(c: *const GlyphCache, face_id: layout.FaceId, face: *const layout.Face, px_size: f32, id: u16, quarter: u2) ?Glyph {
-        if (!(px_size > 0) or px_size > 4096) return null;
+        if (!drawable(px_size)) return nothing;
         const size_key: u64 = @intFromFloat(@round(px_size * 16));
-        return c.lookUp(keyOf(face_id, size_key, id, quarter), face.variationKey());
+        const e = c.lookUp(keyOf(face_id, size_key, id, quarter), face.variationKey()) orelse return null;
+        return if (e.at == refused) nothing else c.glyphOf(e.*);
     }
 
-    fn lookUp(c: *const GlyphCache, key: u64, variation: u32) ?Glyph {
+    /// Whether anything is drawn at this size.
+    fn drawable(px_size: f32) bool {
+        return px_size > 0 and px_size <= 4096;
+    }
+
+    fn lookUp(c: *const GlyphCache, key: u64, variation: u32) ?*const Entry {
         var slot = c.slotOf(key, variation);
         for (0..c.entries.len) |_| {
             const e = &c.entries[slot];
             if (e.key == 0) break;
-            if (e.key == key and e.variation == variation) return c.glyphOf(e.*);
+            if (e.key == key and e.variation == variation) return e;
             slot = (slot + 1) & (c.entries.len - 1);
         }
         return null;
@@ -217,19 +229,23 @@ pub const GlyphCache = struct {
     /// `quarter` quarters of a pixel right of a whole pixel. Null if it can't be drawn (too big, or a
     /// broken outline).
     pub fn get(c: *GlyphCache, face_id: layout.FaceId, face: *const layout.Face, px_size: f32, id: u16, quarter: u2) ?Glyph {
-        if (!(px_size > 0) or px_size > 4096) return null;
+        if (!drawable(px_size)) return null;
         const size_key: u64 = @intFromFloat(@round(px_size * 16));
         const key = keyOf(face_id, size_key, id, quarter);
         const variation = face.variationKey();
-        if (c.lookUp(key, variation)) |g| return g;
+        if (c.lookUp(key, variation)) |e| return if (e.at == refused) null else c.glyphOf(e.*);
         var slot = c.slotOf(key, variation);
         // Drawn at the key's size, so every size in the step looks the same (ZUI-19).
-        const e = c.raster(face, @as(f32, @floatFromInt(size_key)) / 16, id, quarter) orelse return null;
+        const e = c.raster(face, @as(f32, @floatFromInt(size_key)) / 16, id, quarter) catch |err| switch (err) {
+            // There may be some next time.
+            error.OutOfMemory => return null,
+            error.Refused => return c.refuse(key, variation),
+        };
         const need = @as(usize, e.w) * e.h;
         // Emptied only when that makes room: the slots are full, or the arena is at its most.
         // A glyph bigger than the whole arena, or an arena that can't grow for lack of memory,
         // skips this glyph and keeps the warm ones (zui review 2026-12-09).
-        if (need > c.max_bytes) return null;
+        if (need > c.max_bytes) return c.refuse(key, variation);
         var slots_full = c.count >= c.entries.len * 3 / 4;
         if (slots_full and c.grow()) {
             slots_full = false;
@@ -255,6 +271,16 @@ pub const GlyphCache = struct {
         c.count += 1;
         c.entries[slot] = entry;
         return c.glyphOf(entry);
+    }
+
+    /// Remembers that a glyph can't be drawn, unless other glyphs would have to go for it. Always null.
+    fn refuse(c: *GlyphCache, key: u64, variation: u32) ?Glyph {
+        if (c.count >= c.entries.len * 3 / 4 and !c.grow()) return null;
+        var slot = c.slotOf(key, variation);
+        while (c.entries[slot].key != 0) slot = (slot + 1) & (c.entries.len - 1);
+        c.entries[slot] = .{ .key = key, .variation = variation, .at = refused };
+        c.count += 1;
+        return null;
     }
 
     fn glyphOf(c: *const GlyphCache, e: Entry) Glyph {
@@ -305,13 +331,13 @@ pub const GlyphCache = struct {
 
     /// Rasterises into a box the outline fits in, then keeps only the inked part. The box used to be
     /// guessed from the advance, which cut off accents: they have none, and lie left of the pen.
-    fn raster(c: *GlyphCache, face: *const layout.Face, px_size: f32, id: u16, quarter: u2) ?Entry {
+    fn raster(c: *GlyphCache, face: *const layout.Face, px_size: f32, id: u16, quarter: u2) error{ OutOfMemory, Refused }!Entry {
         c.rasterised += 1;
         const f = &face.font;
         const per_unit = px_size / f.units_per_em;
         const shift = @as(f32, @floatFromInt(quarter)) / 4;
         var reach: Reach = .{};
-        f.outline(id, &reach, .identity) catch return null;
+        f.outline(id, &reach, .identity) catch return error.Refused;
         // No outline: a space.
         if (reach.lo[0] > reach.hi[0]) {
             c.raster_w = 0;
@@ -326,12 +352,12 @@ pub const GlyphCache = struct {
         const h_f = above_f + @ceil(-reach.lo[1] * per_unit) + 1;
         // Said so that a NaN is refused too.
         const most: f32 = @floatFromInt(c.max_side);
-        if (!(w_f <= most and h_f <= most and @abs(lead_f) < 16384 and @abs(above_f) < 16384)) return null;
+        if (!(w_f <= most and h_f <= most and @abs(lead_f) < 16384 and @abs(above_f) < 16384)) return error.Refused;
         const lead: i32 = @intFromFloat(lead_f);
         const above: i32 = @intFromFloat(above_f);
         const box_w: usize = @intFromFloat(w_f);
         const box_h: usize = @intFromFloat(h_f);
-        if (!c.scratch(box_w, box_h)) return null;
+        if (!c.scratch(box_w, box_h)) return error.OutOfMemory;
         const m = c.mask[0 .. box_w * box_h];
         @memset(m, 0);
         var r: draw.Raster = .init(c.acc, box_w, box_h);
@@ -339,7 +365,7 @@ pub const GlyphCache = struct {
         r.origin_x = lead_f + shift;
         r.origin_y = above_f;
         if (f.variation != null) r.fineness = varied_fineness;
-        f.outline(id, &r, .identity) catch return null;
+        f.outline(id, &r, .identity) catch return error.Refused;
         r.finish(m);
         var x0 = box_w;
         var x1: usize = 0;
@@ -501,9 +527,11 @@ test "a glyph that can't be kept is skipped without emptying the cache" {
     defer small.deinit();
     _ = small.get(0, face, 14, a, 0) orelse return error.Missing;
     try std.testing.expect(small.get(0, face, 120, face.font.glyphIndex('W'), 0) == null);
-    try std.testing.expectEqual(@as(usize, 1), small.count);
+    // The "a", and that "W" can't be drawn.
+    try std.testing.expectEqual(@as(usize, 2), small.count);
     const before = small.rasterised;
     _ = small.get(0, face, 14, a, 0) orelse return error.Missing;
+    try std.testing.expect(small.get(0, face, 120, face.font.glyphIndex('W'), 0) == null);
     try std.testing.expectEqual(before, small.rasterised);
 
     // The arena can't grow (out of memory) though it is far from its most: the glyphs already in
@@ -523,6 +551,35 @@ test "a glyph that can't be kept is skipped without emptying the cache" {
     const warm = cache.rasterised;
     for ("WMa") |ch| _ = cache.get(0, face, 24, face.font.glyphIndex(ch), 0) orelse return error.Missing;
     try std.testing.expectEqual(warm, cache.rasterised);
+}
+
+test "a glyph that can't be drawn is tried once, and looking it up gives an empty one" {
+    const gpa = std.testing.allocator;
+    var fonts: layout.Fonts = .{};
+    _ = try fonts.add(@embedFile("inter_medium"));
+    const face = fonts.get(0);
+    var cache: GlyphCache = try .init(gpa, .{ .slots = 16, .max_slots = 16, .max_side = 64 });
+    defer cache.deinit();
+    const w = face.font.glyphIndex('W');
+    try std.testing.expectEqual(null, cache.find(0, face, 200, w, 0));
+    for (0..3) |_| try std.testing.expectEqual(null, cache.get(0, face, 200, w, 0));
+    try std.testing.expectEqual(1, cache.rasterised);
+    try std.testing.expectEqual(0, cache.find(0, face, 200, w, 0).?.w);
+    // A size nothing is drawn at needs no trying.
+    for ([_]f32{ 0, -1, 5000, std.math.nan(f32) }) |size| {
+        try std.testing.expectEqual(null, cache.get(0, face, size, w, 0));
+        try std.testing.expectEqual(0, cache.find(0, face, size, w, 0).?.w);
+    }
+    try std.testing.expectEqual(1, cache.rasterised);
+    // The slots are full: the glyphs that can be drawn stay, and this one is tried again.
+    for ("abcdefghijk") |ch| _ = cache.get(0, face, 14, face.font.glyphIndex(ch), 0).?;
+    const kept = cache.count;
+    try std.testing.expectEqual(null, cache.get(0, face, 201, w, 0));
+    try std.testing.expectEqual(kept, cache.count);
+    try std.testing.expectEqual(null, cache.find(0, face, 201, w, 0));
+    // Other fonts may have one.
+    cache.clear();
+    try std.testing.expectEqual(null, cache.find(0, face, 200, w, 0));
 }
 
 test "a warm cache allocates nothing, and one out of memory skips the glyph" {

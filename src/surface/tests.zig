@@ -1036,6 +1036,60 @@ test "without wl_compositor v6 the whole scale follows the outputs the surface i
     try h.finish();
 }
 
+test "an output pulled out without a leave no longer decides the scale, nor does the next with its id" {
+    var h: Harness = .{};
+    h.comp.offer_fractional = false;
+    h.comp.outputs[0] = .{ .scale = 1 };
+    h.comp.outputs[1] = .{ .name = "OUT-2", .scale = 2 };
+    h.comp.output_count = 2;
+    const conn = try h.comp.start();
+    h.comp.offers[0].version = 5; // no preferred_buffer_scale
+    h.display.initConn(conn) catch |err| {
+        h.comp.join() catch {};
+        return err;
+    };
+    h.started = true;
+    defer h.finish() catch {};
+    var t: Toplevel = undefined;
+    try t.init(&h.display, .{ .size = .{ 100, 80 } });
+    defer t.deinit();
+    var l: LayerSurface = undefined;
+    try l.init(&h.display, .{ .size = .{ 50, 20 } });
+    defer l.deinit();
+    _ = try h.pump(&t);
+    try h.send(Compositor.sendEnter, .{ t.surface.id, 0 });
+    try h.send(Compositor.sendEnter, .{ t.surface.id, 1 });
+    var ev = try h.pump(&t);
+    try testing.expectEqual(240, (ev.find(.scale) orelse return error.NoScale).scale.per120);
+    try h.send(Compositor.sendEnter, .{ l.surface.id, 1 });
+    _ = try h.pump(&l);
+    const gone = h.display.outputNamed("OUT-2").?.id;
+    try testing.expectEqual(gone, l.entered);
+
+    // One neither of them is on changes nothing.
+    try h.send(Compositor.addOutput, .{root.testing.OutputSpec{ .name = "OUT-3" }});
+    _ = try h.pump(&t);
+    _ = try h.pump(&t);
+    try h.send(Compositor.removeOutput, .{@as(usize, 2)});
+    ev = try h.pump(&t);
+    try testing.expectEqual(0, ev.len);
+    try testing.expectEqual(2, t.surface.entered_len);
+
+    try h.send(Compositor.removeOutput, .{@as(usize, 1)});
+    ev = .{};
+    try h.sync();
+    while (try h.display.next()) |m| {
+        _ = try h.display.handle(m);
+        if (try t.handle(m)) |e| ev.add(e);
+        _ = try l.handle(m);
+    }
+    try testing.expectEqual(120, (ev.find(.scale) orelse return error.NoScale).scale.per120);
+    try testing.expectEqual(1, t.surface.entered_len);
+    // Another may get its id.
+    try testing.expectEqual(0, l.entered);
+    try h.finish();
+}
+
 test "with wl_compositor v6 the outputs don't decide the scale" {
     var h: Harness = .{};
     h.comp.offer_fractional = false;

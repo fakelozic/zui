@@ -21,8 +21,9 @@ pub const AChoreographerFrameCallbackData = opaque {};
 /// The APK's assets (unused by zui; it is a field of `ANativeActivity`).
 pub const AAssetManager = opaque {};
 
-/// native_activity.h. Only `callbacks`, `instance` and `internalDataPath` are used; the JNI
-/// pointers are kept opaque (the Kotlin host does the Java side).
+/// native_activity.h. Only `callbacks`, `clazz`, `instance` and `internalDataPath` are used; the
+/// JNI pointers are kept opaque (the Kotlin host does the Java side). `clazz` is a reference to the
+/// Java activity itself.
 pub const ANativeActivity = extern struct {
     callbacks: *Callbacks,
     vm: ?*anyopaque,
@@ -34,6 +35,15 @@ pub const ANativeActivity = extern struct {
     instance: ?*anyopaque,
     assetManager: ?*AAssetManager,
     obbPath: ?[*:0]const u8,
+};
+
+/// jni.h: a `JNIEnv*` points to a pointer to the table of its functions. Only one is used.
+pub const JniEnv = *const *const JniTable;
+/// `JNINativeInterface` up to the one that is used, after 4 reserved places and 20 functions.
+pub const JniTable = extern struct {
+    before: [24]?*const anyopaque,
+    /// Whether two references are to the same object.
+    IsSameObject: *const fn (JniEnv, ?*anyopaque, ?*anyopaque) callconv(.c) u8,
 };
 
 /// `ANativeActivityCallbacks`, in the header's order. All are called on the main thread.

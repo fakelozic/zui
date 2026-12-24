@@ -313,6 +313,13 @@ pub fn messageLength(head: *const [16]u8) Error!usize {
     return total;
 }
 
+/// How long the message's header is, up to where its body starts, from its first 16 bytes. Only for one
+/// `messageLength` accepts.
+pub fn headLength(head: *const [16]u8) usize {
+    const order: std.lang.Endian = if (head[0] == 'B') .big else .little;
+    return std.mem.alignForward(usize, 16 + @as(usize, std.mem.readInt(u32, head[12..16], order)), 8);
+}
+
 /// One message, read by `parse`. Strings point into the bytes it was read from.
 pub const Message = struct {
     /// Call, reply, error or signal.
@@ -366,6 +373,26 @@ pub const Message = struct {
 pub fn parse(data: []const u8) Error!Message {
     if (data.len < 16) return error.BadMessage;
     if (try messageLength(data[0..16]) != data.len) return error.BadMessage;
+    const m = try parseHead(data);
+    // The whole body, checked against its signature before anyone acts on it: a handler can then
+    // read it without running past an end, and never acts on half of a broken message.
+    var body = m.body();
+    var rest = m.signature;
+    while (rest.len > 0) {
+        const one = singleLength(rest);
+        if (one == 0) return error.BadMessage;
+        try body.skip(rest[0..one]);
+        rest = rest[one..];
+    }
+    if (body.pos != data.len) return error.BadMessage;
+    return m;
+}
+
+/// Reads only a message's header: `data` is the message, or as much of its start as `headLength` says.
+/// The body isn't looked at, and may be missing.
+pub fn parseHead(data: []const u8) Error!Message {
+    if (data.len < 16) return error.BadMessage;
+    _ = try messageLength(data[0..16]);
     const order: std.lang.Endian = if (data[0] == 'B') .big else .little;
     var m: Message = .{
         .kind = @fromBackingInt(@intCast(data[1])),
@@ -423,17 +450,6 @@ pub fn parse(data: []const u8) Error!Message {
     }
     try r.alignTo(8);
     m.body_start = r.pos;
-    // The whole body, checked against its signature before anyone acts on it: a handler can then
-    // read it without running past an end, and never acts on half of a broken message.
-    var body = m.body();
-    var rest = m.signature;
-    while (rest.len > 0) {
-        const one = singleLength(rest);
-        if (one == 0) return error.BadMessage;
-        try body.skip(rest[0..one]);
-        rest = rest[one..];
-    }
-    if (body.pos != data.len) return error.BadMessage;
     return m;
 }
 

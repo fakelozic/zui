@@ -1004,10 +1004,8 @@ pub const Canvas = struct {
             }
             if (n == 0) continue;
             // Columns whose centres lie within `reach` of [lo, hi].
-            const left: f32 = @floatFromInt(area.x0 - full.x0);
-            const right: f32 = @floatFromInt(area.x1 - full.x0);
-            const first: usize = @intFromFloat(std.math.clamp(@floor(lo - reach - 0.5), left, right));
-            const last: usize = @intFromFloat(std.math.clamp(@ceil(hi + reach + 0.5), left, right));
+            const first = columnWithin(@floor(lo - reach - 0.5), area.x0 - full.x0, area.x1 - full.x0);
+            const last = columnWithin(@ceil(hi + reach + 0.5), area.x0 - full.x0, area.x1 - full.x0);
             var passed: usize = 0;
             for (first..last) |at| {
                 const px = @as(f32, @floatFromInt(at)) + 0.5;
@@ -2502,6 +2500,14 @@ fn farOff(p: [2]f32) bool {
     return @abs(p[0]) > limit or @abs(p[1]) > limit;
 }
 
+/// The whole number `v` as a column from `least` to `most`, both 0 or more. They are compared as whole
+/// numbers too: past 2^24 an f32 rounds them, to a column outside the canvas.
+fn columnWithin(v: f32, least: i32, most: i32) usize {
+    if (!(v > @as(f32, @floatFromInt(least)))) return @intCast(least);
+    if (!(v < @as(f32, @floatFromInt(most)))) return @intCast(most);
+    return @intCast(std.math.clamp(@as(i32, @intFromFloat(v)), least, most));
+}
+
 fn segmentDistance(p: [2]f32, a: [2]f32, b: [2]f32) f32 {
     const dx = b[0] - a[0];
     const dy = b[1] - a[1];
@@ -2850,6 +2856,27 @@ test "a stroke is solid on its line and empty away from it" {
     c.stroke(.{ .x = 0, .y = 0, .w = 20, .h = 20 }, .{ 20, 20 }, &pts, &ends, false, 2, .white);
     try testing.expectEqual(@as(u32, 0xffffffff), px[10 * 20 + 10]);
     try testing.expectEqual(@as(u32, 0xff000000), px[5 * 20 + 10]);
+}
+
+test "a stroke with points that are no numbers stays in the canvas, however far left its shape begins" {
+    // Past 2^24 an f32 rounded the canvas's own columns, and the first came out left of the canvas.
+    var a: [40 * 6]u32 = undefined;
+    var b: [40 * 6]u32 = undefined;
+    const nan = std.math.nan(f32);
+    // At the far end: with a point near the canvas it is drawn another way (`farOff`).
+    const pts = [_][2]f32{ .{ nan, 2 }, .{ nan, 3 }, .{ 0, nan } };
+    const ends = [_]u32{3};
+    for (0..64) |i| {
+        const far = @as(f32, 1 << 24) * @as(f32, @floatFromInt(1 + i % 5)) + @as(f32, @floatFromInt(i * 2));
+        const rect: Rect = .{ .x = -far, .y = 0, .w = 2 * far, .h = 6 };
+        var ca = testCanvas(&a, 40, 6, .xrgb8888, .one);
+        var cb = testCanvas(&b, 40, 6, .xrgb8888, .one);
+        ca.clip = .{ .x0 = @intCast(i % 3), .y0 = 0, .x1 = @intCast(35 + i % 6), .y1 = 6 };
+        cb.clip = ca.clip;
+        ca.stroke(rect, .{ 40, 6 }, &pts, &ends, i % 2 == 0, 3, .white);
+        plainStroke(&cb, rect, .{ 40, 6 }, &pts, &ends, i % 2 == 0, 3, .white);
+        try testing.expectEqualSlices(u32, &b, &a);
+    }
 }
 
 fn plainStroke(c: *Canvas, rect: Rect, view: [2]f32, points: []const [2]f32, ends: []const u32, closed: bool, width: f32, color: Color) void {

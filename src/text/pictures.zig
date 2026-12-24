@@ -5,6 +5,9 @@
 //! block and the table of what is in it grow to what is drawn. When the block is full at its most
 //! (`GlyphCache.Options.picture_bytes`), all of it is forgotten and what is on screen is painted again.
 //!
+//! A picture that can't be painted, being too big or not in the font, is remembered as that: it isn't
+//! tried again, and threads that only look (`Pictures.find`) know that there is nothing to wait for.
+//!
 //! A picture is painted with its origin on a whole pixel, so it looks the same wherever it is.
 
 const std = @import("std");
@@ -37,6 +40,10 @@ pub const Pictures = struct {
         ink: u32 = any,
     };
     const any = 0xffffffff;
+    /// `Entry.at` of a picture that can't be painted.
+    const refused = std.math.maxInt(u32);
+    /// What `find` gives for one.
+    const nothing: Picture = .{ .left = 0, .top = 0, .w = 0, .h = 0, .pixels = &.{} };
 
     const first_slots = 64;
     const most_slots = 16384;
@@ -81,22 +88,23 @@ pub const Pictures = struct {
 
     /// The picture of `glyph` at `size` device pixels an em, if it has been painted. Changes nothing, so
     /// several threads may ask at once. `ink` is the text's colour, for fonts that leave parts of a
-    /// picture to it; its alpha doesn't count.
+    /// picture to it; its alpha doesn't count. An empty picture when it is known that it can't be painted.
     pub fn find(p: *const Pictures, font: *const EmojiFont, size: f32, glyph: u16, ink: draw.Color) ?Picture {
-        return p.lookUp(keyOf(font, size, glyph) orelse return null, inkOf(ink));
+        const e = p.lookUp(keyOf(font, size, glyph) orelse return nothing, inkOf(ink)) orelse return null;
+        return if (e.at == refused) nothing else p.pictureOf(e);
     }
 
     fn inkOf(c: draw.Color) u32 {
         return c.withAlpha(1).pixel() & 0xffffff;
     }
 
-    fn lookUp(p: *const Pictures, key: u64, ink: u32) ?Picture {
+    fn lookUp(p: *const Pictures, key: u64, ink: u32) ?*const Entry {
         if (p.entries.len == 0) return null;
         var slot = p.slotOf(key);
         for (0..p.entries.len) |_| {
             const e = &p.entries[slot];
             if (e.key == 0) return null;
-            if (e.key == key and (e.ink == any or e.ink == ink)) return p.pictureOf(e);
+            if (e.key == key and (e.ink == any or e.ink == ink)) return e;
             slot = (slot + 1) & (p.entries.len - 1);
         }
         return null;
@@ -110,7 +118,7 @@ pub const Pictures = struct {
     pub fn get(p: *Pictures, limits: Limits, font: *const EmojiFont, size: f32, glyph: u16, ink: draw.Color) ?Picture {
         const key = keyOf(font, size, glyph) orelse return null;
         const rgb = inkOf(ink);
-        if (p.lookUp(key, rgb)) |found| return found;
+        if (p.lookUp(key, rgb)) |e| return if (e.at == refused) null else p.pictureOf(e);
         // At the key's size, so every size in the step looks the same.
         const scale = @round(size * 16) / 16 / font.font.units_per_em;
         const box = font.box(glyph);
@@ -120,7 +128,7 @@ pub const Pictures = struct {
         const high = @ceil(-box.y0 * scale) - y0;
         // Both are far below what an i16 holds, as `side` is at most this.
         const most: f32 = @floatFromInt(@min(limits.side, 8192));
-        if (!(wide > 0 and wide <= most and high > 0 and high <= most and @abs(x0) < 16384 and @abs(y0) < 16384)) return null;
+        if (!(wide > 0 and wide <= most and high > 0 and high <= most and @abs(x0) < 16384 and @abs(y0) < 16384)) return p.refuse(limits, key);
         var job: @import("colr.zig").Colr.Job = .{
             .scale = scale,
             .left = @intFromFloat(x0),
@@ -130,9 +138,14 @@ pub const Pictures = struct {
             .ink = .{ ink.r, ink.g, ink.b, 1 },
         };
         const need = @as(usize, job.w) * job.h;
+        if (need > limits.bytes / @sizeOf(u32)) return p.refuse(limits, key);
         if (!p.room(limits, need)) return null;
         const px = p.block[p.used..][0..need];
-        font.pictures.paint(limits.gpa, &font.font, glyph, &job, px) catch return null;
+        font.pictures.paint(limits.gpa, &font.font, glyph, &job, px) catch |err| switch (err) {
+            // There may be some next time.
+            error.OutOfMemory => return null,
+            error.BadFont => return p.refuse(limits, key),
+        };
         p.painted += 1;
         var e = trim(px, job.w, job.h);
         e.left += @intCast(job.left);
@@ -141,30 +154,43 @@ pub const Pictures = struct {
         e.at = @intCast(p.used);
         if (job.inked) e.ink = rgb;
         p.used += @as(usize, e.w) * e.h;
-        var slot = p.slotOf(key);
-        while (p.entries[slot].key != 0) slot = (slot + 1) & (p.entries.len - 1);
-        p.entries[slot] = e;
+        p.insert(e);
         p.count += 1;
         return p.pictureOf(&e);
+    }
+
+    /// Puts `e` in the first free slot from its own.
+    fn insert(p: *Pictures, e: Entry) void {
+        var slot = p.slotOf(e.key);
+        while (p.entries[slot].key != 0) slot = (slot + 1) & (p.entries.len - 1);
+        p.entries[slot] = e;
+    }
+
+    /// Remembers that a picture can't be painted, unless others would have to go for it. Always null.
+    fn refuse(p: *Pictures, limits: Limits, key: u64) ?Picture {
+        if (p.count >= p.entries.len * 3 / 4 and !p.grow(limits.gpa)) return null;
+        p.insert(.{ .key = key, .at = refused });
+        p.count += 1;
+        return null;
+    }
+
+    /// Doubles the table. False when it is at its most, or memory ran out.
+    fn grow(p: *Pictures, gpa: std.mem.Allocator) bool {
+        if (p.entries.len >= most_slots) return false;
+        const bigger = gpa.alloc(Entry, @max(p.entries.len * 2, first_slots)) catch return false;
+        @memset(bigger, .{});
+        const old = p.entries;
+        p.entries = bigger;
+        for (old) |e| if (e.key != 0) p.insert(e);
+        gpa.free(old);
+        return true;
     }
 
     /// Makes room for one more picture of `need` pixels, by growing or else by forgetting the others.
     fn room(p: *Pictures, limits: Limits, need: usize) bool {
         const most = limits.bytes / @sizeOf(u32);
-        if (need > most) return false;
         if (p.count >= p.entries.len * 3 / 4) {
-            if (p.entries.len >= most_slots) p.clear() else {
-                const bigger = limits.gpa.alloc(Entry, @max(p.entries.len * 2, first_slots)) catch return false;
-                @memset(bigger, .{});
-                const old = p.entries;
-                p.entries = bigger;
-                for (old) |e| if (e.key != 0) {
-                    var slot = p.slotOf(e.key);
-                    while (p.entries[slot].key != 0) slot = (slot + 1) & (p.entries.len - 1);
-                    p.entries[slot] = e;
-                };
-                limits.gpa.free(old);
-            }
+            if (p.entries.len >= most_slots) p.clear() else if (!p.grow(limits.gpa)) return false;
         }
         if (p.used + need <= p.block.len) return true;
         if (p.used + need > most) p.clear();

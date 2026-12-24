@@ -18,6 +18,18 @@ Every change an app might notice, newest first. Breaking changes say how to migr
   5000 buttons, not 13.
 - Fixed: a D-Bus answer that doesn't fit leaves the caller with an error, not waiting; a call never gets two answers.
   A tray started again on a new connection forgets what it asked on the old one, so it goes online there.
+- Fixed: a D-Bus answer too big for the app's own read buffer comes out as an error, `dbus.conn.too_big`. It was dropped,
+  and what waited for it waited for ever.
+- Fixed: a view that leaves out `ui.dragged` for one build, while something waits, is told by a `.cancel` that the drag
+  is over. It heard no more of it.
+- Fixed: letters and emoji that can't be drawn, being too big or broken, are tried once, not again each frame. With
+  `helpers`, `draw.replay` did the whole repaint twice because of one. `GlyphCache.find` gives an empty glyph for them.
+- Fixed: a colour font whose pictures run in circles took ten times the time a picture may take: 160 ms, now 1.
+- Fixed: a screen pulled out without a word to its windows (older compositors) no longer decides their scale, and
+  neither does the next one with its number.
+- Fixed: a line with points that are no numbers, begun 16 million pixels left of the canvas, stopped the app.
+- Fixed on Android: when an app's activity is made again before the old one is gone, each hears its own insets, theme and
+  back, and the old one's thread ends before the new one starts: both used the app's one state.
 - Fixed: a file whose name is longer than 234 bytes can be saved (`os.private_file`).
 - Fixed: a big symbol with `sharp` lost its fill a little sooner than a soft one. Both are drawn now as long as their
   lines fit in 512 device pixels.

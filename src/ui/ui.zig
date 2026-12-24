@@ -1019,7 +1019,12 @@ pub const Ui = struct {
         // before removing vanished widgets so we don't discard the next widget's event.
         if (ui.took == .none) {
             if (ui.dragFirst()) {
-                ui.drags.drop(ui.drags.queue[0].id);
+                const id = ui.drags.queue[0].id;
+                // In the middle of the drag: it ends here, and the next build may ask.
+                if (ui.drags.skip(id)) {
+                    if (ui.active == id) ui.active = null;
+                    ui.needs = true;
+                }
             } else if (ui.typingFirst()) {
                 ui.typing.drop(ui.typing.first().?);
             } else if (ui.click_len > 0) ui.dropClicks(ui.clicks[0].id);
@@ -1240,8 +1245,11 @@ pub const Ui = struct {
     /// ```zig
     /// while (ui.dragged(knob)) |d| switch (d.phase) { ... }
     /// ```
+    ///
+    /// Ask in every build while the handle is there. What a build doesn't ask for is thrown away, and
+    /// the drag is over: a view that had taken its beginning gets a `.cancel` when it asks again.
     pub fn dragged(ui: *Ui, h: drag_mod.Handle) ?drag_mod.Drag {
-        if (ui.took == .click or !ui.dragFirst()) return null;
+        if (ui.took == .click or !(ui.dragFirst() or ui.drags.owes(h.id))) return null;
         const d = ui.drags.next(h.id) orelse return null;
         ui.caused(.drag, if (d.timed) d.at else null);
         return d;

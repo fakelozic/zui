@@ -299,6 +299,22 @@ pub const Surface = struct {
                 }
             };
         }
+        // An output went. The compositor may send no `leave` for it, and its id is used again.
+        if (m.id == s.display.globals.registry and s.entered_len > 0) {
+            switch (try m.decode(p.wl_registry)) {
+                .global_remove => {
+                    var kept: u8 = 0;
+                    for (s.entered[0..s.entered_len]) |id| if (s.display.output(id) != null) {
+                        s.entered[kept] = id;
+                        kept += 1;
+                    };
+                    if (kept == s.entered_len) return null;
+                    s.entered_len = kept;
+                    return s.outputsChanged();
+                },
+                else => return null,
+            }
+        }
         if (m.id == s.fractional and s.fractional != 0) {
             switch (try m.decode(p.wp_fractional_scale_v1)) {
                 .preferred_scale => |e| {

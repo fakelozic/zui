@@ -281,6 +281,8 @@ pub const LayerSurface = struct {
                 else => {},
             }
         }
+        // Gone, perhaps without a `leave`: its id may be another output's next.
+        if (l.entered != 0 and m.id == l.surface.display.globals.registry and l.surface.display.output(l.entered) == null) l.entered = 0;
         return l.surface.handle(m);
     }
 

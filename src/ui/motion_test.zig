@@ -586,6 +586,59 @@ test "a handle that never takes its drag holds nothing up" {
     try testing.expectEqual(@as(usize, 1), s.clicks);
 }
 
+test "a view that leaves out dragged for one build is told that the drag is over" {
+    const Busy = struct {
+        seen: [16]u8 = undefined,
+        len: usize = 0,
+        busy: bool = false,
+        held: bool = false,
+
+        fn view(ui: *Ui, s: *@This()) void {
+            const h = ui.handle("knob", ui.place(40, 40));
+            s.held = h.held;
+            if (s.busy) return;
+            while (ui.dragged(h)) |d| {
+                s.seen[s.len] = @tagName(d.phase)[0];
+                s.len += 1;
+            }
+        }
+    };
+    var h: Harness = undefined;
+    try h.init(testing.allocator, .{});
+    defer h.deinit();
+    var s: Busy = .{};
+    _ = try h.settle(Busy.view, &s);
+    h.press(10, 10);
+    h.move(12, 10);
+    _ = try h.settle(Busy.view, &s);
+    try testing.expectEqualStrings("gm", s.seen[0..s.len]);
+    try testing.expect(s.held);
+    // No event waits: a build may leave it out and miss nothing.
+    s.busy = true;
+    h.ui.refresh();
+    _ = try h.frame(Busy.view, &s);
+    s.busy = false;
+    h.move(14, 10);
+    _ = try h.settle(Busy.view, &s);
+    try testing.expectEqualStrings("gmm", s.seen[0..s.len]);
+    // One waits.
+    s.busy = true;
+    h.move(20, 10);
+    _ = try h.settle(Busy.view, &s);
+    try testing.expect(!h.ui.needsFrame() and !s.held);
+    h.move(25, 10);
+    s.busy = false;
+    h.ui.refresh();
+    _ = try h.settle(Busy.view, &s);
+    try testing.expectEqualStrings("gmmc", s.seen[0..s.len]);
+    // The release of the lost drag is nobody's, and the next drag is whole.
+    h.release(25, 10);
+    h.press(10, 10);
+    h.release(10, 10);
+    _ = try h.settle(Busy.view, &s);
+    try testing.expectEqualStrings("gmmcgr", s.seen[0..s.len]);
+}
+
 test "a target that is no number is reported, and the track keeps its place" {
     const Bad = struct {
         x: motion.Track = .{ .target = 5 },

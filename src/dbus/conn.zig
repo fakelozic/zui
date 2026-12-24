@@ -471,8 +471,9 @@ pub const Conn = struct {
 
     /// The next whole message, or null when none is waiting. It points into the read buffer and
     /// holds until the next call to `next` or `fill`. Messages too big for the buffer and ones
-    /// that don't parse are dropped; a stream that makes no sense ends the connection with an
-    /// error. `Hello`'s answer is taken here (see `uniqueName`), not handed out.
+    /// that don't parse are dropped, but an answer too big comes out as an error, `too_big` with no
+    /// body: whoever waits for it would wait for ever. A stream that makes no sense ends the
+    /// connection with an error. `Hello`'s answer is taken here (see `uniqueName`), not handed out.
     pub fn next(c: *Conn) Error!?wire.Message {
         return c.nextMessage(false);
     }
@@ -489,21 +490,31 @@ pub const Conn = struct {
             const waiting = c.in[c.in_start..c.in_end];
             if (waiting.len < 16) return null;
             const len = try wire.messageLength(waiting[0..16]);
-            if (len > c.in.len) {
+            const kind: wire.Kind = @fromBackingInt(@intCast(waiting[1]));
+            const whole = len <= c.in.len;
+            // Of an answer too big, the header says which call it is for.
+            const need = if (whole) len else wire.headLength(waiting[0..16]);
+            if (!whole and ((kind != .reply and kind != .failure) or need > c.in.len)) {
                 c.discard = len;
                 continue;
             }
-            if (waiting.len < len) {
-                // Make room for the rest: the message must sit in one piece.
-                if (c.in_start > 0 and c.in_start + len > c.in.len) {
+            if (waiting.len < need) {
+                // Make room for the rest: what is read must sit in one piece.
+                if (c.in_start > 0 and c.in_start + need > c.in.len) {
                     std.mem.copyForwards(u8, c.in[0..waiting.len], waiting);
                     c.in_end = waiting.len;
                     c.in_start = 0;
                 }
                 return null;
             }
-            c.in_start += len;
-            const m = wire.parse(waiting[0..len]) catch continue;
+            // Its header stays where it is until the next call, which throws all of it away.
+            if (whole) c.in_start += len else c.discard = len;
+            var m = (if (whole) wire.parse(waiting[0..len]) else wire.parseHead(waiting[0..need])) catch continue;
+            if (!whole) {
+                if (m.kind == .reply) m.error_name = too_big;
+                m.kind = .failure;
+                m.signature = "";
+            }
             if (c.hello_serial != 0 and m.reply_serial == c.hello_serial and std.mem.eql(u8, m.sender, bus_name)) {
                 c.hello_serial = 0;
                 if (m.kind != .reply or !std.mem.eql(u8, m.signature, "s")) return error.Refused;
@@ -635,6 +646,9 @@ pub const Conn = struct {
         try c.pump(fds[0].revents);
     }
 };
+
+/// The error name of an answer that was too big for `Buffers.in`, as `Conn.next` gives it.
+pub const too_big = "org.freedesktop.DBus.Error.LimitsExceeded";
 
 /// Where the `i`th simple argument's letter is in a signature of simple types and arrays of them.
 fn position(comptime signature: []const u8, comptime i: usize) usize {

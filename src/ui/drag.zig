@@ -49,7 +49,8 @@ pub const Drag = struct {
         move,
         /// Let go.
         release,
-        /// Taken away: by Escape, or by the compositor. Nothing was let go on purpose.
+        /// Taken away: by Escape, by the compositor, or because a build didn't ask for what had
+        /// happened. Nothing was let go on purpose.
         cancel,
     };
 };
@@ -65,11 +66,19 @@ pub const Drags = struct {
     down: motion.Grip = .{},
     queue: [capacity]Waiting = undefined,
     len: usize = 0,
+    /// The drag the view is in the middle of: it took a part of it, and not yet the end.
+    open: ?Open = null,
+    /// Drags the view was in the middle of when what waited of them was thrown away (`skip`). Each ends
+    /// with a `.cancel` once the view asks again.
+    owed: [4]Open = undefined,
+    owed_len: usize = 0,
     /// Incremented by Ui for each queued click, even if its time is shared or unknown.
     last_click: u64 = 0,
 
     /// How many things can wait. Five whole drags between two frames; after that the oldest go.
     pub const capacity = 16;
+
+    const Open = struct { id: Id, start: [2]f32 };
 
     const Waiting = struct { id: Id, after_click: u64, drag: Drag };
 
@@ -109,8 +118,45 @@ pub const Drags = struct {
         d.push(.cancel, d.start[0], d.start[1], at, .{ 0, 0 });
     }
 
+    /// The view didn't ask for what waits of `id`: it is thrown away, so that it holds nothing up, and
+    /// the drag is over. True if the view was in the middle of it: then it is told, by a `.cancel`,
+    /// whenever it asks again.
+    pub fn skip(d: *Drags, id: Id) bool {
+        d.throwAway(id);
+        const o = d.open orelse return false;
+        if (o.id != id) return false;
+        d.open = null;
+        if (d.owed_len == d.owed.len) d.settle(0);
+        d.owed[d.owed_len] = o;
+        d.owed_len += 1;
+        return true;
+    }
+
+    /// Whether `id` has a `.cancel` coming from `skip`.
+    pub fn owes(d: *const Drags, id: Id) bool {
+        for (d.owed[0..d.owed_len]) |o| if (o.id == id) return true;
+        return false;
+    }
+
+    fn settle(d: *Drags, i: usize) void {
+        d.owed_len -= 1;
+        std.mem.copyForwards(Open, d.owed[i..d.owed_len], d.owed[i + 1 ..][0 .. d.owed_len - i]);
+    }
+
     /// The handle `id` is gone: so is its drag.
     pub fn drop(d: *Drags, id: Id) void {
+        d.throwAway(id);
+        if (d.open) |o| if (o.id == id) {
+            d.open = null;
+        };
+        for (d.owed[0..d.owed_len], 0..) |o, i| if (o.id == id) {
+            d.settle(i);
+            break;
+        };
+    }
+
+    /// Everything that waits of `id` goes, and the drag, if it is this one's.
+    fn throwAway(d: *Drags, id: Id) void {
         if (d.id == id) d.held = false;
         var kept: usize = 0;
         for (d.queue[0..d.len]) |w| if (w.id != id) {
@@ -127,9 +173,17 @@ pub const Drags = struct {
 
     /// Takes the oldest thing that happened to `id`.
     pub fn next(d: *Drags, id: Id) ?Drag {
+        for (d.owed[0..d.owed_len], 0..) |o, i| if (o.id == id) {
+            d.settle(i);
+            return .{ .phase = .cancel, .x = o.start[0], .y = o.start[1] };
+        };
         if (d.len == 0 or d.queue[0].id != id) return null;
         const first = d.queue[0].drag;
         d.remove(0);
+        d.open = switch (first.phase) {
+            .grab, .move => .{ .id = id, .start = .{ first.x - first.dx, first.y - first.dy } },
+            .release, .cancel => null,
+        };
         return first;
     }
 
@@ -238,4 +292,44 @@ test "a drag held still flings nothing; one without times has no speed; a handle
     }
     try t.expectEqual(Drags.capacity, d.len);
     try t.expectEqual(Drag.Phase.cancel, d.queue[d.len - 1].drag.phase);
+}
+
+test "a drag the view stops asking about ends with a cancel, once it asks again" {
+    const t = std.testing;
+    var d: Drags = .{};
+    // The view never took any of it: nothing to tell.
+    d.grab(7, 10, 20, 0);
+    try t.expect(!d.skip(7));
+    try t.expect(!d.owes(7) and !d.move(1, 1, 1));
+    // It took the grab, and then didn't ask about a move.
+    d.grab(7, 10, 20, 0);
+    try t.expectEqual(Drag.Phase.grab, d.next(7).?.phase);
+    try t.expect(d.move(15, 20, 1));
+    try t.expect(d.skip(7));
+    // Nothing waits, and the rest of the drag goes nowhere.
+    try t.expect(!d.waiting() and !d.move(30, 20, 2) and !d.release(30, 20, 3));
+    try t.expect(d.owes(7) and d.next(8) == null);
+    // Taken hold of again, and not asked about that either: the first one's end still comes.
+    d.grab(7, 40, 50, 4);
+    try t.expect(!d.skip(7) and d.owes(7));
+    // Taken hold of again first: the old drag ends before the new one begins.
+    d.grab(7, 40, 50, 4);
+    const end = d.next(7).?;
+    try t.expectEqual(Drag{ .phase = .cancel, .x = 10, .y = 20 }, end);
+    try t.expectEqual(Drag.Phase.grab, d.next(7).?.phase);
+    // Its end taken, only a drag the view knows nothing of is left out.
+    _ = d.release(40, 50, 5);
+    try t.expectEqual(Drag.Phase.release, d.next(7).?.phase);
+    d.grab(7, 0, 0, 6);
+    try t.expect(!d.skip(7) and !d.owes(7));
+    // A handle that goes takes this with it, and of more than fit the oldest go.
+    for (1..7) |id| {
+        d.grab(id, 0, 0, 0);
+        _ = d.next(id);
+        d.cancel(0);
+        try t.expect(d.skip(id));
+    }
+    try t.expect(!d.owes(1) and !d.owes(2) and d.owes(3) and d.owes(6));
+    d.drop(4);
+    try t.expect(d.owes(3) and !d.owes(4) and d.owes(5));
 }
