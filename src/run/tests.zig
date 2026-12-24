@@ -484,6 +484,26 @@ test "a suspended window builds nothing, gives its spare buffer back, and catche
     };
 }
 
+test "a suspended window answers a new size with the view at that size" {
+    const suspended = wl.protocol.xdg_toplevel.State.suspended;
+    var l: Live = undefined;
+    try l.startWith(.{ .watchdog_ns = 10 * std.time.ns_per_s }, .{ .size = .{ 201, 61 }, .view = Slide.view });
+    defer l.stop();
+    try l.turn(6);
+    const s = &l.r.window.surface;
+    try l.comp.send(&l.display.conn, setState, .{suspended});
+    try l.comp.send(&l.display.conn, Compositor.configureToplevel, .{ s.id, 301, 91 });
+    try l.turn(2);
+    // zui review 2026-12-24, IS-2: the frame it answers with was the old size's.
+    try testing.expectEqual([3]u32{ 301, 91, 120 }, l.r.built);
+    try testing.expect(!s.must_commit);
+    // The answer given, it builds no more.
+    const builds = l.r.builds;
+    l.r.ui.needs = true;
+    try l.turn(3);
+    try testing.expectEqual(builds, l.r.builds);
+}
+
 test "a paced resize builds once per frame callback, at the last size" {
     var l: Live = undefined;
     try l.startWith(.{ .frames = .held, .watchdog_ns = 10 * std.time.ns_per_s }, .{ .size = .{ 200, 60 }, .view = Slide.view, .pace_resize = true });

@@ -141,7 +141,7 @@ pub const Incoming = union(enum) {
     dropped,
 };
 
-/// How something dragged in is taken.
+/// How something dragged in is taken. Neither copied nor moved is a refusal.
 pub const Take = struct {
     /// The kind that will be read: one it has (`Clipboard.incomingHas`).
     kind: Kind,
@@ -332,7 +332,10 @@ pub const Clipboard = struct {
             .data_offer => |e| {
                 const free = for (&c.offers) |*o| {
                     if (o.id == 0) break o;
-                } else &c.offers[0];
+                } else for (&c.offers) |*o| {
+                    // The clipboard and what is dragged are in use; the others nobody named since.
+                    if (o.id != c.selection and o.id != c.dragged) break o;
+                } else unreachable;
                 if (free.id != 0) try c.drop(free.id);
                 free.* = .{ .id = e.id };
             },
@@ -393,8 +396,10 @@ pub const Clipboard = struct {
                 if (c.out.over == 0) return;
                 c.out.over = 0;
                 c.out.held = false;
+                // The app has what it dragged itself, and nobody else reads it now.
                 c.forget(&c.out.own);
-                c.drag_event = .dropped;
+                // A compositor may drop what was refused, or what is refused as it lets go.
+                c.drag_event = if (c.out.accepted == true) .dropped else .ended;
             },
         }
     }
@@ -549,7 +554,7 @@ pub const Clipboard = struct {
         const o = c.offer(c.dragged) orelse return;
         const mime = if (how) |h| mime: {
             const i = @backingInt(h.kind);
-            if (o.has[i] == absent) return c.acceptIncoming(null);
+            if (o.has[i] == absent or !(h.copy or h.move)) return c.acceptIncoming(null);
             break :mime names[i][o.has[i]];
         } else null;
         try p.wl_data_offer.accept(c.conn, o.id, c.in.serial, mime);

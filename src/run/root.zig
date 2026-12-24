@@ -238,8 +238,9 @@ pub fn Runner(comptime State: type) type {
             const size = r.window.size();
             const scale = s.wanted();
             const fresh = size[0] != r.built[0] or size[1] != r.built[1] or scale.per120 != r.built[2];
-            const ready = s.configured and size[0] > 0 and size[1] > 0 and !r.window.states.suspended and
-                !s.waiting();
+            // Hidden, it builds only for the frame that answers a configure: that one has its size.
+            const hidden = r.window.states.suspended and !s.must_commit;
+            const ready = s.configured and size[0] > 0 and size[1] > 0 and !hidden and !s.waiting();
             if (ready and (fresh or r.ui.needsFrameAt(now))) try r.build(size, scale, now);
             s.animate(r.ui.animating);
             if (r.window.wantsFrame()) if (try r.window.begin()) |frame| {

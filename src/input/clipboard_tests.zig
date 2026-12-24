@@ -553,6 +553,19 @@ test "dragging out: dropped on ourselves, refused, given up, and replaced" {
         try testing.expect(!b.clip.dragging());
     }
     try testing.expectEqual(2, b.h.comp.sources_destroyed);
+    // Let go where it isn't taken, by a compositor that says `drop` all the same, or that hadn't
+    // heard (zui review 2026-12-24, IS-3).
+    for ([_]?bool{ null, false }) |answer| {
+        try b.clip.drag(.{ .uris = "file:///a\r\n" }, .{ .origin = s, .serial = 1 });
+        try b.pump();
+        try says(&b, .{ .over = .{ .surface = s, .x = 1, .y = 1 } }, Compositor.dragEnter, .{ s, 1, 1 });
+        if (answer) |yes| {
+            try b.clip.acceptDrag(!yes);
+            try b.clip.acceptDrag(yes);
+        }
+        try says(&b, .ended, Compositor.dragEvent, .{drop});
+        try testing.expect(!b.clip.dragging());
+    }
     // Refused or given up over ourselves: it is over, and the leave after it says nothing.
     try b.clip.drag(.{ .uris = "file:///a\r\n" }, .{ .origin = s, .serial = 1 });
     try b.pump();
@@ -565,14 +578,14 @@ test "dragging out: dropped on ourselves, refused, given up, and replaced" {
     b.clip.endDrag();
     try b.pump();
     try testing.expect(!b.clip.dragging());
-    try testing.expectEqual(4, b.h.comp.sources_destroyed);
+    try testing.expectEqual(6, b.h.comp.sources_destroyed);
     // One that another app has yet to read goes when the next begins.
     try b.clip.drag(.{ .uris = "file:///a\r\n" }, .{ .origin = s, .serial = 1 });
     try b.pump();
     try says(&b, .ended, Compositor.dragSource, .{performed});
     try b.clip.drag(.{ .uris = "file:///b\r\n" }, .{ .origin = s, .serial = 1 });
     try b.pump();
-    try testing.expectEqual(5, b.h.comp.sources_destroyed);
+    try testing.expectEqual(7, b.h.comp.sources_destroyed);
     // What another app drags over the window meanwhile isn't possible, and after it is refused.
     b.clip.endDrag();
     try says(&b, null, Compositor.dragOver, .{ s, &[_][]const u8{"text/uri-list"}, true });
@@ -768,6 +781,52 @@ test "dragging in: not taken, left, not wanted after all, and what the other app
     try b.clip.finishIncoming(true);
     try tells(&b, &.{});
     try testing.expectEqual(.cancelled, in.state);
+}
+
+/// Offers nobody says what for: no `selection`, no `enter`.
+fn offerIdly(comp: *Compositor, count: usize) anyerror!void {
+    for (0..count) |_| {
+        const id = try comp.fake.conn.create(&p.wl_data_offer.interface, comp.fake.conn.version(comp.data_device));
+        try comp.fake.post(p.wl_data_device, comp.data_device, .{ .data_offer = .{ .id = id } });
+    }
+}
+
+test "offers without a use never push out the clipboard, or what was dropped" {
+    var b: Bench = undefined;
+    try b.init(.{});
+    defer b.deinit();
+    const s = try b.h.surface();
+    try b.send(Compositor.offerSelection, .{&[_][]const u8{"text/plain"}});
+    try b.send(Compositor.dragIn, .{ s, 1, 1, list, Action.copy });
+    try b.clip.acceptIncoming(.{ .kind = .uris });
+    try b.pump();
+    try b.send(Compositor.dragInLetGo, .{});
+    // zui review 2026-12-24, IS-1: the first of the four went, whatever it was.
+    try b.send(offerIdly, .{9});
+    try testing.expect(b.clip.has(.text) and b.clip.incomingHas(.uris));
+    try b.clip.finishIncoming(true);
+    try b.pump();
+    try testing.expectEqual(.finished, b.h.comp.incoming.state);
+}
+
+test "a take that neither copies nor moves is a refusal" {
+    var b: Bench = undefined;
+    try b.init(.{});
+    defer b.deinit();
+    const s = try b.h.surface();
+    try b.send(Compositor.dragIn, .{ s, 1, 1, list, Action.copy });
+    try b.clip.acceptIncoming(.{ .kind = .uris });
+    try tells(&b, &.{.{ .action = .copy }});
+    try b.clip.acceptIncoming(.{ .kind = .uris, .copy = false });
+    // Let go before the compositor heard of it (zui review 2026-12-24, IS-4).
+    try b.h.comp.fake.call(struct {
+        fn drop(_: *wl.testing.Fake, context: ?*anyopaque) anyerror!void {
+            const comp: *Compositor = @ptrCast(@alignCast(context.?));
+            try comp.dragEvent(.{ .drop = .{} });
+        }
+    }.drop, &b.h.comp);
+    try tells(&b, &.{.out});
+    try testing.expect(!b.h.comp.incoming.accepted);
 }
 
 test "dragging in: not before version 3, and never mixed up with a drag of ours" {
