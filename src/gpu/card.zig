@@ -52,6 +52,7 @@ pub const Card = struct {
     layout_count: usize = 0,
     program: u32 = 0,
     size_at: c_int = 0,
+    tone_at: c_int = 0,
     array: u32 = 0,
     shapes: u32 = 0,
     room: usize = 0,
@@ -181,6 +182,10 @@ pub const Card = struct {
 
     fn build(card: *Card, why: ?*[]const u8) OpenError!void {
         const gl = card.gl;
+        // Two numbers a channel for what a pixel gets, and how much of what is there goes: Mesa has it for all but the
+        // oldest cards, and so has NVIDIA.
+        const two = "GL_EXT_blend_func_extended";
+        if (std.mem.find(u8, std.mem.span(gl.glGetString(0x1F03) orelse ""), two) == null) return no(why, two);
         card.program = gl.glCreateProgram();
         for ([_]u32{ 0x8B31, 0x8B30 }, [_][*:0]const u8{ @embedFile("shape.vert"), @embedFile("shape.frag") }) |kind, text| {
             const s = gl.glCreateShader(kind);
@@ -202,6 +207,7 @@ pub const Card = struct {
         if (ok == 0) return no(why, "the program doesn't link");
         gl.glUseProgram(card.program);
         card.size_at = gl.glGetUniformLocation(card.program, "u_size");
+        card.tone_at = gl.glGetUniformLocation(card.program, "u_tone");
         gl.glUniform1i(gl.glGetUniformLocation(card.program, "u_letters"), 0);
         gl.glUniform1i(gl.glGetUniformLocation(card.program, "u_pictures"), 1);
         gl.glGenVertexArrays(1, &card.array);
@@ -213,15 +219,17 @@ pub const Card = struct {
         gl.glVertexAttribPointer(1, 4, 0x1402, 0, step, @offsetOf(Shape, "clip"));
         gl.glVertexAttribPointer(2, 4, bytes, 1, step, @offsetOf(Shape, "fill"));
         gl.glVertexAttribPointer(3, 4, bytes, 1, step, @offsetOf(Shape, "edge"));
-        gl.glVertexAttribPointer(4, 4, float, 0, step, @offsetOf(Shape, "more"));
-        gl.glVertexAttribPointer(5, 3, float, 0, step, @offsetOf(Shape, "radius"));
-        gl.glVertexAttribIPointer(6, 1, bytes, step, @offsetOf(Shape, "kind"));
-        for (0..7) |i| {
+        gl.glVertexAttribPointer(4, 4, bytes, 1, step, @offsetOf(Shape, "low"));
+        gl.glVertexAttribPointer(5, 4, bytes, 1, step, @offsetOf(Shape, "ground"));
+        gl.glVertexAttribPointer(6, 4, 0x1402, 0, step, @offsetOf(Shape, "own"));
+        gl.glVertexAttribPointer(7, 3, float, 0, step, @offsetOf(Shape, "radius"));
+        gl.glVertexAttribIPointer(8, 1, bytes, step, @offsetOf(Shape, "kind"));
+        for (0..9) |i| {
             gl.glEnableVertexAttribArray(@intCast(i));
             gl.glVertexAttribDivisor(@intCast(i), 1);
         }
-        gl.glEnable(0x0BE2); // blending: what is there shows through by what the colour leaves
-        gl.glBlendFunc(1, 0x0303);
+        gl.glEnable(0x0BE2); // blending: what is there stays by what the shader's second colour leaves of it
+        gl.glBlendFunc(1, 0x88FA);
         gl.glEnable(0x0C11); // scissor
         gl.glPixelStorei(0x0CF5, 1); // rows lie close together
         gl.glPixelStorei(0x0D05, 1);
@@ -382,17 +390,19 @@ pub const Card = struct {
         gl.glTexSubImage2D(texture_2d, 0, at.x, at.y, at.width, at.height, if (at.picture) 0x1908 else 0x1903, bytes, pixels.ptr);
     }
 
-    /// Paints `shapes`, which a gate has passed for this window and this app, over `background` inside `area`. Returns
+    /// Paints `shapes`, which a gate has passed for this window and this app, over `base` inside `area`. Returns
     /// a file that turns readable when the card is done; close it.
-    pub fn paint(card: *Card, s: *const Sheet, g: *const Guest, shapes: []const Shape, area: draw.DeviceRect, background: [4]u8) Error!os.sys.fd_t {
+    pub fn paint(card: *Card, s: *const Sheet, g: *const Guest, shapes: []const Shape, area: draw.DeviceRect, base: shape_mod.Base) Error!os.sys.fd_t {
         const gl = card.gl;
         const inside = area.meet(.whole(s.width, s.height));
         gl.glBindFramebuffer(framebuffer, s.buffer);
         gl.glViewport(0, 0, @intCast(s.width), @intCast(s.height));
         gl.glUniform2f(card.size_at, @floatFromInt(s.width), @floatFromInt(s.height));
+        gl.glUniform2f(card.tone_at, part(base.light), part(base.dark));
         if (!inside.isEmpty()) {
             gl.glScissor(inside.x0, inside.y0, @intCast(inside.width()), @intCast(inside.height()));
-            gl.glClearColor(part(background[0]), part(background[1]), part(background[2]), part(background[3]));
+            const under = base.color;
+            gl.glClearColor(part(under[0]), part(under[1]), part(under[2]), part(under[3]));
             gl.glClear(0x4000);
             if (shapes.len > 0) {
                 const data = std.mem.sliceAsBytes(shapes);

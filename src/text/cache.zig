@@ -214,7 +214,9 @@ pub const GlyphCache = struct {
             return .{ .id = face_id, .face = face, .size = if (some) @intFromFloat(@round(px_size * 16)) else 0, .variation = face.variationKey() };
         }
 
-        fn key(s: *const Sized, id: u16, quarter: u2) u64 {
+        /// What stands for glyph `id`, `quarter` quarters of a pixel right of a whole one. Never 0. Another
+        /// `variation` of the same face has the same.
+        pub fn key(s: *const Sized, id: u16, quarter: u2) u64 {
             return (1 << 63) | (@as(u64, s.id) << 42) | (@as(u64, s.size) << 18) | (@as(u64, id) << 2) | quarter;
         }
     };

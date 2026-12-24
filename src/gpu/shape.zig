@@ -6,6 +6,7 @@
 //! nothing to run.
 
 const std = @import("std");
+const draw = @import("draw");
 
 /// How a shape is filled.
 pub const Kind = enum(u8) {
@@ -15,25 +16,32 @@ pub const Kind = enum(u8) {
     shadow = 1,
     /// A mark of one byte a pixel, in the shape's colour.
     letter = 2,
-    /// A mark in its own colours, premultiplied.
+    /// A mark in its own colours, premultiplied, with round corners if it has a radius.
     picture = 3,
 };
 
 /// One rectangle to fill, in device pixels. Colours are premultiplied `r, g, b, a`.
 pub const Shape = extern struct {
-    /// Left, top, width, height. For a letter or a picture only the first two count: its mark has the size.
+    /// Left, top, width, height: between pixels, for a box that moves. For a letter or a picture only the first two
+    /// count: its mark has the size.
     rect: [4]f32,
     /// The pixels it may touch: left, top, right, bottom. Never outside the window.
     clip: [4]i16,
     fill: [4]u8 = @splat(0),
     /// A box: its border's colour at the top. A shadow: the box's corner radius in 256ths of a pixel (`radiusBytes`).
     edge: [4]u8 = @splat(0),
-    /// A box: its border's colour at the bottom, 0 to 1. A shadow: the box it belongs to, as its middle and half its
-    /// size. A letter or picture: the painter puts its place in the atlas here; what the app wrote is dropped.
-    more: [4]f32 = @splat(0),
+    /// A box: its border's colour at the bottom.
+    low: [4]u8 = @splat(0),
+    /// What it lies on, as far as the app knows. Edges mix by light (`draw.Tone`), and for that the shader has to know
+    /// both colours, but can't read what is there. A wrong one costs a little of the edge's look.
+    ground: [4]u8 = @splat(0),
+    /// A shadow: the box it belongs to, as left, top, right, bottom. A letter or picture: the painter puts its place in
+    /// the atlas here; what the app wrote is dropped.
+    own: [4]i16 = @splat(0),
     radius: f32 = 0,
     exponent: f32 = 2,
-    /// A box: the border's width. A shadow: the Gaussian's standard deviation.
+    /// A box: the border's width. A shadow: the Gaussian's standard deviation. A letter or picture: how much of a pixel
+    /// lower it lies, under 1, for one that moves.
     width: f32 = 0,
     /// A `Kind`, as a plain number: the other side may have written anything.
     kind: u8,
@@ -45,7 +53,7 @@ pub const Shape = extern struct {
         // The shader reads it as it lies (card.zig).
         std.debug.assert(@sizeOf(Shape) == 64);
         std.debug.assert(@offsetOf(Shape, "clip") == 16 and @offsetOf(Shape, "fill") == 24 and @offsetOf(Shape, "edge") == 28);
-        std.debug.assert(@offsetOf(Shape, "more") == 32 and @offsetOf(Shape, "radius") == 48 and @offsetOf(Shape, "kind") == 60);
+        std.debug.assert(@offsetOf(Shape, "low") == 32 and @offsetOf(Shape, "ground") == 36 and @offsetOf(Shape, "own") == 40 and @offsetOf(Shape, "radius") == 48 and @offsetOf(Shape, "kind") == 60);
     }
 };
 
@@ -55,6 +63,22 @@ pub fn radiusBytes(radius: f32) [4]u8 {
     std.mem.writeInt(u32, &out, @intFromFloat(@round(std.math.clamp(radius, 0, far) * 256)), .little);
     return out;
 }
+
+/// What a window's shapes lie on, and how their edges mix with it.
+pub const Base = extern struct {
+    /// Premultiplied `r, g, b, a`.
+    color: [4]u8 = @splat(0),
+    /// `draw.Tone`, in 255ths.
+    light: u8 = 0,
+    dark: u8 = 0,
+    spare: [2]u8 = @splat(0),
+
+    /// `background` with edges mixed as `tone` says.
+    pub fn of(background: draw.Color, tone: draw.Tone) Base {
+        const p = background.premultiplied();
+        return .{ .color = .{ p.r, p.g, p.b, p.a }, .light = draw.color.byte(tone.light), .dark = draw.color.byte(tone.dark) };
+    }
+};
 
 /// The farthest any coordinate may lie from the window's corner, and the largest size.
 pub const far: f32 = 1 << 20;

@@ -73,7 +73,7 @@ const Paper = struct {
         p.marks += 1;
     }
 
-    pub fn paint(p: *Paper, s: *const Sheet, _: *const Guest, shapes: []const Shape, area: draw.DeviceRect, _: [4]u8) gpu.card.Error!sys.fd_t {
+    pub fn paint(p: *Paper, s: *const Sheet, _: *const Guest, shapes: []const Shape, area: draw.DeviceRect, _: gpu.shape.Base) gpu.card.Error!sys.fd_t {
         if (p.lost) return error.Lost;
         const inside = area.meet(.whole(s.width, s.height));
         std.debug.assert(inside.isEmpty() or (inside.x0 >= 0 and inside.y0 >= 0 and inside.x1 <= s.width and inside.y1 <= s.height));
@@ -186,7 +186,7 @@ test "an app gets its pictures and its frames, and nothing is left behind" {
 
         var m = try simple();
         defer m.deinit();
-        try testing.expect(l.frame(2, 1, &m, .whole(100, 50), .hex(0xffffff)));
+        try testing.expect(l.frame(2, 1, &m, .whole(100, 50)));
         const d = (try h.next(&l)).done;
         sys.close(d.fence);
         try testing.expectEqual(l.serial, d.serial);
@@ -220,14 +220,14 @@ test "an app isn't heard before the card has done its last frame, and holds up n
         (try h.next(l)).buffers.close();
     }
     h.paper.slow = true;
-    try testing.expect(a.frame(0, 0, &m, .whole(100, 50), .hex(0)));
+    try testing.expect(a.frame(0, 0, &m, .whole(100, 50)));
     const first = (try h.next(&a)).done;
     h.paper.slow = false;
-    try testing.expect(a.frame(0, 0, &m, .whole(100, 50), .hex(0)));
+    try testing.expect(a.frame(0, 0, &m, .whole(100, 50)));
     // The other app's frames go on.
     for (0..5) |_| {
         m.afresh = true;
-        try testing.expect(b.frame(0, 0, &m, .whole(100, 50), .hex(0)));
+        try testing.expect(b.frame(0, 0, &m, .whole(100, 50)));
         sys.close((try h.next(&b)).done.fence);
     }
     try testing.expectEqual(null, a.next());
@@ -293,7 +293,7 @@ test "what no working app says ends the conversation, and only that one" {
         try testing.expectEqual(said, std.enums.fromInt(talk.Answer.Reason, last.count).?);
 
         m.afresh = true;
-        try testing.expect(honest.frame(0, 0, &m, .whole(100, 50), .hex(0)));
+        try testing.expect(honest.frame(0, 0, &m, .whole(100, 50)));
         sys.close((try h.next(&honest)).done.fence);
     }
     try testing.expectEqual(1, h.painter.count());
@@ -318,11 +318,11 @@ test "an app that wants too much is refused, and may go on with less" {
     var m: gpu.Maker = .init(gpa);
     defer m.deinit();
     try m.shapes.appendNTimes(gpa, .{ .rect = .{ 0, 0, 3840, 2160 }, .clip = .{ 0, 0, 3840, 2160 }, .kind = 1, .width = 90 }, 400);
-    try testing.expect(l.frame(0, 0, &m, .whole(3840, 2160), .hex(0)));
+    try testing.expect(l.frame(0, 0, &m, .whole(3840, 2160)));
     try testing.expectEqual(.too_much_work, (try h.next(&l)).refused.why.?);
     try testing.expectEqual(0, h.paper.frames);
     m.shapes.shrinkRetainingCapacity(3);
-    try testing.expect(l.frame(0, 0, &m, .whole(3840, 2160), .hex(0)));
+    try testing.expect(l.frame(0, 0, &m, .whole(3840, 2160)));
     sys.close((try h.next(&l)).done.fence);
     try h.close();
 }
@@ -344,7 +344,7 @@ test "no process can take every seat, and a lost card is told to all" {
     h.paper.lost = true;
     var m = try simple();
     defer m.deinit();
-    try testing.expect(some[1].frame(0, 0, &m, .whole(100, 50), .hex(0)));
+    try testing.expect(some[1].frame(0, 0, &m, .whole(100, 50)));
     try testing.expectError(error.Lost, h.next(&some[1]));
     const path = h.path;
     try h.close();
@@ -477,7 +477,7 @@ test "fuzz: the painter, with an app that writes and says anything" {
         };
         if (round % 8 == 0) {
             m.afresh = true;
-            try testing.expect(honest.frame(0, 0, &m, .whole(100, 50), .hex(0)));
+            try testing.expect(honest.frame(0, 0, &m, .whole(100, 50)));
             sys.close((try h.next(&honest)).done.fence);
             try testing.expectEqual([4]f32{ 7, 8, 4, 5 }, h.paper.last.?.rect);
         }

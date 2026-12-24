@@ -82,7 +82,7 @@ fn rehearse(card: *gpu.Card) gpu.card.Error!void {
     try card.putMark(&guest, .{ .width = 4, .height = 4 }, &px);
     var shapes: [4]gpu.Shape = undefined;
     for (&shapes, 0..) |*s, kind| s.* = .{ .rect = .{ 1, 1, 2, 2 }, .clip = .{ 0, 0, 64, 64 }, .kind = @intCast(kind), .width = 1 };
-    const fence = try card.paint(&sheet, &guest, &shapes, .whole(64, 64), @splat(255));
+    const fence = try card.paint(&sheet, &guest, &shapes, .whole(64, 64), .{ .color = @splat(255) });
     defer sys.close(fence);
     var wait = [_]linux.pollfd{.{ .fd = fence, .events = linux.POLL.IN, .revents = 0 }};
     sys.poll(&wait, 5 * std.time.ns_per_s) catch {};

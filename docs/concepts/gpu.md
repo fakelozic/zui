@@ -19,9 +19,14 @@ An app never opens the card and never loads its driver.
 - **Marks**: the pixels of a letter or a picture. Each crosses once, gets a number, and is named by it.
 - **Pictures**: for each window up to three, as files (dmabufs) that a compositor can show without copying.
 
-`Maker` turns a `draw.List` into shapes and marks. What the four kinds can't show (icons, gradients, emoji, scaled images), zui's own
-canvas paints once, and it crosses as a picture. A line of text keeps its shapes, so scrolling makes few new ones. When a
-frame has something too big for all this, `make` says `cannot`, and the app paints it on the processor.
+`Maker` turns a `draw.List` into shapes and marks. An icon is a mark like a letter: which part of each pixel it covers, once, and
+its colour in the shape, so a hover sends nothing new. What the four kinds can't show (gradients, emoji, images, dithered
+light), zui's own canvas paints once, and it crosses as a picture. A line of text keeps its shapes, so scrolling makes few
+new ones. When a frame has something too big for all this, `make` says `cannot`, and the app paints it on the processor.
+
+Edges [mix by light](drawing.md), for which one has to know what is under them. A shader can't read that, so each shape also says
+what it lies on. `Maker` keeps track of the boxes, gradients and images it has drawn, and cuts a line or an icon in two where
+one of them ends.
 
 ## The app's side
 
@@ -48,8 +53,8 @@ while (link.next()) |event| switch (event) {
 };
 
 // A frame. One at a time: ask `free` before `make`.
-if (link.free() and try maker.make(&list, scale, size, damage, &words) == .yes)
-    _ = link.frame(0, buffer, &maker, damage, background);
+if (link.free() and try maker.make(&list, scale, size, damage, &words, background) == .yes)
+    _ = link.frame(0, buffer, &maker, damage);
 ```
 
 ## The painter's side
@@ -105,9 +110,12 @@ if (!held.all()) return error.NotLockedIn;
 
 ## Does it look the same?
 
-Within 2 of 255 in every channel, for boxes, shadows, letters, icons, gradients and pictures, at 100, 125, 133, 150 and 200%, on
-glass and on a solid window. `zig build test-card` compares each pixel with the canvas's. It needs a card and
-shows nothing on the screen; without one it skips itself.
+Within 2 of 255 in every channel (3 in a pixel or two), for boxes, shadows, letters, icons, gradients and pictures, at rest and
+moving by parts of a pixel, at 100, 125, 133, 150 and 200%, on glass and on a solid window. `zig build test-card` compares each
+pixel with the canvas's. It needs a card and shows nothing on the screen; without one it skips itself.
+
+One case is further off: ink on ink, such as a word that crosses another. The shape says which box it lies on, not which word, so
+the pixels where both have an edge are up to 15 of 255 lighter or darker.
 
 On an RTX 3060, a 1080p page with 200 lines of text went from the app's draw list to the finished picture in 0.31 ms (p95 0.49), over
 the socket and back. The painter was ready 58 ms after it was started, and 0.23 s after a first connection that systemd had

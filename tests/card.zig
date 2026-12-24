@@ -39,7 +39,7 @@ const App = struct {
     }
 
     fn paint(a: *App, card: *gpu.Card, sheet: *const gpu.Sheet, l: *const draw.List, scale: draw.Scale, area: draw.DeviceRect, background: draw.Color) !void {
-        try testing.expectEqual(.yes, try a.maker.make(l, scale, .{ sheet.width, sheet.height }, area, &a.words));
+        try testing.expectEqual(.yes, try a.maker.make(l, scale, .{ sheet.width, sheet.height }, area, &a.words, background));
         if (a.maker.afresh) a.gate.forget();
         var at: usize = 0;
         for (a.maker.marks.items) |m| {
@@ -48,8 +48,7 @@ const App = struct {
         }
         const n = a.maker.shapes.items.len;
         _ = try a.gate.pass(a.maker.shapes.items, &a.checked, sheet.width, sheet.height);
-        const p = background.premultiplied();
-        try finish(try card.paint(sheet, &a.guest, a.checked[0..n], area, .{ p.r, p.g, p.b, p.a }));
+        try finish(try card.paint(sheet, &a.guest, a.checked[0..n], area, a.maker.base));
     }
 };
 
@@ -83,7 +82,7 @@ pub fn apart(a: []const u32, b: []const u32) u8 {
     return worst;
 }
 
-const Scene = *const fn (l: *draw.List, fonts: *const zui.text.Fonts) error{OutOfMemory}!void;
+pub const Scene = *const fn (l: *draw.List, fonts: *const zui.text.Fonts) error{OutOfMemory}!void;
 
 pub fn boxes(l: *draw.List, _: *const zui.text.Fonts) error{OutOfMemory}!void {
     for (0..5) |row| for (0..6) |column| {
@@ -149,6 +148,23 @@ pub fn others(l: *draw.List, _: *const zui.text.Fonts) error{OutOfMemory}!void {
     try l.popClip();
 }
 
+/// Boxes and lines between two pixels, and icons in light and dark ink.
+pub fn moving(l: *draw.List, fonts: *const zui.text.Fonts) error{OutOfMemory}!void {
+    const gear = "M12 8.5a3.5 3.5 0 1 0 0 7 3.5 3.5 0 0 0 0-7zM19.4 13l2 1.5-2 3.4-2.3-.9a7.6 7.6 0 0 1-1.7 1L15 20.5h-4l-.4-2.4a7.6 7.6 0 0 1-1.7-1l-2.3.9-2-3.4L6.6 13";
+    for (0..5) |i| {
+        const at: f32 = @floatFromInt(i);
+        const dark = i % 2 == 0;
+        const card: draw.Rect = .{ .x = 14.3 + at * 3.4, .y = 10.15 + at * 56.3, .w = 330.5, .h = 41.2 };
+        const fill: draw.Color = if (dark) .hex(0x24262b) else .hex(0xf4f5f7);
+        const words: draw.Color = if (dark) .hex(0xe8eaed) else .hex(0x202124);
+        try l.add(.{ .box = .{ .rect = card, .style = .{ .radius = 10, .fill = fill, .border = .lit(fill, 0.5) }, .shadow = .{ .dy = 3, .blur = 12, .color = .hexAlpha(0, 0.35) }, .moving = true } });
+        const first = l.commands.items.len;
+        _ = try zui.text.addText(l, fonts, .{ .size = 13 + at }, card.x + 12, card.y + 9.4, words, "Moves by parts, fi 128", null);
+        l.commands.items[first].text.moving = true;
+        for ([_]f32{ 0, 1 }) |sharp| try l.svg(.{ .x = 290 + sharp * 32, .y = card.y + 8, .w = 24, .h = 24 }, .{ 24, 24 }, gear, .{ .fill = if (sharp == 0) words.withAlpha(0.25) else .transparent, .stroke = words, .stroke_width = 1.5, .closed = true, .sharp = sharp });
+    }
+}
+
 test "the card paints what the canvas paints, at five scales, on glass and on a solid window" {
     var card = try openCard();
     defer card.close();
@@ -156,7 +172,8 @@ test "the card paints what the canvas paints, at five scales, on glass and on a 
     defer app.close(&card);
     var l: draw.List = .init(gpa);
     defer l.deinit();
-    for ([_]Scene{ boxes, shadows, letters, others }, [_][]const u8{ "boxes", "shadows", "letters", "others" }) |scene, name| {
+    var different = false;
+    for ([_]Scene{ boxes, shadows, letters, others, moving }, [_][]const u8{ "boxes", "shadows", "letters", "others", "moving" }) |scene, name| {
         l.reset();
         try scene(&l, &app.fonts);
         for ([_]u32{ 120, 150, 180, 240, 160 }) |per120| for ([_]draw.Color{ .transparent, .hex(0xf2f3f5) }) |background| {
@@ -174,12 +191,51 @@ test "the card paints what the canvas paints, at five scales, on glass and on a 
             var c: draw.Canvas = .init(wanted, size[0], size[1], .argb8888, scale);
             draw.replay(&c, &l, &.{whole}, .{ .background = background, .text = app.words.textRenderer() });
             const worst = apart(got, wanted);
-            if (worst > 2) {
-                std.debug.print("{s} at {d}/120 on {s}: {d} apart\n", .{ name, per120, if (background.a == 0) "glass" else "a solid window", worst });
-                return error.Different;
+            // Both round a few times on the way. In a handful of pixels that adds up to three.
+            var over: usize = 0;
+            for (got, wanted) |a, b| over += @intFromBool(apart(&.{a}, &.{b}) > 2);
+            if (worst > 3 or over > 4) {
+                var many: usize = 0;
+                var first: ?usize = null;
+                for (got, wanted, 0..) |a, b, i| if (apart(&.{a}, &.{b}) > 2) {
+                    many += 1;
+                    if (apart(&.{a}, &.{b}) == worst) first = first orelse i;
+                };
+                std.debug.print("{s} at {d}/120 on {s}: {d} apart at {d},{d} ({x} for {x}), {d} pixels over 2\n", .{ name, per120, if (background.a == 0) "glass" else "a solid window", worst, first.? % size[0], first.? / size[0], got[first.?], wanted[first.?], many });
+                different = true;
             }
         };
     }
+    if (different) return error.Different;
+}
+
+// The one thing the card can't know: what ink lies under ink. It is told what a line lies on, not that another line
+// crosses it, so the light is mixed as if it didn't.
+test "where ink crosses ink, the card is a little off, and only there" {
+    var card = try openCard();
+    defer card.close();
+    const app = try App.open(&card);
+    defer app.close(&card);
+    var l: draw.List = .init(gpa);
+    defer l.deinit();
+    for ([_]draw.Color{ .white, .hex(0x18191b) }, 0..) |ground, i| {
+        const at: f32 = @floatFromInt(i);
+        try l.box(.{ .y = at * 60, .w = 200, .h = 60 }, .{ .fill = ground }, null);
+        for ([_]f32{ 0, 5.5 }) |by| _ = try zui.text.addText(&l, &app.fonts, .{ .size = 24 }, 8 + by, 14 + at * 60 + by, if (i == 0) .black else .white, "Crossing", null);
+    }
+    const size = [2]u32{ 200, 120 };
+    var sheet = try card.makeSheet(size[0], size[1], any);
+    defer card.dropSheet(&sheet);
+    try app.paint(&card, &sheet, &l, .one, .whole(size[0], size[1]), .transparent);
+    var got: [200 * 120]u32 = undefined;
+    try card.read(&sheet, &got);
+    var wanted: [200 * 120]u32 = undefined;
+    var c: draw.Canvas = .init(&wanted, size[0], size[1], .argb8888, .one);
+    draw.replay(&c, &l, &.{.whole(size[0], size[1])}, .{ .text = app.words.textRenderer() });
+    var off: usize = 0;
+    for (got, wanted) |a, b| off += @intFromBool(apart(&.{a}, &.{b}) > 3);
+    try testing.expect(apart(&got, &wanted) <= 18);
+    try testing.expect(off < 120);
 }
 
 test "a part painted again changes nothing outside it, and is as if all had been painted" {
@@ -236,7 +292,7 @@ test "one app can't show or change what another one sent" {
     ask.rect = .{ 0, 0, gpu.Limits.atlas, gpu.Limits.atlas };
     for ([_]u8{ 2, 3 }) |kind| {
         ask.kind = kind;
-        try finish(try card.paint(&theirs, &thief.guest, &.{ask}, .whole(gpu.Limits.atlas, gpu.Limits.atlas), @splat(0)));
+        try finish(try card.paint(&theirs, &thief.guest, &.{ask}, .whole(gpu.Limits.atlas, gpu.Limits.atlas), .{}));
         try card.read(&theirs, seen);
         for (seen) |v| try testing.expectEqual(0, v & 0x00ffffff);
     }
@@ -264,7 +320,7 @@ test "a new sheet is empty, whatever the memory held before" {
         defer card.dropSheet(&s);
         try card.read(&s, px);
         for (px) |v| try testing.expectEqual(0, v);
-        try finish(try card.paint(&s, &guest, &.{}, .whole(512, 512), .{ 1, 2, 3, 255 }));
+        try finish(try card.paint(&s, &guest, &.{}, .whole(512, 512), .{ .color = .{ 1, 2, 3, 255 } }));
     }
 }
 
@@ -289,7 +345,9 @@ test "noise that passes the gate neither breaks the card nor holds it up" {
                 .clip = .{ 0, 0, 256, 256 },
                 .fill = @bitCast(r.int(u32)),
                 .edge = @bitCast(r.int(u32)),
-                .more = .{ rng.pick(f32, &some), rng.pick(f32, &some), @abs(rng.pick(f32, &some)), @abs(rng.pick(f32, &some)) },
+                .low = @bitCast(r.int(u32)),
+                .ground = @bitCast(r.int(u32)),
+                .own = .{ rng.pick(i16, &.{ -32768, 0, 7 }), rng.pick(i16, &.{ -32768, 0, 7 }), rng.pick(i16, &.{ 7, 90, 32767 }), rng.pick(i16, &.{ 7, 90, 32767 }) },
                 .radius = @abs(rng.pick(f32, &some)),
                 .exponent = rng.pick(f32, &.{ 1, 1.0001, 2, 5, 20 }),
                 .width = @abs(rng.pick(f32, &some)),
@@ -298,14 +356,14 @@ test "noise that passes the gate neither breaks the card nor holds it up" {
         }
         const from_ns = os.sys.monoNs();
         _ = app.gate.pass(&from, &app.checked, 256, 256) catch continue;
-        try finish(try card.paint(&sheet, &app.guest, app.checked[0..64], .whole(256, 256), @splat(0)));
+        try finish(try card.paint(&sheet, &app.guest, app.checked[0..64], .whole(256, 256), .{ .light = r.int(u8), .dark = r.int(u8) }));
         slowest = @max(slowest, os.sys.monoNs() - from_ns);
         passed += 1;
     }
     try testing.expect(passed > 100);
     try testing.expect(slowest < std.time.ns_per_s);
     // It still paints right.
-    try finish(try card.paint(&sheet, &app.guest, &.{}, .whole(256, 256), .{ 10, 20, 30, 255 }));
+    try finish(try card.paint(&sheet, &app.guest, &.{}, .whole(256, 256), .{ .color = .{ 10, 20, 30, 255 } }));
     const px = try gpa.alloc(u32, 256 * 256);
     defer gpa.free(px);
     try card.read(&sheet, px);

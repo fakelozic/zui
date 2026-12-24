@@ -364,7 +364,7 @@ pub fn Painter(comptime Hand: type) type {
                 else => return error.Nonsense,
             };
             const area: draw.DeviceRect = .{ .x0 = a.area[0], .y0 = a.area[1], .x1 = a.area[2], .y1 = a.area[3] };
-            g.fence = try p.hand.paint(&w.sheets[a.buffer], &r.paints, p.checked[0..a.shapes], area, a.background);
+            g.fence = try p.hand.paint(&w.sheets[a.buffer], &r.paints, p.checked[0..a.shapes], area, a.base);
             try reply(g, &.{ .kind = @backingInt(Answer.Kind.done), .window = a.window, .serial = a.serial }, &.{g.fence});
         }
     };

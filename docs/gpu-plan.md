@@ -14,8 +14,8 @@ Each step ends with its gate, and stops there if the gate fails.
 | 1 | **The lock.** `zui.os.confine` | A program locked in opens, reaches and starts nothing | done |
 | 2 | **Shapes and the card.** `Maker`, `Gate`, `Card` | Every kind of drawing within 2 of 255 of the canvas, at five scales | done |
 | 3 | **The painter.** `zui-painter`, `Link` | Two apps paint through a locked painter. A hostile third changes nothing for them | done |
-| 4 | **Follow the canvas.** Letters on the grid, and edges mixed by light, as soon as the canvas has them | `test-card` within 2 of 255 again | next |
-| 5 | **A window.** `zui.run` shows the painter's pictures, if asked to | See below | |
+| 4 | **Follow the canvas.** Letters on the grid, edges mixed by light, and boxes that move by parts of a pixel | `test-card` within 2 of 255 again | done |
+| 5 | **A window.** `zui.run` shows the painter's pictures, if asked to | See below | next |
 | 6 | **Other cards.** AMD and Intel | Steps 2 and 3 pass there. The list of calls grows only by what is needed | |
 | 7 | **Which painter, when.** The card for large areas, the processor for small ones | Never slower than the better of the two by more than 0.3 ms, on five recorded sessions | |
 | 8 | **Every app of the desktop.** Unit files, and one painter for internet apps | Six windows use less memory than on the processor today, or the reason to go on is speed at 4K alone | |

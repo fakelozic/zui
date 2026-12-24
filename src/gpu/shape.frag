@@ -1,43 +1,109 @@
 #version 300 es
-// Fills one shape as draw/canvas.zig does: the same distances, coverage and Gaussian, in the same order. Its only loop
-// runs six times whatever it is given.
+#extension GL_EXT_blend_func_extended : require
+// Fills one shape as draw/canvas.zig does: the same distances, coverage, mixing and Gaussian, in the same order. Its
+// only loop runs six times whatever it is given.
 precision highp float;
 precision highp int;
 flat in vec4 v_rect;
 flat in vec4 v_fill;
 flat in vec4 v_edge;
-flat in vec4 v_more;
+flat in vec4 v_low;
+flat in vec4 v_ground;
+flat in vec4 v_own;
 flat in vec3 v_look;
 flat in uint v_kind;
 uniform sampler2D u_letters;
 uniform sampler2D u_pictures;
-out vec4 o;
+uniform vec2 u_tone; // light, dark
+// What the pixel gets, and how much of what is there goes, a channel at a time.
+layout(location = 0, index = 0) out vec4 o;
+layout(location = 0, index = 1) out vec4 gone;
 
-// Canvas's Shape.distance: a box as its middle and half its size, corners of radius r and exponent e.
-float dist(vec2 p, vec2 middle, vec2 half_size, float r, float e) {
-    r = min(r, min(half_size.x, half_size.y));
+// Canvas's Near: how far from the edge, its slope as the longer and the shorter side, and how it bends.
+struct Near {
+    float d;
+    float along;
+    float across;
+    float bend;
+};
+
+const float diagonal = 0.7072;
+
+// Canvas's Shape.near: a box as its middle and half its size, corners of radius r and exponent e.
+Near near(vec2 p, vec2 middle, vec2 half_size, float r, float e, float inset) {
     vec2 q = abs(p - middle) - (half_size - r);
-    if (q.x <= 0.0 || q.y <= 0.0 || r <= 0.0) return max(q.x, q.y) - r;
-    if (e == 2.0) return length(q) - r;
+    if (q.x <= 0.0 || q.y <= 0.0 || r <= 0.0) return Near(max(q.x, q.y) - r, 1.0, 0.0, 0.0);
+    if (e == 2.0) {
+        float from = length(q);
+        return Near(from - r, max(q.x, q.y) / from, min(q.x, q.y) / from, 1.0 / r);
+    }
     vec2 m = q / r;
     // Far outside a corner with a high exponent the powers below pass what a float holds. There, nearly right is enough.
     float most = max(m.x, m.y);
-    if (most > 8.0) return r * (most - 1.0);
+    if (most > 8.0) return Near(r * (most - 1.0), 1.0, 0.0, 0.0);
     vec2 a = pow(m, vec2(e));
     float sum = a.x + a.y;
     float n = pow(sum, 1.0 / e);
-    float slope = length(a / m) * n / sum;
-    return slope > 1e-6 ? r * (n - 1.0) / slope : r * (n - 1.0);
+    vec2 g = a / m;
+    float steep = length(g);
+    float slope = steep * n / sum;
+    float d = slope > 1e-6 ? r * (n - 1.0) / slope : r * (n - 1.0);
+    if (d >= diagonal || d <= -diagonal - inset || steep <= 0.0) return Near(d, 1.0, 0.0, 0.0);
+    g /= steep;
+    // How a curve that is where a formula is 1 bends, from the formula's first and second slopes.
+    float bend = (e - 1.0) / r * (g.x / m.x * g.y * g.y + g.y / m.y * g.x * g.x);
+    return Near(d, max(g.x, g.y), min(g.x, g.y), max(bend, 0.0));
 }
 
-float coverage(float d) {
-    return clamp(0.5 - d, 0.0, 1.0);
+// Canvas's Near.cover: how much of the pixel is inside, `inset` further in than the edge.
+float cover(Near n, float inset) {
+    float d = n.d + inset;
+    if (d >= diagonal) return 0.0;
+    if (d <= -diagonal) return 1.0;
+    if (n.across == 0.0 && n.bend == 0.0) return clamp(0.5 - d, 0.0, 1.0);
+    float bend = min(inset > 0.0 ? n.bend / max(1.0 - n.bend * inset, 0.2) : n.bend, 1.0);
+    float s = abs(d);
+    float whole = (n.along - n.across) * 0.5;
+    float left = max((n.along + n.across) * 0.5 - s, 0.0);
+    float per_long = 1.0 / n.along;
+    float per_both = 1.0 / max(n.along * n.across, 1e-6);
+    float chord = s <= whole ? per_long : left * per_both;
+    float beyond = s <= whole ? 0.5 - s * per_long : left * left * per_both * 0.5;
+    float straight = d > 0.0 ? beyond : 1.0 - beyond;
+    return clamp(straight - bend * chord * chord * chord / 24.0, 0.0, 1.0);
+}
+
+// All of a colour, over what is there by as much as it lets through.
+void whole(vec4 colour) {
+    o = colour;
+    gone = colour.aaaa;
 }
 
 // A colour's share, rounded to whole steps of 255 as Premul.scale rounds it. Left to the blending alone, faint shadows
 // over one another came out up to 5 steps from the canvas's.
-vec4 share(vec4 colour, float cover) {
-    return floor(colour * floor(cover * 255.0 + 0.5) + 0.5) / 255.0;
+void share(vec4 colour, float part) {
+    whole(floor(colour * floor(part * 255.0 + 0.5) + 0.5) / 255.0);
+}
+
+// Canvas's inkStep: a colour through its coverage, which bends by light. How far depends on what is there, which a
+// shader can't read. So the app says what it put there: with that the result is exact, and right to the second order
+// beside it, as what is there still counts for itself.
+void ink(vec4 colour, float part) {
+    float a = floor(part * 255.0 + 0.5) / 255.0;
+    if (a <= 0.0) discard;
+    if (a >= 1.0) {
+        whole(colour);
+        return;
+    }
+    vec4 far = colour - colour.a * v_ground;
+    float keep = 1.0 - colour.a;
+    vec3 up = u_tone.x / (colour.rgb + (keep * 20.0 + 20.0) / 255.0);
+    vec3 down = u_tone.y / max(colour.rgb + (keep * 242.0 + 242.0) / 255.0, 1.0);
+    vec3 lean = mix(down, up, step(0.0, far.rgb)) * far.rgb;
+    vec4 bend = vec4(a * (1.0 - a) * v_ground.a * lean, 0.0);
+    vec4 most = clamp(a + 2.0 * bend, 0.0, 1.0);
+    o = colour * most - (most - a - bend) * far;
+    gone = colour.a * most;
 }
 
 vec2 erf2(vec2 x) {
@@ -57,13 +123,12 @@ float half_width(float y, vec2 half_size, float r, float e) {
 }
 
 float shadow(vec2 p, vec2 middle, vec2 half_size, float r, float e, float sigma) {
-    if (sigma < 0.25) return coverage(dist(p, middle, half_size, r, e));
+    if (sigma < 0.25) return cover(near(p, middle, half_size, r, e, 0.0), 0.0);
     float k = 0.70710678 / sigma;
     vec2 q = p - middle;
     float low = max(-3.0 * sigma, q.y - half_size.y);
     float high = min(3.0 * sigma, q.y + half_size.y);
     if (high <= low) return 0.0;
-    r = min(r, min(half_size.x, half_size.y));
     float straight = half_size.y - r;
     if (q.y - high >= -straight && q.y - low <= straight) {
         vec2 across = erf2(vec2(q.x + half_size.x, q.x - half_size.x) * k);
@@ -82,11 +147,23 @@ float shadow(vec2 p, vec2 middle, vec2 half_size, float r, float e, float sigma)
     return total;
 }
 
+// A mark's texel. One that moves lies `lower` of a pixel down, and has one row more: each takes that much from the
+// row above it. Outside the mark there is nothing.
+vec4 texel(sampler2D marks, vec2 p, float lower) {
+    ivec2 at = ivec2(floor(p - v_rect.xy));
+    ivec2 from = ivec2(v_own.xy);
+    if (lower <= 0.0) return texelFetch(marks, from + at, 0);
+    int rows = int(v_rect.w) - 1;
+    vec4 here = at.y < rows ? texelFetch(marks, from + at, 0) : vec4(0.0);
+    vec4 above = at.y > 0 ? texelFetch(marks, from + at - ivec2(0, 1), 0) : vec4(0.0);
+    return mix(here, above, lower);
+}
+
 void main() {
     vec2 p = gl_FragCoord.xy;
-    if (v_kind >= 2u) {
-        ivec2 at = ivec2(p - v_rect.xy + v_more.xy);
-        o = v_kind == 2u ? share(v_fill, texelFetch(u_letters, at, 0).r) : texelFetch(u_pictures, at, 0);
+    float width = v_look.z;
+    if (v_kind == 2u) {
+        ink(v_fill, texel(u_letters, p, width).r);
         return;
     }
     vec2 half_size = v_rect.zw * 0.5;
@@ -97,19 +174,33 @@ void main() {
         // Nothing under the box itself.
         vec4 b = floor(v_edge * 255.0 + 0.5);
         float own_radius = b.x / 256.0 + b.y + b.z * 256.0 + b.w * 65536.0;
-        float under = coverage(dist(p, v_more.xy, v_more.zw, own_radius, e));
+        float under = cover(near(p, (v_own.xy + v_own.zw) * 0.5, (v_own.zw - v_own.xy) * 0.5, own_radius, e, 0.0), 0.0);
         if (under >= 1.0) discard;
-        o = share(v_fill, shadow(p, middle, half_size, r, e, v_look.z) * (1.0 - under));
+        share(v_fill, shadow(p, middle, half_size, r, e, width) * (1.0 - under));
         return;
     }
-    float d = dist(p, middle, half_size, r, e);
-    float c = coverage(d);
-    float width = v_look.z;
+    if (v_kind == 3u) {
+        vec4 colour = texel(u_pictures, p, width);
+        // Its corners are cut here: the light they mix with is what lies under it.
+        if (r > 0.0) ink(colour, cover(near(p, middle, half_size, r, e, 0.0), 0.0));
+        else whole(colour);
+        return;
+    }
+    // Most of a box is its middle.
+    vec2 in_ = half_size - abs(p - middle);
+    if (min(in_.x, in_.y) >= max(r, width + 1.0)) {
+        whole(v_fill);
+        return;
+    }
+    Near n = near(p, middle, half_size, r, e, width);
+    float all = cover(n, 0.0);
     if (width <= 0.0) {
-        o = share(v_fill, c);
+        ink(v_fill, all);
         return;
     }
-    float inner = coverage(d + width);
     float down = clamp((p.y - 0.5 - v_rect.y) / max(v_rect.w - 1.0, 1.0), 0.0, 1.0);
-    o = share(v_fill, inner) + share(mix(v_edge, v_more, down), c - inner);
+    vec4 edge = floor(mix(v_edge, v_low, down) * 255.0 + 0.5) / 255.0;
+    // The fill's part and the border's, each rounded as Share.color does.
+    float inner = floor((all > 0.0 ? cover(n, width) / all : 0.0) * 255.0 + 0.5);
+    ink((floor(v_fill * inner + 0.5) + floor(edge * (255.0 - inner) + 0.5)) / 255.0, all);
 }

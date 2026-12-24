@@ -16,7 +16,7 @@ const linux = sys.linux;
 const Limits = shape_mod.Limits;
 
 /// Counts up when an older app or painter wouldn't understand.
-pub const version = 1;
+pub const version = 2;
 
 /// The most windows an app may have, and the most pictures to a window.
 pub const max_windows = 16;
@@ -44,8 +44,8 @@ pub const Ask = extern struct {
     afresh: u32 = 0,
     /// `frame`: what to paint: left, top, right, bottom. The rest of the picture stays.
     area: [4]i32 = @splat(0),
-    /// `frame`: what lies under the shapes, premultiplied `r, g, b, a`.
-    background: [4]u8 = @splat(0),
+    /// `frame`: what lies under the shapes, and how their edges mix.
+    base: shape_mod.Base = .{},
     /// `hello`: the app's `version`.
     version: u32 = 0,
     /// `window`: which of the painter's layouts the compositor can show, a bit each.
@@ -55,7 +55,7 @@ pub const Ask = extern struct {
     pub const Kind = enum(u32) { hello = 1, window = 2, frame = 3 };
 
     comptime {
-        std.debug.assert(@sizeOf(Ask) == 72);
+        std.debug.assert(@sizeOf(Ask) == 80);
     }
 };
 

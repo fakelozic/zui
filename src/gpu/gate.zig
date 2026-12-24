@@ -85,24 +85,27 @@ pub const Gate = struct {
         const kind = std.enums.fromInt(Kind, s.kind) orelse return error.UnknownKind;
         const c = s.clip;
         if (c[0] < 0 or c[1] < 0 or c[2] < c[0] or c[3] < c[1] or c[2] > width or c[3] > height) return error.OutsideWindow;
-        for (s.rect ++ s.more ++ [3]f32{ s.radius, s.exponent, s.width }) |v| if (!(@abs(v) <= far)) return error.BadNumber;
+        for (s.rect ++ [3]f32{ s.radius, s.exponent, s.width }) |v| if (!(@abs(v) <= far)) return error.BadNumber;
+        if (s.radius < 0 or s.width < 0 or !(s.exponent >= 1 and s.exponent <= 20)) return error.BadNumber;
         var reach: f32 = 0;
         switch (kind) {
             .box, .shadow => {
-                if (s.rect[2] < 0 or s.rect[3] < 0 or s.radius < 0 or s.width < 0) return error.BadNumber;
-                if (!(s.exponent >= 1 and s.exponent <= 20)) return error.BadNumber;
+                if (s.rect[2] < 0 or s.rect[3] < 0) return error.BadNumber;
                 if (kind == .shadow) {
-                    if (s.more[2] < 0 or s.more[3] < 0) return error.BadNumber;
+                    if (s.own[2] < s.own[0] or s.own[3] < s.own[1]) return error.BadNumber;
                     reach = @ceil(3 * s.width) + 1;
                 }
             },
             .letter, .picture => {
                 if (s.mark >= Limits.marks) return error.UnknownMark;
+                if (s.width >= 1) return error.BadNumber;
                 const at = g.places[s.mark];
                 if (at.width == 0 or at.picture != (kind == .picture)) return error.UnknownMark;
-                // On whole pixels, so the shader reads this mark and never the one beside it.
-                s.rect = .{ @round(s.rect[0]), @round(s.rect[1]), @floatFromInt(at.width), @floatFromInt(at.height) };
-                s.more = .{ @floatFromInt(at.x), @floatFromInt(at.y), 0, 0 };
+                // On whole pixels, so the shader reads this mark and never the one beside it. One that moves reaches a
+                // row further, for which the shader reads nothing.
+                const lower: f32 = if (s.width > 0) 1 else 0;
+                s.rect = .{ @round(s.rect[0]), @round(s.rect[1]), @floatFromInt(at.width), @as(f32, @floatFromInt(at.height)) + lower };
+                s.own = .{ @intCast(at.x), @intCast(at.y), 0, 0 };
             },
         }
         const x0 = @max(s.rect[0] - reach, @as(f32, @floatFromInt(c[0])));
@@ -161,13 +164,19 @@ test "sound shapes pass, and each kind of nonsense is refused by name" {
         .{ error.BadNumber, "exponent", @as(f32, 0) },
         .{ error.BadNumber, "exponent", std.math.nan(f32) },
         .{ error.BadNumber, "width", std.math.inf(f32) },
-        .{ error.BadNumber, "more", [4]f32{ 0, 0, 0, std.math.nan(f32) } },
     };
     inline for (cases) |case| {
         var s = plain();
         @field(s, case[1]) = case[2];
         try testing.expectError(case[0], g.pass(&.{s}, &into, 200, 100));
     }
+    // The box a shadow belongs to can't be inside out.
+    var s = plain();
+    s.kind = @backingInt(Kind.shadow);
+    s.own = .{ 5, 5, 4, 9 };
+    try testing.expectError(error.BadNumber, g.pass(&.{s}, &into, 200, 100));
+    s.own = .{ -32768, 5, 32767, 5 };
+    _ = try g.pass(&.{s}, &into, 200, 100);
 }
 
 test "an app reaches only the marks it sent, whatever place it claims" {
@@ -179,11 +188,18 @@ test "an app reaches only the marks it sent, whatever place it claims" {
     s.kind = @backingInt(Kind.letter);
     s.mark = 5;
     // Its own idea of where the letter lies, and how large it is, is dropped.
-    s.more = .{ 700, 700, 1, 1 };
+    s.own = .{ 700, 700, 1, 1 };
     s.rect = .{ 3.4, 4.6, 900, 900 };
     _ = try a.pass(&.{s}, &into, 200, 100);
-    try testing.expectEqual([4]f32{ @floatFromInt(at.x), @floatFromInt(at.y), 0, 0 }, into[0].more);
+    try testing.expectEqual([4]i16{ @intCast(at.x), @intCast(at.y), 0, 0 }, into[0].own);
     try testing.expectEqual([4]f32{ 3, 5, 8, 9 }, into[0].rect);
+    // One between two rows has a part of one row more, and never more than that.
+    s.width = 0.25;
+    _ = try a.pass(&.{s}, &into, 200, 100);
+    try testing.expectEqual([4]f32{ 3, 5, 8, 10 }, into[0].rect);
+    s.width = 1;
+    try testing.expectError(error.BadNumber, a.pass(&.{s}, &into, 200, 100));
+    s.width = 0;
     // The same number is nothing to another app, and a letter isn't a picture.
     try testing.expectError(error.UnknownMark, b.pass(&.{s}, &into, 200, 100));
     s.kind = @backingInt(Kind.picture);
@@ -215,7 +231,7 @@ test "a frame that would hold up the card is refused, and a full page isn't" {
     defer gpa.free(from);
     const into = try gpa.alloc(Shape, Limits.shapes);
     defer gpa.free(into);
-    const whole: Shape = .{ .rect = .{ 0, 0, 3840, 2160 }, .clip = .{ 0, 0, 3840, 2160 }, .kind = @backingInt(Kind.shadow), .width = 200, .radius = 40, .more = .{ 9000, 0, 1, 1 } };
+    const whole: Shape = .{ .rect = .{ 0, 0, 3840, 2160 }, .clip = .{ 0, 0, 3840, 2160 }, .kind = @backingInt(Kind.shadow), .width = 200, .radius = 40, .own = .{ 9000, 0, 9002, 2 } };
     @memset(from, whole);
     try testing.expectError(error.TooMuchWork, g.pass(from, into, 3840, 2160));
     _ = try g.pass(from[0..8], into, 3840, 2160);
@@ -232,11 +248,14 @@ test "a frame that would hold up the card is refused, and a full page isn't" {
 /// What is true of every shape that has passed, whatever it was before: for tests.
 pub fn sound(s: *const Shape, w: u32, h: u32) bool {
     if (s.kind > 3) return false;
-    for (s.rect ++ s.more ++ [3]f32{ s.radius, s.exponent, s.width }) |v| if (!(@abs(v) <= far)) return false;
+    for (s.rect ++ [3]f32{ s.radius, s.exponent, s.width }) |v| if (!(@abs(v) <= far)) return false;
     if (s.rect[2] < 0 or s.rect[3] < 0) return false;
     if (s.clip[0] < 0 or s.clip[1] < 0 or s.clip[2] > w or s.clip[3] > h) return false;
-    if (s.kind < 2) return s.exponent >= 1 and s.exponent <= 20 and s.radius >= 0 and s.width >= 0;
-    return s.more[0] >= 0 and s.more[1] >= 0 and s.more[0] + s.rect[2] <= Limits.atlas and s.more[1] + s.rect[3] <= Limits.atlas;
+    if (!(s.exponent >= 1 and s.exponent <= 20 and s.radius >= 0 and s.width >= 0)) return false;
+    if (s.kind < 2) return s.kind == 0 or (s.own[0] <= s.own[2] and s.own[1] <= s.own[3]);
+    const lower: f32 = if (s.width > 0) 1 else 0;
+    return s.width < 1 and s.own[0] >= 0 and s.own[1] >= 0 and @as(f32, @floatFromInt(s.own[0])) + s.rect[2] <= Limits.atlas and
+        @as(f32, @floatFromInt(s.own[1])) + s.rect[3] - lower <= Limits.atlas;
 }
 
 test "fuzz: the gate" {
@@ -272,7 +291,8 @@ test "fuzz: the gate" {
                 .width = @floatFromInt(rng.below(40)),
             };
             if (rng.chance(25)) s.rect[rng.below(4)] = rng.pick(f32, &odd);
-            if (rng.chance(25)) s.more[rng.below(4)] = rng.pick(f32, &odd);
+            if (rng.chance(40)) s.width = rng.random().float(f32);
+            if (rng.chance(25)) s.own[rng.below(4)] = rng.edgy(i16);
             if (rng.chance(10)) s.exponent = rng.pick(f32, &odd);
             if (rng.chance(10)) s.radius = rng.pick(f32, &odd);
             if (rng.chance(10)) s.width = rng.pick(f32, &odd);

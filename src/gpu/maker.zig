@@ -1,9 +1,13 @@
 //! The app's half: a draw list as shapes, and the marks they need that the painter hasn't got.
 //!
-//! Boxes, shadows, borders and letters become shapes the card fills. Whatever else there is (icons, gradients, emoji,
-//! pictures, dithered light) zui's own canvas paints once, in a corner of its own, and it crosses as a small picture.
-//! So it looks as it does without a card, and the card's program stays small. A frame with something too big for that
-//! says so (`Made.cannot`), and the app paints it on the processor.
+//! Boxes, shadows, borders and letters become shapes the card fills. An icon is a letter too: the canvas works out once
+//! which part of each pixel it covers, and the card gives it its colour. Whatever else there is (gradients, emoji,
+//! pictures, dithered light) the canvas paints once, in a corner of its own, and it crosses as a small picture. So it
+//! looks as it does without a card, and the card's program stays small. A frame with something too big for that says so
+//! (`Made.cannot`), and the app paints it on the processor.
+//!
+//! Edges mix by light, for which the shader has to know what they lie on. It can't read that, so the maker keeps track
+//! of what it has drawn (`Grounds`).
 //!
 //! A line of text keeps its shapes from frame to frame. While a page scrolls they only get another height, which is
 //! most of the work saved (docs/research-2026-12-24-gpu-ui.md, section 3).
@@ -28,6 +32,11 @@ pub const Maker = struct {
     bytes: std.ArrayList(u8) = .empty,
     /// The painter has to drop every mark it has before it takes these.
     afresh: bool = true,
+    /// What the last frame's shapes lie on. Goes with them.
+    base: shape_mod.Base = .{},
+    /// How edges are mixed, as `Canvas.tone`.
+    tone: draw.Tone = .{},
+    grounds: Grounds = .{},
 
     numbers: std.AutoHashMapUnmanaged(u128, Known) = .empty,
     letters: shape_mod.Shelves = .{},
@@ -42,7 +51,13 @@ pub const Maker = struct {
     aside: draw.List,
     canvas: std.ArrayList(u32) = .empty,
 
-    const Known = struct { mark: u16, left: i32 = 0, top: i32 = 0, width: u16, height: u16 };
+    const Known = struct {
+        mark: u16,
+        left: i32 = 0,
+        top: i32 = 0,
+        width: u16,
+        height: u16,
+    };
     const Run = struct { start: u32, len: u32, seen: u32 };
 
     /// Whether a frame can go to the card.
@@ -80,9 +95,11 @@ pub const Maker = struct {
         m.afresh = true;
     }
 
-    /// Fills `shapes`, `marks` and `bytes` with what `l` draws inside `area` of a window of `size` device pixels.
-    pub fn make(m: *Maker, l: *const draw.List, scale: draw.Scale, size: [2]u32, area: draw.DeviceRect, words: *text.Renderer) error{OutOfMemory}!Made {
+    /// Fills `shapes`, `marks` and `bytes` with what `l` draws inside `area` of a window of `size` device pixels, over
+    /// `background`.
+    pub fn make(m: *Maker, l: *const draw.List, scale: draw.Scale, size: [2]u32, area: draw.DeviceRect, words: *text.Renderer, background: draw.Color) error{OutOfMemory}!Made {
         if (size[0] > Limits.window or size[1] > Limits.window) return .cannot;
+        m.base = .of(background, m.tone);
         // What the last frame sent, the painter has.
         m.afresh = m.numbers.count() == 0;
         m.frame +%= 1;
@@ -114,6 +131,7 @@ pub const Maker = struct {
         m.marks.clearRetainingCapacity();
         m.bytes.clearRetainingCapacity();
         const window: draw.DeviceRect = .whole(size[0], size[1]);
+        m.grounds = .{ .window = window, .base = premulOf(m.base.color) };
         var clips: draw.list.ClipStack = .init(window);
         for (l.commands.items) |*cmd| {
             switch (cmd.*) {
@@ -124,39 +142,62 @@ pub const Maker = struct {
                 .blur_region => continue,
                 else => {},
             }
-            const seen = draw.list.paintBounds(cmd, scale).meet(clips.top).meet(area).meet(window);
-            if (seen.isEmpty()) continue;
-            const clip: [4]i16 = .{ @intCast(seen.x0), @intCast(seen.y0), @intCast(seen.x1), @intCast(seen.y1) };
-            switch (cmd.*) {
-                .box => |*b| if (b.moving) try m.asPicture(l, cmd, scale, clip, words) else try m.box(b, scale, clip),
-                .text => |*t| if (!try m.line(l, t, scale, clip, words)) try m.asPicture(l, cmd, scale, clip, words),
-                else => try m.asPicture(l, cmd, scale, clip, words),
-            }
+            const all = draw.list.paintBounds(cmd, scale).meet(clips.top).meet(window);
+            const seen = all.meet(area);
+            if (!seen.isEmpty()) switch (cmd.*) {
+                .box => |*b| try m.box(b, scale, all, seen),
+                .text => |*t| try m.line(l, t, scale, all, seen, words),
+                .path => |*p| try m.symbol(l, p, scale, all, seen),
+                else => try m.asPicture(l, cmd, scale, all, seen, words),
+            };
+            // Also what isn't painted this time: what lies on something doesn't change with the part that is painted.
+            if (!all.isEmpty()) m.grounds.add(cmd, scale, all);
             if (m.shapes.items.len > Limits.shapes) return error.TooBig;
         }
         return .yes;
     }
 
-    fn box(m: *Maker, b: *const draw.list.Box, scale: draw.Scale, clip: [4]i16) Trouble!void {
+    fn box(m: *Maker, b: *const draw.list.Box, scale: draw.Scale, all: draw.DeviceRect, seen: draw.DeviceRect) Trouble!void {
         const outer = b.rect.snap(scale);
-        const s: draw.canvas.Shape = .init(outer, scale.px(b.style.radius), b.style.exponent);
-        if (b.shadow) |sh| if (!b.rect.isEmpty()) try m.shadow(b, sh, s, scale, clip);
+        const own: draw.canvas.Shape = .init(outer, scale.px(b.style.radius), b.style.exponent);
+        const s = if (b.moving) draw.canvas.Shape.between(b.rect, scale, b.style.radius, b.style.exponent) else own;
+        var shade: draw.Premul = .zero;
+        if (b.shadow) |sh| if (!b.rect.isEmpty()) {
+            try m.shadow(b, sh, own, scale, clipOf(seen));
+            // Half of the shadow at the box's edge, of which the box itself keeps half off.
+            shade = sh.color.premultiplied().scale(64);
+        };
         const fill = b.style.fill.premultiplied();
         const width = @min(scale.line(b.style.border.width), @min(s.hw, s.hh));
         const top = edge(&b.style.border, fill, b.style.border.color);
         const bottom = edge(&b.style.border, fill, b.style.border.bottom orelse b.style.border.color);
         if (fill.a == 0 and !(width > 0 and (top.a > 0 or bottom.a > 0))) return;
-        try m.put(.{
-            .rect = .{ @floatFromInt(outer.x0), @floatFromInt(outer.y0), @floatFromInt(outer.width()), @floatFromInt(outer.height()) },
-            .clip = clip,
+        const whole_box: Shape = .{
+            .rect = .{ s.cx - s.hw, s.cy - s.hh, 2 * s.hw, 2 * s.hh },
+            .clip = undefined,
             .fill = rgba(fill),
             .edge = rgba(top),
-            .more = .{ part(bottom.r), part(bottom.g), part(bottom.b), part(bottom.a) },
+            .low = rgba(bottom),
             .radius = s.r,
             .exponent = s.e,
             .width = @max(width, 0),
             .kind = @backingInt(Kind.box),
-        });
+        };
+        // What lies under its middle doesn't show at its edges.
+        const middle = b.rect.inset((@max(s.r, width) + 1) / scale.factor()).snap(scale);
+        var room: [Grounds.pieces]Grounds.Piece = undefined;
+        for (m.grounds.split(all.meet(b.rect.cover(scale, 1)), middle, &room)) |piece| {
+            const part_ = piece.area.meet(seen);
+            if (part_.isEmpty()) continue;
+            var one = whole_box;
+            one.clip = clipOf(part_);
+            one.ground = rgba(Grounds.over(shade, piece.color));
+            try m.put(one);
+        }
+    }
+
+    fn clipOf(r: draw.DeviceRect) [4]i16 {
+        return .{ @intCast(r.x0), @intCast(r.y0), @intCast(r.x1), @intCast(r.y1) };
     }
 
     /// A border's colour over the box's own fill, or beside it (`Border.over`).
@@ -174,12 +215,14 @@ pub const Maker = struct {
         const w = b.rect.w * k + 2 * spread;
         const h = b.rect.h * k + 2 * spread;
         if (!(w > 0 and h > 0)) return;
+        // Under one that moves it reaches a pixel further in (`Canvas.boxBetween`).
+        const under: f32 = if (b.moving) @min(1, @min(own.hw, own.hh)) else 0;
         try m.put(.{
             .rect = .{ (b.rect.x + sh.dx) * k - spread, (b.rect.y + sh.dy) * k - spread, w, h },
             .clip = clip,
             .fill = rgba(color),
-            .edge = shape_mod.radiusBytes(own.r),
-            .more = .{ own.cx, own.cy, own.hw, own.hh },
+            .edge = shape_mod.radiusBytes(own.r - under),
+            .own = .{ whole(own.cx - own.hw + under), whole(own.cy - own.hh + under), whole(own.cx + own.hw - under), whole(own.cy + own.hh - under) },
             .radius = std.math.clamp((b.style.radius + sh.spread) * k, 0, @min(w, h) / 2),
             .exponent = own.e,
             .width = @max(sh.blur, 0) * k / 2,
@@ -187,86 +230,126 @@ pub const Maker = struct {
         });
     }
 
+    /// A whole coordinate. One too far out for the shape is far outside any window.
+    fn whole(v: f32) i16 {
+        return @intFromFloat(std.math.clamp(@round(v), std.math.minInt(i16), std.math.maxInt(i16)));
+    }
+
     fn put(m: *Maker, s: Shape) Trouble!void {
         // What the gate would refuse, the app paints itself.
-        for (s.rect ++ s.more ++ [3]f32{ s.radius, s.exponent, s.width }) |v| if (!(@abs(v) <= shape_mod.far)) return error.TooBig;
+        for (s.rect ++ [3]f32{ s.radius, s.exponent, s.width }) |v| if (!(@abs(v) <= shape_mod.far)) return error.TooBig;
         try m.shapes.append(m.gpa, s);
     }
 
-    /// A line of text, from the last frame if it was there. False when it has to be painted aside: it moves, or has
-    /// emoji.
-    fn line(m: *Maker, l: *const draw.List, t: *const draw.list.Text, scale: draw.Scale, clip: [4]i16, words: *text.Renderer) Trouble!bool {
-        if (t.moving) return false;
+    /// A line of text, from the last frame if it was there.
+    fn line(m: *Maker, l: *const draw.List, t: *const draw.list.Text, scale: draw.Scale, all: draw.DeviceRect, seen: draw.DeviceRect, words: *text.Renderer) Trouble!void {
         const color = t.color.premultiplied();
-        if (color.a == 0) return true;
+        if (color.a == 0) return;
         const face = words.fonts.get(t.face);
-        const baseline = scale.snap(t.baseline);
+        // On a whole pixel, or where it is while it moves: then each letter lies a part of a pixel lower.
+        const exact: f32 = @floatCast(scale.device(t.baseline));
+        const baseline = if (t.moving) @floor(exact) else scale.snap(t.baseline);
+        const lower: f32 = if (t.moving) @floor((exact - baseline) * 256) / 256 else 0;
         if (!(@abs(baseline) <= shape_mod.far)) return error.TooBig;
+        // A line lies on one thing, as a rule: then all of it does, with what little reaches out of its box.
+        var room: [Grounds.pieces]Grounds.Piece = undefined;
+        const box_: draw.Rect = .{ .x = t.x, .y = t.baseline - face.ascent(t.size), .w = t.bounds.right() - t.size * 0.25 - t.x, .h = face.lineHeight(t.size) };
+        var on = m.grounds.split(all.meet(box_.snap(scale)), .{}, &room);
+        if (on.len == 1) on[0].area = all else on = m.grounds.split(all, .{}, &room);
+        const at: Shape = .{ .rect = .{ 0, baseline, 0, 0 }, .clip = undefined, .width = lower, .kind = 0 };
         const said = l.textOf(t);
         const Look = extern struct { x: f32, size: f32, spacing: f32, per120: u32, variation: u32, color: u32, face: u32, tabular: u32 };
         const look: Look = .{ .x = t.x, .size = t.size, .spacing = t.spacing, .per120 = scale.per120, .variation = face.variationKey(), .color = color.pixel(), .face = t.face, .tabular = @intFromBool(t.tabular) };
         const key = hash(1, std.mem.asBytes(&look), said);
         if (m.runs.getPtr(key)) |run| {
             run.seen = m.frame;
-            const from = m.kept.items[run.start..][0..run.len];
-            const to = try m.shapes.addManyAsSlice(m.gpa, from.len);
-            for (to, from) |*s, *k| {
-                s.* = k.*;
-                s.rect[1] += baseline;
-                s.clip = clip;
-            }
-            return true;
+            return m.putDown(m.kept.items[run.start..][0..run.len], &at, on, seen);
         }
-        const first = m.shapes.items.len;
+        const start = m.kept.items.len;
+        errdefer m.kept.shrinkRetainingCapacity(start);
         const k = scale.factor();
         const px = t.size * k;
+        const sized: text.GlyphCache.Sized = .of(t.face, face, px);
         var pen: text.Pen = .init(words.fonts, .{ .face = t.face, .size = t.size, .spacing = t.spacing, .tabular = t.tabular }, said);
         while (pen.next()) |p| {
-            if (p.emoji) {
-                m.shapes.shrinkRetainingCapacity(first);
-                return false;
-            }
-            const at = (t.x + p.x) * k;
-            const whole = @floor(at);
-            const quarter: u2 = @intFromFloat(std.math.clamp(@floor((at - whole) * 4), 0, 3));
-            const which = try m.letter(t.face, face, px, p.glyph, quarter, words) orelse continue;
-            try m.put(.{
-                .rect = .{ whole + @as(f32, @floatFromInt(which.left)), @floatFromInt(which.top), @floatFromInt(which.width), @floatFromInt(which.height) },
-                .clip = clip,
-                .fill = rgba(color),
-                .kind = @backingInt(Kind.letter),
-                .mark = which.mark,
-            });
+            // Where it goes, in quarters of a pixel, as `text.Renderer` has it.
+            const quarters = draw.geom.toInt(@floor((t.x + p.x) * k * 4));
+            var one: Shape = .{ .rect = .{ @floatFromInt(quarters >> 2), 0, 0, 0 }, .clip = @splat(0), .fill = rgba(color), .kind = @backingInt(Kind.letter) };
+            const which = if (p.emoji) blk: {
+                const font = pen.emoji.?.open().?;
+                const place = font.place(face, t.size, p.glyph);
+                one.kind = @backingInt(Kind.picture);
+                one.rect[0] = @round((t.x + p.x + place.left) * k);
+                one.rect[1] = @round(place.down * k);
+                break :blk try m.emoji(font, place.size * k, p.glyph, t.color, words) orelse continue;
+            } else try m.letter(&sized, p.glyph, @truncate(@as(u32, @bitCast(quarters))), words) orelse continue;
+            one.rect = .{ one.rect[0] + @as(f32, @floatFromInt(which.left)), one.rect[1] + @as(f32, @floatFromInt(which.top)), @floatFromInt(which.width), @floatFromInt(which.height) };
+            one.mark = which.mark;
+            if (!(@abs(one.rect[0]) <= shape_mod.far)) return error.TooBig;
+            try m.kept.append(m.gpa, one);
         }
-        const made = m.shapes.items[first..];
-        try m.runs.put(m.gpa, key, .{ .start = @intCast(m.kept.items.len), .len = @intCast(made.len), .seen = m.frame });
+        const made = m.kept.items[start..];
+        try m.runs.put(m.gpa, key, .{ .start = @intCast(start), .len = @intCast(made.len), .seen = m.frame });
         errdefer _ = m.runs.remove(key);
-        try m.kept.appendSlice(m.gpa, made);
-        for (made) |*s| s.rect[1] += baseline;
-        return true;
+        try m.putDown(made, &at, on, seen);
+    }
+
+    /// Kept letters where their line is now, once for each thing it lies on.
+    fn putDown(m: *Maker, kept: []const Shape, at: *const Shape, on: []const Grounds.Piece, seen: draw.DeviceRect) error{OutOfMemory}!void {
+        for (on) |piece| {
+            const part_ = piece.area.meet(seen);
+            if (part_.isEmpty()) continue;
+            const to = try m.shapes.addManyAsSlice(m.gpa, kept.len);
+            for (to, kept) |*s, *k| {
+                s.* = k.*;
+                s.rect[1] += at.rect[1];
+                s.clip = clipOf(part_);
+                s.ground = rgba(piece.color);
+                s.width = at.width;
+            }
+        }
     }
 
     /// A glyph's mark, sent now if it is new. Null when it has no ink.
-    fn letter(m: *Maker, face_id: u8, face: *const text.Face, px: f32, glyph: u16, quarter: u2, words: *text.Renderer) Trouble!?Known {
-        const Which = extern struct { px: f32, variation: u32, glyph: u16, face: u8, quarter: u8 };
-        const which: Which = .{ .px = px, .variation = face.variationKey(), .glyph = glyph, .face = face_id, .quarter = quarter };
-        const key = hash(2, std.mem.asBytes(&which), "");
+    fn letter(m: *Maker, sized: *const text.GlyphCache.Sized, glyph: u16, quarter: u2, words: *text.Renderer) Trouble!?Known {
+        const key = @as(u128, sized.key(glyph, quarter)) << 64 | @as(u128, sized.variation) << 32 | 2;
         if (m.numbers.get(key)) |known| return if (known.width == 0) null else known;
-        const g = words.cache.get(face_id, face, px, glyph, quarter) orelse return null;
+        const g = words.cache.getIn(sized, glyph, quarter) orelse return null;
         if (g.w == 0 or g.h == 0) {
             try m.numbers.put(m.gpa, key, .{ .mark = 0, .width = 0, .height = 0 });
             return null;
         }
-        return try m.send(key, 1, g.w, g.h, g.left, g.top, g.coverage);
+        return try m.send(key, 1, .{ .mark = 0, .width = @intCast(g.w), .height = @intCast(g.h), .left = g.left, .top = g.top }, g.coverage);
     }
 
-    fn send(m: *Maker, key: u128, depth: u16, w: u32, h: u32, left: i32, top: i32, pixels: []const u8) Trouble!Known {
-        if (w > Limits.atlas or h > Limits.atlas) return error.TooBig;
+    /// An emoji's picture, likewise.
+    fn emoji(m: *Maker, font: *const text.EmojiFont, size: f32, glyph: u16, ink: draw.Color, words: *text.Renderer) Trouble!?Known {
+        const Which = extern struct { font: u64, size: f32, ink: u32, glyph: u32, pad: u32 = 0 };
+        const key = hash(5, std.mem.asBytes(&Which{ .font = @intFromPtr(font), .size = size, .ink = ink.premultiplied().pixel(), .glyph = glyph }), "");
+        if (m.numbers.get(key)) |known| return if (known.width == 0) null else known;
+        const p = words.cache.picture(font, size, glyph, ink) orelse return null;
+        if (p.w == 0 or p.h == 0) return null;
+        const alpha = ink.premultiplied().a;
+        try m.canvas.resize(m.gpa, p.pixels.len);
+        for (m.canvas.items, p.pixels) |*to, from| to.* = forCard(draw.Premul.fromPixel(from).scale(alpha).pixel());
+        if (p.w > Limits.atlas or p.h > Limits.atlas) return error.TooBig;
+        return try m.send(key, 4, .{ .mark = 0, .width = @intCast(p.w), .height = @intCast(p.h), .left = p.left, .top = p.top }, std.mem.sliceAsBytes(m.canvas.items));
+    }
+
+    /// A pixel's bytes in the order the card has them.
+    fn forCard(v: u32) u32 {
+        return (v & 0xff00ff00) | ((v & 0xff) << 16) | ((v >> 16) & 0xff);
+    }
+
+    /// Gives `pixels` a number and a place; `what` is all else about it.
+    fn send(m: *Maker, key: u128, depth: u16, what: Known, pixels: []const u8) Trouble!Known {
+        if (what.width > Limits.atlas or what.height > Limits.atlas) return error.TooBig;
         const number = m.numbers.count();
         if (number >= Limits.marks) return error.Full;
         if (m.bytes.items.len + pixels.len > Limits.bytes) return error.TooBig;
-        if ((if (depth == 4) &m.pictures else &m.letters).place(w, h) == null) return error.Full;
-        const known: Known = .{ .mark = @intCast(number), .left = left, .top = top, .width = @intCast(w), .height = @intCast(h) };
+        if ((if (depth == 4) &m.pictures else &m.letters).place(what.width, what.height) == null) return error.Full;
+        var known = what;
+        known.mark = @intCast(number);
         try m.marks.ensureUnusedCapacity(m.gpa, 1);
         try m.bytes.appendSlice(m.gpa, pixels);
         try m.numbers.put(m.gpa, key, known);
@@ -274,48 +357,141 @@ pub const Maker = struct {
         return known;
     }
 
-    /// Paints one command with the canvas, on nothing, and sends that.
-    fn asPicture(m: *Maker, l: *const draw.List, cmd: *const draw.Command, scale: draw.Scale, clip: [4]i16, words: *text.Renderer) Trouble!void {
-        const all = draw.list.paintBounds(cmd, scale);
-        if (all.isEmpty()) return;
-        if (all.width() > Limits.atlas or all.height() > Limits.atlas) return error.TooBig;
-        // Moved near the corner by whole logical pixels that are whole device pixels too, so it is drawn the same
-        // there. A gradient's and a dither's pattern repeats every eight pixels, so those move by eights.
-        const pattern = cmd.* == .gradient or cmd.* == .dither;
-        const same: i32 = @intCast(120 / std.math.gcd(scale.per120, 120) * @as(u32, if (pattern) 8 else 1));
-        const steps: [2]i32 = .{ stepsTo(all.x0, same, scale), stepsTo(all.y0, same, scale) };
-        const moved: [2]f32 = .{ @floatFromInt(-steps[0] * same), @floatFromInt(-steps[1] * same) };
-        const device: i32 = @divExact(same * @as(i32, @intCast(scale.per120)), 120);
-        const near: draw.DeviceRect = .{
-            .x0 = all.x0 - steps[0] * device,
-            .y0 = all.y0 - steps[1] * device,
-            .x1 = all.x1 - steps[0] * device,
-            .y1 = all.y1 - steps[1] * device,
-        };
-        try m.alone(l, cmd, moved);
-        const look = &m.aside.commands.items[0];
-        const seed = @as(u64, scale.per120) << 8;
-        const key = @as(u128, draw.list.hashCommand(&m.aside, look, seed | 3)) << 64 | draw.list.hashCommand(&m.aside, look, seed | 4);
-        const known = m.numbers.get(key) orelse blk: {
-            const w: usize = @intCast(near.x1);
-            const tall: usize = @intCast(near.y1);
-            try m.canvas.resize(m.gpa, w * tall);
-            var c: draw.Canvas = .init(m.canvas.items, w, tall, .argb8888, scale);
-            draw.replay(&c, &m.aside, &.{near}, .{ .text = words.textRenderer() });
-            // Close together, and in the order the card has them.
-            var out: usize = 0;
-            for (@intCast(near.y0)..tall) |y| for (m.canvas.items[y * w ..][@intCast(near.x0)..w]) |v| {
-                m.canvas.items[out] = (v & 0xff00ff00) | ((v & 0xff) << 16) | ((v >> 16) & 0xff);
-                out += 1;
+    /// A command near the window's corner, where it looks the same.
+    const Near = struct {
+        /// Where it is and where it is moved to, in device pixels.
+        all: draw.DeviceRect,
+        near: draw.DeviceRect,
+        /// How far, in logical ones.
+        by: [2]f32,
+
+        /// Moved by whole logical pixels that are whole device pixels too. A gradient's and a dither's pattern repeats
+        /// every eight pixels, so those (`pattern`) move by eights.
+        fn of(all: draw.DeviceRect, scale: draw.Scale, pattern: bool) Trouble!Near {
+            if (all.width() > Limits.atlas or all.height() > Limits.atlas) return error.TooBig;
+            const same: i32 = @intCast(120 / std.math.gcd(scale.per120, 120) * @as(u32, if (pattern) 8 else 1));
+            const steps: [2]i32 = .{ stepsTo(all.x0, same, scale), stepsTo(all.y0, same, scale) };
+            const device: i32 = @divExact(same * @as(i32, @intCast(scale.per120)), 120);
+            return .{
+                .all = all,
+                .near = .{
+                    .x0 = all.x0 - steps[0] * device,
+                    .y0 = all.y0 - steps[1] * device,
+                    .x1 = all.x1 - steps[0] * device,
+                    .y1 = all.y1 - steps[1] * device,
+                },
+                .by = .{ @floatFromInt(-steps[0] * same), @floatFromInt(-steps[1] * same) },
             };
-            break :blk try m.send(key, 4, near.width(), near.height(), 0, 0, std.mem.sliceAsBytes(m.canvas.items[0..out]));
+        }
+    };
+
+    /// `aside`'s one command as the canvas is to draw it at `n.near`, clear all around.
+    fn canvasFor(m: *Maker, n: *const Near, scale: draw.Scale) error{OutOfMemory}!draw.Canvas {
+        const w: usize = @intCast(n.near.x1);
+        const h: usize = @intCast(n.near.y1);
+        try m.canvas.resize(m.gpa, w * h);
+        @memset(m.canvas.items, 0);
+        var c: draw.Canvas = .init(m.canvas.items, w, h, .argb8888, scale);
+        c.clip = n.near;
+        return c;
+    }
+
+    /// An icon: which part of each pixel its fill covers, and which its lines.
+    fn symbol(m: *Maker, l: *const draw.List, p: *const draw.list.Path, scale: draw.Scale, shown: draw.DeviceRect, seen: draw.DeviceRect) Trouble!void {
+        const cmd: draw.Command = .{ .path = p.* };
+        const all = draw.list.paintBounds(&cmd, scale);
+        const n: Near = try .of(all, scale, false);
+        try m.alone(l, &cmd, n.by);
+        const one = &m.aside.commands.items[0].path;
+        const stroked = !p.style.stroke.isClear() and p.style.stroke_width > 0;
+        // The colour isn't in the mark.
+        one.style.fill = if (p.style.fill.isClear()) .transparent else .white;
+        one.style.stroke = if (stroked) .white else .transparent;
+        var room: [Grounds.pieces]Grounds.Piece = undefined;
+        const on = m.grounds.split(shown, .{}, &room);
+        for ([_]draw.Canvas.SymbolPart{ .fill, .stroke }, [_]draw.Color{ p.style.fill, p.style.stroke }) |which, color| {
+            if (color.isClear() or (which == .stroke and !stroked)) continue;
+            const key = m.lookOf(scale, 6 + @as(u8, @intFromBool(which == .stroke)));
+            const known = m.numbers.get(key) orelse blk: {
+                var c = try m.canvasFor(&n, scale);
+                c.tone = .plain;
+                c.symbolPart(one.rect, one.view, m.aside.pointsOf(one), m.aside.endsOf(one), one.style, which);
+                // White on nothing: its alpha is what it covers.
+                const pixels = m.packed_(&n, u8);
+                break :blk try m.send(key, 1, .{ .mark = 0, .width = @intCast(all.width()), .height = @intCast(all.height()) }, pixels);
+            };
+            for (on) |*piece| {
+                const part_ = piece.area.meet(seen);
+                if (!part_.isEmpty()) try m.put(.{
+                    .rect = .{ @floatFromInt(all.x0), @floatFromInt(all.y0), @floatFromInt(known.width), @floatFromInt(known.height) },
+                    .clip = clipOf(part_),
+                    .fill = rgba(color.premultiplied()),
+                    .ground = rgba(piece.color),
+                    .kind = @backingInt(Kind.letter),
+                    .mark = known.mark,
+                });
+                // The lines lie half on the fill.
+                piece.color = Grounds.over(color.premultiplied().scale(128), piece.color);
+            }
+        }
+    }
+
+    /// What `aside`'s command looks like at `scale`.
+    fn lookOf(m: *const Maker, scale: draw.Scale, kind: u8) u128 {
+        const cmd = &m.aside.commands.items[0];
+        const seed = @as(u64, scale.per120) << 9 | kind;
+        return @as(u128, draw.list.hashCommand(&m.aside, cmd, seed)) << 64 | draw.list.hashCommand(&m.aside, cmd, seed | 256);
+    }
+
+    /// `n.near` of what the canvas has, rows close together: whole pixels as the card has them, or their alpha.
+    fn packed_(m: *Maker, n: *const Near, comptime T: type) []const u8 {
+        const w: usize = @intCast(n.near.x1);
+        const out = std.mem.bytesAsSlice(T, std.mem.sliceAsBytes(m.canvas.items));
+        var i: usize = 0;
+        for (@intCast(n.near.y0)..@as(usize, @intCast(n.near.y1))) |y| for (m.canvas.items[y * w ..][@intCast(n.near.x0)..w]) |v| {
+            out[i] = if (T == u8) @intCast(v >> 24) else forCard(v);
+            i += 1;
         };
-        try m.put(.{
-            .rect = .{ @floatFromInt(all.x0), @floatFromInt(all.y0), @floatFromInt(known.width), @floatFromInt(known.height) },
-            .clip = clip,
-            .kind = @backingInt(Kind.picture),
-            .mark = known.mark,
-        });
+        return std.mem.sliceAsBytes(out[0..i]);
+    }
+
+    /// Paints one command with the canvas, on nothing, and sends that. Round corners are left for the card to cut.
+    fn asPicture(m: *Maker, l: *const draw.List, cmd: *const draw.Command, scale: draw.Scale, shown: draw.DeviceRect, seen: draw.DeviceRect, words: *text.Renderer) Trouble!void {
+        const all = draw.list.paintBounds(cmd, scale);
+        const n: Near = try .of(all, scale, cmd.* == .gradient or cmd.* == .dither);
+        try m.alone(l, cmd, n.by);
+        var round: draw.canvas.Shape = .init(all, 0, 2);
+        switch (m.aside.commands.items[0]) {
+            inline .gradient, .image => |*one| {
+                round = .init(all, scale.px(one.radius), one.exponent);
+                one.radius = 0;
+            },
+            else => {},
+        }
+        const key = m.lookOf(scale, 3);
+        const known = m.numbers.get(key) orelse blk: {
+            var c = try m.canvasFor(&n, scale);
+            draw.replay(&c, &m.aside, &.{n.near}, .{ .text = words.textRenderer() });
+            const pixels = m.packed_(&n, u32);
+            break :blk try m.send(key, 4, .{ .mark = 0, .width = @intCast(all.width()), .height = @intCast(all.height()) }, pixels);
+        };
+        var room: [Grounds.pieces]Grounds.Piece = undefined;
+        room[0] = .{ .area = shown, .color = .zero };
+        // Only what is cut round mixes with what it lies on.
+        const on = if (round.r > 0) m.grounds.split(shown, .{}, &room) else room[0..1];
+        for (on) |piece| {
+            const part_ = piece.area.meet(seen);
+            if (part_.isEmpty()) continue;
+            try m.put(.{
+                .rect = .{ @floatFromInt(all.x0), @floatFromInt(all.y0), @floatFromInt(known.width), @floatFromInt(known.height) },
+                .clip = clipOf(part_),
+                .ground = rgba(piece.color),
+                .radius = round.r,
+                .exponent = round.e,
+                .kind = @backingInt(Kind.picture),
+                .mark = known.mark,
+            });
+        }
     }
 
     /// How many steps of `same` logical pixels lie between the corner and `at`, a device pixel.
@@ -391,7 +567,128 @@ pub const Maker = struct {
         return .{ p.r, p.g, p.b, p.a };
     }
 
-    fn part(v: u8) f32 {
-        return @as(f32, @floatFromInt(v)) / 255;
+    fn premulOf(c: [4]u8) draw.Premul {
+        return .{ .r = c[0], .g = c[1], .b = c[2], .a = c[3] };
+    }
+};
+
+/// What a frame has drawn so far, where it is one colour all over: enough to say what something else lies on.
+const Grounds = struct {
+    window: draw.DeviceRect = .{},
+    /// What is under all of `layers`.
+    base: draw.Premul = .zero,
+    /// From the lowest to the highest. When there are too many, the smallest goes: little lies on it.
+    layers: [most]Layer = undefined,
+    count: usize = 0,
+
+    const most = 48;
+    const Layer = struct { area: draw.DeviceRect, color: draw.Premul };
+
+    /// A part of something, and what that part lies on.
+    const Piece = struct { area: draw.DeviceRect, color: draw.Premul };
+    /// The most parts one thing is cut into. Past that, what covers most of a part counts for all of it.
+    const pieces = 12;
+
+    fn over(top: draw.Premul, below: draw.Premul) draw.Premul {
+        return top.plus(below.scale(255 - top.a));
+    }
+
+    /// Takes in what a command paints, as far as `shown`. Only from the command itself: so it is the same whichever
+    /// part of the window is painted.
+    fn add(g: *Grounds, cmd: *const draw.Command, scale: draw.Scale, shown: draw.DeviceRect) void {
+        switch (cmd.*) {
+            .box => |*b| g.lay(b.rect.snap(scale).meet(shown), b.style.fill.premultiplied()),
+            .gradient => |*of| {
+                if (of.stop_count == 0) return;
+                var sums: [4]f32 = @splat(0);
+                for (of.stops[0..of.stop_count]) |stop| {
+                    const p = stop.color.premultiplied();
+                    for (&sums, [4]u8{ p.r, p.g, p.b, p.a }) |*sum, v| sum.* += @as(f32, @floatFromInt(v)) / @as(f32, @floatFromInt(of.stop_count));
+                }
+                g.lay(shown, .{ .r = @round(sums[0]), .g = @round(sums[1]), .b = @round(sums[2]), .a = @round(sums[3]) });
+            },
+            .image => |*i| {
+                const p = &i.image;
+                const row = if (p.stride == 0) p.width else p.stride;
+                if (p.width == 0 or p.height == 0 or p.pixels.len < @as(usize, row) * (p.height - 1) + p.width) return;
+                // Sixteen of its pixels.
+                var sums: [4]u32 = @splat(0);
+                for (0..16) |n| {
+                    const x = (n % 4 * 2 + 1) * p.width / 8;
+                    const y = (n / 4 * 2 + 1) * p.height / 8;
+                    for (&sums, @as([4]u8, @bitCast(p.pixels[y * row + x]))) |*sum, v| sum.* += v;
+                }
+                for (&sums) |*sum| sum.* /= 16;
+                g.lay(shown, (draw.Premul{ .b = @intCast(sums[0]), .g = @intCast(sums[1]), .r = @intCast(sums[2]), .a = @intCast(sums[3]) }).scale(draw.color.byte(i.opacity)));
+            },
+            else => {},
+        }
+    }
+
+    fn lay(g: *Grounds, area: draw.DeviceRect, color: draw.Premul) void {
+        if (color.a == 0 or area.isEmpty()) return;
+        if (area.holds(g.window)) {
+            // It is under everything that follows, and over everything before.
+            g.base = over(color, g.base);
+            if (color.a == 255) {
+                g.count = 0;
+                return;
+            }
+            for (g.layers[0..g.count]) |*l| l.color = over(color, l.color);
+            return;
+        }
+        if (g.count == most) {
+            var least: usize = 0;
+            for (g.layers[1..], 1..) |*l, i| if (l.area.area() <= g.layers[least].area.area()) {
+                least = i;
+            };
+            @memmove(g.layers[least .. most - 1], g.layers[least + 1 ..]);
+            g.count -= 1;
+        }
+        g.layers[g.count] = .{ .area = area, .color = color };
+        g.count += 1;
+    }
+
+    /// Cuts `area` where what is under it changes. What lies within `but` is left out.
+    fn split(g: *const Grounds, area: draw.DeviceRect, but: draw.DeviceRect, room: *[pieces]Piece) []Piece {
+        room[0] = .{ .area = area, .color = .zero };
+        var n: usize = 1;
+        var i = g.count;
+        while (i > 0) {
+            i -= 1;
+            const l = &g.layers[i];
+            if (!l.area.overlaps(area) or (!but.isEmpty() and but.holds(l.area))) continue;
+            var open = false;
+            for (0..n) |k| {
+                const piece = &room[k];
+                if (piece.color.a == 255) continue;
+                open = true;
+                const in = piece.area.meet(l.area);
+                if (in.isEmpty()) continue;
+                if (!in.eql(piece.area)) {
+                    if (n + 4 > pieces) {
+                        if (in.area() * 2 < piece.area.area()) continue;
+                    } else {
+                        const p = piece.area;
+                        for ([4]draw.DeviceRect{
+                            .{ .x0 = p.x0, .y0 = p.y0, .x1 = p.x1, .y1 = in.y0 },
+                            .{ .x0 = p.x0, .y0 = in.y1, .x1 = p.x1, .y1 = p.y1 },
+                            .{ .x0 = p.x0, .y0 = in.y0, .x1 = in.x0, .y1 = in.y1 },
+                            .{ .x0 = in.x1, .y0 = in.y0, .x1 = p.x1, .y1 = in.y1 },
+                        }) |rest| if (!rest.isEmpty()) {
+                            room[n] = .{ .area = rest, .color = piece.color };
+                            n += 1;
+                        };
+                        piece.area = in;
+                    }
+                }
+                piece.color = over(piece.color, l.color);
+            }
+            if (!open) break;
+        }
+        for (room[0..n]) |*piece| if (piece.color.a < 255) {
+            piece.color = over(piece.color, g.base);
+        };
+        return room[0..n];
     }
 };

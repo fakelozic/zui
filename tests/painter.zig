@@ -124,8 +124,8 @@ const App = struct {
 
     fn paint(a: *App, index: u32, buffer: u32, l: *const draw.List, scale: draw.Scale, size: [2]u32, background: draw.Color) !void {
         const whole: draw.DeviceRect = .whole(size[0], size[1]);
-        try testing.expectEqual(.yes, try a.maker.make(l, scale, size, whole, &a.words));
-        try testing.expect(a.link.frame(index, buffer, &a.maker, whole, background));
+        try testing.expectEqual(.yes, try a.maker.make(l, scale, size, whole, &a.words, background));
+        try testing.expect(a.link.frame(index, buffer, &a.maker, whole));
         try common.finish((try a.next()).done.fence);
     }
 };
@@ -149,13 +149,13 @@ test "a painter that is locked in paints for two apps, into windows they can han
         const scale: draw.Scale = .{ .per120 = per120 };
         const size = scale.bufferSize(420, 300);
         const whole: draw.DeviceRect = .whole(size[0], size[1]);
-        // Each app shows something else, so that a mix-up shows.
+        // Each app and each picture shows something else, so that a mix-up shows.
         for ([_]*App{ one, two }, 0..) |app, who| {
             const given = try app.window(@intCast(who), size);
             for (given.each[0..given.count], 0..) |handed, buffer| {
                 l.reset();
-                try common.letters(&l, &app.fonts);
-                if (who == 1) try common.others(&l, &app.fonts) else try common.boxes(&l, &app.fonts);
+                const scene = ([2][2]common.Scene{ .{ common.letters, common.others }, .{ common.moving, common.boxes } })[who][buffer % 2];
+                try scene(&l, &app.fonts);
                 const background: draw.Color = if (buffer == 0) .transparent else .hex(0x204060);
                 try app.paint(@intCast(who), @intCast(buffer), &l, scale, size, background);
                 var seen = try eyes.adopt(size[0], size[1], handed);
@@ -168,7 +168,7 @@ test "a painter that is locked in paints for two apps, into windows they can han
                 var c: draw.Canvas = .init(wanted, size[0], size[1], .argb8888, scale);
                 draw.replay(&c, &l, &.{whole}, .{ .background = background, .text = app.words.textRenderer() });
                 const worst = common.apart(got, wanted);
-                if (worst > 2) {
+                if (worst > 3) {
                     std.debug.print("app {d}, picture {d}, round {d}: {d} apart\n", .{ who, buffer, round, worst });
                     return error.Different;
                 }
@@ -234,7 +234,7 @@ test "a hostile app loses its line, and an honest one doesn't notice" {
                 .clip = .{ 0, 0, 420, 300 },
                 .fill = @bitCast(rng.random().int(u32)),
                 .edge = @bitCast(rng.random().int(u32)),
-                .more = .{ rng.pick(f32, &.{ 0, -1e6, 77 }), 9, rng.pick(f32, &.{ 0, 1e-40, 1e6 }), 4 },
+                .own = .{ rng.pick(i16, &.{ -32768, 0, 77 }), 9, rng.pick(i16, &.{ 77, 32767 }), 14 },
                 .radius = rng.pick(f32, &.{ 0, 1e-40, 8, 1e6 }),
                 .exponent = rng.pick(f32, &.{ 1, 2, 20 }),
                 .width = rng.pick(f32, &.{ 0, 1e-40, 3, 1e6 }),

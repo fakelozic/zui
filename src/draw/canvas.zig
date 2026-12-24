@@ -521,12 +521,8 @@ pub const Canvas = struct {
         if (sh) |shade| c.shadowAround(rect, style.radius, style.exponent, shade, 1);
         const area = c.bounds(rect.cover(c.scale, 1));
         if (area.isEmpty()) return;
-        const s = c.scale.factor();
-        const hw = rect.w * s / 2;
-        const hh = rect.h * s / 2;
-        const radius = c.scale.px(style.radius);
-        const shape: Shape = .{ .cx = rect.x * s + hw, .cy = rect.y * s + hh, .hw = hw, .hh = hh, .r = if (radius > 0) @min(radius, @min(hw, hh)) else 0, .e = clampExponent(style.exponent) };
-        const bw = @min(c.scale.line(style.border.width), @min(hw, hh));
+        const shape: Shape = .between(rect, c.scale, style.radius, style.exponent);
+        const bw = @min(c.scale.line(style.border.width), @min(shape.hw, shape.hh));
         const fill = style.fill.premultiplied();
         const whole_box = rect.snap(c.scale);
         const inks = style.border.inks(fill, whole_box.y0, whole_box.y1);
@@ -1041,9 +1037,18 @@ pub const Canvas = struct {
 
     /// A path as `style` says: what a `List`'s `path` draws. The points, `view` and `ends` are as in `path`.
     pub fn symbol(c: *Canvas, rect: Rect, view: [2]f32, points: []const [2]f32, ends: []const u32, style: PathStyle) void {
+        c.symbolPart(rect, view, points, ends, style, .both);
+    }
+
+    /// What `symbolPart` draws.
+    pub const SymbolPart = enum { both, fill, stroke };
+
+    /// `symbol`, or only its fill or its stroke, each where it is in the whole.
+    pub fn symbolPart(c: *Canvas, rect: Rect, view: [2]f32, points: []const [2]f32, ends: []const u32, style: PathStyle, which: SymbolPart) void {
+        const filled = !style.fill.isClear() and which != .stroke;
         if (!(style.sharp > 0)) {
-            if (!style.fill.isClear()) c.path(rect, view, points, ends, style.fill);
-            if (!style.stroke.isClear()) c.stroke(rect, view, points, ends, style.closed, style.stroke_width, style.stroke);
+            if (filled) c.path(rect, view, points, ends, style.fill);
+            if (!style.stroke.isClear() and which != .fill) c.stroke(rect, view, points, ends, style.closed, style.stroke_width, style.stroke);
             return;
         }
         if (!(view[0] > 0 and view[1] > 0)) return;
@@ -1052,8 +1057,8 @@ pub const Canvas = struct {
         const stroked = !style.stroke.isClear() and style.stroke_width > 0;
         const width = if (stroked) style.stroke_width * c.scale.factor() else 0;
         const m = mapping(c, rect, view, full).sharpened(points, ends, style.closed or !stroked, width, @min(style.sharp * 2, 1));
-        if (!style.fill.isClear()) c.fillMapped(full, m, points, ends, style.fill);
-        if (stroked) c.strokeMapped(full, m, points, ends, style.closed, (width + (wholeWidth(width) - width) * std.math.clamp(style.sharp * 2 - 1, 0, 1)) / 2, style.stroke);
+        if (filled) c.fillMapped(full, m, points, ends, style.fill);
+        if (stroked and which != .fill) c.strokeMapped(full, m, points, ends, style.closed, (width + (wholeWidth(width) - width) * std.math.clamp(style.sharp * 2 - 1, 0, 1)) / 2, style.stroke);
     }
 
     /// A filled path. `points` are in a `view[0]` × `view[1]` box drawn into the logical `rect`;
@@ -2090,6 +2095,15 @@ pub const Shape = struct {
             .r = if (radius > 0) @round(@min(radius, @min(hw, hh)) * 64) / 64 else 0,
             .e = clampExponent(exponent),
         };
+    }
+
+    /// The shape of a box where it is, between pixels too (`Canvas.boxBetween`), with corners `radius` logical pixels.
+    pub fn between(rect: Rect, scale: Scale, radius: f32, exponent: f32) Shape {
+        const s = scale.factor();
+        const hw = rect.w * s / 2;
+        const hh = rect.h * s / 2;
+        const r = scale.px(radius);
+        return .{ .cx = rect.x * s + hw, .cy = rect.y * s + hh, .hw = hw, .hh = hh, .r = if (r > 0) @min(r, @min(hw, hh)) else 0, .e = clampExponent(exponent) };
     }
 
     /// Signed distance from (`px`, `py`) to the edge, negative inside. Exact on straight edges and

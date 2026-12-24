@@ -53,7 +53,7 @@ const Desk = struct {
     /// Makes the page's shapes and puts them through the gate, as the painter would.
     fn cross(d: *Desk, scale: draw.Scale) !void {
         const size = scale.bufferSize(320, 180);
-        try testing.expectEqual(.yes, try d.maker.make(&d.list, scale, size, .whole(size[0], size[1]), &d.words));
+        try testing.expectEqual(.yes, try d.maker.make(&d.list, scale, size, .whole(size[0], size[1]), &d.words, .black));
         if (d.maker.afresh) d.gate.forget();
         var bytes: usize = 0;
         for (d.maker.marks.items) |m| {
@@ -104,7 +104,7 @@ test "scrolled text keeps its shapes, and they land where new ones would" {
         var x = a;
         // Marks have other numbers and places now.
         x.mark = b.mark;
-        if (x.kind >= 2) x.more = b.more;
+        if (x.kind >= 2) x.own = b.own;
         try testing.expectEqual(b, x);
     }
 }
@@ -128,7 +128,7 @@ test "an atlas that is full of old letters starts afresh, and too much at once g
     var g: draw.canvas.Gradient = .{ .rect = .{ .w = 2000, .h = 10 }, .stop_count = 1 };
     g.stops[0] = .{ .at = 0, .color = .white };
     try d.list.gradient(g);
-    try testing.expectEqual(.cannot, try d.maker.make(&d.list, .one, .{ 2000, 100 }, .whole(2000, 100), &d.words));
+    try testing.expectEqual(.cannot, try d.maker.make(&d.list, .one, .{ 2000, 100 }, .whole(2000, 100), &d.words, .black));
     // The next frame that can go sends everything again.
     try d.page(0);
     try d.cross(.one);
@@ -155,4 +155,57 @@ test "no steady frame allocates" {
         try d.page(@floatFromInt(i % 3));
         try d.cross(.one);
     }
+}
+
+test "an icon in another colour, or text that moves by parts of a pixel, sends no new marks" {
+    const d = try testing.allocator.create(Desk);
+    defer testing.allocator.destroy(d);
+    try d.init();
+    defer d.deinit();
+    for ([_]draw.Color{ .white, .hex(0x3a7bff), .hexAlpha(0xff8800, 0.3) }, 0..) |color, i| {
+        d.list.reset();
+        try d.list.path(.{ .x = 40, .y = 20, .w = 16, .h = 16 }, .{ 16, 16 }, &.{&.{ .{ 2, 2 }, .{ 14, 8 }, .{ 2, 14 } }}, .{ .fill = color, .stroke = color.withAlpha(0.5), .closed = true });
+        _ = try text.addText(&d.list, &d.fonts, .{ .size = 13 }, 24, 60 + @as(f32, @floatFromInt(i)) * 0.3, color, "Words that move", null);
+        d.list.commands.items[1].text.moving = true;
+        try d.cross(.one);
+        if (i == 0) try testing.expect(d.maker.marks.items.len > 2) else try testing.expectEqual(0, d.maker.marks.items.len);
+        const full = color.premultiplied();
+        // The icon's lines, half as strong.
+        const half = color.withAlpha(0.5).premultiplied();
+        for (d.maker.shapes.items) |s| {
+            const as_full = std.mem.eql(u8, &.{ full.r, full.g, full.b, full.a }, &s.fill);
+            try testing.expect(as_full or std.mem.eql(u8, &.{ half.r, half.g, half.b, half.a }, &s.fill));
+        }
+    }
+}
+
+test "what lies on two things is drawn in two parts, each told what is under it" {
+    const d = try testing.allocator.create(Desk);
+    defer testing.allocator.destroy(d);
+    try d.init();
+    defer d.deinit();
+    const dark: draw.Color = .hex(0x202124);
+    try d.list.box(.{ .x = 0, .y = 0, .w = 100, .h = 100 }, .{ .fill = dark }, null);
+    // An icon that reaches over the box's right edge.
+    try d.list.path(.{ .x = 92, .y = 20, .w = 16, .h = 16 }, .{ 16, 16 }, &.{&.{ .{ 2, 2 }, .{ 14, 8 }, .{ 2, 14 } }}, .{ .fill = .white });
+    try testing.expectEqual(.yes, try d.maker.make(&d.list, .one, .{ 320, 180 }, .whole(320, 180), &d.words, .hex(0x3060c0)));
+    const all = d.maker.shapes.items;
+    try testing.expectEqual(3, all.len);
+    try testing.expectEqual(all[1].mark, all[2].mark);
+    try testing.expectEqual(all[1].rect, all[2].rect);
+    var seen: [2]bool = @splat(false);
+    for (all[1..]) |s| {
+        const on_box = s.clip[2] <= 100;
+        // The parts meet at the edge, and none has a pixel of the other.
+        try testing.expect(on_box or s.clip[0] == 100);
+        try testing.expectEqual(if (on_box) [4]u8{ 0x20, 0x21, 0x24, 255 } else [4]u8{ 0x30, 0x60, 0xc0, 255 }, s.ground);
+        seen[@intFromBool(on_box)] = true;
+    }
+    try testing.expectEqual([2]bool{ true, true }, seen);
+
+    // Painting only a part doesn't change what a thing is said to lie on.
+    try testing.expectEqual(.yes, try d.maker.make(&d.list, .one, .{ 320, 180 }, .{ .x0 = 94, .y0 = 22, .x1 = 99, .y1 = 30 }, &d.words, .hex(0x3060c0)));
+    const last = d.maker.shapes.items[d.maker.shapes.items.len - 1];
+    try testing.expectEqual([4]u8{ 0x20, 0x21, 0x24, 255 }, last.ground);
+    try testing.expectEqual([4]i16{ 94, 22, 99, 30 }, last.clip);
 }

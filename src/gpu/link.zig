@@ -105,17 +105,16 @@ pub const Link = struct {
         return true;
     }
 
-    /// Hands over what `m` made last, to be painted into one of the window's pictures: `area`, over `background`. `done`
+    /// Hands over what `m` made last, to be painted into `area` of one of the window's pictures. `done`
     /// answers, with this frame's `serial`. False when not `free`; so ask that before `Maker.make`, which counts on what it
     /// makes being sent.
-    pub fn frame(l: *Link, index: u32, buffer: u32, m: *const maker_mod.Maker, area: draw.DeviceRect, background: draw.Color) bool {
+    pub fn frame(l: *Link, index: u32, buffer: u32, m: *const maker_mod.Maker, area: draw.DeviceRect) bool {
         if (!l.free()) return false;
         const d = l.desk.?;
         // The maker keeps to the same limits.
         @memcpy(d.shapes()[0..m.shapes.items.len], m.shapes.items);
         @memcpy(d.marks()[0..m.marks.items.len], m.marks.items);
         @memcpy(d.pixels()[0..m.bytes.items.len], m.bytes.items);
-        const under = background.premultiplied();
         l.say(.{
             .kind = @backingInt(talk.Ask.Kind.frame),
             .window = index,
@@ -125,7 +124,7 @@ pub const Link = struct {
             .bytes = @intCast(m.bytes.items.len),
             .afresh = @intFromBool(m.afresh),
             .area = .{ area.x0, area.y0, area.x1, area.y1 },
-            .background = .{ under.r, under.g, under.b, under.a },
+            .base = m.base,
         });
         return true;
     }
