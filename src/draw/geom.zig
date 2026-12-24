@@ -172,6 +172,9 @@ pub const DeviceRect = struct {
     x1: i32 = 0,
     y1: i32 = 0,
 
+    /// More than any surface: a clip that cuts nothing. Its size still fits an `i32`.
+    pub const everything: DeviceRect = .{ .x0 = -(1 << 28), .y0 = -(1 << 28), .x1 = 1 << 28, .y1 = 1 << 28 };
+
     /// The whole of a `w` × `h` buffer.
     pub fn whole(w: usize, h: usize) DeviceRect {
         return .{ .x1 = @intCast(w), .y1 = @intCast(h) };

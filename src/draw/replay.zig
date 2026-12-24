@@ -304,13 +304,23 @@ fn draw(c: *Canvas, l: *const List, cmd: *const list_mod.Command, opts: Options)
     }
 }
 
-/// The blur region's rectangles (in logical surface coordinates, for `ext-background-effect`) from
-/// every `blur_region` command in `l`. Returns the part of `out` used.
-pub fn blurRegion(l: *const List, out: []DeviceRect) []DeviceRect {
+/// The blur region's rectangles (in logical surface coordinates, for `ext-background-effect`): what
+/// shows of every `blur_region` in `l` once the clips around it are applied. Returns the part of
+/// `out` used, or an error when it holds too few: part of a region would leave a panel sharp behind.
+pub fn blurRegion(l: *const List, out: []DeviceRect) error{NoSpaceLeft}![]DeviceRect {
+    var clips: list_mod.ClipStack = .init(.everything);
     var n: usize = 0;
-    for (l.commands.items) |cmd| switch (cmd) {
-        .blur_region => |b| n += canvas_mod.shapeRegion(b.rect, b.radius, b.exponent, out[n..]).len,
-        else => {},
+    for (l.commands.items) |*cmd| switch (cmd.*) {
+        .blur_region => |b| {
+            var rows: canvas_mod.ShapeRows = .init(b.rect, b.radius, b.exponent, clips.top);
+            while (rows.next()) |r| {
+                if (n == out.len) return error.NoSpaceLeft;
+                out[n] = r;
+                n += 1;
+            }
+        },
+        // Regions are whole logical pixels, so the clips are too.
+        else => clips.apply(cmd, .one),
     };
     return out[0..n];
 }

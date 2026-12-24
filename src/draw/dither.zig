@@ -312,31 +312,52 @@ pub fn blurAlpha(src: []const u32, w: usize, h: usize, sigma: f32, out: []u8, sc
     std.debug.assert(src.len >= n and out.len >= n and scratch.len >= n);
     for (src[0..n], out[0..n]) |p, *o| o.* = @truncate(p >> 24);
     if (!(sigma > 0) or n == 0) return;
-    // Three boxes of width `size` have the variance of a Gaussian of `sigma` when
-    // 3 · (size² − 1) / 12 = sigma².
-    const size = @sqrt(4 * sigma * sigma + 1);
-    const radius: usize = @intFromFloat(@max(@round((size - 1) / 2), 1));
+    const box: Box = .of(sigma);
     for (0..3) |_| {
-        boxPass(out[0..n], scratch[0..n], w, h, radius, true);
-        boxPass(scratch[0..n], out[0..n], w, h, radius, false);
+        boxPass(out[0..n], scratch[0..n], w, h, box, true);
+        boxPass(scratch[0..n], out[0..n], w, h, box, false);
     }
 }
 
-/// One box blur of `radius` along rows (`across`) or columns, `from` into `to`. A running sum,
-/// so each pixel costs the same whatever the radius.
-fn boxPass(from: []const u8, to: []u8, w: usize, h: usize, radius: usize, across: bool) void {
+/// One of the three boxes that together blur like a Gaussian: the pixels up to `radius` away count
+/// whole and the one past them, on each side, for `part` of a pixel, so its width follows sigma
+/// without steps (Gwosdek, Grewenig, Bruhn and Weickert: "Theoretical Foundations of Gaussian
+/// Convolution by Extended Box Filtering", 2011).
+const Box = struct {
+    radius: usize,
+    part: f32,
+
+    fn of(sigma: f32) Box {
+        // Past this nothing is left to see of any mask, and the sums below stay exact.
+        const s: f64 = @min(sigma, 1 << 14);
+        const v = s * s / 3;
+        const r = @floor((@sqrt(12 * v + 1) - 1) / 2);
+        // The box's variance, (r (r + 1) (2 r + 1) / 3 + 2 part (r + 1)²) / (2 r + 1 + 2 part), is v.
+        const part = (2 * r + 1) * (3 * v - r * (r + 1)) / (6 * ((r + 1) * (r + 1) - v));
+        return .{ .radius = @intFromFloat(r), .part = @floatCast(std.math.clamp(part, 0, 1)) };
+    }
+};
+
+/// One blur of `box` along rows (`across`) or columns, `from` into `to`. A running sum, so each
+/// pixel costs the same whatever the radius.
+fn boxPass(from: []const u8, to: []u8, w: usize, h: usize, box: Box, across: bool) void {
     const len = if (across) w else h;
     const lines = if (across) h else w;
     const step: usize = if (across) 1 else w;
-    const width: u32 = @intCast(2 * radius + 1);
+    const radius = box.radius;
+    const each = 1 / (@as(f32, @floatFromInt(2 * radius + 1)) + 2 * box.part);
+    const ends = each * box.part;
     for (0..lines) |line| {
         const base = if (across) line * w else line;
+        // The pixels up to `radius` away, and the one past them on the far side.
         var sum: u32 = 0;
         for (0..@min(radius, len)) |i| sum += from[base + i * step];
+        var after: u32 = if (radius < len) from[base + radius * step] else 0;
         for (0..len) |i| {
-            if (i + radius < len) sum += from[base + (i + radius) * step];
-            if (i > radius) sum -= from[base + (i - radius - 1) * step];
-            to[base + i * step] = @intCast((sum + width / 2) / width);
+            const before: u32 = if (i > radius) from[base + (i - radius - 1) * step] else 0;
+            sum = sum + after - before;
+            after = if (i + radius + 1 < len) from[base + (i + radius + 1) * step] else 0;
+            to[base + i * step] = @intFromFloat(@as(f32, @floatFromInt(sum)) * each + @as(f32, @floatFromInt(before + after)) * ends + 0.5);
         }
     }
 }
@@ -521,6 +542,64 @@ test "a glow lights only where a label is near, and is gone at the end" {
     c = testCanvas(&px, w, h, .one);
     glow(&c, area, &near, .{ .t = 1, .color = .hex(0xffffff), .dot = 1 });
     try testing.expectEqual(@as(usize, 0), countChanged(&px));
+}
+
+test "blurAlpha follows sigma without steps, close to a Gaussian" {
+    const w = 41;
+    const h = 41;
+    // A stem two pixels wide with a dot beside it.
+    var src: [w * h]u32 = @splat(0);
+    for (10..31) |y| for (19..21) |x| {
+        src[y * w + x] = 0xff000000;
+    };
+    src[20 * w + 26] = 0xff000000;
+    var out: [w * h]u8 = undefined;
+    var scratch: [w * h]u8 = undefined;
+    var last: u8 = 255;
+    var sigma: f32 = 0.25;
+    while (sigma <= 6) : (sigma += 0.25) {
+        blurAlpha(&src, w, h, sigma, &out, &scratch);
+        // The middle of the stem gets fainter with every quarter pixel, by no more than a fifth.
+        const mid = out[20 * w + 19];
+        try testing.expect(mid <= last and @as(u32, last - mid) <= 51);
+        if (sigma >= 0.75) try testing.expect(mid < last);
+        last = mid;
+        // Below half a pixel a Gaussian's few samples are no measure.
+        if (sigma < 0.5) continue;
+        var k: [w]f64 = undefined;
+        var all: f64 = 0;
+        for (&k, 0..) |*v, i| {
+            v.* = @exp(-@as(f64, @floatFromInt(i * i)) / (2 * @as(f64, sigma) * sigma));
+            all += if (i == 0) v.* else 2 * v.*;
+        }
+        for (0..h) |y| for (0..w) |x| {
+            var want: f64 = 0;
+            for (10..31) |v| for (19..21) |u| {
+                want += k[if (u > x) u - x else x - u] * k[if (v > y) v - y else y - v];
+            };
+            want += k[if (x > 26) x - 26 else 26 - x] * k[if (y > 20) y - 20 else 20 - y];
+            try testing.expectApproxEqAbs(want / (all * all) * 255, @as(f64, @floatFromInt(out[y * w + x])), 14);
+        };
+    }
+}
+
+test "blurAlpha takes any sigma" {
+    const w = 9;
+    const h = 5;
+    const src: [w * h]u32 = @splat(0xff000000);
+    var out: [w * h]u8 = undefined;
+    var scratch: [w * h]u8 = undefined;
+    for ([_]f32{ 0, -0.0, -3, std.math.nan(f32), -std.math.inf(f32) }) |sigma| {
+        blurAlpha(&src, w, h, sigma, &out, &scratch);
+        for (out) |v| try testing.expectEqual(@as(u8, 255), v);
+    }
+    blurAlpha(&src, w, h, std.math.floatTrueMin(f32), &out, &scratch);
+    try testing.expectEqual(@as(u8, 255), out[2 * w + 4]);
+    // So soft that nothing of it is left.
+    for ([_]f32{ 1e4, 1e9, std.math.floatMax(f32), std.math.inf(f32) }) |sigma| {
+        blurAlpha(&src, w, h, sigma, &out, &scratch);
+        for (out) |v| try testing.expectEqual(@as(u8, 0), v);
+    }
 }
 
 test "blurAlpha spreads a point evenly and keeps its weight" {

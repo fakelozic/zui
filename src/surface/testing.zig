@@ -79,8 +79,11 @@ pub const Pending = struct {
     destination: ?[2]i32 = null,
     /// `wl_surface.set_input_region`: rectangles (-1: whole surface) and bounds.
     input: ?struct { rects: i32, bounds: [4]i32 } = null,
-    /// `ext_background_effect_surface_v1.set_blur_region`: rectangles (-1: none) and the first.
-    blur: ?struct { rects: i32, first: [4]i32 } = null,
+    /// `wl_surface.set_opaque_region`: rectangles (-1: none) and the pixels in them.
+    solid: ?struct { rects: i32, area: i64 } = null,
+    /// `ext_background_effect_surface_v1.set_blur_region`: rectangles (-1: none), the first, and
+    /// the pixels in them all.
+    blur: ?struct { rects: i32, first: [4]i32, area: i64 } = null,
     /// `xdg_surface.set_window_geometry`.
     geometry: ?[4]i32 = null,
     /// `xdg_toplevel.set_min_size`.
@@ -160,6 +163,13 @@ pub const SurfaceState = struct {
     blur_rects: i32 = -1,
     /// See `blur_rects`.
     blur_first: [4]i32 = .{ 0, 0, 0, 0 },
+    /// The logical pixels in the blur region (its rectangles don't overlap).
+    blur_area: i64 = 0,
+    /// Opaque region as the last commit applied it: rectangles (-1: none set), and the pixels in
+    /// them.
+    opaque_rects: i32 = -1,
+    /// See `opaque_rects`.
+    opaque_area: i64 = 0,
     /// Layer surface settings, as the last commit applied them.
     anchor: u32 = 0,
     /// See `anchor`.
@@ -207,7 +217,7 @@ const Pool = struct {
     }
 };
 const Buffer = struct { id: u32 = 0, pool: usize = 0, offset: usize = 0, width: i32 = 0, height: i32 = 0, stride: i32 = 0, format: u32 = 0, busy: bool = false, destroyed: bool = false };
-const Region = struct { id: u32 = 0, count: i32 = 0, bounds: [4]i32 = .{ 0, 0, 0, 0 }, first: [4]i32 = .{ 0, 0, 0, 0 } };
+const Region = struct { id: u32 = 0, count: i32 = 0, bounds: [4]i32 = .{ 0, 0, 0, 0 }, first: [4]i32 = .{ 0, 0, 0, 0 }, area: i64 = 0 };
 
 /// The scripted compositor. Set its fields, `start` it, and give the returned connection to a
 /// `Display` (`initConn`). After the test: deinit the display, then `join`.
@@ -236,6 +246,8 @@ pub const Compositor = struct {
     offer_decorations: bool = true,
     /// Offer the background effect, and whether it says blur works.
     blur: bool = true,
+    /// The client's `ext_background_effect_manager_v1`, once bound.
+    effects: u32 = 0,
     /// Pretend to be KWin (offer `org_kde_plasma_shell`).
     kwin: bool = false,
     /// Answer `lock` with `locked` (true) or `finished`.
@@ -458,6 +470,17 @@ pub const Compositor = struct {
         try comp.fake.post(p.wl_surface, s.id, .{ .preferred_buffer_scale = .{ .factor = @intCast(@divTrunc(per120 + 60, 120)) } });
     }
 
+    /// Switches the blur effect on or off, as someone does in the compositor's settings.
+    pub fn switchBlur(comp: *Compositor, on: bool) anyerror!void {
+        comp.blur = on;
+        try comp.sayBlur();
+    }
+
+    fn sayBlur(comp: *Compositor) !void {
+        const flags: u32 = if (comp.blur) p.ext_background_effect_manager_v1.Capability.blur else 0;
+        try comp.fake.post(p.ext_background_effect_manager_v1, comp.effects, .{ .capabilities = .{ .flags = flags } });
+    }
+
     /// Adds an output (hot-plug): a new global, after every other.
     pub fn addOutput(comp: *Compositor, spec: OutputSpec) anyerror!void {
         if (comp.output_count == comp.outputs.len) return error.TooMany;
@@ -594,8 +617,8 @@ pub const Compositor = struct {
             // The fake binds names in order; find which global this was by the client's request.
             try comp.describeOutput(b.id, bound_names.get(b.id), b.version);
         } else if (b.interface == &p.ext_background_effect_manager_v1.interface) {
-            const flags: u32 = if (comp.blur) p.ext_background_effect_manager_v1.Capability.blur else 0;
-            try f.post(p.ext_background_effect_manager_v1, b.id, .{ .capabilities = .{ .flags = flags } });
+            comp.effects = b.id;
+            try comp.sayBlur();
         }
     }
 
@@ -671,6 +694,7 @@ pub const Compositor = struct {
                     r.bounds = .{ rect[0], rect[1], rect[0] + rect[2], rect[1] + rect[3] };
                 } else r.bounds = .{ @min(r.bounds[0], rect[0]), @min(r.bounds[1], rect[1]), @max(r.bounds[2], rect[0] + rect[2]), @max(r.bounds[3], rect[1] + rect[3]) };
                 r.count += 1;
+                r.area += @as(i64, rect[2]) * rect[3];
             } else if (eq(name, "destroy")) r.* = .{};
             return false;
         }
@@ -763,7 +787,7 @@ pub const Compositor = struct {
         }
         if (m.is(p.ext_background_effect_surface_v1) and eq(name, "set_blur_region")) {
             const s = comp.surface(effect_surfaces.get(m.id)) orelse return false;
-            s.pending.blur = if (comp.regionOf(args[0].object)) |r| .{ .rects = r.count, .first = r.first } else .{ .rects = -1, .first = .{ 0, 0, 0, 0 } };
+            s.pending.blur = if (comp.regionOf(args[0].object)) |r| .{ .rects = r.count, .first = r.first, .area = r.area } else .{ .rects = -1, .first = .{ 0, 0, 0, 0 }, .area = 0 };
             return false;
         }
         if (m.is(p.zwlr_layer_shell_v1) and eq(name, "get_layer_surface")) {
@@ -865,6 +889,8 @@ pub const Compositor = struct {
             s.pending.buffer_scale = args[0].int;
         } else if (eq(name, "set_input_region")) {
             s.pending.input = if (comp.regionOf(args[0].object)) |r| .{ .rects = r.count, .bounds = r.bounds } else .{ .rects = -1, .bounds = .{ 0, 0, 0, 0 } };
+        } else if (eq(name, "set_opaque_region")) {
+            s.pending.solid = if (comp.regionOf(args[0].object)) |r| .{ .rects = r.count, .area = r.area } else .{ .rects = -1, .area = 0 };
         } else if (eq(name, "destroy")) {
             s.destroyed = true;
             // Its frame callbacks go with it, as in a real compositor: a delete_id, no done.
@@ -892,6 +918,11 @@ pub const Compositor = struct {
         if (n.blur) |v| {
             s.blur_rects = v.rects;
             s.blur_first = v.first;
+            s.blur_area = v.area;
+        }
+        if (n.solid) |v| {
+            s.opaque_rects = v.rects;
+            s.opaque_area = v.area;
         }
         if (n.geometry) |v| s.geometry = v;
         if (n.min_size) |v| s.min_size = v;

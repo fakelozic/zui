@@ -546,10 +546,69 @@ test "blur region: the list's glass shape as region rectangles" {
     defer l.deinit();
     try l.blurRegion(.{ .rect = .{ .x = 0, .y = 0, .w = 108, .h = 42 }, .radius = 9, .exponent = 2 });
     var out: [64]DeviceRect = undefined;
-    const rows = replay_mod.blurRegion(&l, &out);
+    const rows = try replay_mod.blurRegion(&l, &out);
     try testing.expect(rows.len > 2);
     try testing.expectEqual(@as(i32, 0), rows[0].y0);
     try testing.expectEqual(@as(i32, 42), rows[rows.len - 1].y1);
+}
+
+test "blur region: clips cut the shape, and a list with too little room says so" {
+    var l: List = .init(testing.allocator);
+    defer l.deinit();
+    var out: [64]DeviceRect = undefined;
+    // A clip inside a square panel: only what shows of it, 20 × 12 and not 80 × 40.
+    try l.pushClip(.{ .x = 10, .y = 8, .w = 20, .h = 12 });
+    try l.blurRegion(.{ .rect = .{ .w = 80, .h = 40 } });
+    try l.popClip();
+    try testing.expectEqualSlices(DeviceRect, &.{.sized(10, 8, 20, 12)}, try replay_mod.blurRegion(&l, &out));
+    // Nested clips, one of which leaves nothing, then a panel under no clip at all.
+    l.reset();
+    try l.pushClip(.{ .x = 0, .y = 0, .w = 30, .h = 100 });
+    try l.pushClip(.{ .x = 20, .y = 10, .w = 50, .h = 10 });
+    try l.blurRegion(.{ .rect = .{ .w = 80, .h = 40 } });
+    try l.pushClip(.{ .x = 60, .y = 0, .w = 9, .h = 9 });
+    try l.blurRegion(.{ .rect = .{ .w = 80, .h = 40 } });
+    try l.popClip();
+    try l.popClip();
+    try l.popClip();
+    try l.blurRegion(.{ .rect = .{ .x = 5, .y = 50, .w = 8, .h = 9 } });
+    try testing.expectEqualSlices(DeviceRect, &.{ .sized(20, 10, 10, 10), .sized(5, 50, 8, 9) }, try replay_mod.blurRegion(&l, &out));
+    // A clip cuts a round panel's rows; it doesn't make new round corners at the cut.
+    l.reset();
+    try l.blurRegion(.{ .rect = .{ .w = 40, .h = 40 }, .radius = 20, .exponent = 2 });
+    var full: [64]DeviceRect = undefined;
+    const whole = try replay_mod.blurRegion(&l, &full);
+    l.reset();
+    const cut: DeviceRect = .sized(0, 5, 17, 19);
+    try l.pushClip(.{ .x = 0, .y = 5, .w = 17, .h = 19 });
+    try l.blurRegion(.{ .rect = .{ .w = 40, .h = 40 }, .radius = 20, .exponent = 2 });
+    try l.popClip();
+    const got = try replay_mod.blurRegion(&l, &out);
+    var y: i32 = 0;
+    while (y < 40) : (y += 1) {
+        var x: i32 = 0;
+        while (x < 40) : (x += 1) {
+            const at: DeviceRect = .sized(x, y, 1, 1);
+            var want = false;
+            for (whole) |r| want = want or !r.meet(at).meet(cut).isEmpty();
+            var has: usize = 0;
+            for (got) |r| has += @intFromBool(!r.meet(at).isEmpty());
+            try testing.expectEqual(@as(usize, @intFromBool(want)), has);
+        }
+    }
+    // A circle and a square: as many places as rectangles are enough, one fewer isn't, and
+    // nothing goes missing without a word.
+    l.reset();
+    try l.blurRegion(.{ .rect = .{ .w = 40, .h = 40 }, .radius = 20, .exponent = 2 });
+    try l.blurRegion(.{ .rect = .{ .x = 80, .w = 20, .h = 20 } });
+    const n = (try replay_mod.blurRegion(&l, &out)).len;
+    try testing.expectEqual(n, (try replay_mod.blurRegion(&l, out[0..n])).len);
+    for ([_]usize{ 0, 1, n - 1 }) |room| try testing.expectError(error.NoSpaceLeft, replay_mod.blurRegion(&l, out[0..room]));
+    // Rows far outside every clip cost nothing: this one is a thousand million rows tall.
+    l.reset();
+    try l.pushClip(.{ .w = 100, .h = 100 });
+    try l.blurRegion(.{ .rect = .{ .x = -10, .y = -5e8, .w = 200, .h = 1e9 }, .radius = 9 });
+    try testing.expectEqualSlices(DeviceRect, &.{.sized(0, 0, 100, 100)}, try replay_mod.blurRegion(&l, &out));
 }
 
 // ── Goldens ─────────────────────────────────────────────────────────────────────────────────

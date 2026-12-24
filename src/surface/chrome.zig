@@ -32,9 +32,9 @@ const Shape = draw.canvas.Shape;
 pub const max_radius = 40;
 
 /// What a region was last sent for: the window's logical size, whether it floated (its corners
-/// cut), the scale it was drawn at in 120ths (the regions follow its device pixels), and, for the
-/// opaque region, whether the app drew it opaque at all.
-const Shown = struct { size: [2]u32 = .{ 0, 0 }, round: bool = false, scale: u32 = 0, solid: bool = false };
+/// cut), the scale it was drawn at in 120ths (the regions follow its device pixels), and whether there
+/// was to be a region at all (`glassy`; drawn opaque).
+const Shown = struct { size: [2]u32 = .{ 0, 0 }, round: bool = false, scale: u32 = 0, on: bool = false };
 
 /// The most rectangles a region takes: one per row of the two corner bands, one between them.
 pub const region_max: usize = 2 * (max_radius + 1) + 1;
@@ -59,9 +59,15 @@ pub const Chrome = struct {
     /// How far along the sides a corner's grip reaches. At least `radius`, to cover the curve.
     corner: f32 = 20,
 
-    // What was last sent, and the corner's pixels: `Chrome`'s own.
+    /// Whether to ask for blur behind the window. Set it at any time; the next `blur` asks, or
+    /// takes the region back.
+    glass: bool = true,
+
+    // What was last sent, with which request, and the corner's pixels: `Chrome`'s own.
     blur_shown: Shown = .{},
+    blur_stamp: u64 = 0,
     opaque_shown: Shown = .{},
+    opaque_stamp: u64 = 0,
     table: CornerTable = .{},
 
     /// Whether the corners are cut: only while the window floats. Maximized, tiled or full screen
@@ -74,18 +80,23 @@ pub const Chrome = struct {
     /// from, or 0 for none.
     pub fn edgeAt(c: *const Chrome, t: *const Toplevel, x: f32, y: f32) u32 {
         if (!t.states.floating()) return 0;
-        if (t.min_size != null and t.max_size != null and std.meta.eql(t.min_size.?, t.max_size.?)) return 0;
+        // A length whose least and most are the same doesn't change (0 is no limit): its sides are no
+        // grips, and a corner is only the side that moves.
+        var fixed: [2]bool = .{ false, false };
+        if (t.min_size) |least| if (t.max_size) |most| for (&fixed, least, most) |*f, a, b| {
+            f.* = a != 0 and a == b;
+        };
         const size = t.size();
         const w: f32 = @floatFromInt(size[0]);
         const h: f32 = @floatFromInt(size[1]);
-        const left = x < c.side;
-        const right = x >= w - c.side;
-        const top = y < c.side;
-        const bottom = y >= h - c.side;
-        const near_left = x < c.corner;
-        const near_right = x >= w - c.corner;
-        const near_top = y < c.corner;
-        const near_bottom = y >= h - c.corner;
+        const left = !fixed[0] and x < c.side;
+        const right = !fixed[0] and x >= w - c.side;
+        const top = !fixed[1] and y < c.side;
+        const bottom = !fixed[1] and y >= h - c.side;
+        const near_left = !fixed[0] and x < c.corner;
+        const near_right = !fixed[0] and x >= w - c.corner;
+        const near_top = !fixed[1] and y < c.corner;
+        const near_bottom = !fixed[1] and y >= h - c.corner;
         if ((top and near_left) or (left and near_top)) return Edge.top_left;
         if ((top and near_right) or (right and near_top)) return Edge.top_right;
         if ((bottom and near_left) or (left and near_bottom)) return Edge.bottom_left;
@@ -97,17 +108,33 @@ pub const Chrome = struct {
         return 0;
     }
 
+    /// Whether what is behind the window is blurred: `glass` is on and the compositor blurs. Paint a
+    /// see-through background only while it is; without blur, text over whatever is behind the
+    /// window is hard to read.
+    pub fn glassy(c: *const Chrome, t: *const Toplevel) bool {
+        return c.glass and t.surface.display.blur;
+    }
+
     /// Asks for blur behind the window's drawn shape only (`blurRegion`), so its cut corners stay
-    /// clear. Call it on every update: it sends nothing while the size, states and scale stay the
-    /// same, and says when they changed, so the whole window is drawn again (its corners came or went).
+    /// clear. Call it on every update: it sends nothing while the size, states, scale and `glassy`
+    /// stay the same, and says when they changed, so the whole window is drawn again (its corners
+    /// or its glass came or went). It is the only one to set the window's blur: a region someone
+    /// else set or cleared is replaced at the next call.
     pub fn blur(c: *Chrome, t: *Toplevel) toplevel_mod.Error!bool {
-        const now = shownOf(t, false) orelse return false;
-        if (std.meta.eql(now, c.blur_shown)) return false;
+        const now = shownOf(t, c.glassy(t)) orelse return false;
+        const same = std.meta.eql(now, c.blur_shown);
+        const s = &t.surface;
+        if (!now.on) {
+            if (s.blur_stamp != 0) try t.setBlur(null);
+        } else if (!same or s.blur_stamp == 0 or s.blur_stamp != c.blur_stamp) {
+            var region: Region = undefined;
+            var rects: [region_max][4]i32 = undefined;
+            try t.setBlur(rectsOf(c.blurRegion(now.size, .{ .per120 = now.scale }, now.round, &region), &rects));
+            c.blur_stamp = s.blur_stamp;
+        }
+        // Only now: a request that failed is made again at the next call.
         c.blur_shown = now;
-        var region: Region = undefined;
-        var rects: [region_max][4]i32 = undefined;
-        try t.setBlur(rectsOf(c.blurRegion(now.size, .{ .per120 = now.scale }, now.round, &region), &rects));
-        return true;
+        return !same;
     }
 
     /// Tells the compositor what of the window is opaque, when the app drew all of it opaque
@@ -117,16 +144,16 @@ pub const Chrome = struct {
     /// and whenever `solid` may have changed: it sends nothing while nothing changed.
     pub fn markOpaque(c: *Chrome, t: *Toplevel, solid: bool) toplevel_mod.Error!void {
         const now = shownOf(t, solid) orelse return;
-        if (std.meta.eql(now, c.opaque_shown)) return;
-        const was = c.opaque_shown.solid;
-        c.opaque_shown = now;
+        const s = &t.surface;
         if (!solid) {
-            if (was) try t.surface.setOpaqueRegion(null);
-            return;
+            if (s.opaque_stamp != 0) try s.setOpaqueRegion(null);
+        } else if (!std.meta.eql(now, c.opaque_shown) or s.opaque_stamp == 0 or s.opaque_stamp != c.opaque_stamp) {
+            var region: Region = undefined;
+            var rects: [region_max][4]i32 = undefined;
+            try s.setOpaqueRegion(rectsOf(c.opaqueRegion(now.size, .{ .per120 = now.scale }, now.round, &region), &rects));
+            c.opaque_stamp = s.opaque_stamp;
         }
-        var region: Region = undefined;
-        var rects: [region_max][4]i32 = undefined;
-        try t.surface.setOpaqueRegion(rectsOf(c.opaqueRegion(now.size, .{ .per120 = now.scale }, now.round, &region), &rects));
+        c.opaque_shown = now;
     }
 
     /// Where to ask for blur behind a window of logical `size` drawn at `scale`, as rectangles of
@@ -222,11 +249,16 @@ pub const Chrome = struct {
         const k = c.reach(scale);
         const w: i32 = @intCast(width);
         const h: i32 = @intCast(height);
+        // In a window smaller than two of them they meet in the middle: no pixel is cut twice.
+        const x0 = @min(k, @divFloor(w, 2));
+        const x1 = @max(w - k, x0);
+        const y0 = @min(k, @divFloor(h, 2));
+        const y1 = @max(h - k, y0);
         const corners = [4]draw.DeviceRect{
-            .{ .x0 = 0, .y0 = 0, .x1 = k, .y1 = k },
-            .{ .x0 = w - k, .y0 = 0, .x1 = w, .y1 = k },
-            .{ .x0 = 0, .y0 = h - k, .x1 = k, .y1 = h },
-            .{ .x0 = w - k, .y0 = h - k, .x1 = w, .y1 = h },
+            .{ .x0 = 0, .y0 = 0, .x1 = x0, .y1 = y0 },
+            .{ .x0 = x1, .y0 = 0, .x1 = w, .y1 = y0 },
+            .{ .x0 = 0, .y0 = y1, .x1 = x0, .y1 = h },
+            .{ .x0 = x1, .y0 = y1, .x1 = w, .y1 = h },
         };
         const table = c.table.get(&shape, k);
         for (redraw) |r| {
@@ -247,10 +279,10 @@ pub fn coverAt(shape: *const Shape, x: i64, y: i64) f32 {
 
 const Kind = enum { blur, solid };
 
-fn shownOf(t: *const Toplevel, solid: bool) ?Shown {
+fn shownOf(t: *const Toplevel, on: bool) ?Shown {
     const size = t.size();
     if (size[0] == 0 or size[1] == 0) return null;
-    return .{ .size = size, .round = Chrome.rounded(t), .scale = t.surface.wanted().per120, .solid = solid };
+    return .{ .size = size, .round = Chrome.rounded(t), .scale = t.surface.wanted().per120, .on = on };
 }
 
 /// Adds row `r` to the region, joined to the one above when they line up.
@@ -439,6 +471,44 @@ test "fade keeps a pixel whole at full cover and clears it at none" {
     try testing.expectEqual(@as(u32, 0x80402010), fade(0x80402010, 1));
     try testing.expectEqual(@as(u32, 0), fade(0xffffffff, 0));
     try testing.expectEqual(@as(u32, 0x7f7f7f7f), fade(0xfefefefe, 0.5));
+}
+
+test "a side whose length is fixed doesn't resize, the others do" {
+    var t: Toplevel = undefined;
+    t.states = .{};
+    t.surface.size = .{ 300, 200 };
+    // Fixed in width only: 0 is no limit.
+    t.min_size = .{ 300, 0 };
+    t.max_size = .{ 300, 0 };
+    try testing.expectEqual(@as(u32, 0), look.edgeAt(&t, 1, 100));
+    try testing.expectEqual(@as(u32, 0), look.edgeAt(&t, 299, 100));
+    try testing.expectEqual(Edge.top, look.edgeAt(&t, 150, 1));
+    try testing.expectEqual(Edge.top, look.edgeAt(&t, 1, 1));
+    try testing.expectEqual(Edge.bottom, look.edgeAt(&t, 299, 199));
+    // Down the side of a corner there is only the side, which doesn't move.
+    try testing.expectEqual(@as(u32, 0), look.edgeAt(&t, 1, 15));
+    // In height only.
+    t.min_size = .{ 100, 200 };
+    t.max_size = .{ 0, 200 };
+    try testing.expectEqual(Edge.left, look.edgeAt(&t, 1, 1));
+    try testing.expectEqual(@as(u32, 0), look.edgeAt(&t, 150, 199));
+    // No limits at all.
+    t.min_size = .{ 0, 0 };
+    t.max_size = .{ 0, 0 };
+    try testing.expectEqual(Edge.top_left, look.edgeAt(&t, 1, 1));
+}
+
+test "a window smaller than its corners is cut once" {
+    const w = 20;
+    const h = 14;
+    var c: Chrome = .{ .radius = 12, .exponent = 2, .outline = null };
+    var px: [w * h]u32 = @splat(0xffffffff);
+    c.cutCorners(&px, w, h, .one, .{ w, h }, &.{.{ .x1 = w, .y1 = h }});
+    const shape = c.shapeAt(.{ w, h }, .one);
+    for (px, 0..) |p, i| {
+        const cover = coverAt(&shape, @intCast(i % w), @intCast(i / w));
+        try testing.expectApproxEqAbs(cover * 255, @as(f32, @floatFromInt(p >> 24)), 1.5);
+    }
 }
 
 test "the edges resize, the inside doesn't" {

@@ -31,6 +31,14 @@ Every change an app might notice, newest first. Breaking changes say how to migr
     edges, and `Shadow.spread` treats corners as CSS does. `Canvas.shadowOf`, `draw.canvas.Cast`.
 - A page of cards with shadows that scrolls at a scale such as 133% paints them six times as fast: cards of one size share
   one. A panel's big shadow is kept at 150 and 200% too: 0.08 and 0.15 ms when it is painted again, not 0.6 and 1.
+- `draw.replay_mod.blurRegion` cuts the blur to the clips around it, and like `surface.surface.rectsOf` (also
+  `surface.rectsOf` now) returns `error.NoSpaceLeft` where it left rectangles out. **Migration**: put `try` before both.
+  `Toplevel.setBlur` takes any number of rectangles; on KWin with a shadow margin it stopped at 256.
+- `Chrome.blur` asks again when a request failed, when someone else cleared the region, on a new window, and when the
+  compositor's blur comes back. `Chrome.glass` turns it off and on, `Chrome.glassy` says whether to paint see-through.
+  A window fixed in one direction only still resizes in the other.
+- `draw.dither.blurAlpha` follows sigma without steps: below 1.5 pixels every sigma gave the same blur, up to 238 of 255
+  off. It takes any sigma, infinite too.
 - Drawing takes less time and gives the same pictures: a page of text a third less, one with icons and boxes that move
   about half, round boxes 40 to 65%, new letters 20 to 50%. The corners kept from one frame to the next take 33 KB at
   most, not 221, and are kept for any radius up to 32 device pixels.

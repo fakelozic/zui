@@ -128,6 +128,7 @@ pub const Display = struct {
     blur: bool = false,
     /// The compositor is KWin: it reads a blur region from the window geometry's corner.
     kwin: bool = false,
+    stamps: u64 = 0,
     outputs_buf: [max_outputs]Output = undefined,
     output_count: usize = 0,
     /// The token that lets the first window come to the front (`XDG_ACTIVATION_TOKEN`), borrowed
@@ -223,6 +224,12 @@ pub const Display = struct {
         return null;
     }
 
+    /// A number no other call gave: what tells one region sent from another (`Surface.blur_stamp`).
+    pub fn stamp(d: *Display) u64 {
+        d.stamps += 1;
+        return d.stamps;
+    }
+
     /// The output named `name` ("DP-1"), once its name is known.
     pub fn outputNamed(d: *Display, name: []const u8) ?*Output {
         for (d.outputs()) |*o| if (o.name_len > 0 and std.mem.eql(u8, o.name(), name)) return o;
@@ -232,10 +239,15 @@ pub const Display = struct {
     /// A `wl_region` made of `rects` (x, y, w, h in logical surface pixels). The caller hands it to
     /// a request and destroys it; requests copy a region.
     pub fn region(d: *Display, rects: []const [4]i32) wl.Error!u32 {
+        return d.regionAt(rects, 0, 0);
+    }
+
+    /// `region` with every rectangle moved by (`dx`, `dy`).
+    pub fn regionAt(d: *Display, rects: []const [4]i32, dx: i32, dy: i32) wl.Error!u32 {
         const c = &d.conn;
         const id = try p.wl_compositor.create_region(c, d.compositor);
         errdefer p.wl_region.destroy(c, id) catch {};
-        for (rects) |r| if (r[2] > 0 and r[3] > 0) try p.wl_region.add(c, id, r[0], r[1], r[2], r[3]);
+        for (rects) |r| if (r[2] > 0 and r[3] > 0) try p.wl_region.add(c, id, r[0] +| dx, r[1] +| dy, r[2], r[3]);
         return id;
     }
 

@@ -86,7 +86,7 @@ const Frameless = struct {
     }
 
     fn paint(app: *Frameless) !void {
-        // Sends nothing until the size, scale or state changes; then all of it is drawn again.
+        // Sends nothing until the size, scale, state or blur changes; then all of it is drawn again.
         if (try app.chrome.blur(&app.window)) app.window.surface.damageAll();
         if (!app.window.wantsFrame()) return;
         const frame = (try app.window.begin()) orelse return;
@@ -94,7 +94,7 @@ const Frameless = struct {
         var canvas = frame.canvas();
         for (redraw) |dirty| {
             canvas.clip = dirty;
-            canvas.clear(dirty, .hexAlpha(0x20242c, 0.8));
+            canvas.clear(dirty, if (app.chrome.glassy(&app.window)) .hexAlpha(0x20242c, 0.88) else .hex(0x20242c));
         }
         // Last: cuts the corners and draws the outline, inside what was painted.
         app.chrome.finish(&app.window, frame.pixels, frame.width, frame.height, frame.scale, redraw);
@@ -260,7 +260,7 @@ test "the docs' example: see-through glass with blur behind it" {
     var comp: surface.testing.Compositor = .{ .close_after_frames = 1 };
     var display: surface.Display = undefined;
     try startDisplay(&comp, &display);
-    var app: App = .{ .display = &display, .background = .hexAlpha(0x20242c, 0.6) };
+    var app: App = .{ .display = &display };
     {
         errdefer {
             display.deinit();
@@ -269,17 +269,20 @@ test "the docs' example: see-through glass with blur behind it" {
         // snippet: glass
         try app.window.init(&display, .{ .size = .{ 320, 200 }, .surface = .{ .format = .argb8888 } });
         defer app.window.deinit();
-        // Blur what is behind the window (logical pixels; nothing happens without the protocol).
-        try app.window.setBlur(&.{.{ 0, 0, 320, 200 }});
+        // Blur what is behind the window, whatever its size: the compositor cuts the region to it
+        // (logical pixels; nothing happens without the protocol).
+        try app.window.setBlur(&.{.{ 0, 0, 1 << 15, 1 << 15 }});
+        // Without blur, what is behind would show sharp through the text: solid then.
+        app.background = if (display.blur) .hexAlpha(0x20242c, 0.88) else .hex(0x20242c);
         // end-snippet
         var loop = surface.Loop.init(&display.conn);
         try loop.run(&app);
         try comp.sync(&display.conn);
         const s = comp.surface(app.window.surface.id).?;
         try testing.expectEqual(@as(i32, 1), s.blur_rects);
-        // Premultiplied: 60% of the background colour, alpha 0.6.
+        // Premultiplied: 88% of the background colour, alpha 0.88.
         const px = comp.pixel(app.window.surface.id, 2, 2).?;
-        try testing.expectEqual(@as(u32, 153), px >> 24);
+        try testing.expectEqual(@as(u32, 224), px >> 24);
     }
     try finish(&comp, &display);
 }
@@ -312,7 +315,7 @@ test "the docs' example: a window without a title bar" {
         const id = app.window.surface.id;
         try testing.expect(comp.surface(id).?.blur_rects > 1);
         try testing.expectEqual(@as(?u32, 0), comp.pixel(id, 0, 0));
-        try testing.expect(comp.pixel(id, 160, 100).? >> 24 == 204);
+        try testing.expect(comp.pixel(id, 160, 100).? >> 24 == 224);
         try testing.expect(!try app.pressed(1, 1, 160, 100));
     }
     try finish(&comp, &display);

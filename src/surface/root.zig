@@ -45,6 +45,8 @@ pub const Display = display.Display;
 pub const Output = display.Output;
 /// What every role shares: one `wl_surface` with buffers, scale, damage and frame pacing.
 pub const Surface = surface.Surface;
+/// Rectangles from `zui.draw` as `Surface.setBlur` and the other regions take them.
+pub const rectsOf = surface.rectsOf;
 /// A buffer ready to draw into.
 pub const Frame = surface.Frame;
 /// What a surface's `handle` tells the app.

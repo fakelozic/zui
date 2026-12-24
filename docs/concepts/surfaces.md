@@ -438,8 +438,11 @@ Ideas noted on 2026-12-20, none measured or built yet:
 ```zig
 try app.window.init(&display, .{ .size = .{ 320, 200 }, .surface = .{ .format = .argb8888 } });
 defer app.window.deinit();
-// Blur what is behind the window (logical pixels; nothing happens without the protocol).
-try app.window.setBlur(&.{.{ 0, 0, 320, 200 }});
+// Blur what is behind the window, whatever its size: the compositor cuts the region to it
+// (logical pixels; nothing happens without the protocol).
+try app.window.setBlur(&.{.{ 0, 0, 1 << 15, 1 << 15 }});
+// Without blur, what is behind would show sharp through the text: solid then.
+app.background = if (display.blur) .hexAlpha(0x20242c, 0.88) else .hex(0x20242c);
 ```
 
 - **`.argb8888`** makes a see-through surface with premultiplied alpha. The default,
@@ -447,8 +450,13 @@ try app.window.setBlur(&.{.{ 0, 0, 320, 200 }});
 - **`setBlur(rects)`** asks the compositor to blur what is behind those rectangles (logical
   pixels), through `ext-background-effect`. Without the protocol it does nothing, and
   `display.blur` says whether the compositor blurs at all; it can change while the app runs
-  (`.blur` from `Display.handle`). `draw.replay_mod.blurRegion` turns the draw list's glass
-  shapes into the rectangles, and `surface.rectsOf` converts them.
+  (`.blur` from `Display.handle`), so draw again with the other background then. The region is
+  the surface's one region: a second call replaces the first.
+- **Glass shapes in a draw list** (`List.blurRegion`): `draw.replay_mod.blurRegion` gives what
+  shows of them, cut by the clips around them, as rectangles, and `surface.rectsOf` converts
+  those for `setBlur`. Both fail with `error.NoSpaceLeft` rather than leave a rectangle out.
+- Blur works on what is behind the window, not on what the app itself drew under a panel. A
+  panel over the app's own words needs a solid background.
 - KWin reads the blur region from the window geometry's corner, not the surface's, so
   `Toplevel.setBlur` takes a shadow margin off on KWin only (see
   [Compositors](../compositors.md)).
@@ -489,7 +497,7 @@ const Frameless = struct {
     }
 
     fn paint(app: *Frameless) !void {
-        // Sends nothing until the size, scale or state changes; then all of it is drawn again.
+        // Sends nothing until the size, scale, state or blur changes; then all of it is drawn again.
         if (try app.chrome.blur(&app.window)) app.window.surface.damageAll();
         if (!app.window.wantsFrame()) return;
         const frame = (try app.window.begin()) orelse return;
@@ -497,7 +505,7 @@ const Frameless = struct {
         var canvas = frame.canvas();
         for (redraw) |dirty| {
             canvas.clip = dirty;
-            canvas.clear(dirty, .hexAlpha(0x20242c, 0.8));
+            canvas.clear(dirty, if (app.chrome.glassy(&app.window)) .hexAlpha(0x20242c, 0.88) else .hex(0x20242c));
         }
         // Last: cuts the corners and draws the outline, inside what was painted.
         app.chrome.finish(&app.window, frame.pixels, frame.width, frame.height, frame.scale, redraw);
@@ -506,6 +514,9 @@ const Frameless = struct {
 };
 ```
 
+- **`glassy(window)`** says whether what is behind the window is blurred now: the app wants it
+  (`Chrome.glass`, which you may set at any time) and the compositor does it. `blur` returns true
+  when that changes. Paint the window solid while it isn't.
 - **The look** is five fields of `Chrome`: `radius` (10), `exponent` (2^1.25: a little squarer than
   a circle), `outline`, and how far the resizing grips reach (`side`, `corner`). Set them before
   the first frame.

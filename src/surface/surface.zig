@@ -176,6 +176,11 @@ pub const Surface = struct {
     fractional: u32 = 0,
     /// Its `ext_background_effect_surface_v1`, once `setBlur` made one.
     effect: u32 = 0,
+    /// Which request the blur region now set came with (`Display.stamp`), or 0 when none is set. No
+    /// two are the same, so whoever keeps a region up to date sees when someone else changed it.
+    blur_stamp: u64 = 0,
+    /// The same for the opaque region.
+    opaque_stamp: u64 = 0,
     /// How it draws.
     options: Options,
     /// Its buffers.
@@ -686,17 +691,28 @@ pub const Surface = struct {
     /// it; null for none. Applies at the next commit.
     pub fn setOpaqueRegion(s: *Surface, rects: ?[]const [4]i32) Error!void {
         const c = &s.display.conn;
-        const list = rects orelse return p.wl_surface.set_opaque_region(c, s.id, 0);
+        const list = rects orelse {
+            try p.wl_surface.set_opaque_region(c, s.id, 0);
+            s.opaque_stamp = 0;
+            return;
+        };
         const region = try s.display.region(list);
         defer p.wl_region.destroy(c, region) catch {};
         try p.wl_surface.set_opaque_region(c, s.id, region);
+        s.opaque_stamp = s.display.stamp();
     }
 
     /// Asks the compositor to blur what is behind `rects` (logical surface pixels; from the draw
     /// list's glass shapes, `zui.draw.replay_mod.blurRegion`), or to stop with null. Nothing
-    /// happens without `ext_background_effect`. Applies at the next commit. A toplevel with a
-    /// shadow margin uses `Toplevel.setBlur`, which handles KWin's reading of the region.
+    /// happens without `ext_background_effect`. Applies at the next commit. The compositor cuts the
+    /// region to the surface. A toplevel with a shadow margin uses `Toplevel.setBlur`, which
+    /// handles KWin's reading of the region.
     pub fn setBlur(s: *Surface, rects: ?[]const [4]i32) Error!void {
+        return s.setBlurAt(rects, 0, 0);
+    }
+
+    /// `setBlur` with every rectangle moved by (`dx`, `dy`).
+    pub fn setBlurAt(s: *Surface, rects: ?[]const [4]i32, dx: i32, dy: i32) Error!void {
         const d = s.display;
         if (d.effects == 0) return;
         const c = &d.conn;
@@ -704,19 +720,26 @@ pub const Surface = struct {
             if (rects == null) return;
             s.effect = try p.ext_background_effect_manager_v1.get_background_effect(c, d.effects, s.id);
         }
-        const list = rects orelse return p.ext_background_effect_surface_v1.set_blur_region(c, s.effect, 0);
-        const region = try d.region(list);
+        const list = rects orelse {
+            try p.ext_background_effect_surface_v1.set_blur_region(c, s.effect, 0);
+            s.blur_stamp = 0;
+            return;
+        };
+        const region = try d.regionAt(list, dx, dy);
         defer p.wl_region.destroy(c, region) catch {};
         try p.ext_background_effect_surface_v1.set_blur_region(c, s.effect, region);
+        s.blur_stamp = d.stamp();
     }
 };
 
 /// Logical rectangles (x, y, w, h) from `zui.draw` rectangles of whole logical pixels (what
-/// `draw.replay_mod.blurRegion` gives), moved by `dx`, `dy`. Returns the part of `out` used.
-pub fn rectsOf(from: []const draw.DeviceRect, dx: i32, dy: i32, out: [][4]i32) [][4]i32 {
+/// `draw.replay_mod.blurRegion` gives), moved by `dx`, `dy`. Returns the part of `out` used, or an
+/// error when it holds too few.
+pub fn rectsOf(from: []const draw.DeviceRect, dx: i32, dy: i32, out: [][4]i32) error{NoSpaceLeft}![][4]i32 {
     var n: usize = 0;
     for (from) |r| {
-        if (r.isEmpty() or n == out.len) continue;
+        if (r.isEmpty()) continue;
+        if (n == out.len) return error.NoSpaceLeft;
         out[n] = .{ r.x0 + dx, r.y0 + dy, @intCast(r.width()), @intCast(r.height()) };
         n += 1;
     }
@@ -725,8 +748,10 @@ pub fn rectsOf(from: []const draw.DeviceRect, dx: i32, dy: i32, out: [][4]i32) [
 
 test "rectangles convert and move, and empty ones are left out" {
     var out: [2][4]i32 = undefined;
-    const got = rectsOf(&.{ .{ .x0 = 1, .y0 = 2, .x1 = 4, .y1 = 6 }, .{}, .{ .x0 = 0, .y0 = 0, .x1 = 1, .y1 = 1 }, .{ .x0 = 5, .y0 = 5, .x1 = 6, .y1 = 6 } }, -1, 10, &out);
+    const from = [_]draw.DeviceRect{ .{ .x0 = 1, .y0 = 2, .x1 = 4, .y1 = 6 }, .{}, .{ .x0 = 0, .y0 = 0, .x1 = 1, .y1 = 1 } };
+    const got = try rectsOf(&from, -1, 10, &out);
     try std.testing.expectEqual(@as(usize, 2), got.len);
     try std.testing.expectEqual([4]i32{ 0, 12, 3, 4 }, got[0]);
     try std.testing.expectEqual([4]i32{ -1, 10, 1, 1 }, got[1]);
+    try std.testing.expectError(error.NoSpaceLeft, rectsOf(&from, 0, 0, out[0..1]));
 }

@@ -508,13 +508,9 @@ pub const Toplevel = struct {
     /// protocol says, and cuts it to the window: so on KWin the shadow margin is taken off
     /// (tape's `sendRegions`; lesson 2026-12-06). Applies at the next commit.
     pub fn setBlur(t: *Toplevel, rects: ?[]const [4]i32) Error!void {
-        const list = rects orelse return t.surface.setBlur(null);
         const g = t.windowRect();
-        if (!t.surface.display.kwin or (g[0] == 0 and g[1] == 0)) return t.surface.setBlur(list);
-        var moved: [256][4]i32 = undefined;
-        const n = @min(list.len, moved.len);
-        for (list[0..n], moved[0..n]) |r, *out| out.* = .{ r[0] - g[0], r[1] - g[1], r[2], r[3] };
-        return t.surface.setBlur(moved[0..n]);
+        if (!t.surface.display.kwin) return t.surface.setBlur(rects);
+        return t.surface.setBlurAt(rects, -g[0], -g[1]);
     }
 
     /// Sets the title.

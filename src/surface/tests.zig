@@ -2067,6 +2067,30 @@ test "blur regions, with KWin's offset taken off a toplevel's shadow margin" {
     }
 }
 
+test "every rectangle of a blur region arrives, whatever the shadow margin" {
+    var rects: [257][4]i32 = undefined;
+    for (&rects, 0..) |*r, i| r.* = .{ 20 + 2 * @as(i32, @intCast(i)), 20, 1, 1 };
+    inline for (.{ false, true }) |kwin| {
+        var h: Harness = .{};
+        h.comp.kwin = kwin;
+        try h.start();
+        defer h.finish() catch {};
+        var t: Toplevel = undefined;
+        try t.init(&h.display, .{ .size = .{ 600, 200 } });
+        defer t.deinit();
+        _ = try h.pump(&t);
+        t.setMargin(.all(20));
+        try t.setBlur(&rects);
+        try t.surface.commit(false);
+        try h.sync();
+        const s = h.comp.surface(t.surface.id).?;
+        try testing.expectEqual(@as(i32, 257), s.blur_rects);
+        try testing.expectEqual(@as(i64, 257), s.blur_area);
+        try testing.expectEqual(@as(i32, if (kwin) 0 else 20), s.blur_first[0]);
+        try h.finish();
+    }
+}
+
 test "blur is skipped without the effect, and null before any blur makes nothing" {
     var h: Harness = .{};
     try h.start();
@@ -2085,6 +2109,113 @@ test "blur is skipped without the effect, and null before any blur makes nothing
 }
 
 // ---- The window frame ----
+
+test "the frame asks for blur again when it was cleared, failed, moved to a new window or can work again" {
+    var h: Harness = .{};
+    try h.start();
+    defer h.finish() catch {};
+    var t: Toplevel = undefined;
+    const options: root.toplevel.Options = .{ .decorations = .client, .surface = .{ .format = .argb8888 }, .size = .{ 300, 200 } };
+    try t.init(&h.display, options);
+    var up = true;
+    defer if (up) t.deinit();
+    _ = try h.pump(&t);
+    var chrome: root.Chrome = .{};
+    const c = &h.display.conn;
+
+    // Out of ids: nothing is sent, and nothing is taken for sent.
+    var taken: [512]u32 = undefined;
+    var n: usize = 0;
+    while (c.create(&p.wl_callback.interface, 1)) |id| : (n += 1) taken[n] = id else |err| try testing.expectEqual(error.TooManyObjects, err);
+    try testing.expectError(error.TooManyObjects, chrome.blur(&t));
+    try testing.expectError(error.TooManyObjects, chrome.markOpaque(&t, true));
+    for (taken[0..n]) |id| c.release(id);
+    const Seen = struct {
+        fn now(hh: *Harness, w: *Toplevel) !*const root.testing.SurfaceState {
+            try w.surface.commit(false);
+            try hh.sync();
+            return hh.comp.surface(w.surface.id).?;
+        }
+    };
+    try testing.expect(try chrome.blur(&t));
+    try chrome.markOpaque(&t, true);
+    var s = try Seen.now(&h, &t);
+    const rects = s.blur_rects;
+    const area = s.blur_area;
+    try testing.expect(rects > 1 and area > 299 * 199 - 100 and area < 300 * 200);
+    // Opaque is a little less than blurred: only pixels the corners leave whole.
+    try testing.expect(s.opaque_rects > 1 and s.opaque_area < area);
+
+    // Someone else cleared both: they are asked for again. The window looks the same, so it
+    // needn't be drawn again.
+    try t.setBlur(null);
+    try t.surface.setOpaqueRegion(null);
+    s = try Seen.now(&h, &t);
+    try testing.expectEqual(@as(i32, -1), s.blur_rects);
+    try testing.expectEqual(@as(i32, -1), s.opaque_rects);
+    try testing.expect(!try chrome.blur(&t));
+    try chrome.markOpaque(&t, true);
+    s = try Seen.now(&h, &t);
+    try testing.expectEqual(rects, s.blur_rects);
+    try testing.expect(s.opaque_rects > 1);
+
+    // The compositor stops blurring: the window is told to draw again (solid, if it likes), and
+    // again when blur comes back. Nothing else is sent.
+    try testing.expect(chrome.glassy(&t));
+    try h.send(Compositor.switchBlur, .{false});
+    _ = try h.pump(&t);
+    try testing.expect(!chrome.glassy(&t));
+    try testing.expect(try chrome.blur(&t));
+    s = try Seen.now(&h, &t);
+    try testing.expectEqual(@as(i32, -1), s.blur_rects);
+    const quiet = c.out_len;
+    try testing.expect(!try chrome.blur(&t));
+    try testing.expectEqual(quiet, c.out_len);
+    try h.send(Compositor.switchBlur, .{true});
+    _ = try h.pump(&t);
+    try testing.expect(chrome.glassy(&t));
+    try testing.expect(try chrome.blur(&t));
+    s = try Seen.now(&h, &t);
+    try testing.expectEqual(area, s.blur_area);
+
+    // The app switches its own glass off and on.
+    chrome.glass = false;
+    try testing.expect(!chrome.glassy(&t));
+    try testing.expect(try chrome.blur(&t));
+    try testing.expect(!try chrome.blur(&t));
+    s = try Seen.now(&h, &t);
+    try testing.expectEqual(@as(i32, -1), s.blur_rects);
+    // Its corners still come and go with the window's state.
+    try h.send(setStates, .{@as([]const u32, &.{p.xdg_toplevel.State.maximized})});
+    try h.send(Compositor.configureToplevel, .{ t.surface.id, 0, 0 });
+    _ = try h.pump(&t);
+    try testing.expect(try chrome.blur(&t));
+    s = try Seen.now(&h, &t);
+    try testing.expectEqual(@as(i32, -1), s.blur_rects);
+    chrome.glass = true;
+    try testing.expect(try chrome.blur(&t));
+    s = try Seen.now(&h, &t);
+    try testing.expectEqual(@as(i32, 1), s.blur_rects);
+
+    // The same frame on a new window, which may get the old one's id.
+    t.deinit();
+    up = false;
+    try h.send(setStates, .{@as([]const u32, &.{})});
+    try t.init(&h.display, options);
+    up = true;
+    _ = try h.pump(&t);
+    try h.send(setStates, .{@as([]const u32, &.{p.xdg_toplevel.State.maximized})});
+    try h.send(Compositor.configureToplevel, .{ t.surface.id, 0, 0 });
+    _ = try h.pump(&t);
+    _ = try chrome.blur(&t);
+    try chrome.markOpaque(&t, true);
+    s = try Seen.now(&h, &t);
+    try testing.expectEqual(@as(i32, 1), s.blur_rects);
+    try testing.expectEqual(@as(i32, 1), s.opaque_rects);
+    up = false;
+    t.deinit();
+    try h.finish();
+}
 
 test "the frame sends its regions once, and again only when the size, state, scale or opaqueness changes" {
     var h: Harness = .{};

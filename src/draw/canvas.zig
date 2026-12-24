@@ -3743,33 +3743,55 @@ fn farOff(a: [2]f32, b: [2]f32) bool {
 
 /// The rows of a box shape as whole-pixel rectangles, for a Wayland region (blur behind, input,
 /// opaque): a row's pixels are in when their centres are inside the shape. Rows with the same
-/// extent share one rectangle. `rect` is in logical pixels and so is the answer, since regions are
-/// in surface coordinates. Returns the part of `out` used; a shape that needs more rectangles than
+/// extent share one rectangle. `rect` is in logical pixels and so are the answers, since regions are
+/// in surface coordinates.
+pub const ShapeRows = struct {
+    shape: Shape,
+    clip: DeviceRect,
+    y: i32,
+    last: ?DeviceRect = null,
+
+    /// The rows of the shape that lie in `clip`, cut to it.
+    pub fn init(rect: Rect, radius: f32, exponent: f32, clip: DeviceRect) ShapeRows {
+        const d = rect.snap(.one);
+        const seen = d.meet(clip);
+        return .{ .shape = .init(d, radius, exponent), .clip = seen, .y = if (seen.isEmpty()) seen.y1 else seen.y0 };
+    }
+
+    /// The next rectangle, from the top down, or null after the last.
+    pub fn next(r: *ShapeRows) ?DeviceRect {
+        while (r.y < r.clip.y1) {
+            const y = r.y;
+            const half = r.shape.halfWidthAt(@as(f32, @floatFromInt(y)) + 0.5 - r.shape.cy);
+            // Pixel centres inside: |x + 0.5 - cx| <= half.
+            const x0 = @max(geom.toInt(@ceil(r.shape.cx - half - 0.5)), r.clip.x0);
+            const x1 = @min(geom.toInt(@floor(r.shape.cx + half - 0.5)) + 1, r.clip.x1);
+            r.y += 1;
+            const before = r.last;
+            if (before) |b| if (b.x0 == x0 and b.x1 == x1 and b.y1 == y) {
+                r.last.?.y1 = y + 1;
+                continue;
+            };
+            r.last = if (x1 > x0) .{ .x0 = x0, .y0 = y, .x1 = x1, .y1 = y + 1 } else null;
+            if (before) |b| return b;
+        }
+        defer r.last = null;
+        return r.last;
+    }
+};
+
+/// `ShapeRows` into `out`. Returns the part of `out` used; a shape that needs more rectangles than
 /// `out` holds gets its last one stretched to the bottom (a little more blur, never less).
 pub fn shapeRegion(rect: Rect, radius: f32, exponent: f32, out: []DeviceRect) []DeviceRect {
     if (out.len == 0) return out[0..0];
-    const d = rect.snap(.one);
-    if (d.isEmpty()) return out[0..0];
-    const shape = Shape.init(d, radius, exponent);
+    var rows: ShapeRows = .init(rect, radius, exponent, .everything);
     var n: usize = 0;
-    var y = d.y0;
-    while (y < d.y1) : (y += 1) {
-        const half = shape.halfWidthAt(@as(f32, @floatFromInt(y)) + 0.5 - shape.cy);
-        // Pixel centres inside: |x + 0.5 - cx| <= half.
-        const x0 = geom.toInt(@ceil(shape.cx - half - 0.5));
-        const x1 = geom.toInt(@floor(shape.cx + half - 0.5)) + 1;
-        if (x1 <= x0) continue;
-        if (n > 0 and out[n - 1].x0 == x0 and out[n - 1].x1 == x1 and out[n - 1].y1 == y) {
-            out[n - 1].y1 = y + 1;
-            continue;
-        }
+    while (rows.next()) |r| {
         if (n == out.len) {
-            out[n - 1].x0 = @min(out[n - 1].x0, x0);
-            out[n - 1].x1 = @max(out[n - 1].x1, x1);
-            out[n - 1].y1 = y + 1;
+            out[n - 1] = out[n - 1].join(r);
             continue;
         }
-        out[n] = .{ .x0 = x0, .y0 = y, .x1 = x1, .y1 = y + 1 };
+        out[n] = r;
         n += 1;
     }
     return out[0..n];
