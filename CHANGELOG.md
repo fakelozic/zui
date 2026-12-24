@@ -27,6 +27,8 @@ Every change an app might notice, newest first. Breaking changes say how to migr
   at: no corners when an icon is big. `draw.Pen`, `draw.svgOk`. Paths of over 512 device pixels are drawn now.
   - Letters are counted in sixteenths of a pixel where their strokes overlap (Inter Variable does that a lot), and lines
     of a symbol that cross cover together what they really cover: no blots where they meet.
+  - Round symbols are as clear as square ones: `PathStyle.sharp` puts a circle's four outermost points on whole pixels
+    also when it is made of few pieces, and wherever its line begins.
   - Shadows meet their boxes without a seam or a dark rim, see-through boxes that move no longer show theirs along the
     edges, and `Shadow.spread` treats corners as CSS does. `Canvas.shadowOf`, `draw.canvas.Cast`.
 - A page of cards with shadows that scrolls at a scale such as 133% paints them six times as fast: cards of one size share

@@ -3116,9 +3116,13 @@ const Mapping = struct {
         for (ends) |end_raw| {
             const end = @min(end_raw, points.len);
             if (end <= start) continue;
-            const contour = points[start..end];
+            const drawn = points[start..end];
             start = end;
-            const last = if (closed and contour.len > 2) contour.len else contour.len - 1;
+            // A line that comes back to where it began has no end there: a circle's first point is as outermost as its others.
+            const back = drawn[drawn.len - 1];
+            const ring = drawn.len > 3 and @abs(drawn[0][0] - back[0]) < 1e-3 and @abs(drawn[0][1] - back[1]) < 1e-3;
+            const contour = if (ring) drawn[0 .. drawn.len - 1] else drawn;
+            const last = if ((closed or ring) and contour.len > 2) contour.len else contour.len - 1;
             for (0..last) |i| {
                 const a = m.apply(contour[i]);
                 const b = m.apply(contour[(i + 1) % contour.len]);
@@ -3157,8 +3161,10 @@ fn flatTop(m: *const Mapping, contour: []const [2]f32, i: usize, k: usize) bool 
             const fall = @abs(p[k] - top[k]);
             if (!(gone >= f.*)) break;
             if (!(fall <= Grid.bent)) {
-                // As far as it goes on this line.
-                f.* += (gone - f.*) * @max(Grid.bent - fallen, 0) / (fall - fallen);
+                const more = gone - f.*;
+                // As far as it goes on this line. One that hardly turns is a piece of a curve, which leaves its top
+                // more slowly than the line does: a circle of 24 pieces is as flat there as a round one.
+                f.* = if (fall - fallen < Grid.piece * more) @max(f.*, gone * @sqrt(Grid.bent / fall)) else f.* + more * @max(Grid.bent - fallen, 0) / (fall - fallen);
                 break;
             }
             f.* = gone;
@@ -3188,6 +3194,8 @@ const Grid = struct {
     /// A curve's flat piece at its very top is a line too, if it bends no more than this: a circle's outermost
     /// pixels are as clear as a square's.
     const bent = 0.08;
+    /// How steep a line may leave a top as a piece of a curve: a circle of 16 pieces does so at 0.2.
+    const piece = 0.25;
     /// The furthest anything moves, the whole symbol's own move and a stroke's added width included.
     const most_moved = 2;
 
@@ -5637,6 +5645,38 @@ test "a sharp path stays within its reach, is the same cut or whole, and as befo
         if (!style.stroke.isClear()) plain.stroke(rect, .{ 24, 24 }, points[0..n], &ends, style.closed, style.stroke_width, style.stroke);
         try testing.expectEqualSlices(u32, &b, &a);
     }
+}
+
+test "a circle of few pieces has clear edges on all four sides, wherever it begins" {
+    const w = 40;
+    var first: [w * w]u32 = undefined;
+    var px: [w * w]u32 = undefined;
+    // An open line that comes back. At 17 pixels its left and right sides go opposite ways.
+    for ([_]usize{ 24, 40 }) |pieces| for ([_]f32{ 16, 17 }) |size| for ([_]u32{ 120, 150, 180, 240 }) |scale| for (0..4) |side| {
+        var room: [41][2]f32 = undefined;
+        const points = room[0 .. pieces + 1];
+        for (points, 0..) |*p, i| {
+            const at = @as(f32, @floatFromInt((i + side * pieces / 4) % pieces)) / @as(f32, @floatFromInt(pieces)) * std.math.tau;
+            p.* = .{ 12 + 9 * @cos(at), 12 + 9 * @sin(at) };
+        }
+        const into = if (side == 0) &first else &px;
+        var c = testCanvas(into, w, w, .argb8888, .{ .per120 = scale });
+        @memset(into, 0);
+        c.symbol(.{ .x = 1, .y = 1, .w = size, .h = size }, .{ 24, 24 }, points, &.{@intCast(points.len)}, .{ .stroke = .white, .stroke_width = 1.75 * size / 24, .sharp = 0.5 });
+        // Where its two ends meet they smooth each other's edge a little.
+        for (first, into) |a, b| try testing.expect(@abs(@as(i32, @intCast(a >> 24)) - @as(i32, @intCast(b >> 24))) <= 16);
+        // From the middle out, each way, some pixel is the line's alone.
+        const middle: usize = @trunc((1 + size / 2) * c.scale.factor());
+        for ([_][2]i32{ .{ 1, 0 }, .{ -1, 0 }, .{ 0, 1 }, .{ 0, -1 } }) |way| {
+            var most: u32 = 0;
+            for (0..middle) |far| {
+                const x: usize = @intCast(@as(i32, @intCast(middle)) + way[0] * @as(i32, @intCast(far)));
+                const y: usize = @intCast(@as(i32, @intCast(middle)) + way[1] * @as(i32, @intCast(far)));
+                most = @max(most, into[y * w + x] >> 24);
+            }
+            try testing.expect(most >= 180);
+        }
+    };
 }
 
 test "a path in several squares is the path in one, and any part of it the same" {
