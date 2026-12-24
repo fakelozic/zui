@@ -143,6 +143,7 @@ is a second colour to run to.
 `PathStyle.sharp` moves its upright and level lines onto the pixels, and all between them along. At 0.5 the lines keep
 their thickness; at 1 that is a whole number of pixels too, which is as clear as it gets, and a little lighter or bolder at
 1.25× and 1.5×. Slanted lines and curves stay smooth. Keep 0 for what moves. With a `Canvas` of your own, call `symbol`.
+Where lines cross or meet at a corner, a pixel gets what they cover together, by how their edges lie to each other.
 
 **A picture.** Drawn smaller than it is, every pixel is the mean of all it covers, so nothing thin goes missing and no
 edge is jagged. That reads the whole picture, so `zui.run` keeps what came out and copies it from the second redraw on,

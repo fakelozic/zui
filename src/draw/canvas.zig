@@ -267,8 +267,14 @@ pub const Image = struct {
 pub const Scratch = struct {
     /// How much of a path is rasterised at a time, in device pixels per side.
     pub const side = 512;
+    /// The same for one whose edges are counted finely (`Raster.initFine`).
+    const fine_side = 126;
     mask: [side * side]f32 = undefined,
     acc: [(side + 2) * side]f32 = undefined,
+
+    comptime {
+        std.debug.assert(raster.Raster.cellsFor(fine_side, fine_side, true) <= (side + 2) * side);
+    }
 
     /// The same memory for a long stroke, which needs neither.
     fn segments(s: *Scratch) []StrokeSegment {
@@ -1066,7 +1072,8 @@ pub const Canvas = struct {
         const h: usize = tile.height();
         const cov = c.scratch.mask[0 .. w * h];
         @memset(cov, 0);
-        var r: raster.Raster = .init(&c.scratch.acc, w, h);
+        // The contours of an icon can lie over each other, or meet: counted finely, where there is room for it.
+        var r: raster.Raster = if (ends.len > 1 and @max(w, h) <= Scratch.fine_side) .initFine(&c.scratch.acc, w, h) else .init(&c.scratch.acc, w, h);
         var start: usize = 0;
         for (ends) |end_raw| {
             const end = @min(end_raw, points.len);
@@ -1127,6 +1134,7 @@ pub const Canvas = struct {
         var buf: [max_stroke_segments]StrokeSegment = undefined;
         const segs = strokeSegments(m, points, ends, closed, half, &buf) orelse
             strokeSegments(m, points, ends, closed, half, c.scratch.segments()) orelse return strokePlain(c, full, m, points, ends, closed, half, color);
+        const runs = segs.len > 0 and segs[segs.len - 1].run > 0;
         // The part of the canvas in the shape's own pixels, some rows at a time.
         const left: u32 = @intCast(area.x0 - full.x0);
         const wide = area.width();
@@ -1138,7 +1146,7 @@ pub const Canvas = struct {
             var y: u32 = 0;
             while (y < area.height()) : (y += rows) {
                 const h = @min(area.height() - y, rows);
-                var tile: StrokeTile = .init(c.scratch, left + x, top + y, w, h, half);
+                var tile: StrokeTile = .init(c.scratch, left + x, top + y, w, h, half, runs);
                 for (segs) |*sg| tile.add(sg);
                 for (0..h) |i| {
                     var cov: [StrokeTile.side + lanes]u8 = undefined;
@@ -1159,12 +1167,9 @@ pub const Canvas = struct {
         for (@intCast(area.y0)..@intCast(area.y1)) |y| for (@intCast(area.x0)..@intCast(area.x1)) |x| {
             const px = @as(f32, @floatFromInt(@as(i32, @intCast(x)) - full.x0)) + 0.5;
             const py = @as(f32, @floatFromInt(@as(i32, @intCast(y)) - full.y0)) + 0.5;
-            var nearest: FromLine(f32) = .far;
+            var nearest: Meeting(f32) = .{};
             var walk: StrokeWalk = .{ .m = m, .points = points, .ends = ends, .closed = closed, .half = half };
-            while (walk.next()) |sg| {
-                const it = sg.from(f32, px, py);
-                if (it.square < nearest.square) nearest = it;
-            }
+            while (walk.next()) |sg| nearest.take(&sg, px, py);
             inkRow(c.format, c.row(y)[x..][0..1], &.{color_mod.byte(nearest.cover(half))}, &ink);
         };
     }
@@ -1992,6 +1997,19 @@ inline fn every(comptime T: type, v: f32) T {
 
 inline fn pick(comptime T: type, which: anytype, a: T, b: T) T {
     return if (T == f32) (if (which) a else b) else @select(f32, which, a, b);
+}
+
+fn Which(comptime T: type) type {
+    return if (T == f32) bool else @Vector(@typeInfo(T).vector.len, bool);
+}
+inline fn whichBoth(comptime T: type, a: Which(T), b: Which(T)) Which(T) {
+    return if (T == f32) a and b else a & b;
+}
+inline fn whichNot(comptime T: type, a: Which(T)) Which(T) {
+    return if (T == f32) !a else ~a;
+}
+inline fn whichAny(comptime T: type, a: Which(T)) bool {
+    return if (T == f32) a else @reduce(.Or, a);
 }
 
 fn clampExponent(e: f32) f32 {
@@ -3171,6 +3189,75 @@ fn FromLine(comptime T: type) type {
     };
 }
 
+/// The way from where a pixel is to the nearest point of a line.
+fn WayTo(comptime T: type) type {
+    return struct {
+        x: T,
+        y: T,
+        /// How much the edge turns in a pixel there (`Near.bend`).
+        bend: T,
+
+        const far: @This() = .{ .x = every(T, std.math.inf(f32)), .y = every(T, std.math.inf(f32)), .bend = every(T, 0) };
+
+        inline fn square(w: @This()) T {
+            return w.x * w.x + w.y * w.y;
+        }
+        inline fn which(mask_: anytype, a: @This(), b: @This()) @This() {
+            return .{ .x = pick(T, mask_, a.x, b.x), .y = pick(T, mask_, a.y, b.y), .bend = pick(T, mask_, a.bend, b.bend) };
+        }
+        inline fn cover(w: @This(), half: f32) T {
+            const l: FromLine(T) = .{ .square = w.square(), .long = @max(w.x * w.x, w.y * w.y), .bend = w.bend };
+            return l.cover(half);
+        }
+    };
+}
+
+/// The nearest point of a stroke to each pixel, and the nearest of any other run.
+///
+/// Where two runs meet, at a corner or a crossing, a pixel can have an edge of both, and the nearer line alone says too
+/// little: two lines that each cover half of it, one across the other, cover three quarters together (2026-12-24).
+fn Meeting(comptime T: type) type {
+    return struct {
+        first: WayTo(T) = .far,
+        run: T = every(T, -1),
+        other: WayTo(T) = .far,
+
+        inline fn take(m: *@This(), s: *const StrokeSegment, px: T, py: f32) void {
+            var it = s.way(T, px, py);
+            // On the line, where the way there has no direction to go by: across it.
+            const here = it.square() < every(T, StrokeSegment.on);
+            const across = @sqrt(s.per_len2 * StrokeSegment.on);
+            it.x = pick(T, here, every(T, if (s.per_len2 > 0) -s.dy * across else 1e-3), it.x);
+            it.y = pick(T, here, every(T, s.dx * across), it.y);
+            const square = it.square();
+            const run = every(T, s.run);
+            const nearer = square < m.first.square();
+            const same = run == m.run;
+            const second = pick(T, nearer, m.first.square(), square) < m.other.square();
+            // The nearest of this run stays what it is, or makes way for a nearer one of the same.
+            m.other = .which(whichBoth(T, second, whichNot(T, same)), .which(nearer, m.first, it), m.other);
+            m.first = .which(nearer, it, m.first);
+            m.run = pick(T, nearer, run, m.run);
+        }
+
+        /// How much of the pixel they cover together.
+        inline fn cover(m: @This(), half: f32) T {
+            const a = m.first.cover(half);
+            const square = m.other.square();
+            const beyond = every(T, (half + diagonal) * (half + diagonal));
+            const meets = whichBoth(T, square < beyond, a < every(T, 1));
+            if (!whichAny(T, meets)) return a;
+            const b = m.other.cover(half);
+            // How much of it both cover depends on how their edges lie: the same way all of the lesser one, across each
+            // other the one's share of the other, opposite ways nothing until the pixel is full.
+            const along = (m.first.x * m.other.x + m.first.y * m.other.y) / @sqrt(m.first.square() * square);
+            const crossed = a + b - a * b;
+            const to = pick(T, along >= every(T, 0), @max(a, b), @min(a + b, every(T, 1)));
+            return pick(T, meets, crossed + (to - crossed) * @abs(along), a);
+        }
+    };
+}
+
 /// One segment of a stroke in device pixels, and its bounding box.
 const StrokeSegment = struct {
     a: [2]f32,
@@ -3183,11 +3270,15 @@ const StrokeSegment = struct {
     /// How much the edge turns in a pixel at either end (`Near.bend`): round the end of a line, round a corner of
     /// it, and hardly at all where a curve goes on.
     bend: [2]f32,
+    /// Which run it belongs to: a line without a corner in it. See `Meeting`.
+    run: f32 = 0,
     x0: f32,
     x1: f32,
     y0: f32,
     y1: f32,
 
+    /// The least turn from a segment to the next that is a corner, 45 degrees: a run ends there.
+    const corner = 0.765;
     /// Nearer than this, squared, a pixel's middle is on the line, and the way there has no direction to go by.
     const on = 1e-6;
 
@@ -3210,18 +3301,26 @@ const StrokeSegment = struct {
     }
 
     inline fn from(s: *const StrokeSegment, comptime T: type, px: T, py: f32) FromLine(T) {
-        const zero = every(T, 0);
-        const one = every(T, 1);
-        const t = @max(zero, @min(((px - every(T, s.a[0])) * every(T, s.dx) + every(T, (py - s.a[1]) * s.dy)) * every(T, s.per_len2), one));
-        const qx = every(T, s.a[0]) + every(T, s.dx) * t - px;
-        const qy = every(T, s.a[1]) + every(T, s.dy) * t - every(T, py);
-        const xx = qx * qx;
-        const yy = qy * qy;
+        const it = s.way(T, px, py);
+        const xx = it.x * it.x;
+        const yy = it.y * it.y;
         const square = xx + yy;
         const here = square < every(T, on);
         return .{
             .square = pick(T, here, every(T, on), square),
             .long = pick(T, here, every(T, on * s.long), @max(xx, yy)),
+            .bend = it.bend,
+        };
+    }
+
+    /// The way from a pixel's middle to the nearest point of it.
+    inline fn way(s: *const StrokeSegment, comptime T: type, px: T, py: f32) WayTo(T) {
+        const zero = every(T, 0);
+        const one = every(T, 1);
+        const t = @max(zero, @min(((px - every(T, s.a[0])) * every(T, s.dx) + every(T, (py - s.a[1]) * s.dy)) * every(T, s.per_len2), one));
+        return .{
+            .x = every(T, s.a[0]) + every(T, s.dx) * t - px,
+            .y = every(T, s.a[1]) + every(T, s.dy) * t - every(T, py),
             .bend = pick(T, t <= zero, every(T, s.bend[0]), pick(T, t >= one, every(T, s.bend[1]), zero)),
         };
     }
@@ -3246,6 +3345,10 @@ const StrokeWalk = struct {
     first: [2]f32 = undefined,
     /// How far the line turns into the one to come.
     turn: f32 = 0,
+    /// The run of the one before. See `StrokeSegment.run`.
+    run: f32 = -1,
+    /// The contour's first segment has been given.
+    begun: bool = false,
 
     /// A line that ends turns right round.
     const round = 2;
@@ -3264,8 +3367,13 @@ const StrokeWalk = struct {
                 // One point, or the same one again and again: a dot.
                 w.i = w.count;
                 const p = w.at(0);
-                return .of(p, p, .{ w.bend(round), w.bend(round) });
+                var dot: StrokeSegment = .of(p, p, .{ w.bend(round), w.bend(round) });
+                w.run += 1;
+                dot.run = w.run;
+                return dot;
             };
+            w.run += 1;
+            w.begun = false;
             w.first = w.way;
             w.turn = if (w.loops()) between(w.last(), w.way) else round;
         }
@@ -3277,7 +3385,11 @@ const StrokeWalk = struct {
         const after: ?[2]f32 = w.skip() orelse if (w.loops()) w.first else null;
         w.turn = if (after) |then| between(way, then) else round;
         if (after) |then| w.way = then;
-        return .of(a, b, .{ w.bend(before), w.bend(w.turn) });
+        if (w.begun and before > StrokeSegment.corner) w.run += 1;
+        w.begun = true;
+        var it: StrokeSegment = .of(a, b, .{ w.bend(before), w.bend(w.turn) });
+        it.run = w.run;
+        return it;
     }
 
     /// Past segments of no length, and those with a NaN: they draw nothing. The direction of the one it stops at.
@@ -3343,6 +3455,8 @@ const StrokeTile = struct {
     square: []f32,
     long: []f32,
     bend: []f32,
+    /// What there is instead when it has more than one run: the parts of a `Meeting`.
+    meeting: ?[7][*]f32 = null,
     /// The columns of each row that a segment reached.
     from: [most / 32]u16 = undefined,
     to: [most / 32]u16 = undefined,
@@ -3362,7 +3476,7 @@ const StrokeTile = struct {
         return @min(most / strideOf(w), most / 32);
     }
 
-    fn init(scratch: *Scratch, x0: u32, y0: u32, w: u32, h: u32, half: f32) StrokeTile {
+    fn init(scratch: *Scratch, x0: u32, y0: u32, w: u32, h: u32, half: f32, runs: bool) StrokeTile {
         const stride = strideOf(w);
         const n = @as(usize, stride) * h;
         var t: StrokeTile = .{
@@ -3379,7 +3493,14 @@ const StrokeTile = struct {
             // room for rounding, more of it where an f32 has few digits left after the point.
             .reach = half + if (@max(x0, y0) < 4096) @as(f32, 0.75) else 1.5,
         };
-        @memset(t.square, (FromLine(f32){ .square = 1e12, .long = 0, .bend = 0 }).square);
+        // The others are written where a segment comes near.
+        if (runs) {
+            var all: [7][*]f32 = undefined;
+            for (&all, 0..) |*part, i| part.* = scratch.mask[i * n ..][0..n].ptr;
+            for ([_]usize{ 0, 1, 4, 5 }) |i| @memset(all[i][0..n], std.math.inf(f32));
+            @memset(all[3][0..n], -1);
+            t.meeting = all;
+        } else @memset(t.square, std.math.inf(f32));
         @memset(t.from[0..h], std.math.maxInt(u16));
         @memset(t.to[0..h], 0);
         return t;
@@ -3414,6 +3535,15 @@ const StrokeTile = struct {
             const bend = t.bend[at..][0..n];
             var px = first;
             var i: usize = 0;
+            if (t.meeting) |all| {
+                while (i < n) : (i += lanes) {
+                    var m = meetingAt(all, at + i);
+                    m.take(&s, px, py);
+                    px += @splat(lanes);
+                    for ([_]Floats{ m.first.x, m.first.y, m.first.bend, m.run, m.other.x, m.other.y, m.other.bend }, all) |v, to| to[at + i ..][0..lanes].* = v;
+                }
+                continue;
+            }
             while (i < n) : (i += lanes) {
                 const it = s.from(Floats, px, py);
                 px += @splat(lanes);
@@ -3426,6 +3556,12 @@ const StrokeTile = struct {
         }
     }
 
+    inline fn meetingAt(all: [7][*]const f32, at: usize) Meeting(Floats) {
+        var v: [7]Floats = undefined;
+        for (&v, all) |*to, from| to.* = from[at..][0..lanes].*;
+        return .{ .first = .{ .x = v[0], .y = v[1], .bend = v[2] }, .run = v[3], .other = .{ .x = v[4], .y = v[5], .bend = v[6] } };
+    }
+
     /// How much of each pixel of row `y` the line covers, from the first column it returns up to the second.
     fn covers(t: *const StrokeTile, y: usize, out: *[side + lanes]u8, half: f32) [2]usize {
         const from: usize = t.from[y];
@@ -3434,6 +3570,14 @@ const StrokeTile = struct {
         const beyond: Floats = @splat((half + diagonal) * (half + diagonal));
         const at = y * t.stride;
         var i = from;
+        if (t.meeting) |all| {
+            while (i < to) : (i += lanes) {
+                const m = meetingAt(all, at + i);
+                const near = m.first.square() < beyond;
+                out[i..][0..lanes].* = if (@reduce(.Or, near)) @select(u8, near, bytesOf(m.cover(half)), @as(PerPixel, @splat(0))) else @splat(0);
+            }
+            return .{ from, to };
+        }
         while (i < to) : (i += lanes) {
             const square: Floats = t.square[at + i ..][0..lanes].*;
             const near = square < beyond;
@@ -3455,12 +3599,14 @@ fn strokeSegments(m: Mapping, points: []const [2]f32, ends: []const u32, closed:
     const w: StrokeWalk = .{ .m = m, .points = points, .ends = ends, .closed = closed, .half = half };
     const round = w.bend(StrokeWalk.round);
     var n: usize = 0;
+    var run: f32 = -1;
     var start: usize = 0;
     for (ends) |end_raw| {
         const end = @min(end_raw, points.len);
         if (end <= start) continue;
         const contour = points[start..end];
         start = end;
+        run += 1;
         const loops = closed and contour.len > 2;
         const begin = n;
         const origin = m.apply(contour[0]);
@@ -3472,9 +3618,16 @@ fn strokeSegments(m: Mapping, points: []const [2]f32, ends: []const u32, closed:
             defer a = b;
             const way = StrokeWalk.wayFrom(a, b) orelse continue;
             if (n == out.len or farOff(a, b)) return null;
-            const bend = if (n == begin) round else w.bend(StrokeWalk.between(before, way));
-            if (n == begin) first = way else out[n - 1].bend[1] = bend;
+            const turn = if (n == begin) StrokeWalk.round else StrokeWalk.between(before, way);
+            const bend = w.bend(turn);
+            if (n == begin) {
+                first = way;
+            } else {
+                out[n - 1].bend[1] = bend;
+                if (turn > StrokeSegment.corner) run += 1;
+            }
             out[n] = .of(a, b, .{ bend, round });
+            out[n].run = run;
             n += 1;
             before = way;
         }
@@ -3482,6 +3635,7 @@ fn strokeSegments(m: Mapping, points: []const [2]f32, ends: []const u32, closed:
             // One point, or the same one again and again: a dot.
             if (n == out.len or farOff(origin, origin)) return null;
             out[n] = .of(origin, origin, .{ round, round });
+            out[n].run = run;
             n += 1;
         } else if (loops) {
             const bend = w.bend(StrokeWalk.between(before, first));
@@ -3998,6 +4152,40 @@ test "a stroke is solid on its line and empty away from it" {
     c.stroke(.{ .x = 0, .y = 0, .w = 20, .h = 20 }, .{ 20, 20 }, &pts, &ends, false, 2, .white);
     try testing.expectEqual(@as(u32, 0xffffffff), px[10 * 20 + 10]);
     try testing.expectEqual(@as(u32, 0xff000000), px[5 * 20 + 10]);
+}
+
+test "lines that cross or meet cover what they cover together" {
+    var px: [16 * 16]u32 = undefined;
+    const Lines = struct { points: []const [2]f32, ends: []const u32, at: [2]usize, want: f32 };
+    for ([_]Lines{
+        // Two lines a pixel wide, each half on the four pixels of the middle: three quarters together.
+        .{ .points = &.{ .{ 3, 8 }, .{ 13, 8 }, .{ 8, 3 }, .{ 8, 13 } }, .ends = &.{ 2, 4 }, .at = .{ 7, 7 }, .want = 0.75 },
+        // A corner, from the inside.
+        .{ .points = &.{ .{ 8, 3 }, .{ 8, 8 }, .{ 13, 8 } }, .ends = &.{3}, .at = .{ 8, 7 }, .want = 0.75 },
+        // The same line twice is one line.
+        .{ .points = &.{ .{ 3, 8 }, .{ 13, 8 }, .{ 12, 8 }, .{ 4, 8 } }, .ends = &.{ 2, 4 }, .at = .{ 7, 7 }, .want = 0.5 },
+        .{ .points = &.{ .{ 3, 8 }, .{ 13, 8 }, .{ 3, 8 } }, .ends = &.{3}, .at = .{ 7, 8 }, .want = 0.5 },
+        // Two side by side, with nothing between them.
+        .{ .points = &.{ .{ 3, 7.5 }, .{ 13, 7.5 }, .{ 3, 8.5 }, .{ 13, 8.5 } }, .ends = &.{ 2, 4 }, .at = .{ 7, 7 }, .want = 1 },
+        // Half a pixel to either side of the middle of one: it is full between them.
+        .{ .points = &.{ .{ 3, 7 }, .{ 13, 7 }, .{ 3, 8 }, .{ 13, 8 } }, .ends = &.{ 2, 4 }, .at = .{ 7, 7 }, .want = 1 },
+    }) |case| {
+        var c = testCanvas(&px, 16, 16, .xrgb8888, .one);
+        c.tone = .plain;
+        c.stroke(.{ .x = 0, .y = 0, .w = 16, .h = 16 }, .{ 16, 16 }, case.points, case.ends, false, 1, .white);
+        try testing.expectApproxEqAbs(case.want * 255, @as(f32, @floatFromInt(px[case.at[1] * 16 + case.at[0]] & 0xff)), 1);
+    }
+}
+
+test "contours that lie over each other are filled once" {
+    var px: [16 * 16]u32 = undefined;
+    var c = testCanvas(&px, 16, 16, .xrgb8888, .one);
+    c.tone = .plain;
+    c.path(.{ .x = 0, .y = 0, .w = 16, .h = 16 }, .{ 16, 16 }, &.{
+        .{ 3, 7.5 }, .{ 13, 7.5 }, .{ 13, 8.5 }, .{ 3, 8.5 },
+        .{ 7.5, 3 }, .{ 8.5, 3 },  .{ 8.5, 13 }, .{ 7.5, 13 },
+    }, &.{ 4, 8 }, .white);
+    for ([_]usize{ 7 * 16 + 7, 7 * 16 + 8, 8 * 16 + 7, 8 * 16 + 8 }) |i| try testing.expectApproxEqAbs(191, @as(f32, @floatFromInt(px[i] & 0xff)), 1);
 }
 
 test "a stroke with points that are no numbers stays in the canvas, however far left its shape begins" {
