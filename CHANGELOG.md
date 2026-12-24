@@ -10,6 +10,10 @@ Every change an app might notice, newest first. Breaking changes say how to migr
   `zui.android`, `module("zui")` for the zui it was built with, and `path("kotlin")` for what was
   `src/android/kotlin`. In the code, `zui.android.X` is now `@import("zui_roid").X`. Names, JNI symbols and
   `ZuiActivity` are the same.
+- `os.confine.lock` locks a process in for good: no files, no network, no new programs, and only the kernel calls it named
+  (Landlock and seccomp). See docs/concepts/gpu.md.
+- Experimental: `zui.gpu` paints a draw list on the graphics card, and `zig build painter` builds the locked process that does
+  it for every app. `zui.run` doesn't use it yet. See docs/gpu-plan.md.
 - Edges from faint to sharp: `Border.on(fill, strength)` and `Border.lit`, one device pixel wide, by their contrast with
   the box they are on. `Border.over`, `Border.bottom`, `Border.hairline`. See docs/concepts/drawing.md.
 - Sharp symbols: `PathStyle.sharp` puts a symbol's straight lines on whole pixels at every scale. `Canvas.symbol`.

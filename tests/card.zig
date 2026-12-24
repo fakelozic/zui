@@ -1,0 +1,317 @@
+//! The painter on a real card: `zig build test-card`. Not part of `zig build test`, because it needs a GPU and its
+//! driver; without one every test here is skipped. It draws off the screen only, in small jobs.
+//!
+//! The canvas is the reference. No channel may differ from it by more than 2 of 255, as with the goldens.
+
+const std = @import("std");
+const zui = @import("zui");
+const draw = zui.draw;
+const gpu = zui.gpu;
+const os = zui.os;
+const testing = std.testing;
+const gpa = testing.allocator;
+
+/// Any layout the card has.
+const any = std.math.maxInt(u64);
+
+/// The whole way from a draw list to pixels, with everything an app and the painter have between them.
+const App = struct {
+    fonts: zui.text.Fonts,
+    cache: zui.text.GlyphCache,
+    words: zui.text.Renderer,
+    maker: gpu.Maker,
+    gate: gpu.Gate = .{},
+    guest: gpu.Guest,
+    checked: [gpu.Limits.shapes]gpu.Shape = undefined,
+
+    fn open(card: *gpu.Card) !*App {
+        const a = try gpa.create(App);
+        a.* = .{ .fonts = zui.ui.fonts.inter(), .cache = try .init(gpa, .{}), .words = undefined, .maker = .init(gpa), .guest = try card.makeGuest() };
+        a.words = .{ .fonts = &a.fonts, .cache = &a.cache };
+        return a;
+    }
+
+    fn close(a: *App, card: *gpu.Card) void {
+        card.dropGuest(&a.guest);
+        a.maker.deinit();
+        a.cache.deinit();
+        gpa.destroy(a);
+    }
+
+    fn paint(a: *App, card: *gpu.Card, sheet: *const gpu.Sheet, l: *const draw.List, scale: draw.Scale, area: draw.DeviceRect, background: draw.Color) !void {
+        try testing.expectEqual(.yes, try a.maker.make(l, scale, .{ sheet.width, sheet.height }, area, &a.words));
+        if (a.maker.afresh) a.gate.forget();
+        var at: usize = 0;
+        for (a.maker.marks.items) |m| {
+            try card.putMark(&a.guest, try a.gate.admit(m), a.maker.bytes.items[at..][0..m.size()]);
+            at += m.size();
+        }
+        const n = a.maker.shapes.items.len;
+        _ = try a.gate.pass(a.maker.shapes.items, &a.checked, sheet.width, sheet.height);
+        const p = background.premultiplied();
+        try finish(try card.paint(sheet, &a.guest, a.checked[0..n], area, .{ p.r, p.g, p.b, p.a }));
+    }
+};
+
+/// Waits for the card.
+pub fn finish(fence: os.sys.fd_t) !void {
+    defer os.sys.close(fence);
+    var wait = [_]os.sys.linux.pollfd{.{ .fd = fence, .events = os.sys.linux.POLL.IN, .revents = 0 }};
+    try os.sys.poll(&wait, 5 * std.time.ns_per_s);
+    try testing.expect(wait[0].revents != 0);
+}
+
+pub fn openCard() !gpu.Card {
+    var why: []const u8 = "";
+    return gpu.Card.open(null, &why) catch |err| {
+        if (err == error.NoCard) {
+            std.debug.print("no card to test on: {s}\n", .{why});
+            return error.SkipZigTest;
+        }
+        return err;
+    };
+}
+
+/// The most any channel of two pictures differs by.
+pub fn apart(a: []const u32, b: []const u32) u8 {
+    var worst: u8 = 0;
+    for (a, b) |x, y| {
+        const p: [4]u8 = @bitCast(x);
+        const q: [4]u8 = @bitCast(y);
+        for (p, q) |i, j| worst = @max(worst, if (i > j) i - j else j - i);
+    }
+    return worst;
+}
+
+const Scene = *const fn (l: *draw.List, fonts: *const zui.text.Fonts) error{OutOfMemory}!void;
+
+pub fn boxes(l: *draw.List, _: *const zui.text.Fonts) error{OutOfMemory}!void {
+    for (0..5) |row| for (0..6) |column| {
+        const x = 12 + @as(f32, @floatFromInt(column)) * 66.3;
+        const y = 12 + @as(f32, @floatFromInt(row)) * 54.7;
+        const fill: draw.Color = if (row % 2 == 0) .hex(0x2b2d31) else .hexAlpha(0xe8eaed, 0.8);
+        const radius = ([_]f32{ 0, 3, 8, 12.5, 40, 20 })[column];
+        const exponent = ([_]f32{ 5, 2, 4, 2.378, 20 })[row];
+        const border: draw.canvas.Border = switch (column) {
+            0 => .{ .width = 1, .color = .hex(0xff8800) },
+            1 => .on(fill, 0.4),
+            2 => .lit(fill, 1),
+            3 => .{ .width = 3, .color = .hexAlpha(0x3a7bff, 0.5) },
+            4 => .{ .width = 2.5, .color = .white, .bottom = .hexAlpha(0, 0.3), .over = true },
+            else => .{},
+        };
+        try l.box(.{ .x = x, .y = y, .w = 50.4, .h = 40.2 }, .{ .radius = radius, .exponent = exponent, .fill = if (column == 0 and row == 1) .transparent else fill, .border = border }, null);
+    };
+}
+
+pub fn shadows(l: *draw.List, _: *const zui.text.Fonts) error{OutOfMemory}!void {
+    for ([_]f32{ 0, 0.4, 4, 16, 40, 90 }, 0..) |blur, i| for ([_]f32{ -4, 0, 8 }, 0..) |spread, j| {
+        const x = 40 + @as(f32, @floatFromInt(i)) * 62;
+        const y = 30 + @as(f32, @floatFromInt(j)) * 90;
+        try l.box(.{ .x = x, .y = y, .w = 40, .h = 44 }, .{ .radius = 10, .exponent = if (j == 1) 2 else 5, .fill = .hexAlpha(0xffffff, 0.3) }, .{ .dx = 2, .dy = 5, .blur = blur, .spread = spread, .color = .hexAlpha(0x102040, 0.7) });
+    };
+}
+
+pub fn letters(l: *draw.List, fonts: *const zui.text.Fonts) error{OutOfMemory}!void {
+    try l.box(.{ .w = 420, .h = 150 }, .{ .fill = .hex(0x18191b) }, null);
+    var y: f32 = 6;
+    for ([_]f32{ 10, 11.5, 13, 15, 20, 28, 44 }, 0..) |size, i| {
+        const color: draw.Color = if (y > 140) .hexAlpha(0x101010, 0.8) else .hex(0xe6e6e6);
+        _ = try zui.text.addText(l, fonts, .{ .face = @intCast(i % 2), .size = size }, 8.3, y, color, "Handgloves & 0123 “quoted” fjord", 400);
+        y += size * 1.5 + 3;
+    }
+}
+
+pub fn others(l: *draw.List, _: *const zui.text.Fonts) error{OutOfMemory}!void {
+    const arrow = [_][2]f32{ .{ 3, 2 }, .{ 13.5, 8 }, .{ 3, 14 }, .{ 6, 8 } };
+    for (0..9) |i| {
+        const x = 10 + @as(f32, @floatFromInt(i)) * 37.4;
+        try l.path(.{ .x = x, .y = 9.7, .w = 24, .h = 24 }, .{ 16, 16 }, &.{&arrow}, .{ .fill = .hexAlpha(0x2f7cf6, 0.7), .stroke = .black, .stroke_width = 1.5, .closed = true, .sharp = @as(f32, @floatFromInt(i % 3)) / 2 });
+    }
+    for ([_]f32{ 180, 90, 37 }, 0..) |angle, i| {
+        var g: draw.canvas.Gradient = .{ .rect = .{ .x = 12.3 + @as(f32, @floatFromInt(i)) * 130, .y = 60.4, .w = 118, .h = 90 }, .radius = 14, .angle = angle, .stop_count = 3 };
+        g.stops[0..3].* = .{ .{ .at = 0, .color = .hex(0x2f7cf6) }, .{ .at = 0.4, .color = .hexAlpha(0xffffff, 0.2) }, .{ .at = 1, .color = .hex(0xef9f3a) } };
+        try l.gradient(g);
+    }
+    const Checks = struct {
+        const pixels: [32 * 32]u32 = blk: {
+            @setEvalBranchQuota(5000);
+            var p: [32 * 32]u32 = undefined;
+            for (&p, 0..) |*v, i| v.* = if ((i / 4 + i / 128) % 2 == 0) 0xffc04040 else 0x80204060;
+            break :blk p;
+        };
+    };
+    const picture: draw.Image = .{ .pixels = &Checks.pixels, .width = 32, .height = 32, .id = 9 };
+    try l.image(.{ .rect = .{ .x = 20, .y = 170, .w = 32, .h = 32 }, .image = picture });
+    try l.image(.{ .rect = .{ .x = 80, .y = 170, .w = 90, .h = 70 }, .image = picture, .radius = 16, .opacity = 0.6 });
+    try l.pushClip(.{ .x = 200, .y = 180, .w = 50, .h = 21 });
+    try l.box(.{ .x = 190, .y = 170, .w = 90, .h = 70 }, .{ .radius = 9, .fill = .hex(0x40a060) }, .{ .blur = 20, .color = .black });
+    try l.popClip();
+}
+
+test "the card paints what the canvas paints, at five scales, on glass and on a solid window" {
+    var card = try openCard();
+    defer card.close();
+    const app = try App.open(&card);
+    defer app.close(&card);
+    var l: draw.List = .init(gpa);
+    defer l.deinit();
+    for ([_]Scene{ boxes, shadows, letters, others }, [_][]const u8{ "boxes", "shadows", "letters", "others" }) |scene, name| {
+        l.reset();
+        try scene(&l, &app.fonts);
+        for ([_]u32{ 120, 150, 180, 240, 160 }) |per120| for ([_]draw.Color{ .transparent, .hex(0xf2f3f5) }) |background| {
+            const scale: draw.Scale = .{ .per120 = per120 };
+            const size = scale.bufferSize(420, 300);
+            var sheet = try card.makeSheet(size[0], size[1], any);
+            defer card.dropSheet(&sheet);
+            const whole: draw.DeviceRect = .whole(size[0], size[1]);
+            try app.paint(&card, &sheet, &l, scale, whole, background);
+            const got = try gpa.alloc(u32, @as(usize, size[0]) * size[1]);
+            defer gpa.free(got);
+            try card.read(&sheet, got);
+            const wanted = try gpa.alloc(u32, got.len);
+            defer gpa.free(wanted);
+            var c: draw.Canvas = .init(wanted, size[0], size[1], .argb8888, scale);
+            draw.replay(&c, &l, &.{whole}, .{ .background = background, .text = app.words.textRenderer() });
+            const worst = apart(got, wanted);
+            if (worst > 2) {
+                std.debug.print("{s} at {d}/120 on {s}: {d} apart\n", .{ name, per120, if (background.a == 0) "glass" else "a solid window", worst });
+                return error.Different;
+            }
+        };
+    }
+}
+
+test "a part painted again changes nothing outside it, and is as if all had been painted" {
+    var card = try openCard();
+    defer card.close();
+    const app = try App.open(&card);
+    defer app.close(&card);
+    var l: draw.List = .init(gpa);
+    defer l.deinit();
+    try shadows(&l, &app.fonts);
+    try letters(&l, &app.fonts);
+    var sheet = try card.makeSheet(420, 300, any);
+    defer card.dropSheet(&sheet);
+    const n = 420 * 300;
+    const first = try gpa.alloc(u32, n);
+    defer gpa.free(first);
+    const second = try gpa.alloc(u32, n);
+    defer gpa.free(second);
+    try app.paint(&card, &sheet, &l, .one, .whole(420, 300), .white);
+    try card.read(&sheet, first);
+    for ([_]draw.DeviceRect{ .sized(37, 21, 100, 80), .sized(0, 0, 1, 300), .sized(400, 280, 90, 90) }) |area| {
+        try app.paint(&card, &sheet, &l, .one, area, .white);
+        try card.read(&sheet, second);
+        try testing.expectEqualSlices(u32, first, second);
+    }
+}
+
+test "one app can't show or change what another one sent" {
+    var card = try openCard();
+    defer card.close();
+    const victim = try App.open(&card);
+    defer victim.close(&card);
+    const thief = try App.open(&card);
+    defer thief.close(&card);
+    var l: draw.List = .init(gpa);
+    defer l.deinit();
+    _ = try zui.text.addText(&l, &victim.fonts, .{ .size = 40 }, 4, 4, .white, "hunter2", null);
+    var mine = try card.makeSheet(300, 60, any);
+    defer card.dropSheet(&mine);
+    var theirs = try card.makeSheet(gpu.Limits.atlas, gpu.Limits.atlas, any);
+    defer card.dropSheet(&theirs);
+    try victim.paint(&card, &mine, &l, .one, .whole(300, 60), .black);
+    const before = try gpa.alloc(u32, 300 * 60);
+    defer gpa.free(before);
+    try card.read(&mine, before);
+    try testing.expect(apart(before, &@as([300 * 60]u32, @splat(0xff000000))) > 200);
+
+    // The gate refuses to name what the other sent.
+    var ask: gpu.Shape = .{ .rect = .{ 0, 0, 0, 0 }, .clip = .{ 0, 0, gpu.Limits.atlas, gpu.Limits.atlas }, .fill = @splat(255), .kind = 2, .mark = 0 };
+    try testing.expectError(error.UnknownMark, thief.gate.pass(&.{ask}, &thief.checked, gpu.Limits.atlas, gpu.Limits.atlas));
+    // Suppose the gate had a hole: a shape over the thief's whole atlas, letters and then pictures. All it sees is empty.
+    const seen = try gpa.alloc(u32, gpu.Limits.atlas * gpu.Limits.atlas);
+    defer gpa.free(seen);
+    ask.rect = .{ 0, 0, gpu.Limits.atlas, gpu.Limits.atlas };
+    for ([_]u8{ 2, 3 }) |kind| {
+        ask.kind = kind;
+        try finish(try card.paint(&theirs, &thief.guest, &.{ask}, .whole(gpu.Limits.atlas, gpu.Limits.atlas), @splat(0)));
+        try card.read(&theirs, seen);
+        for (seen) |v| try testing.expectEqual(0, v & 0x00ffffff);
+    }
+    // The thief fills its atlas under the same numbers. The other window doesn't notice.
+    const ink = try gpa.alloc(u8, 64 * 64);
+    defer gpa.free(ink);
+    @memset(ink, 255);
+    for (0..100) |i| try card.putMark(&thief.guest, try thief.gate.admit(.{ .mark = @intCast(i), .depth = 1, .width = 64, .height = 64 }), ink);
+    try victim.paint(&card, &mine, &l, .one, .whole(300, 60), .black);
+    const after = try gpa.alloc(u32, 300 * 60);
+    defer gpa.free(after);
+    try card.read(&mine, after);
+    try testing.expectEqualSlices(u32, before, after);
+}
+
+test "a new sheet is empty, whatever the memory held before" {
+    var card = try openCard();
+    defer card.close();
+    var guest = try card.makeGuest();
+    defer card.dropGuest(&guest);
+    const px = try gpa.alloc(u32, 512 * 512);
+    defer gpa.free(px);
+    for (0..12) |_| {
+        var s = try card.makeSheet(512, 512, any);
+        defer card.dropSheet(&s);
+        try card.read(&s, px);
+        for (px) |v| try testing.expectEqual(0, v);
+        try finish(try card.paint(&s, &guest, &.{}, .whole(512, 512), .{ 1, 2, 3, 255 }));
+    }
+}
+
+test "noise that passes the gate neither breaks the card nor holds it up" {
+    var card = try openCard();
+    defer card.close();
+    const app = try App.open(&card);
+    defer app.close(&card);
+    var sheet = try card.makeSheet(256, 256, any);
+    defer card.dropSheet(&sheet);
+    var rng: os.fuzz.Rng = .init(99);
+    const r = rng.random();
+    var passed: usize = 0;
+    var slowest: u64 = 0;
+    for (0..600) |_| {
+        var from: [64]gpu.Shape = undefined;
+        for (&from) |*s| {
+            const far = gpu.shape.far;
+            const some = [_]f32{ 0, -0.0, 1e-40, 0.3, 1, 7.5, 128, 255.99, far, -far };
+            s.* = .{
+                .rect = .{ rng.pick(f32, &some), rng.pick(f32, &some), @abs(rng.pick(f32, &some)), @abs(rng.pick(f32, &some)) },
+                .clip = .{ 0, 0, 256, 256 },
+                .fill = @bitCast(r.int(u32)),
+                .edge = @bitCast(r.int(u32)),
+                .more = .{ rng.pick(f32, &some), rng.pick(f32, &some), @abs(rng.pick(f32, &some)), @abs(rng.pick(f32, &some)) },
+                .radius = @abs(rng.pick(f32, &some)),
+                .exponent = rng.pick(f32, &.{ 1, 1.0001, 2, 5, 20 }),
+                .width = @abs(rng.pick(f32, &some)),
+                .kind = @intCast(rng.below(2)),
+            };
+        }
+        const from_ns = os.sys.monoNs();
+        _ = app.gate.pass(&from, &app.checked, 256, 256) catch continue;
+        try finish(try card.paint(&sheet, &app.guest, app.checked[0..64], .whole(256, 256), @splat(0)));
+        slowest = @max(slowest, os.sys.monoNs() - from_ns);
+        passed += 1;
+    }
+    try testing.expect(passed > 100);
+    try testing.expect(slowest < std.time.ns_per_s);
+    // It still paints right.
+    try finish(try card.paint(&sheet, &app.guest, &.{}, .whole(256, 256), .{ 10, 20, 30, 255 }));
+    const px = try gpa.alloc(u32, 256 * 256);
+    defer gpa.free(px);
+    try card.read(&sheet, px);
+    for (px) |v| try testing.expectEqual(0xff0a141e, v);
+}
+
+test {
+    _ = @import("painter.zig");
+}

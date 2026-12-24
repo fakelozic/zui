@@ -51,10 +51,10 @@ pub fn build(b: *std.Build) void {
     const build_options = os_options.createModule();
     const os = ctx.layer("os", &.{.{ .name = "build_options", .module = build_options }});
     // Checks that need a process of their own (src/os/testing/): spawn with fds 0–2 closed (a test
-    // can't close them: the test runner talks to the build over stdin and stdout), and logging with
+    // can't close them: the test runner talks to the build over stdin and stdout), logging with
     // a stuck stderr or one whose reader has gone (they replace fd 2 and start the process-wide
-    // logger). Part of `test-os` and `test`; exit 0 is a pass.
-    inline for (.{ "closed_stdio", "stuck_stderr", "gone_stderr" }) |name| {
+    // logger), and a process that locks itself in. Part of `test-os` and `test`; exit 0 is a pass.
+    inline for (.{ "closed_stdio", "stuck_stderr", "gone_stderr", "confined" }) |name| {
         const check = b.addRunArtifact(b.addExecutable(.{
             .name = name ++ "_check",
             .root_module = b.createModule(.{
@@ -65,7 +65,7 @@ pub fn build(b: *std.Build) void {
                 .imports = &.{.{ .name = "os", .module = os }},
             }),
         }));
-        if (comptime !std.mem.eql(u8, name, "closed_stdio")) _ = check.addOutputDirectoryArg("log");
+        if (comptime std.mem.endsWith(u8, name, "_stderr")) _ = check.addOutputDirectoryArg("log");
         check.expectExitCode(0);
         b.top_level_steps.get("test-os").?.step.dependOn(&check.step);
         ctx.test_all.dependOn(&check.step);
@@ -122,6 +122,17 @@ pub fn build(b: *std.Build) void {
         .{ .name = "wl", .module = wl },
     });
 
+    // ── gpu: painting on the card ────────────────────────────────────────────────────────────────
+    // Beside `ui`, not below it: only an app or the painter that names `zui.gpu` gets any of it. Its tests
+    // here need no card; `zig build test-card` runs the ones that do.
+    const gpu = ctx.layer("gpu", &.{
+        .{ .name = "os", .module = os },
+        .{ .name = "draw", .module = draw },
+        .{ .name = "text", .module = text },
+    });
+    // For its tests only.
+    gpu.addAnonymousImport("inter_medium", .{ .root_source_file = b.path("assets/fonts/Inter-Medium.ttf") });
+
     // ── motion ───────────────────────────────────────────────────────────────────────────────────
     // Animation as maths: no imports at all, so any renderer and any loop can use it.
     const motion = ctx.layer("motion", &.{});
@@ -166,6 +177,7 @@ pub fn build(b: *std.Build) void {
             .{ .name = "wl", .module = wl },
             .{ .name = "draw", .module = draw },
             .{ .name = "text", .module = text },
+            .{ .name = "gpu", .module = gpu },
             .{ .name = "surface", .module = surface },
             .{ .name = "input", .module = input },
             .{ .name = "motion", .module = motion },
@@ -174,6 +186,31 @@ pub fn build(b: *std.Build) void {
         },
     });
     ctx.addTests("zui", zui);
+
+    // `zig build painter`: the program that has the card and paints for every app (docs/concepts/gpu.md). Always with its
+    // checks on, whatever the rest is built with: `tools/painter.zig` refuses to compile without them.
+    const painter = b.addExecutable(.{ .name = "zui-painter", .root_module = b.createModule(.{
+        .root_source_file = b.path("tools/painter.zig"),
+        .target = ctx.target,
+        .optimize = ctx.optimize,
+        .link_libc = true,
+        .imports = &.{.{ .name = "zui", .module = zui }},
+    }) });
+    b.step("painter", "Build zui-painter into zig-out/bin (with -Doptimize=ReleaseSafe)").dependOn(&b.addInstallArtifact(painter, .{}).step);
+
+    // `zig build test-card`: the painter on this computer's GPU, against the canvas. Skips itself without one.
+    const card_options = b.addOptions();
+    card_options.addOptionPath("painter", painter.getEmittedBin());
+    const test_card = b.addTest(.{ .name = "test-card", .filters = ctx.filters, .root_module = b.createModule(.{
+        .root_source_file = b.path("tests/card.zig"),
+        .target = ctx.target,
+        .optimize = ctx.optimize,
+        .link_libc = true,
+        .imports = &.{ .{ .name = "zui", .module = zui }, .{ .name = "options", .module = card_options.createModule() } },
+    }) });
+    const run_test_card = b.addRunArtifact(test_card);
+    run_test_card.has_side_effects = true;
+    b.step("test-card", "Test the GPU painter on this computer's card (not part of test)").dependOn(&run_test_card.step);
 
     // ── examples ─────────────────────────────────────────────────────────────────────────────────
     // `zig build examples` builds examples/<name>/main.zig into zig-out/bin/<name>; each one's

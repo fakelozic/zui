@@ -169,6 +169,10 @@ it is an approximation, so it has to pass the comparison with zui's exact shadow
 
 ## 6. Plan
 
+**This plan is out of date:** [the GPU plan](gpu-plan.md) takes its place, after the
+[security audit](research-2026-12-24-gpu-security.md). Step 2, the process of step 3 and the sharing of
+step 4 are built, though no window shows them yet. Step 5 is dropped as it is written here: the painter stays a process of its own.
+
 Each step stops if its gate fails. Each is useful without the next.
 
 | | Step | Gate |

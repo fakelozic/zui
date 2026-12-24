@@ -19,6 +19,8 @@ pub const wl = @import("wl");
 pub const draw = @import("draw");
 /// TrueType fonts, the glyph cache, measuring, wrapping, the "…" cut and drawing text runs.
 pub const text = @import("text");
+/// Painting on the graphics card, by one painter for every app. Being built: nothing in zui uses it.
+pub const gpu = @import("gpu");
 /// Search by name: does "wifi" find "Wi-Fi", and what comes first? `find.Question` compares names with what
 /// was typed, forgiving accents, signs, word order and, when asked, small mistakes.
 pub const find = text.find;

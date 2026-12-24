@@ -1,0 +1,288 @@
+//! The painter's gate: nothing an app wrote reaches the card without passing it.
+//!
+//! The painter paints for every app, so it takes each of them for hostile. An app writes its shapes into memory both
+//! can see. The gate copies each one out, once, and looks only at the copy: what the app changes afterwards changes
+//! nothing. Then every number has to be one the shader can work with, every clip has to lie inside the app's own window,
+//! every mark has to be one the app sent itself, and all of it together has to be little enough work.
+//!
+//! That last one isn't about crashes. Each of 16,384 shadows can be perfectly sound, and all of them over a 4K window
+//! would keep an RTX 3060 from the rest of the desktop for 13 seconds (measured, 2026-12-24).
+//!
+//! It needs no card, and its tests throw noise at it.
+
+const std = @import("std");
+const shape_mod = @import("shape.zig");
+const Shape = shape_mod.Shape;
+const Kind = shape_mod.Kind;
+const Mark = shape_mod.Mark;
+const Limits = shape_mod.Limits;
+const far = shape_mod.far;
+
+/// Why a frame was refused. The app has a fault or means harm; either way its frame isn't painted.
+pub const Fault = error{
+    /// Not a number, or one far outside any window.
+    BadNumber,
+    /// A clip outside the window.
+    OutsideWindow,
+    UnknownKind,
+    /// A letter or picture that was never sent, or one sent as the other.
+    UnknownMark,
+    /// A number for a mark that is taken, or beyond `Limits.marks`; a depth other than 1 or 4.
+    BadMark,
+    /// No room in the atlas: the app has to start its marks afresh.
+    Full,
+    /// More shapes than `Limits.shapes`.
+    TooMany,
+    /// It would keep the card busy too long.
+    TooMuchWork,
+};
+
+/// One app's marks, and what it may draw with them. Each app has its own: a number means nothing to another app's gate,
+/// and its atlas is another texture.
+pub const Gate = struct {
+    places: [Limits.marks]Place = @splat(.{}),
+    letters: shape_mod.Shelves = .{},
+    pictures: shape_mod.Shelves = .{},
+
+    /// Where a mark lies. A width of 0: no such mark.
+    pub const Place = struct { x: u16 = 0, y: u16 = 0, width: u16 = 0, height: u16 = 0, picture: bool = false };
+
+    /// Drops every mark; the numbers are free again.
+    pub fn forget(g: *Gate) void {
+        g.* = .{};
+    }
+
+    /// Takes in a new mark and says where its pixels go.
+    pub fn admit(g: *Gate, m: Mark) Fault!Place {
+        if (m.mark >= Limits.marks or (m.depth != 1 and m.depth != 4)) return error.BadMark;
+        if (m.width == 0 or m.height == 0 or m.width > Limits.atlas or m.height > Limits.atlas) return error.BadMark;
+        const slot = &g.places[m.mark];
+        if (slot.width != 0) return error.BadMark;
+        const picture = m.depth == 4;
+        const at = (if (picture) &g.pictures else &g.letters).place(m.width, m.height) orelse return error.Full;
+        slot.* = .{ .x = at[0], .y = at[1], .width = m.width, .height = m.height, .picture = picture };
+        return slot.*;
+    }
+
+    /// Copies `from` into `into` and checks the copies, for a window of `width` × `height` device pixels. Returns how
+    /// much work they are (`allowed`). `from` may change while this runs. After an error, `into` holds nothing usable.
+    pub fn pass(g: *const Gate, from: []const volatile Shape, into: []Shape, width: u32, height: u32) Fault!u64 {
+        if (from.len > into.len or from.len > Limits.shapes) return error.TooMany;
+        std.debug.assert(width <= Limits.window and height <= Limits.window);
+        const most = allowed(width, height);
+        var work: u64 = 0;
+        for (from, into[0..from.len]) |*theirs, *ours| {
+            // A volatile read: the compiler may not go back to their memory for it later.
+            ours.* = theirs.*;
+            work += try g.check(ours, width, height);
+            if (work > most) return error.TooMuchWork;
+        }
+        return work;
+    }
+
+    /// Checks one shape, which nobody else can reach any more, and fills in its mark's place.
+    fn check(g: *const Gate, s: *Shape, width: u32, height: u32) Fault!u64 {
+        const kind = std.enums.fromInt(Kind, s.kind) orelse return error.UnknownKind;
+        const c = s.clip;
+        if (c[0] < 0 or c[1] < 0 or c[2] < c[0] or c[3] < c[1] or c[2] > width or c[3] > height) return error.OutsideWindow;
+        for (s.rect ++ s.more ++ [3]f32{ s.radius, s.exponent, s.width }) |v| if (!(@abs(v) <= far)) return error.BadNumber;
+        var reach: f32 = 0;
+        switch (kind) {
+            .box, .shadow => {
+                if (s.rect[2] < 0 or s.rect[3] < 0 or s.radius < 0 or s.width < 0) return error.BadNumber;
+                if (!(s.exponent >= 1 and s.exponent <= 20)) return error.BadNumber;
+                if (kind == .shadow) {
+                    if (s.more[2] < 0 or s.more[3] < 0) return error.BadNumber;
+                    reach = @ceil(3 * s.width) + 1;
+                }
+            },
+            .letter, .picture => {
+                if (s.mark >= Limits.marks) return error.UnknownMark;
+                const at = g.places[s.mark];
+                if (at.width == 0 or at.picture != (kind == .picture)) return error.UnknownMark;
+                // On whole pixels, so the shader reads this mark and never the one beside it.
+                s.rect = .{ @round(s.rect[0]), @round(s.rect[1]), @floatFromInt(at.width), @floatFromInt(at.height) };
+                s.more = .{ @floatFromInt(at.x), @floatFromInt(at.y), 0, 0 };
+            },
+        }
+        const x0 = @max(s.rect[0] - reach, @as(f32, @floatFromInt(c[0])));
+        const y0 = @max(s.rect[1] - reach, @as(f32, @floatFromInt(c[1])));
+        const x1 = @min(s.rect[0] + s.rect[2] + reach, @as(f32, @floatFromInt(c[2])));
+        const y1 = @min(s.rect[1] + s.rect[3] + reach, @as(f32, @floatFromInt(c[3])));
+        const pixels = @as(u64, @intFromFloat(@max(x1 - x0, 0))) * @as(u64, @intFromFloat(@max(y1 - y0, 0)));
+        return pixels * cost(kind, s) + shape_cost;
+    }
+
+    /// What a pixel of it costs against a pixel of a plain box: 0.14, 0.23 and 0.8 ms for a whole 4K window on an RTX
+    /// 3060 (2026-12-24).
+    fn cost(kind: Kind, s: *const Shape) u64 {
+        return switch (kind) {
+            .box => if (s.width > 0 or s.radius > 0) 2 else 1,
+            .shadow => 6,
+            .letter, .picture => 1,
+        };
+    }
+
+    /// What a shape costs even when none of it shows.
+    const shape_cost = 16;
+};
+
+/// The most work a frame may be: the window painted over 64 times, counted in pixels of a plain box. An app's page is
+/// painted two to six times over. At 4K this is 9 ms of an RTX 3060's time.
+pub fn allowed(width: u32, height: u32) u64 {
+    return 64 * @max(@as(u64, width) * height, 512 * 512) + Limits.shapes * Gate.shape_cost;
+}
+
+const testing = std.testing;
+
+fn plain() Shape {
+    return .{ .rect = .{ 10, 10, 50, 20 }, .clip = .{ 0, 0, 200, 100 }, .fill = @splat(255), .kind = 0 };
+}
+
+test "sound shapes pass, and each kind of nonsense is refused by name" {
+    var g: Gate = .{};
+    var into: [2]Shape = undefined;
+    _ = try g.pass(&.{ plain(), plain() }, &into, 200, 100);
+    try testing.expectEqual(plain(), into[1]);
+    try testing.expectError(error.TooMany, g.pass(&.{ plain(), plain(), plain() }, &into, 200, 100));
+
+    const cases = .{
+        .{ error.UnknownKind, "kind", @as(u8, 4) },
+        .{ error.UnknownKind, "kind", @as(u8, 255) },
+        .{ error.OutsideWindow, "clip", [4]i16{ -1, 0, 5, 5 } },
+        .{ error.OutsideWindow, "clip", [4]i16{ 0, 0, 201, 5 } },
+        .{ error.OutsideWindow, "clip", [4]i16{ 0, 0, 5, 101 } },
+        .{ error.OutsideWindow, "clip", [4]i16{ 6, 0, 5, 5 } },
+        .{ error.BadNumber, "rect", [4]f32{ std.math.nan(f32), 0, 1, 1 } },
+        .{ error.BadNumber, "rect", [4]f32{ 0, -std.math.inf(f32), 1, 1 } },
+        .{ error.BadNumber, "rect", [4]f32{ 0, 0, 1e30, 1 } },
+        .{ error.BadNumber, "rect", [4]f32{ 0, 0, 1, -1 } },
+        .{ error.BadNumber, "radius", @as(f32, -1) },
+        .{ error.BadNumber, "exponent", @as(f32, 0) },
+        .{ error.BadNumber, "exponent", std.math.nan(f32) },
+        .{ error.BadNumber, "width", std.math.inf(f32) },
+        .{ error.BadNumber, "more", [4]f32{ 0, 0, 0, std.math.nan(f32) } },
+    };
+    inline for (cases) |case| {
+        var s = plain();
+        @field(s, case[1]) = case[2];
+        try testing.expectError(case[0], g.pass(&.{s}, &into, 200, 100));
+    }
+}
+
+test "an app reaches only the marks it sent, whatever place it claims" {
+    var a: Gate = .{};
+    var b: Gate = .{};
+    var into: [1]Shape = undefined;
+    const at = try a.admit(.{ .mark = 5, .depth = 1, .width = 8, .height = 9 });
+    var s = plain();
+    s.kind = @backingInt(Kind.letter);
+    s.mark = 5;
+    // Its own idea of where the letter lies, and how large it is, is dropped.
+    s.more = .{ 700, 700, 1, 1 };
+    s.rect = .{ 3.4, 4.6, 900, 900 };
+    _ = try a.pass(&.{s}, &into, 200, 100);
+    try testing.expectEqual([4]f32{ @floatFromInt(at.x), @floatFromInt(at.y), 0, 0 }, into[0].more);
+    try testing.expectEqual([4]f32{ 3, 5, 8, 9 }, into[0].rect);
+    // The same number is nothing to another app, and a letter isn't a picture.
+    try testing.expectError(error.UnknownMark, b.pass(&.{s}, &into, 200, 100));
+    s.kind = @backingInt(Kind.picture);
+    try testing.expectError(error.UnknownMark, a.pass(&.{s}, &into, 200, 100));
+    s.kind = @backingInt(Kind.letter);
+    for ([_]u16{ 6, Limits.marks - 1, Limits.marks, 65535 }) |other| {
+        s.mark = other;
+        try testing.expectError(error.UnknownMark, a.pass(&.{s}, &into, 200, 100));
+    }
+    // A mark isn't written over while something may still show it.
+    try testing.expectError(error.BadMark, a.admit(.{ .mark = 5, .depth = 1, .width = 8, .height = 9 }));
+    for ([_]Mark{
+        .{ .mark = Limits.marks, .depth = 1, .width = 1, .height = 1 },
+        .{ .mark = 1, .depth = 2, .width = 1, .height = 1 },
+        .{ .mark = 1, .depth = 1, .width = 0, .height = 1 },
+        .{ .mark = 1, .depth = 1, .width = 1, .height = Limits.atlas + 1 },
+    }) |m| try testing.expectError(error.BadMark, a.admit(m));
+    a.forget();
+    s.mark = 5;
+    try testing.expectError(error.UnknownMark, a.pass(&.{s}, &into, 200, 100));
+}
+
+test "a frame that would hold up the card is refused, and a full page isn't" {
+    const gpa = testing.allocator;
+    const g = try gpa.create(Gate);
+    defer gpa.destroy(g);
+    g.* = .{};
+    const from = try gpa.alloc(Shape, Limits.shapes);
+    defer gpa.free(from);
+    const into = try gpa.alloc(Shape, Limits.shapes);
+    defer gpa.free(into);
+    const whole: Shape = .{ .rect = .{ 0, 0, 3840, 2160 }, .clip = .{ 0, 0, 3840, 2160 }, .kind = @backingInt(Kind.shadow), .width = 200, .radius = 40, .more = .{ 9000, 0, 1, 1 } };
+    @memset(from, whole);
+    try testing.expectError(error.TooMuchWork, g.pass(from, into, 3840, 2160));
+    _ = try g.pass(from[0..8], into, 3840, 2160);
+    // As many letters as there can be.
+    _ = try g.admit(.{ .mark = 0, .depth = 1, .width = 16, .height = 24 });
+    @memset(from, .{ .rect = .{ 5, 5, 0, 0 }, .clip = .{ 0, 0, 1920, 1080 }, .kind = @backingInt(Kind.letter) });
+    const work = try g.pass(from, into, 1920, 1080);
+    try testing.expect(work < allowed(1920, 1080) / 8);
+    // Shapes nobody sees count too, a little.
+    @memset(from, .{ .rect = .{ 0, 0, 0, 0 }, .clip = @splat(0), .kind = 0 });
+    try testing.expectEqual(Limits.shapes * 16, try g.pass(from, into, 1, 1));
+}
+
+/// What is true of every shape that has passed, whatever it was before: for tests.
+pub fn sound(s: *const Shape, w: u32, h: u32) bool {
+    if (s.kind > 3) return false;
+    for (s.rect ++ s.more ++ [3]f32{ s.radius, s.exponent, s.width }) |v| if (!(@abs(v) <= far)) return false;
+    if (s.rect[2] < 0 or s.rect[3] < 0) return false;
+    if (s.clip[0] < 0 or s.clip[1] < 0 or s.clip[2] > w or s.clip[3] > h) return false;
+    if (s.kind < 2) return s.exponent >= 1 and s.exponent <= 20 and s.radius >= 0 and s.width >= 0;
+    return s.more[0] >= 0 and s.more[1] >= 0 and s.more[0] + s.rect[2] <= Limits.atlas and s.more[1] + s.rect[3] <= Limits.atlas;
+}
+
+test "fuzz: the gate" {
+    const fuzz = @import("os").fuzz;
+    const gpa = testing.allocator;
+    var rng: fuzz.Rng = .init(20261224);
+    const g = try gpa.create(Gate);
+    defer gpa.destroy(g);
+    g.* = .{};
+    const odd = [_]f32{ std.math.nan(f32), std.math.inf(f32), -std.math.inf(f32), far, -far, far * 1.0001, 1e38, 1e-45, -0.0, 0.5, -1, 20, 20.001 };
+    var passed: usize = 0;
+    for (0..fuzz.rounds * 20) |_| {
+        const w: u32 = @intCast(rng.below(Limits.window + 1));
+        const h: u32 = @intCast(rng.below(Limits.window + 1));
+        if (rng.chance(30)) {
+            var m: Mark = undefined;
+            rng.random().bytes(std.mem.asBytes(&m));
+            if (rng.chance(80)) m = .{ .mark = @intCast(rng.below(Limits.marks + 3)), .depth = rng.pick(u16, &.{ 0, 1, 2, 4 }), .width = @intCast(rng.below(200)), .height = @intCast(rng.below(200)) };
+            if (g.admit(m)) |at| {
+                try testing.expect(at.x + @as(u32, at.width) <= Limits.atlas and at.y + @as(u32, at.height) <= Limits.atlas);
+            } else |err| if (err == error.Full and rng.boolean()) g.forget();
+        }
+        var from: [4]Shape = undefined;
+        rng.random().bytes(std.mem.asBytes(&from));
+        // Noise alone never gets far: start from something sound and spoil it.
+        for (&from) |*s| if (rng.chance(90)) {
+            s.* = .{
+                .rect = .{ @floatFromInt(rng.below(4000)), @floatFromInt(rng.below(4000)), @floatFromInt(rng.below(4000)), @floatFromInt(rng.below(4000)) },
+                .clip = .{ 0, 0, @intCast(@min(w, 32767)), @intCast(@min(h, 32767)) },
+                .kind = @intCast(rng.below(4)),
+                .mark = @intCast(rng.below(Limits.marks)),
+                .radius = 9,
+                .width = @floatFromInt(rng.below(40)),
+            };
+            if (rng.chance(25)) s.rect[rng.below(4)] = rng.pick(f32, &odd);
+            if (rng.chance(25)) s.more[rng.below(4)] = rng.pick(f32, &odd);
+            if (rng.chance(10)) s.exponent = rng.pick(f32, &odd);
+            if (rng.chance(10)) s.radius = rng.pick(f32, &odd);
+            if (rng.chance(10)) s.width = rng.pick(f32, &odd);
+            if (rng.chance(10)) s.clip[rng.below(4)] = rng.edgy(i16);
+        };
+        var into: [4]Shape = undefined;
+        const work = g.pass(&from, &into, w, h) catch continue;
+        try testing.expect(work <= allowed(w, h));
+        for (&into) |*s| try testing.expect(sound(s, w, h));
+        passed += 1;
+    }
+    try testing.expect(passed > 0);
+}

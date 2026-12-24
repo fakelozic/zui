@@ -36,6 +36,7 @@ The [changelog](../CHANGELOG.md) lists API changes and migration steps.
 | [Controls](concepts/controls.md) | Toggles and segmented choices, keyboard navigation, disabled states, sizing and testing |
 | [Motion](concepts/motion.md) | Springs that turn round, flings, sequences, transforms, the event's time, reduced motion, replaying one instant, debugging, what it costs |
 | [Layout](concepts/layout.md) | Immediate and flexible layout, minimum sizes, alignment, baselines, clipping, hit testing and custom drawing |
+| [The GPU painter](concepts/gpu.md) | Experimental: painting on the card through one locked process, and `os.confine` |
 
 Planned (PLAN.md §5.1): their own pages for focus and theming, as the phase 3a widgets grow.
 
@@ -51,6 +52,7 @@ One short page per big decision: the context, what was decided, and what follows
 | [0004](decisions/0004-interface-descriptors.md) | Each protocol interface is a constant descriptor, so an app's own protocols share zui's connection |
 | [0005](decisions/0005-widget-ids.md) | Widget ids are 64-bit hashes of the label in a scope, with a `.key` for changing labels |
 | [0006](decisions/0006-android-in-its-own-package.md) | Android is a package of its own, zui-roid, so that zui can put Linux first |
+| [0007](decisions/0007-one-locked-painter.md) | One locked process has the card and paints for every app |
 
 ## Reference
 
@@ -71,6 +73,7 @@ One short page per big decision: the context, what was decided, and what follows
 
 ## Background
 
+- [The GPU plan, 2026-12-24](gpu-plan.md): the steps from here to windows painted on the card, each with its gate.
 - [Motion and tooling plan](motion-plan.md) covers animation primitives, replay tools and performance targets.
 - [Plan, 2026-12-09](../PLAN.md): goals, rules, design, phases, testing and risks.
 - [Research, 2026-12-08](research-2026-12-08.md): where the code comes from, and the survey of
@@ -97,4 +100,6 @@ One short page per big decision: the context, what was decided, and what follows
   covers mask rounding, baseline CPU builds, glyph eviction, Wayland feedback and text editing.
   Section 2.1 explains how the two studies counted rounding differences.
 - [A GPU painter for zui, 2026-12-24](research-2026-12-24-gpu-ui.md) measures a GPU context in each app
-  against one shared painter and today's canvas, in memory, time and pixels, with a plan in steps.
+  against one shared painter and today's canvas, in memory, time and pixels.
+- [Is a shared GPU painter safe? 2026-12-24](research-2026-12-24-gpu-security.md) has the attacks on the first trial, what
+  closed them, what stays, and what an app on the internet needs first.

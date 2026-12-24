@@ -27,13 +27,14 @@ integration and GPU rendering.
 
 | Module | Root | Imports | What is in it |
 |---|---|---|---|
-| `os` | `src/os/root.zig` | (none; `build_options` for the fuzz rounds) | `sys` (system calls, `Path`, `Environ`, file versions, clocks, `poll`), `signals`, `spawn`, `private_file`, `sync` (`Mutex`, `Queue`), `crew` (`Crew`: helper threads for a large piece of work), `why` (`Why`), `load` (`Library`), `log`, `fuzz` |
+| `os` | `src/os/root.zig` | (none; `build_options` for the fuzz rounds) | `sys` (system calls, `Path`, `Environ`, file versions, clocks, `poll`), `signals`, `spawn`, `private_file`, `sync` (`Mutex`, `Queue`), `crew` (`Crew`: helper threads for a large piece of work), `why` (`Why`), `load` (`Library`), `confine` (locking a process in), `log`, `fuzz` |
 | `dbus` | `src/dbus/root.zig` | `os` | the D-Bus wire format and connection, the bus helpers, the portal's theme, the tray item with its menu, a fake bus for tests |
 | `wl` | `src/wl/root.zig` | `os` | the Wayland wire client, interface descriptors, zui's generated protocols, `Globals`, a fake compositor for tests |
 | `draw` | `src/draw/root.zig` | `draw_options` (generated) | colours, geometry, the draw list, damage, the CPU canvas, PNG and goldens |
 | `text` | `src/text/root.zig` | `os`, `draw` | fonts (static and variable), system fonts mapped from disk (`text.system`), the desktop's own fonts (`text.desktop`; the two are the only use of `os`), colour emoji (`text.emoji`, `text.colr`), the glyph cache, measure, wrap, the "…" cut |
 | `surface` | `src/surface/root.zig` | `os`, `wl`, `draw` | `Display` and outputs, `Surface`, `Toplevel`, `Chrome` (the frame of a window without a title bar), layer surfaces and the catcher, `Lock`, shm buffers, `Loop`, a scripted compositor for tests |
 | `input` | `src/input/root.zig` | `os`, `wl` | `Seat`, pointer frames, keyboard (positional and xkb), key repeat, cursor shapes, the clipboard, incoming and outgoing drags, a scripted seat for tests |
+| `gpu` | `src/gpu/root.zig` | `os`, `draw`, `text` | Experimental, and used by nothing else yet: `Maker` (a draw list as shapes), `Gate` (the check on them), `Card` (EGL and GLES, loaded at run time), `Painter` and `Link` (the process that paints for every app, and an app's line to it). `tools/painter.zig` is that process |
 | `motion` | `src/motion/root.zig` | (none) | `Track` (springs, flings, tweens), `Part`, `Timeline`, `Keyframes`, `Clock`, `mix`, `Transform` and `Pose`, `Grip`. Pure functions of state and time: no clock, no memory, no drawing |
 | `ui` | `src/ui/root.zig` | `draw`, `text`, `motion` | `Ui` (frames, input, focus, ids and scopes, layout, damage), labels, paragraphs, toggles, segmented controls, buttons (including standalone behaviour in `feel.zig`, for apps with their own renderer), the theme, fades, motion in a view (`Ui.animate` and the rest), drags, the embedded Inter fonts, the headless test harness with `Replay`. No window or platform code, so it ports as it is |
 | `run` | `src/run/root.zig` | `os`, `wl`, `draw`, `text`, `surface`, `input`, `motion`, `ui` | `zui.run`: the Wayland adapter that feeds a `Ui` from the seat and presents its frames |

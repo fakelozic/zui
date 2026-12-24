@@ -1,0 +1,158 @@
+//! The app's half without a card: what it makes passes the gate, and nothing crosses twice.
+
+const std = @import("std");
+const draw = @import("draw");
+const text = @import("text");
+const Maker = @import("maker.zig").Maker;
+const Gate = @import("gate.zig").Gate;
+const shape_mod = @import("shape.zig");
+const Shape = shape_mod.Shape;
+const Limits = shape_mod.Limits;
+const testing = std.testing;
+
+const Desk = struct {
+    fonts: text.Fonts,
+    cache: text.GlyphCache,
+    words: text.Renderer,
+    maker: Maker,
+    gate: Gate = .{},
+    list: draw.List,
+    checked: [2048]Shape = undefined,
+
+    fn init(d: *Desk) !void {
+        d.* = .{ .fonts = .{}, .cache = try .init(testing.allocator, .{}), .words = undefined, .maker = .init(testing.allocator), .list = .init(testing.allocator) };
+        _ = try d.fonts.add(@embedFile("inter_medium"));
+        d.words = .{ .fonts = &d.fonts, .cache = &d.cache };
+    }
+
+    fn deinit(d: *Desk) void {
+        d.cache.deinit();
+        d.maker.deinit();
+        d.list.deinit();
+    }
+
+    /// A page with one of everything, its text `down` pixels lower.
+    fn page(d: *Desk, down: f32) !void {
+        const l = &d.list;
+        l.reset();
+        const card: draw.Rect = .{ .x = 10, .y = 10, .w = 300, .h = 160 };
+        try l.box(card, .{ .radius = 12, .fill = .hex(0x202124), .border = .lit(.hex(0x202124), 0.4) }, .{ .dy = 6, .blur = 24, .color = .hexAlpha(0, 0.4) });
+        try l.pushClip(card);
+        for (0..6) |i| {
+            const y = 20 + @as(f32, @floatFromInt(i)) * 20 + down;
+            _ = try text.addText(l, &d.fonts, .{ .size = 13 }, 24, y, .hex(0xf0f0f0), "The quick brown fox, 0123456789", null);
+        }
+        try l.popClip();
+        try l.path(.{ .x = 280, .y = 20, .w = 16, .h = 16 }, .{ 16, 16 }, &.{&.{ .{ 2, 2 }, .{ 14, 8 }, .{ 2, 14 } }}, .{ .fill = .white });
+        var g: draw.canvas.Gradient = .{ .rect = .{ .x = 20, .y = 150, .w = 200, .h = 12 }, .radius = 6, .stop_count = 2 };
+        g.stops[0] = .{ .at = 0, .color = .hex(0x2f7cf6) };
+        g.stops[1] = .{ .at = 1, .color = .hexAlpha(0xef9f3a, 0.5) };
+        try l.gradient(g);
+    }
+
+    /// Makes the page's shapes and puts them through the gate, as the painter would.
+    fn cross(d: *Desk, scale: draw.Scale) !void {
+        const size = scale.bufferSize(320, 180);
+        try testing.expectEqual(.yes, try d.maker.make(&d.list, scale, size, .whole(size[0], size[1]), &d.words));
+        if (d.maker.afresh) d.gate.forget();
+        var bytes: usize = 0;
+        for (d.maker.marks.items) |m| {
+            _ = try d.gate.admit(m);
+            bytes += m.size();
+        }
+        try testing.expectEqual(bytes, d.maker.bytes.items.len);
+        const work = try d.gate.pass(d.maker.shapes.items, &d.checked, size[0], size[1]);
+        // A real page is far from what a frame may cost.
+        try testing.expect(work < @import("gate.zig").allowed(size[0], size[1]) / 8);
+    }
+};
+
+test "a page passes the gate at every scale, and its marks cross once" {
+    const d = try testing.allocator.create(Desk);
+    defer testing.allocator.destroy(d);
+    try d.init();
+    defer d.deinit();
+    for ([_]u32{ 120, 150, 160, 180, 240, 125 }) |per120| {
+        const scale: draw.Scale = .{ .per120 = per120 };
+        try d.page(0);
+        try d.cross(scale);
+        try testing.expect(d.maker.marks.items.len > 0);
+        try d.cross(scale);
+        try testing.expectEqual(0, d.maker.marks.items.len);
+    }
+}
+
+test "scrolled text keeps its shapes, and they land where new ones would" {
+    const d = try testing.allocator.create(Desk);
+    defer testing.allocator.destroy(d);
+    try d.init();
+    defer d.deinit();
+    try d.page(0);
+    try d.cross(.one);
+    const runs = d.maker.runs.count();
+    for (1..30) |i| {
+        try d.page(-@as(f32, @floatFromInt(i)));
+        try d.cross(.one);
+    }
+    try testing.expectEqual(runs, d.maker.runs.count());
+    const kept = try testing.allocator.dupe(Shape, d.checked[0..d.maker.shapes.items.len]);
+    defer testing.allocator.free(kept);
+    d.maker.forget();
+    try d.cross(.one);
+    try testing.expectEqual(kept.len, d.maker.shapes.items.len);
+    for (kept, d.checked[0..kept.len]) |a, b| {
+        var x = a;
+        // Marks have other numbers and places now.
+        x.mark = b.mark;
+        if (x.kind >= 2) x.more = b.more;
+        try testing.expectEqual(b, x);
+    }
+}
+
+test "an atlas that is full of old letters starts afresh, and too much at once goes to the processor" {
+    const d = try testing.allocator.create(Desk);
+    defer testing.allocator.destroy(d);
+    try d.init();
+    defer d.deinit();
+    var afresh: usize = 0;
+    for (0..60) |i| {
+        d.list.reset();
+        // Large letters, each time of another size.
+        _ = try text.addText(&d.list, &d.fonts, .{ .size = 60 + @as(f32, @floatFromInt(i)) }, 0, 0, .white, "ABCDEFGHJKMN", null);
+        try d.cross(.one);
+        afresh += @intFromBool(d.maker.afresh);
+    }
+    try testing.expect(afresh > 1 and afresh < 30);
+
+    d.list.reset();
+    var g: draw.canvas.Gradient = .{ .rect = .{ .w = 2000, .h = 10 }, .stop_count = 1 };
+    g.stops[0] = .{ .at = 0, .color = .white };
+    try d.list.gradient(g);
+    try testing.expectEqual(.cannot, try d.maker.make(&d.list, .one, .{ 2000, 100 }, .whole(2000, 100), &d.words));
+    // The next frame that can go sends everything again.
+    try d.page(0);
+    try d.cross(.one);
+    try testing.expect(d.maker.afresh);
+}
+
+test "no steady frame allocates" {
+    const d = try testing.allocator.create(Desk);
+    defer testing.allocator.destroy(d);
+    try d.init();
+    defer d.deinit();
+    for (0..3) |_| {
+        try d.page(0);
+        try d.cross(.one);
+    }
+    var none: testing.FailingAllocator = .init(testing.allocator, .{ .fail_index = 0 });
+    d.maker.gpa = none.allocator();
+    d.maker.aside.gpa = none.allocator();
+    defer {
+        d.maker.gpa = testing.allocator;
+        d.maker.aside.gpa = testing.allocator;
+    }
+    for (0..10) |i| {
+        try d.page(@floatFromInt(i % 3));
+        try d.cross(.one);
+    }
+}

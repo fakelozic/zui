@@ -377,7 +377,8 @@ starting point, and a broken answer that fails with its reason.
 
 | Item | Brought back when |
 |---|---|
-| GPU tier, HarfBuzz, font fallback, RTL | A physical measurement, after profiling, shows the CPU path missing §2, or an app ships text that needs them. Opt-in either way |
+| GPU tier | Started 2026-12-24 as a module nothing uses yet: [the GPU plan](docs/gpu-plan.md). `zui.run` stays on the processor unless asked |
+| HarfBuzz, font fallback, RTL | A physical measurement, after profiling, shows the CPU path missing §2, or an app ships text that needs them. Opt-in either way |
 | AT-SPI export | M2's semantic data is complete; then a separate spike |
 | Popups, menus, dropdowns, dialogs, tooltips, toasts | An app workflow is blocked on one |
 | Images and icons | Tape rows are the next downstream move |

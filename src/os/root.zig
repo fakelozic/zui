@@ -15,6 +15,8 @@ pub const sys = @import("sys.zig");
 pub const signals = @import("signals.zig");
 /// Starting programs with fork and exec, and collecting them.
 pub const spawn = @import("spawn.zig");
+/// Locks a process in: no files, no network, only the kernel calls it named.
+pub const confine = @import("confine.zig");
 /// Small files of the app's own: safe reads, atomic replaces, lock files.
 pub const private_file = @import("private_file.zig");
 /// A futex `Mutex`, a fixed-size `Queue` that wakes `poll`, a `Bell` and a `Counter`.

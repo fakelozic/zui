@@ -1,0 +1,114 @@
+# The GPU painter
+
+`zui.gpu` paints a draw list on the graphics card, through one process that does it for every app. It is **experimental**:
+`zui.run` doesn't use it yet, and an app that doesn't name `zui.gpu` carries none of it. [The plan](../gpu-plan.md) says what
+comes next, and [decision 0007](../decisions/0007-one-locked-painter.md) why it is one process.
+
+```
+an app                              zui-painter                          the compositor
+draw.List ─► Maker                  Gate ─► Card
+             shapes, new marks ───► copy, check, paint ───► a picture ─► shows it
+             in shared memory       (no files, no network)  and its fence
+```
+
+An app never opens the card and never loads its driver.
+
+## What crosses
+
+- **Shapes**: 64 bytes each, a rectangle and how to fill it. There are four kinds: a box with its border, a shadow, a letter, a small picture.
+- **Marks**: the pixels of a letter or a picture. Each crosses once, gets a number, and is named by it.
+- **Pictures**: for each window up to three, as files (dmabufs) that a compositor can show without copying.
+
+`Maker` turns a `draw.List` into shapes and marks. What the four kinds can't show (icons, gradients, emoji, scaled images), zui's own
+canvas paints once, and it crosses as a picture. A line of text keeps its shapes, so scrolling makes few new ones. When a
+frame has something too big for all this, `make` says `cannot`, and the app paints it on the processor.
+
+## The app's side
+
+`Link` never waits. Until it says `ready`, after `refused` and after `gone`, paint on the processor as before.
+
+```zig
+var link = zui.gpu.Link.connect(path) catch return paintHere(); // nobody there
+
+// Poll link.fd, then:
+while (link.next()) |event| switch (event) {
+    .ready => _ = link.window(0, width, height, 2, layouts_the_compositor_shows),
+    .buffers => |b| try useBuffers(b), // make wl_buffers of them, then b.close()
+    .done => |frame| showWhenReadable(frame.fence),
+    .refused => {
+        maker.forget();
+        paintHere();
+    },
+    .gone => {
+        link.close();
+        maker.forget();
+        paintHere();
+        break;
+    },
+};
+
+// A frame. One at a time: ask `free` before `make`.
+if (link.free() and try maker.make(&list, scale, size, damage, &words) == .yes)
+    _ = link.frame(0, buffer, &maker, damage, background);
+```
+
+## The painter's side
+
+`zig build painter -Doptimize=ReleaseSafe` builds `zui-painter`. It won't compile without safety checks. systemd holds its door and starts
+it when the first app connects:
+
+```ini
+# ~/.config/systemd/user/zui-painter.socket
+[Socket]
+ListenSequentialPacket=%t/zui-painter
+SocketMode=0600
+AcceptFileDescriptors=no
+
+[Install]
+WantedBy=sockets.target
+```
+
+```ini
+# ~/.config/systemd/user/zui-painter.service
+[Service]
+ExecStart=%h/.local/bin/zui-painter
+LimitCORE=0
+```
+
+It opens the card, paints one small picture, locks itself in and only then listens. It leaves half a minute after the last app.
+Should it fail again and again, systemd stops starting it, and apps stay on the processor.
+
+## What an app may do
+
+The painter takes each app for hostile. [The audit](../research-2026-12-24-gpu-security.md) has the attacks and the tests.
+
+| | At most |
+|---|---|
+| Shapes in a frame | 16,384 |
+| Letters and pictures at a time | 4,096, in 1 MB of letters and 4 MB of pictures |
+| Work in a frame | the window painted over 64 times |
+| Frames on the card | 1 |
+| Windows | 16, of up to 3 pictures, 512 MB together |
+| Connections from one process | 4, of 64 in all |
+
+A frame that is too much is `refused`, and the app may go on. Anything that no working app says ends the conversation.
+
+## Locking a process in
+
+`zui.os.confine.lock` is what the painter uses, and any program can. Afterwards it can open no file, reach no network, start no
+program, and make only the kernel calls it named. What is open stays open. It can't be undone.
+
+```zig
+const held = zui.os.confine.lock(.{ .calls = &.{ .read, .write, .ppoll, .close, .exit_group } });
+if (!held.all()) return error.NotLockedIn;
+```
+
+## Does it look the same?
+
+Within 2 of 255 in every channel, for boxes, shadows, letters, icons, gradients and pictures, at 100, 125, 133, 150 and 200%, on
+glass and on a solid window. `zig build test-card` compares each pixel with the canvas's. It needs a card and
+shows nothing on the screen; without one it skips itself.
+
+On an RTX 3060, a 1080p page with 200 lines of text went from the app's draw list to the finished picture in 0.31 ms (p95 0.49), over
+the socket and back. The painter was ready 58 ms after it was started, and 0.23 s after a first connection that systemd had
+to start it for (2026-12-24, ReleaseSafe).

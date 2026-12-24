@@ -9,6 +9,7 @@ find the layer you want to change and the modules it can import.
 |---|---|
 | A widget or the Wayland runner | `zig build test-ui test-run test-examples` |
 | An individual layer | `zig build test-<layer>`, for example `zig build test-draw` |
+| The canvas, letters or `zui.gpu` | `zig build test-card` too: the GPU painter against the canvas, on your card. Not part of the check, which needs none |
 | A guide or a code example | `zig build docsnip-check docs` |
 | A public declaration | `zig build doccheck api-check` |
 | The build or package manifest | `scripts/check-consumer.sh` to build a fresh counter offline |
@@ -48,7 +49,7 @@ It runs each step even when an earlier one fails, and exits non-zero if any fail
 10. `zig build docs`: the API reference builds (into `zig-out/docs`).
 
 Other useful steps: `zig build test-<layer>` (one layer: `os`, `dbus`, `wl`, `draw`, `text`, `surface`,
-`input`, `motion`, `ui`, `run`, `zui`), `zig build test-examples`,
+`input`, `gpu`, `motion`, `ui`, `run`, `zui`), `zig build test-examples`,
 `zig build test-tools`, `zig build test -Dtest-filter=<name>` (repeat the option for several),
 `zig build test -Dfuzz-rounds=1000000` to run the fuzz tests in earnest (the default is 300
 rounds), `zig build fuzz-wl --fuzz=1M` and `zig build fuzz-text --fuzz=1M` for the coverage-guided
