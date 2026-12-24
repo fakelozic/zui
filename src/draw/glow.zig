@@ -124,6 +124,15 @@ fn heights(u: f32) [2]f32 {
     return .{ blue, orange };
 }
 
+/// The heights of eight columns, the last of them `done` device pixels from the right edge. Each has its
+/// own: one line for all eight breaks where the next eight start, and a small picture shows it.
+fn columns(done: f32, unit: f32) [2]V {
+    var blue: [n]f32 = undefined;
+    var orange: [n]f32 = undefined;
+    for (&blue, &orange, 0..) |*b, *o, i| b.*, o.* = heights((done + @as(f32, @floatFromInt(n - i)) - 0.5) * unit);
+    return .{ blue, orange };
+}
+
 /// The light and its pixels. One for each place it shows in.
 pub const Painter = struct {
     gpa: std.mem.Allocator,
@@ -169,7 +178,6 @@ pub const Painter = struct {
         const ink: *const Ink = if (pic.dark) &dark_ink else &light_ink;
         const one: V = @splat(1);
         const nil: V = @splat(0);
-        const steps: V = std.simd.iota(f32, n);
         var done: usize = 0;
         while (done < w) : (done += n) {
             const left = @min(n, w - done);
@@ -177,19 +185,13 @@ pub const Painter = struct {
             // Counted from the right, as the shape: the whole blocks lie there, and what is cut at the left
             // changes nothing else.
             const x = w - done - left;
-            // A step of eight pixels shares its heights: they change slowly.
-            const u = @as(f32, @floatFromInt(done + n / 2)) * unit;
-            const a, const b = heights(u);
-            const a1, const b1 = heights(u - n * unit);
-            const along = (steps + @as(V, @splat(0.5 - n / 2))) * @as(V, @splat(1.0 / @as(f32, n)));
-            const all = @as(V, @splat(a)) + @as(V, @splat(a1 - a)) * along;
-            const low = @as(V, @splat(b)) + @as(V, @splat(b1 - b)) * along;
-            const rise = 1 / (24 + 22 * @min(1, a / 110));
-            const seam = 1 / (12 + 0.34 * @abs(a - b));
+            const all, const low = columns(@floatFromInt(done), unit);
+            const rise = one / (@as(V, @splat(24)) + @as(V, @splat(22)) * @min(one, all * @as(V, @splat(1.0 / 110.0))));
+            const seam = one / (@as(V, @splat(12)) + @as(V, @splat(0.34)) * @abs(all - low));
             for (0..h) |py| {
                 const row = p.pixels[py * w + x ..];
                 const y: V = @splat((@as(f32, @floatFromInt(h - py)) - 0.5) * unit);
-                const over = @max(nil, (y - all) * @as(V, @splat(rise)));
+                const over = @max(nil, (y - all) * rise);
                 if (@reduce(.And, over > @as(V, @splat(1.95)))) {
                     @memset(row[0..left], 0);
                     continue;
@@ -204,7 +206,7 @@ pub const Painter = struct {
                 g = @select(f32, g < @as(V, @splat(0.002)), nil, g);
 
                 const mix = clamp01(low * @as(V, @splat(0.125))) / (one + exp((y - low) * @as(V, @splat(1.0 / 11.0))));
-                const away = (y - (all + low) * @as(V, @splat(0.49))) * @as(V, @splat(seam));
+                const away = (y - (all + low) * @as(V, @splat(0.49))) * seam;
                 const mid = exp(-away * away) * @as(V, @splat(ink.dark));
                 const pale = @min(one, over) * @as(V, @splat(0.36)) + clamp01(one - y / (low * @as(V, @splat(0.6)) + @as(V, @splat(7)))) * @as(V, @splat(ink.low)) * mix;
                 const jitter = (grain - @as(V, @splat(0.5))) * @as(V, @splat(39));
@@ -284,6 +286,25 @@ test "painted once, clear at its top, premultiplied, and the same at the right h
     p.forget();
     try testing.expectEqual(@as(usize, 0), p.pixels.len);
     try testing.expectEqual(@as(u32, 0), p.image().width);
+}
+
+test "every column has the height of its own middle, so nothing breaks between one eight and the next" {
+    for ([_]f32{ 1, 0.5, 1.0 / 0.37 }) |unit| {
+        var before = heights(0.5 * unit);
+        for (0..60) |block| {
+            const blue: [n]f32, const orange: [n]f32 = columns(@floatFromInt(block * n), unit);
+            for (0..n) |k| {
+                // From the right, as the shape.
+                const want = heights((@as(f32, @floatFromInt(block * n + k)) + 0.5) * unit);
+                try testing.expectApproxEqAbs(want[0], blue[n - 1 - k], 0.001);
+                try testing.expectApproxEqAbs(want[1], orange[n - 1 - k], 0.001);
+                // No steeper than the shape is anywhere.
+                try testing.expect(@abs(blue[n - 1 - k] - before[0]) < 1.1 * unit);
+                try testing.expect(@abs(orange[n - 1 - k] - before[1]) < 1.1 * unit);
+                before = .{ blue[n - 1 - k], orange[n - 1 - k] };
+            }
+        }
+    }
 }
 
 test "every colour of letters reads at 4.5:1 or better on the window, a card, a menu and a chosen row" {
