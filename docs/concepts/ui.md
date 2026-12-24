@@ -246,7 +246,7 @@ itself has them all in [`zui.Field`](find.md#the-line-people-type-in).
 sizes, radii and timings. `zui.run` takes `.theme`; without one it uses `ZUI_THEME=light` or the
 dark theme, and with `ZUI_CONTRAST=more` the stronger one of it.
 
-`Theme.of` picks by two separate questions, light or dark and more contrast or not, and
+`Theme.of` picks by three separate questions, light or dark, more contrast or not, and glass or not, and
 `Ui.setTheme` changes to another theme while the app runs:
 
 <!-- snippet: src/ui/docs_test.zig#theme -->
@@ -270,15 +270,25 @@ fn themed(ui: *Ui, look: *const Look) void {
 }
 ```
 
-- **More contrast** is `theme.stronger()`, of any theme. Every control gets an edge of 4.5:1, the
-  focus ring is wider, and quiet and disabled words are clearer. The fills stay.
-- **On glass** use `theme.glass(0.88)`: a see-through background, and clearer words and edges where an
-  accent isn't enough over any wallpaper. Only while there is blur
-  ([Glass and blur](surfaces.md#glass-and-blur)), and solid for someone who asked for more contrast.
+- **More contrast** is `theme.stronger()`. Every control gets an edge, of 4.5:1 in zui's own themes, the
+  focus ring is wider, and quiet and disabled words are clearer. The fills stay, so white words on an orange button of yours
+  are no clearer after it.
+- **On glass** ask `.of(.{ .glass = chrome.glassy(&window) })` before each frame: a see-through background, and clearer
+  words and edges where an accent isn't enough over any wallpaper. It is solid while nothing blurs
+  ([Glass and blur](surfaces.md#glass-and-blur)), in an opaque window as `zui.run`'s, and for someone who asked for more
+  contrast. For a theme of your own there is `theme.glass(0.88)`; pick between it and the plain one the same way.
 - **What is checked.** On the theme's own background and tracks, tests hold letters to 4.5:1 and what
   tells a control or its state to 3:1 (WCAG AA), in every state, at four scales, and in each frame of
-  a slide. Your own colours, and a control on another background, are yours to check: `draw.color.contrast`
-  takes two opaque colours, and `Premul.on` lays a see-through one over another first.
+  a slide.
+- **A theme of your own** has `theme.faults()`: which words can't be read and which controls can't be found, in every state and
+  on the way between them. Put it into a test, or ask it once when a theme is made from somebody's accent colour:
+
+  ```zig
+  try std.testing.expectEqual(0, my_theme.faults().len); // `{f}` prints one: primary_label: #ffffff on #ff8000 is 2.52, needs 4.5
+  ```
+
+  Another background, or a control you draw yourself, is yours to check: `draw.color.contrast` takes two opaque colours, and
+  `color.on(behind)` gives what is seen of a see-through one.
 - **The focus ring** lies around a control. Where the window or a clip leaves no room it moves inside,
   with a line of the background next to it, so it is always seen. For a control you draw yourself, call
   `ui.focusRing(rect, radius)` last.

@@ -46,7 +46,8 @@ pub const Color = struct {
         };
     }
 
-    /// The same colour with its alpha multiplied by `k` (tape's `alpha`): fades and opacity.
+    /// The same colour with its alpha multiplied by `k` (tape's `alpha`): fades and opacity. For what goes away:
+    /// `mix` with `.transparent` darkens it on the way, as that is a clear black.
     pub fn fade(c: Color, k: f32) Color {
         return .{ .r = c.r, .g = c.g, .b = c.b, .a = c.a * k };
     }
@@ -56,7 +57,8 @@ pub const Color = struct {
         return .{ .r = c.r, .g = c.g, .b = c.b, .a = a };
     }
 
-    /// `t` of the way from `a` to `b`, alpha included, in straight channels.
+    /// `t` of the way from `a` to `b`, alpha included, in straight channels. From one solid colour to another; for
+    /// what fades, `fade`.
     pub fn mix(a: Color, b: Color, t: f32) Color {
         return .{
             .r = a.r + (b.r - a.r) * t,
@@ -64,6 +66,12 @@ pub const Color = struct {
             .b = a.b + (b.b - a.b) * t,
             .a = a.a + (b.a - a.a) * t,
         };
+    }
+
+    /// What is seen of this colour laid over an opaque one, as the canvas blends it: for `contrast` and
+    /// `Border.on`, which take opaque colours.
+    pub fn on(c: Color, under: Color) Color {
+        return c.premultiplied().on(under.withAlpha(1).premultiplied()).straight();
     }
 
     /// Slint's `brighter` (from lull): HSV value times `1 + factor`, kept in range.
@@ -191,6 +199,18 @@ pub fn byte(v: f32) u8 {
     if (!(v > 0)) return 0; // also NaN
     if (v >= 1) return 255;
     return @intFromFloat(@round(v * 255));
+}
+
+test "a colour on another is what the canvas blends, and what is under it is solid" {
+    try std.testing.expectEqual(@as(u32, 0xff37393f), Color.hexAlpha(0x1b1e24, 0.88).on(.white).pixel());
+    try std.testing.expectEqual(@as(u32, 0xff181a20), Color.hexAlpha(0x1b1e24, 0.88).on(.black).pixel());
+    try std.testing.expectEqual(@as(u32, 0xffffffff), Color.transparent.on(Color.white.withAlpha(0.3)).pixel());
+    try std.testing.expectEqual(@as(u32, 0xff123456), Color.hex(0x123456).on(.white).pixel());
+}
+
+test "what fades keeps its colour, and what is mixed with a clear black darkens" {
+    try std.testing.expectEqual(@as(u32, 0x80800000), Color.hex(0xff0000).fade(0.5).pixel());
+    try std.testing.expectEqual(@as(u32, 0x80400000), Color.hex(0xff0000).mix(.transparent, 0.5).pixel());
 }
 
 test "hex and rgba agree, and opaque colours pack as 0xffRRGGBB" {

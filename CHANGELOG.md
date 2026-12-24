@@ -5,6 +5,11 @@ Every change an app might notice, newest first. Breaking changes say how to migr
 
 ## 0.2.0-dev (unreleased)
 
+- `Theme.of(.{ .glass = chrome.glassy(&window) })` has the themes for a window that shows what is behind it, and the plain ones
+  where that can't be: without blur, in an opaque window, or with more contrast. `Chrome.glassy` is false for an `xrgb8888`
+  window now. `Canvas.clear` paints a see-through background solid there; before, a pale one came out grey.
+- `Theme.faults` finds the words that can't be read and the controls that can't be found in a theme of your own. `Color.on` is
+  what is seen of a see-through colour over another.
 - `zui.UndoTree` keeps every step of an app's undo, also what was undone before something new was done: that stays as a
   branch. It goes to any state (`aim`), or through them by time (`inTime`). See docs/concepts/undo.md.
 - **Migration** — `zui.android` is a package of its own, [zui-roid](https://github.com/fakelozic/zui-roid), so that zui

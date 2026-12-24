@@ -2162,6 +2162,10 @@ test "the frame asks for blur again when it was cleared, failed, moved to a new 
     // The compositor stops blurring: the window is told to draw again (solid, if it likes), and
     // again when blur comes back. Nothing else is sent.
     try testing.expect(chrome.glassy(&t));
+    // Nothing shows through a buffer that can't be see-through.
+    t.surface.options.format = .xrgb8888;
+    try testing.expect(!chrome.glassy(&t));
+    t.surface.options.format = .argb8888;
     try h.send(Compositor.switchBlur, .{false});
     _ = try h.pump(&t);
     try testing.expect(!chrome.glassy(&t));

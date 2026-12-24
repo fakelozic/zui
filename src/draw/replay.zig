@@ -59,8 +59,8 @@ pub const Helpers = struct {
 
 /// How a replay starts each dirty rectangle, and who draws text.
 pub const Options = struct {
-    /// What each dirty rectangle is cleared to first: the window colour on XRGB (made opaque),
-    /// usually transparent on ARGB.
+    /// What each dirty rectangle is cleared to first: the window's colour, on XRGB always solid; usually
+    /// transparent on ARGB.
     background: Color = .transparent,
     /// Text runs are skipped without one.
     text: ?TextRenderer = null,

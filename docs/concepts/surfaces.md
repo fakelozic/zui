@@ -461,6 +461,9 @@ app.glass = true;
   change while the app runs. `.blur` from `Display.handle` tells you, and all is drawn again with the
   other background then (as `App` [above](#every-message-goes-to-everyone) does). The region stays set meanwhile. It is
   the surface's one region: a second call replaces the first.
+- **How see-through.** Over a white desktop, words on a dark window of 0.88 are at 6 : 1 or better on KWin and on ryo-cage,
+  which mix colours as numbers. A compositor that mixes light instead, as some do for HDR, lets more through: 3 : 1 for quiet
+  words. 0.95 holds there too. A light window is fine at 0.88 on both.
 - **Glass shapes in a draw list** (`List.blurRegion`): `draw.replay_mod.blurRegion` gives what
   shows of them, cut by the clips around them, as rectangles, and `surface.rectsOf` converts
   those for `setBlur`. Both fail with `error.NoSpaceLeft` rather than leave a rectangle out.
@@ -524,7 +527,7 @@ const Frameless = struct {
 ```
 
 - **`glassy(window)`** says whether what is behind the window is blurred now: the app wants it
-  (`Chrome.glass`, which you may set at any time) and the compositor does it. `blur` returns true
+  (`Chrome.glass`, which you may set at any time), the window is `.argb8888`, and the compositor does it. `blur` returns true
   when that changes. Paint the window solid while it isn't.
 - **The look** is five fields of `Chrome`: `radius` (10), `exponent` (2^1.25: a little squarer than
   a circle), `outline`, and how far the resizing grips reach (`side`, `corner`). Set them before

@@ -10,6 +10,17 @@ reads the same list; it is [an experiment](gpu.md), and no app uses it yet.
 `Color.hex(0x3d7eff)`, `Color.hexAlpha(0x000000, 0.4)` or `Color.rgba(r, g, b, a)`. Change it
 with `fade`, `withAlpha`, `mix`, `brighter` and `darker`.
 
+- **To let something go away use `fade`.** It only gets more see-through. `mix` with `.transparent` darkens it on the way,
+  because that is a clear black: half of the way from red is a dark red.
+- **To know what is seen** of a see-through colour, lay it on what is under it: `color.on(behind)`. `contrast` and
+  `Border.on` need that, as they take colours for opaque.
+- **Fade a whole panel as one picture** (`List.image` with an opacity). Fading its background and its words each by itself
+  shows one through the other.
+
+Every colour is meant as sRGB, the usual one for screens, and so are pictures you hand in: zui knows no colour profiles.
+Convert a picture with another profile, such as a phone's Display P3, before you draw it. What a particular monitor makes
+of sRGB is the compositor's business; never bend your colours to one monitor.
+
 Pixels in the buffer are **premultiplied**: each channel is already multiplied by alpha. This
 is what Wayland expects for `ARGB8888`, and it makes blending one multiply per channel.
 `zui.draw.Premul` is a premultiplied pixel. The multiply by alpha is rounded exactly (`mul255`),
@@ -19,7 +30,7 @@ so a part drawn again gives the same pixels as the whole.
 
 | Format | Use | Alpha |
 |---|---|---|
-| `xrgb8888` | an opaque window | ignored; zui writes `0xff` |
+| `xrgb8888` | an opaque window; a see-through background is painted solid | ignored; zui writes `0xff` |
 | `argb8888` | a see-through window (glass, a shadow outside the window) | premultiplied |
 
 ## The draw list
@@ -133,6 +144,10 @@ they are drawn:
 | 0.2 | 1.25 : 1 | a card: you see where it ends, not that it has a line |
 | 0.5 | 1.7 : 1 | a menu, a field |
 | 1 | 3 : 1 | a control nobody may miss (WCAG 1.4.11) |
+
+That holds for an opaque fill. A see-through one lets through what is behind it, and the edge has to stand out from both
+together: give `.on(fill.on(behind), 1)`. On a fill of 0.88 over a desktop nobody knows, 3 : 1 can come out as 2.7 : 1, so
+a control that must be found there gets a solid fill.
 
 `Border.lit` is the same with the light from above: strongest along the top of a dark box and along the bottom of a
 light one, half as strong at the other end. Use it for what is raised, not as the only sign of where a control
@@ -304,6 +319,13 @@ should look like them; nothing in zui depends on it.
 All its colours for letters read at 4.5:1 or better on all four surfaces (`bg`, `flat`, `elev`, `pop`), and there under
 the pointer (`fade`) and when chosen (`sel`). Lay one of the two over a surface, not both: a chosen row stays as it is
 under the pointer.
+
+Colour alone doesn't say everything here:
+
+- **Chosen** is hardly lighter than the rest (1.1 : 1). The line of `hot` tells it, so never leave that out.
+- **Good and bad** are equally light. Without the colour, on a grey picture or for one man in twelve, they are the same: put a
+  tick, a cross or a word with them.
+- **A menu (`pop`) over a card (`flat`)** has the same colour as the card. It needs an edge or a shadow.
 
 `glow.Painter` paints the light: blue with orange low in it, breaking into fine grain.
 

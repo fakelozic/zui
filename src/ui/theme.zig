@@ -116,21 +116,29 @@ pub const Theme = struct {
         light: bool = false,
         /// More contrast than usual (`stronger`): the desktop's setting, or the app's own.
         strong: bool = false,
+        /// What is behind the window shows through, blurred: `Chrome.glassy`, asked before each frame. Someone
+        /// who wants more contrast gets a solid window all the same.
+        glass: bool = false,
     };
 
-    /// zui's theme for a taste. The two are asked apart: more contrast isn't darker or lighter.
+    /// zui's theme for a taste. All three are asked apart: more contrast isn't darker or lighter. It is always the
+    /// same pointer for the same taste, so `Ui.setTheme` knows when it changed.
     pub fn of(taste: Taste) *const Theme {
         const Kept = struct {
             const dark_strong: Theme = dark.stronger();
             const light_strong: Theme = light.stronger();
+            const dark_glass: Theme = dark.glass(0.88);
+            const light_glass: Theme = light.glass(0.88);
         };
-        if (taste.light) return if (taste.strong) &Kept.light_strong else &light;
-        return if (taste.strong) &Kept.dark_strong else &dark;
+        if (taste.strong) return if (taste.light) &Kept.light_strong else &Kept.dark_strong;
+        if (taste.glass) return if (taste.light) &Kept.light_glass else &Kept.dark_glass;
+        return if (taste.light) &light else &dark;
     }
 
     /// The theme for someone who asked for more contrast. What tells a control or its state is stronger:
     /// every button and track has an edge (4.5:1), what is on or chosen too, the focus ring is wider, and quiet
-    /// words are clearer, also those of what can't be used now. The fills stay, so it is the same theme.
+    /// words are clearer, also those of what can't be used now. The fills stay, so it is the same theme, and
+    /// words that can't be read on a fill of your own still can't: `faults` finds them.
     pub fn stronger(t: Theme) Theme {
         var s = t;
         const edge = t.track.border.mix(t.text, 0.4);
@@ -143,8 +151,10 @@ pub const Theme = struct {
         return s;
     }
 
-    /// The theme for a window that shows what is behind it, blurred: its background is `cover` opaque (0.88
-    /// keeps text legible over anything). The words of plain buttons are the text's, as an accent isn't clear
+    /// The theme for a window that shows what is behind it, blurred: its background is `cover` opaque. 0.88
+    /// keeps text legible over anything where the compositor mixes colours as they are stored, as KWin and
+    /// ryo-cage do. One that mixes light itself lets more of a bright desktop through a dark window: 0.95
+    /// holds there too. `Theme.of` has zui's own. The words of plain buttons are the text's, as an accent isn't clear
     /// enough on every backdrop once the pointer is on them, and the edges of tracks are stronger. Only while
     /// the compositor blurs (`Chrome.glassy`): solid otherwise, and for someone who asked for more contrast.
     pub fn glass(t: Theme, cover: f32) Theme {
@@ -154,6 +164,38 @@ pub const Theme = struct {
         s.track.border = t.track.border.mix(t.text, 0.3);
         if (!t.chosen_edge.isClear()) s.chosen_edge = t.chosen_edge.mix(t.text, 0.3);
         return s;
+    }
+
+    /// What of a theme can't be read or found well enough, the worst of each kind: for a test of a theme of your own,
+    /// or of one made from a person's accent colour, and not for every frame.
+    ///
+    /// Letters need 4.5:1, and what tells a control or its state 3:1 (WCAG AA), in every state and on the way from
+    /// one to the next. A see-through background is looked at over black and over white. Edges of normal buttons
+    /// are left out: they are quiet on purpose, and the label tells the button.
+    pub fn faults(t: *const Theme) Faults {
+        var f: Faults = .{};
+        for ([_]Color{ .black, .white }) |behind| {
+            const window = t.background.on(behind);
+            f.see(.words, t.text, window, 4.5);
+            f.see(.quiet_words, t.dim, window, 4.5);
+            f.see(.focus_ring, t.focus, window, 3);
+            f.see(.track_edge, t.track.border, window, 3);
+            for ([_]struct { Fault.What, *const ButtonColors }{ .{ .primary_label, &t.primary }, .{ .normal_label, &t.normal }, .{ .plain_label, &t.plain }, .{ .track_label, &t.track } }) |b| {
+                for ([_][2]Color{ .{ b[1].fill, b[1].hover }, .{ b[1].hover, b[1].pressed } }) |way| for (0..5) |i| {
+                    // One that comes out of nothing keeps its colour, as `button.look` has it.
+                    const from = if (way[0].isClear()) way[1].withAlpha(0) else way[0];
+                    const fill = from.mix(way[1], @as(f32, @floatFromInt(i)) / 4).on(window);
+                    f.see(b[0], b[1].text, fill, 4.5);
+                    if (b[1] == &t.track) f.see(.knob, t.thumb, fill, 3);
+                };
+            }
+            // What is on or chosen is told by its fill or by its edge.
+            for ([_]Color{ window, t.track.fill.on(window) }) |under| {
+                const by_edge = !t.chosen_edge.isClear() and contrast(t.chosen_edge.on(under), under) > contrast(t.primary.fill.on(under), under);
+                f.see(.chosen, if (by_edge) t.chosen_edge else t.primary.fill, under, 3);
+            }
+        }
+        return f;
     }
 
     const dark_track: ButtonColors = .{
@@ -232,6 +274,48 @@ pub const Theme = struct {
     };
 };
 
+/// Two colours of a theme that are too close (`Theme.faults`).
+pub const Fault = struct {
+    what: What,
+    /// As they are seen.
+    front: Color,
+    under: Color,
+    /// How far apart they are, and have to be.
+    ratio: f32,
+    least: f32,
+
+    /// Which two colours: the letters or the part named here, and what is under it.
+    pub const What = enum { words, quiet_words, focus_ring, track_edge, primary_label, normal_label, plain_label, track_label, knob, chosen };
+
+    /// `primary_label: #ffffff on #ff8000 is 2.52, needs 4.5`.
+    pub fn format(f: Fault, w: *std.Io.Writer) std.Io.Writer.Error!void {
+        try w.print("{t}: #{x:0>6} on #{x:0>6} is {d:.2}, needs {d}", .{ f.what, f.front.pixel() & 0xffffff, f.under.pixel() & 0xffffff, f.ratio, f.least });
+    }
+};
+
+/// The faults of a theme, at most one of each kind.
+pub const Faults = struct {
+    buf: [@typeInfo(Fault.What).@"enum".field_names.len]Fault = undefined,
+    len: usize = 0,
+
+    /// Those that were found.
+    pub fn slice(f: *const Faults) []const Fault {
+        return f.buf[0..f.len];
+    }
+    fn see(f: *Faults, what: Fault.What, front: Color, under: Color, least: f32) void {
+        const seen = front.on(under);
+        const now: Fault = .{ .what = what, .front = seen, .under = under, .ratio = contrast(seen, under), .least = least };
+        // Not a number is a fault too.
+        if (now.ratio >= least) return;
+        for (f.buf[0..f.len]) |*q| if (q.what == what) {
+            if (now.ratio < q.ratio) q.* = now;
+            return;
+        };
+        f.buf[f.len] = now;
+        f.len += 1;
+    }
+};
+
 /// WCAG 2's contrast ratio of two opaque colours, 1 to 21.
 pub const contrast = draw.color.contrast;
 
@@ -247,37 +331,18 @@ pub fn over(top: Color, under: Color) Color {
     };
 }
 
-const every = [_]*const Theme{ .of(.{}), .of(.{ .light = true }), .of(.{ .strong = true }), .of(.{ .light = true, .strong = true }) };
+const every = [_]*const Theme{ .of(.{}), .of(.{ .light = true }), .of(.{ .strong = true }), .of(.{ .light = true, .strong = true }), .of(.{ .glass = true }), .of(.{ .light = true, .glass = true }) };
 
-test "every button state's label is legible: 4.5:1 or more (WCAG AA)" {
-    for (every) |t| {
-        for ([_]ButtonColors{ t.primary, t.normal, t.plain }) |b| {
-            for ([_]Color{ b.fill, b.hover, b.pressed }) |fill| {
-                const shown = over(fill, t.background);
-                try std.testing.expect(contrast(b.text, shown) >= 4.5);
-            }
-        }
-        try std.testing.expect(contrast(t.text, t.background) >= 7);
-        try std.testing.expect(contrast(t.dim, t.background) >= 4.5);
-    }
+fn expectNoFaults(t: *const Theme) !void {
+    const f = t.faults();
+    for (f.slice()) |q| std.debug.print("{f}\n", .{q});
+    try std.testing.expectEqual(0, f.len);
 }
 
-test "the focus ring stands out from the window: 3:1 or more (WCAG 1.4.11)" {
-    for (every) |t| try std.testing.expect(contrast(t.focus, t.background) >= 3);
-}
-
-test "switches and segmented controls are legible in every state (WCAG 1.4.3 and 1.4.11)" {
+test "every theme of zui's reads and is found, in every state, on glass too" {
     for (every) |t| {
-        for ([_]Color{ t.track.fill, t.track.hover, t.track.pressed }) |fill| {
-            const shown = over(fill, t.background);
-            // A choice's label on the track, and an off knob against its track.
-            try std.testing.expect(contrast(t.track.text, shown) >= 4.5);
-            try std.testing.expect(contrast(t.thumb, shown) >= 3);
-        }
-        // The off track's edge against the window, and an on knob against the accent.
-        try std.testing.expect(contrast(t.track.border, t.background) >= 3);
-        for ([_]Color{ t.primary.fill, t.primary.hover, t.primary.pressed }) |fill|
-            try std.testing.expect(contrast(t.primary.text, fill) >= 3);
+        try expectNoFaults(t);
+        for ([_]Color{ .black, .white }) |behind| try std.testing.expect(contrast(t.text, t.background.on(behind)) >= 7);
     }
     // The defaults are the dark theme's, so a theme written from scratch still has a track.
     const plain: Theme = .{
@@ -292,6 +357,61 @@ test "switches and segmented controls are legible in every state (WCAG 1.4.3 and
     };
     try std.testing.expectEqual(Theme.dark.track, plain.track);
     try std.testing.expect(plain.thumb.eql(Theme.dark.thumb));
+}
+
+test "more contrast beats glass, and the same taste is the same theme" {
+    try std.testing.expectEqual(Theme.of(.{ .strong = true }), Theme.of(.{ .strong = true, .glass = true }));
+    try std.testing.expectEqual(Theme.of(.{ .light = true, .strong = true }), Theme.of(.{ .light = true, .strong = true, .glass = true }));
+    for (every, 0..) |a, i| {
+        for (every[i + 1 ..]) |b| try std.testing.expect(a != b);
+        try std.testing.expectEqual(i >= 4, a.background.a < 1);
+    }
+}
+
+/// The dark theme with one thing wrong.
+fn spoiled(what: Fault.What) Theme {
+    var t = Theme.dark;
+    const near: Color = .hex(0x2f343e);
+    switch (what) {
+        .words => t.text = near,
+        .quiet_words => t.dim = near,
+        .focus_ring => t.focus = near,
+        .track_edge => t.track.border = near,
+        .primary_label => t.primary.pressed = .hex(0xff8000),
+        .normal_label => t.normal.hover = .white,
+        .plain_label => t.plain.pressed = .hexAlpha(0xffffff, 0.6),
+        .track_label => t.track.text = .hex(0x6b7280),
+        .knob => t.thumb = .hex(0x6b7280),
+        .chosen => t.chosen_edge = .transparent,
+    }
+    return t;
+}
+
+test "each fault of a theme is found and named" {
+    for (std.enums.values(Fault.What)) |what| {
+        const f = spoiled(what).faults();
+        try std.testing.expectEqual(1, f.len);
+        try std.testing.expectEqual(what, f.slice()[0].what);
+    }
+    // A little too close is a fault too: 4.4 where 4.5 is needed.
+    var nearly = Theme.dark;
+    nearly.dim = .hex(0x7e8491);
+    const close = nearly.faults();
+    try std.testing.expect(close.len == 1 and close.slice()[0].ratio > 4.35 and close.slice()[0].ratio < 4.5);
+    // White on orange can't be read, and more contrast doesn't cure it: the fills stay.
+    var orange = Theme.dark;
+    orange.primary.fill = .hex(0xff8000);
+    var buf: [80]u8 = undefined;
+    for ([_]Theme{ orange, orange.stronger() }) |t| {
+        const f = t.faults();
+        try std.testing.expectEqualStrings("primary_label: #ffffff on #ff8000 is 2.52, needs 4.5", try std.fmt.bufPrint(&buf, "{f}", .{f.slice()[0]}));
+    }
+    // Dark letters on it do; and the way from one state to the next counts, not only its ends.
+    orange.primary = .{ .fill = .hex(0xff8000), .hover = .hex(0xff9020), .pressed = .hex(0xf07000), .text = .hex(0x1b1e24) };
+    try expectNoFaults(&orange);
+    var between = Theme.light;
+    between.normal = .{ .fill = .hex(0xff0000), .hover = .hex(0x00ffff), .pressed = .hex(0x00ffff), .text = .black };
+    try std.testing.expectEqual(1, between.faults().len);
 }
 
 test "the stronger themes: every control has an edge that shows, and words that can't be used read" {
@@ -309,27 +429,35 @@ test "the stronger themes: every control has an edge that shows, and words that 
     }
 }
 
-test "on glass, over black or white: words read, and edges and the focus ring show" {
-    for (every) |solid| {
-        const t = solid.glass(0.88);
-        for ([_]Color{ .black, .white }) |behind| {
-            const panel = t.background.premultiplied();
-            const shown = struct {
-                /// What is seen of `c` on the window, once the compositor has laid that over `back`.
-                fn on(window: draw.color.Premul, c: Color, back: Color) Color {
-                    return c.premultiplied().on(window).on(back.premultiplied()).straight();
-                }
-            }.on;
-            const bare = shown(panel, .transparent, behind);
-            try std.testing.expect(contrast(t.text, bare) >= 7);
-            try std.testing.expect(contrast(t.dim, bare) >= 4.5);
-            for ([_]Color{ t.focus, t.track.border, if (t.chosen_edge.isClear()) t.primary.fill else t.chosen_edge }) |c| try std.testing.expect(contrast(c, bare) >= 3);
-            for (0..101) |i| {
-                const k = @as(f32, @floatFromInt(i)) / 100;
-                for ([_]Color{ t.plain.hover.fade(k), t.plain.hover.mix(t.plain.pressed, k) }) |fill|
-                    try std.testing.expect(contrast(t.plain.text, shown(panel, fill, behind)) >= 4.5);
+/// What is seen of the stored colour `p` where a compositor mixes light, not stored numbers.
+fn inLight(p: draw.color.Premul, back: Color) Color {
+    const c = p.straight();
+    var out: Color = .black;
+    inline for (.{ "r", "g", "b" }) |n| {
+        const v = c.a * draw.color.linear(@field(c, n)) + (1 - c.a) * draw.color.linear(@field(back, n));
+        @field(out, n) = if (v <= 0.0031308) 12.92 * v else 1.055 * std.math.pow(f32, v, 1.0 / 2.4) - 0.055;
+    }
+    return out;
+}
+
+test "on a compositor that mixes light, a dark window needs 0.95, and a light one is fine at 0.88" {
+    for ([_]struct { t: Theme, holds: bool }{
+        .{ .t = Theme.dark.glass(0.95), .holds = true },
+        .{ .t = Theme.light.glass(0.88), .holds = true },
+        .{ .t = Theme.dark.glass(0.88), .holds = false },
+    }) |c| {
+        const t = c.t;
+        const window = t.background.premultiplied();
+        var good = true;
+        for (0..512) |i| {
+            const back: Color = .rgba(@intCast((i & 7) * 255 / 7), @intCast((i >> 3 & 7) * 255 / 7), @intCast((i >> 6) * 255 / 7), 1);
+            const bare = inLight(window, back);
+            const pressed = inLight(t.plain.pressed.premultiplied().on(window), back);
+            for ([_]struct { Color, Color, f32 }{ .{ t.text, bare, 7 }, .{ t.dim, bare, 4.5 }, .{ t.focus, bare, 3 }, .{ t.track.border, bare, 3 }, .{ t.plain.text, pressed, 4.5 } }) |q| {
+                if (contrast(q[0], q[1]) < q[2]) good = false;
             }
         }
+        try std.testing.expectEqual(c.holds, good);
     }
 }
 

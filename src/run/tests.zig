@@ -460,6 +460,13 @@ test "a theme the view changes is the one the window is cleared to, and then not
             try runTurns(&r, &comp, &loop, 4);
             try testing.expectEqual(presents, r.presents);
         }
+        // `run`'s window is opaque: a theme for glass is the plain one there, not a darker one.
+        for ([_]bool{ true, false }) |bright| {
+            state.theme = ui.Theme.of(.{ .light = bright, .glass = true }).*;
+            r.ui.invalidate();
+            try runTurns(&r, &comp, &loop, 6);
+            try testing.expectEqual(@as(?u32, ui.Theme.of(.{ .light = bright }).background.pixel()), comp.pixel(id, 0, 29));
+        }
     }
     display.deinit();
     try comp.join();

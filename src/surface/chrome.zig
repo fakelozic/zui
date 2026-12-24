@@ -108,11 +108,11 @@ pub const Chrome = struct {
         return 0;
     }
 
-    /// Whether what is behind the window is blurred: `glass` is on and the compositor blurs. Paint a
-    /// see-through background only while it is; without blur, text over whatever is behind the
-    /// window is hard to read.
+    /// Whether what is behind the window is blurred: `glass` is on, the compositor blurs, and the window's
+    /// buffer can be see-through (`argb8888`). Paint a see-through background only while it is; without
+    /// blur, text over whatever is behind the window is hard to read. `ui.Theme.of` takes it as `glass`.
     pub fn glassy(c: *const Chrome, t: *const Toplevel) bool {
-        return c.glass and t.surface.display.blur;
+        return c.glass and t.surface.display.blur and t.surface.options.format == .argb8888;
     }
 
     /// Asks for blur behind the window's drawn shape only (`blurRegion`), so its cut corners stay

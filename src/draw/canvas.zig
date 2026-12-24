@@ -63,6 +63,10 @@ pub const Border = struct {
     /// The edge of a box filled with `fill`, from 0 (none) by 0.2 (a card: there, and not noticed) to 1 (sharp: 3:1, by
     /// which anyone finds a control). A hairline lighter than a dark fill, or darker than a light one. Equal steps of
     /// `strength` look like equal steps on any fill.
+    ///
+    /// The fill is taken as opaque. Under a see-through one what is behind shows too, and changes what the edge has to
+    /// stand out from: 3:1 can be 2.7:1 on a fill of 0.88. Where you know what is behind, give what is seen,
+    /// `.on(fill.on(behind), 1)`; over a desktop nobody knows, use a solid fill for a control that must be found.
     pub fn on(fill: Color, strength: f32) Border {
         if (!(strength > 0)) return .{};
         return .{ .width = hairline, .color = Edges.of(fill).at(strength), .over = true };
@@ -491,14 +495,13 @@ pub const Canvas = struct {
         return c.pixels[y * c.stride ..][0..c.width];
     }
 
-    /// Writes `background` over `r` (cut to the clip) without blending: the window colour on XRGB
-    /// (made opaque), and usually transparent on ARGB. This is how a dirty rectangle starts.
+    /// Writes `background` over `r` (cut to the clip) without blending: the window's colour, and usually
+    /// transparent on ARGB. This is how a dirty rectangle starts. On XRGB nothing can be behind the window, so a
+    /// see-through colour is written solid: a glass theme looks like the plain one there.
     pub fn clear(c: *Canvas, r: DeviceRect, background: Color) void {
         const area = c.bounds(r);
         if (area.isEmpty()) return;
-        var p = background.premultiplied();
-        if (c.format == .xrgb8888) p = opaqueOf(background);
-        const value = p.pixel();
+        const value = (if (c.format == .xrgb8888) background.withAlpha(1) else background).pixel();
         // Streaming a whole 4K buffer with explicit vector stores regressed on
         // Alder Lake. Keep the original memset for large clears (bench-canvas).
         const large = area.area() >= 4 * 1024 * 1024;
@@ -1916,13 +1919,6 @@ fn coverRow(format: Format, dst: []u32, values: []const f32, color: Premul) void
         const b = color_mod.byte(v);
         if (b > 0) d.* = over(format, d.*, color.scale(b));
     }
-}
-
-/// The colour drawn over black at full strength: what an XRGB clear writes for a see-through colour.
-fn opaqueOf(c: Color) Premul {
-    var p = c.premultiplied();
-    p.a = 255;
-    return p;
 }
 
 /// What of a pixel at a box's edge the box covers, and how much of that lies within its border, both of 255.
@@ -4010,7 +4006,7 @@ test "solid fills stay inside unaligned clips, including short lines and row pad
     for ([_]Format{ .argb8888, .xrgb8888 }) |format| {
         var c = Canvas.init(&pixels, width, 4, format, .one);
         c.stride = stride;
-        const cleared = if (format == .xrgb8888) opaqueOf(bg).pixel() else bg.premultiplied().pixel();
+        const cleared: u32 = if (format == .xrgb8888) 0xff3478bc else bg.pixel();
         for (0..lanes) |start| for (0..6 * lanes + 1) |len| {
             @memset(&want, 0x12345678);
             pixels = want;
@@ -5461,6 +5457,22 @@ test "an edge has the contrast it is asked for in the pixels, and no more than i
         fainter.color.a -= 1.0 / 255.0;
         c.box(.{ .w = 6, .h = 6 }, .{ .fill = fill, .border = fainter });
         try testing.expect(color_mod.contrast(Premul.fromPixel(px[3 * 6]).straight(), inside) < wanted);
+    }
+    // A see-through fill over what is known: the edge is worked out from what is seen of both.
+    for (0..2000) |n| {
+        const fill = Color.hex(r.int(u24)).withAlpha(if (n % 2 == 0) 0.88 else r.float(f32));
+        const behind: Color = switch (n % 5) {
+            0 => .black,
+            1 => .white,
+            else => .hex(r.int(u24)),
+        };
+        var c = testCanvas(&px, 6, 6, .argb8888, .one);
+        c.clear(c.clip, behind);
+        c.box(.{ .w = 6, .h = 6 }, .{ .fill = fill, .border = .on(fill.on(behind), 1) });
+        const inside = Premul.fromPixel(px[3 * 6 + 3]).straight();
+        try testing.expect(inside.eql(fill.on(behind)));
+        // Rounded twice, so a hundredth may be lost at most in the light ones, and four in near black.
+        try testing.expect(color_mod.contrast(Premul.fromPixel(px[3 * 6]).straight(), inside) >= 2.95);
     }
     // Not a colour, or not on the scale: something is drawn, and nothing stops.
     for ([_]f32{ std.math.nan(f32), std.math.inf(f32), -3, 9 }) |odd| {
