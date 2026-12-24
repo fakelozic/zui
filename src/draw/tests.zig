@@ -772,3 +772,69 @@ test "a card and its app icon, sharp at any scale" {
     try testing.expectEqual(1, fitted.kept.items.len);
     try testing.expectEqual(@as(u32, 0xff3355cc), px[30 * 100 + 30]);
 }
+
+test "no number an app hands over stops the painter" {
+    // zui review 2026-12-24, D-3 to D-6. Every place a number goes, one odd at a time.
+    const inf = std.math.inf(f32);
+    const most = std.math.floatMax(f32);
+    const odd = [_]f32{ std.math.nan(f32), inf, -inf, most, -most, 1e30, -1e30, 3e6, -3e6, 1e-40, 0, -0.0, -1 };
+    const w = 48;
+    const h = 32;
+    var px: [w * h]u32 = @splat(0xff808080);
+    const points = [_][2]f32{ .{ 2, 2 }, .{ 20, 9 }, .{ 7, 21 }, .{ 23, 23 } };
+    const ends = [_]u32{ 2, 4 };
+    for ([_]Scale{ .one, .{ .per120 = 150 } }) |s| {
+        var c: Canvas = .init(&px, w, h, .argb8888, s);
+        for (odd) |v| {
+            for (0..4) |i| {
+                var at = [4]f32{ 4.25, 3.5, 30, 20 };
+                at[i] = v;
+                const rect: Rect = .{ .x = at[0], .y = at[1], .w = at[2], .h = at[3] };
+                const style: canvas_mod.BoxStyle = .{ .radius = 6, .exponent = 5, .fill = .white, .border = .{ .width = 1, .color = .black } };
+                const sh: canvas_mod.Shadow = .{ .dy = 2, .blur = 6, .spread = 1, .color = .black };
+                c.box(rect, style);
+                c.boxBetween(rect, style, sh);
+                c.shadow(rect, 6, 5, sh);
+                c.gradient(.{ .rect = rect, .stop_count = 2, .stops = .{ .{ .at = 0, .color = .white }, .{ .at = 1, .color = .black }, undefined, undefined } });
+                c.symbol(rect, .{ 24, 24 }, &points, &ends, .{ .fill = .white, .stroke = .black, .stroke_width = 2, .closed = true, .sharp = 1 });
+            }
+            const rect: Rect = .{ .x = 4.25, .y = 3.5, .w = 30, .h = 20 };
+            for (0..5) |i| {
+                var k = [5]f32{ 6, 5, 1, 0, 0.5 };
+                k[i] = v;
+                const style: canvas_mod.BoxStyle = .{ .radius = k[0], .exponent = k[1], .fill = .white, .border = .{ .width = k[2], .color = .black } };
+                c.box(rect, style);
+                c.boxBetween(rect, style, null);
+                c.circle(k[3], 9, k[0], .white);
+                c.symbol(rect, .{ 24, 24 }, &points, &ends, .{ .stroke = .black, .stroke_width = k[2], .closed = true, .sharp = k[4] });
+                c.symbol(rect, .{ 24 + k[3], 24 }, &points, &ends, .{ .fill = .black, .stroke_width = k[2] });
+                var moved = points;
+                moved[i % 4][i / 4] = v;
+                c.path(rect, .{ 24, 24 }, &moved, &ends, .white);
+                c.stroke(rect, .{ 24, 24 }, &moved, &ends, false, 2, .black);
+            }
+            for (0..4) |i| {
+                var k = [4]f32{ 0, 2, 6, 1 };
+                k[i] = v;
+                const sh: canvas_mod.Shadow = .{ .dx = k[0], .dy = k[1], .blur = k[2], .spread = k[3], .color = .black };
+                c.shadow(rect, 6, 5, sh);
+                c.boxBetween(rect, .{ .radius = 6, .fill = .white }, sh);
+            }
+            for ([_][4]f32{ .{ v, 0, 0.5, 1 }, .{ 30, v, 0.5, 1 }, .{ 30, 0, v, 1 }, .{ 30, 0, 0.5, v }, .{ 90, 0, v, v }, .{ 90, v, v, v } }) |k| {
+                c.gradient(.{ .rect = rect, .angle = k[0], .stop_count = 3, .stops = .{ .{ .at = k[1], .color = .white }, .{ .at = k[2], .color = .black }, .{ .at = k[3], .color = .white }, undefined } });
+            }
+            _ = @import("dither.zig").cellPx(s, v);
+        }
+    }
+
+    // A line wider than all there is covers it, and one of stops nearly on each other is an edge.
+    for ([_]f32{ 1e4, 3e6, 1e30, inf }) |width| {
+        @memset(&px, 0);
+        var c: Canvas = .init(&px, w, h, .argb8888, .one);
+        c.stroke(.{ .x = 0, .y = 0, .w = w, .h = h }, .{ w, h }, &.{ .{ 4, 4 }, .{ 30, 20 } }, &.{2}, false, width, .white);
+        try testing.expectEqual(0, std.mem.count(u32, &px, &.{0}));
+    }
+    var c: Canvas = .init(&px, w, h, .argb8888, .one);
+    c.gradient(.{ .rect = .{ .x = 0, .y = 0, .w = w, .h = h }, .angle = 90, .stop_count = 2, .stops = .{ .{ .at = 0, .color = .black }, .{ .at = 1e-40, .color = .black }, undefined, undefined } });
+    for (px) |v| try testing.expectEqual(@as(u32, 0xff000000), v);
+}

@@ -125,7 +125,8 @@ fn chunk(gpa: std.mem.Allocator, out: *std.ArrayList(u8), kind: *const [4]u8, da
     try out.appendSlice(gpa, &sum);
 }
 
-/// Decodes an 8-bit RGBA or RGB PNG, not interlaced (what `encode` writes). RGB comes back opaque.
+/// Decodes an 8-bit RGBA or RGB PNG, not interlaced (what `encode` writes). RGB comes back opaque. It takes at
+/// most about 4000 times the memory the file has, however big the picture says it is.
 pub fn decode(gpa: std.mem.Allocator, data: []const u8) DecodeError!Picture {
     if (data.len < 8 or !std.mem.eql(u8, data[0..8], signature)) return error.NotPng;
     var at: usize = 8;
@@ -140,8 +141,12 @@ pub fn decode(gpa: std.mem.Allocator, data: []const u8) DecodeError!Picture {
         const kind = data[at + 4 ..][0..4];
         if (len > data.len - at - 12) return error.Corrupt;
         const body = data[at + 8 ..][0..len];
+        const sum = std.mem.readInt(u32, data[at + 8 + len ..][0..4], .big);
+        if (std.hash.Crc32.hash(data[at + 4 ..][0 .. 4 + len]) != sum) return error.Corrupt;
         at += 12 + len;
-        if (std.mem.eql(u8, kind, "IHDR")) {
+        const first = channels == 0;
+        if (first != std.mem.eql(u8, kind, "IHDR")) return error.Corrupt; // first, and only there
+        if (first) {
             if (len != 13) return error.Corrupt;
             w = std.mem.readInt(u32, body[0..4], .big);
             h = std.mem.readInt(u32, body[4..8], .big);
@@ -154,10 +159,17 @@ pub fn decode(gpa: std.mem.Allocator, data: []const u8) DecodeError!Picture {
             if (w == 0 or h == 0 or @as(u64, w) * h > 1 << 26) return error.Unsupported;
         } else if (std.mem.eql(u8, kind, "IDAT")) {
             try idat.appendSlice(gpa, body);
-        } else if (std.mem.eql(u8, kind, "IEND")) break;
+        } else if (std.mem.eql(u8, kind, "IEND")) {
+            break;
+        } else if (kind[0] & 0x20 == 0 and !std.mem.eql(u8, kind, "PLTE")) {
+            // Its name says that the picture can't be read without it. A palette is only a hint here.
+            return error.Unsupported;
+        }
     }
-    if (channels == 0) return error.Corrupt;
     const stride = @as(usize, w) * channels;
+    // Deflate packs 1032 bytes into one at best: less than that can't be the whole picture, and is seen
+    // before room is made for it.
+    if ((stride + 1) * h / 1032 > idat.items.len) return error.Corrupt;
     const raw = try gpa.alloc(u8, (stride + 1) * h);
     defer gpa.free(raw);
     const window = try gpa.alloc(u8, flate.max_window_len);
@@ -204,6 +216,48 @@ test "a picture survives encoding and decoding" {
     defer pic.deinit(gpa);
     try std.testing.expectEqual(@as(u32, 7), pic.width);
     try std.testing.expectEqualSlices(u8, &px, pic.rgba);
+}
+
+test "a damaged picture, one out of order, and one too big for its bytes are refused" {
+    const gpa = std.testing.allocator;
+    const px: [6 * 4 * 4]u8 = @splat(0x5a);
+    const good = try encode(gpa, 6, 4, &px);
+    defer gpa.free(good);
+    // Any bit of any chunk (zui review 2026-12-24, D-2: a wrong colour went unseen).
+    const bad = try gpa.dupe(u8, good);
+    defer gpa.free(bad);
+    for (0..bad.len) |i| {
+        bad[i] ^= 4;
+        if (decode(gpa, bad)) |_| return error.Taken else |_| {}
+        bad[i] ^= 4;
+    }
+    var out: std.ArrayList(u8) = .empty;
+    defer out.deinit(gpa);
+    const head = good[8..][0..25];
+    const rest = good[8 + 25 ..];
+    // No header, two of them, and a chunk that has to be understood.
+    for ([_][3][]const u8{ .{ rest, "", "" }, .{ head, head, rest }, .{ rest[0 .. rest.len - 12], head, rest } }) |parts| {
+        out.clearRetainingCapacity();
+        try out.appendSlice(gpa, signature);
+        for (parts) |part| try out.appendSlice(gpa, part);
+        try std.testing.expectError(error.Corrupt, decode(gpa, out.items));
+    }
+    out.clearRetainingCapacity();
+    try out.appendSlice(gpa, good[0 .. 8 + 25]);
+    try chunk(gpa, &out, "CgBI", "");
+    try out.appendSlice(gpa, rest);
+    try std.testing.expectError(error.Unsupported, decode(gpa, out.items));
+    // 8192 squared in a few bytes: refused without the 256 MiB.
+    out.clearRetainingCapacity();
+    try out.appendSlice(gpa, signature);
+    var big = good[16..29].*;
+    std.mem.writeInt(u32, big[0..4], 8192, .big);
+    std.mem.writeInt(u32, big[4..8], 8192, .big);
+    try chunk(gpa, &out, "IHDR", &big);
+    try out.appendSlice(gpa, rest);
+    var few: [64 * 1024]u8 = undefined;
+    var fixed: std.heap.FixedBufferAllocator = .init(&few);
+    try std.testing.expectError(error.Corrupt, decode(fixed.allocator(), out.items));
 }
 
 test "a flat picture compresses to a few hundred bytes" {

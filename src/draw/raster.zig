@@ -232,13 +232,16 @@ pub const Raster = struct {
         const dxdy = (p1[0] - p0[0]) / (p1[1] - p0[1]);
         var x = p0[0];
         if (p0[1] < 0) x -= p0[1] * dxdy;
+        // Each row's end is worked out from the edge's start: steps added up drift, 2 pixels in 4096 rows
+        // (zui review 2026-12-24, D-1).
         const right: i64 = @intCast(stride);
         var row: Row(clear) = .{ .cells = cells.ptr, .n = stride };
         for (y0..y_end) |y| {
             defer row.cells += stride;
             const yf: f32 = @floatFromInt(y);
-            const dy = @min(yf + 1, p1[1]) - @max(yf, p0[1]);
-            const xnext = x + dxdy * dy;
+            const below = @min(yf + 1, p1[1]);
+            const dy = below - @max(yf, p0[1]);
+            const xnext = p0[0] + dxdy * (below - p0[1]);
             const d = dy * dir;
             const x0 = @min(x, xnext);
             const x1 = @max(x, xnext);
@@ -366,6 +369,27 @@ fn squareTotal(x0: f32, y0: f32, x1: f32, y1: f32, w: usize, h: usize, mask: []f
     var total: f32 = 0;
     for (mask) |m| total += m;
     return total;
+}
+
+test "an edge down thousands of rows ends where it should" {
+    const gpa = std.testing.allocator;
+    const w = 16000;
+    const h = 4096;
+    const acc = try gpa.alloc(f32, Raster.cellsFor(w, h, false));
+    defer gpa.free(acc);
+    var random: std.Random.DefaultPrng = .init(7);
+    const r = random.random();
+    for (0..6) |_| {
+        var a: Raster = .init(acc, w, h);
+        const to = @as(f32, w) - 2 * r.float(f32);
+        const from = 0.5 + r.float(f32);
+        a.line(.{ from, 0 }, .{ to, h });
+        // What the last row's cells hold balances where the edge is halfway down it.
+        const row = acc[(h - 1) * (w + 2) ..][0 .. w + 2];
+        var middle: f64 = 0;
+        for (row, 0..) |v, x| middle += v * @as(f64, @floatFromInt(x));
+        try std.testing.expectApproxEqAbs(to - (to - from) / h / 2, middle, 0.05);
+    }
 }
 
 test "a filled square covers exactly its area" {
