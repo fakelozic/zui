@@ -9,9 +9,25 @@ Every change an app might notice, newest first. Breaking changes say how to migr
   the box they are on. `Border.over`, `Border.bottom`, `Border.hairline`. See docs/concepts/drawing.md.
 - Sharp symbols: `PathStyle.sharp` puts a symbol's straight lines on whole pixels at every scale. `Canvas.symbol`.
 - Pictures drawn smaller than they are have no jagged edges any more, and lose nothing thin. That takes longer: a
-  12-megapixel photo 16 ms instead of 4. `draw.Fitted` makes each once, sharper, and keeps it; `draw.resize`.
+  12-megapixel photo 16 ms instead of 4. So `zui.run` keeps what came out, for pictures with an `id`, and copies it from
+  the second redraw on (`draw.Smaller`, `ReplayOptions.smaller`). `draw.Fitted` makes each once, sharper, and keeps it:
+  call `begin` before each build, and `trim` after drawing if you like; `draw.resize`.
 - A line of more than 64 segments (a chart) is drawn in under a millisecond, not in 70 to 650.
 - `draw.color.contrast` and `luminance`, which `ui.theme` still has too.
+- A page whose widgets are all other ones, or come in another order, is built as fast as the same page again: 1.3 ms for
+  5000 buttons, not 13.
+- Fixed: a D-Bus answer that doesn't fit leaves the caller with an error, not waiting; a call never gets two answers.
+  A tray started again on a new connection forgets what it asked on the old one, so it goes online there.
+- Fixed: a file whose name is longer than 234 bytes can be saved (`os.private_file`).
+- Fixed: a big symbol with `sharp` lost its fill a little sooner than a soft one. Both are drawn now as long as their
+  lines fit in 512 device pixels.
+- Fixed: Ctrl+Right stays no longer in front of a sign that joins what follows it (Arabic's number sign).
+- Fixed: an older copy of the app's own, offered again by a clipboard manager, is pasted as it was, not as the newest one.
+- Fixed: a window frame left out because the size changed sends no window geometry, and a size the app picked doesn't
+  count as shown by it.
+- Fixed on Android: closing the app no longer waits for ever when its own thread has ended before.
+- Fixed: the logger shows control characters above U+007F and broken bytes as "?" too, and a line break inside a message
+  can't pass for a line of its own.
 - Fixed: `Field.set` stopped the app when given a file's name that isn't UTF-8; such a byte is now one letter, as
   it is drawn. Undoing Backspace no longer leaves the letter selected, so typing goes on after it.
 - Fixed: accents drawn as a glyph of their own were cut off, in many fonts entirely (Noto Sans, Hack). A glyph's

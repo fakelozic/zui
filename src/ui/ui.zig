@@ -379,6 +379,81 @@ const Open = struct {
     root: bool = false,
 };
 
+/// Finds a state by its id. A frame most often has its widgets in the order of the last one, and then this isn't asked. On
+/// another page every widget is looked for: through all of the others that would take 25 million steps for
+/// 5000 of them. So after a few it makes a table, which is good until the frame ends.
+const Places = struct {
+    /// Where a state is, plus one; 0 is empty. A power of two of them, at least half empty.
+    slots: std.ArrayList(u32) = .empty,
+    asked: u32 = 0,
+    ready: bool = false,
+
+    /// So many are looked for one by one, and so few always.
+    const patience = 4;
+    const few = 32;
+
+    fn deinit(p: *Places, gpa: std.mem.Allocator) void {
+        p.slots.deinit(gpa);
+    }
+    /// For a new frame: the states have moved since the last one.
+    fn reset(p: *Places) void {
+        p.asked = 0;
+        p.ready = false;
+    }
+
+    fn find(p: *Places, gpa: std.mem.Allocator, states: []const WidgetState, id: Id) ?usize {
+        if (!p.ready) {
+            if (states.len > few) p.asked += 1;
+            if (p.asked <= patience or !p.make(gpa, states)) {
+                for (states, 0..) |*st, i| if (st.id == id) return i;
+                return null;
+            }
+        }
+        var at = p.first(id);
+        while (p.slots.items[at] != 0) : (at = (at + 1) & (p.slots.items.len - 1)) {
+            const i = p.slots.items[at] - 1;
+            if (states[i].id == id) return i;
+        }
+        return null;
+    }
+
+    /// The last of `states` is new.
+    fn added(p: *Places, gpa: std.mem.Allocator, states: []const WidgetState) void {
+        if (!p.ready) return;
+        if (states.len * 2 > p.slots.items.len) {
+            _ = p.make(gpa, states);
+        } else p.put(states, states.len - 1);
+    }
+
+    /// False without memory for it, or with more states than it can number.
+    fn make(p: *Places, gpa: std.mem.Allocator, states: []const WidgetState) bool {
+        p.ready = false;
+        if (states.len >= std.math.maxInt(u32) / 4) return false;
+        // Room for as many again, so that new ones don't soon ask for another.
+        const n = std.math.ceilPowerOfTwoAssert(usize, @max(states.len, few) * 4);
+        if (n > p.slots.items.len) {
+            p.slots.clearRetainingCapacity();
+            p.slots.ensureTotalCapacityPrecise(gpa, n) catch return false;
+            p.slots.items.len = n;
+        }
+        @memset(p.slots.items, 0);
+        for (0..states.len) |i| p.put(states, i);
+        p.ready = true;
+        return true;
+    }
+
+    fn put(p: *Places, states: []const WidgetState, i: usize) void {
+        var at = p.first(states[i].id);
+        while (p.slots.items[at] != 0) at = (at + 1) & (p.slots.items.len - 1);
+        p.slots.items[at] = @intCast(i + 1);
+    }
+
+    fn first(p: *const Places, id: Id) usize {
+        // An app may number its own widgets 1, 2, 3 or in steps of 4096.
+        return @truncate((id *% 0x9e37_79b9_7f4a_7c15) >> 32 & (p.slots.items.len - 1));
+    }
+};
+
 /// The immediate-mode UI of one window.
 pub const Ui = struct {
     gpa: std.mem.Allocator,
@@ -401,6 +476,8 @@ pub const Ui = struct {
     states: std.ArrayList(WidgetState) = .empty,
     /// Where the next lookup starts: widgets come in the same order each frame.
     hint: usize = 0,
+    /// Where each state is, for a frame whose widgets come in another order than the last one's.
+    places: Places = .{},
 
     /// The frame being built, or the last one built.
     frame_no: u64 = 0,
@@ -483,6 +560,7 @@ pub const Ui = struct {
         ui.damage.deinit();
         ui.glide.deinit();
         ui.states.deinit(ui.gpa);
+        ui.places.deinit(ui.gpa);
         ui.marks.deinit(ui.gpa);
         ui.region.deinit(ui.gpa);
         ui.* = undefined;
@@ -889,6 +967,7 @@ pub const Ui = struct {
         ui.next_order = 0;
         ui.overflow = 0;
         ui.hint = 0;
+        ui.places.reset();
         ui.list.reset();
         ui.marks.clearRetainingCapacity();
         ui.region.reset();
@@ -1658,15 +1737,13 @@ pub const Ui = struct {
         var found: ?usize = null;
         if (ui.hint < items.len and items[ui.hint].id == id) {
             found = ui.hint;
-        } else for (items, 0..) |st, i| if (st.id == id) {
-            found = i;
-            break;
-        };
+        } else found = ui.places.find(ui.gpa, items, id);
         const index = found orelse blk: {
             ui.states.append(ui.gpa, .{ .id = id, .role = role, .label_hash = 0 }) catch {
                 ui.fail(error.OutOfMemory);
                 return null;
             };
+            ui.places.added(ui.gpa, ui.states.items);
             break :blk ui.states.items.len - 1;
         };
         const st = &ui.states.items[index];

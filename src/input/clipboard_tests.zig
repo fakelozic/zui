@@ -222,6 +222,25 @@ test "our own comes back at once, without asking anyone" {
     try testing.expect(try r.step(0));
 }
 
+test "an older copy of ours that a clipboard manager offers again is read from it" {
+    var b: Bench = undefined;
+    try b.init(.{});
+    defer b.deinit();
+    try b.clip.copy(.{ .text = "first" }, 1);
+    const older = b.clip.mark;
+    try b.clip.copy(.{ .text = "second" }, 2);
+    try b.pump();
+    try testing.expect(!std.mem.eql(u8, &older, &b.clip.mark));
+    b.h.comp.selected = 0;
+    try b.send(Compositor.offerSelection, .{&[_][]const u8{ "text/plain", &older }});
+    var r, const manager = try b.begin(.text, 100);
+    defer r.deinit();
+    _ = try sys.check(linux.write(manager, "first", 5));
+    sys.close(manager);
+    try testing.expect(try r.step(0));
+    try testing.expectEqualStrings("first", r.got.items);
+}
+
 test "files: every form, and KDE's mark says whether they were cut" {
     var b: Bench = undefined;
     try b.init(.{});

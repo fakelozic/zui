@@ -100,13 +100,24 @@ fn put(path: []const u8, bytes: []const u8, seen: ?*sys.Version, sure: bool) (sy
     _ = try sys.check(std.os.linux.getrandom(std.mem.asBytes(&random), @sizeOf(u64), 0));
     var suffix_buf: [40]u8 = undefined;
     const suffix = std.fmt.bufPrint(&suffix_buf, ".tmp.{x:0>16}", .{random}) catch unreachable;
-    const temp_path = try sys.Path.join(&.{ path, suffix });
-    // `join` put a "/" between: the name goes right after the file's.
-    var temp = temp_path;
-    std.mem.copyForwards(u8, temp.buf[path.len .. temp.len - 1], temp.buf[path.len + 1 .. temp.len]);
-    temp.len -= 1;
+    var temp = target;
+    temp.len = try tempCut(path, temp.buf.len - 1, suffix.len);
+    @memcpy(temp.buf[temp.len..][0..suffix.len], suffix);
+    temp.len += suffix.len;
     temp.buf[temp.len] = 0;
     return replaceVia(target, folder, temp, bytes, seen, sure);
+}
+
+/// How much of `path` the temporary file's path begins with. All of it, unless the suffix would make the name
+/// longer than a name may be, or the path longer than `room`: then the name is cut, between two characters.
+fn tempCut(path: []const u8, room: usize, suffix: usize) error{NameTooLong}!usize {
+    const name = if (std.mem.findScalarLast(u8, path, '/')) |i| i + 1 else 0;
+    const most = @min(name + std.os.linux.NAME_MAX, room) - suffix;
+    if (most < name) return error.NameTooLong;
+    if (path.len <= most) return path.len;
+    var cut = most;
+    while (cut > name and path[cut] & 0xc0 == 0x80) cut -= 1;
+    return cut;
 }
 
 fn replaceVia(target: sys.Path, folder: sys.Path, temp_path: sys.Path, bytes: []const u8, seen: ?*sys.Version, sure: bool) (sys.Error || error{NameTooLong})!void {
@@ -219,6 +230,33 @@ test "a bare name is replaced in the current folder, through its own temporary f
     var buf: [16]u8 = undefined;
     try std.testing.expectEqualStrings("two", try read("bare.json", &buf));
     try std.testing.expectEqualStrings("theirs", try read("bare.json.tmp", &buf));
+}
+
+test "a name as long as a name may be is replaced, whatever its letters" {
+    const folder = try testing_dir.make("private-long");
+    defer testing_dir.removeTree(folder.slice()) catch {};
+    const most = std.os.linux.NAME_MAX;
+    // "é" is two bytes: cut in the middle of one, some file systems would refuse the name.
+    const accents: [most / 2][2]u8 = @splat("é".*);
+    const plain: [most]u8 = @splat('n');
+    var buf: [16]u8 = undefined;
+    for ([_][]const u8{ &plain, std.mem.asBytes(&accents), plain[0 .. most - 21], plain[0 .. most - 20] }) |name| {
+        const file = try sys.Path.join(&.{ folder.slice(), name });
+        try replace(file.slice(), "one");
+        try replace(file.slice(), "two");
+        try std.testing.expectEqualStrings("two", try read(file.z(), &buf));
+        try sys.unlink(file.z());
+    }
+    // Nothing else is left behind.
+    _ = try sys.check(std.os.linux.unlinkat(std.os.linux.AT.FDCWD, folder.z(), std.os.linux.AT.REMOVEDIR));
+    try sys.makePath(folder.slice(), 0o700);
+
+    try std.testing.expectEqual(5, try tempCut("/a/bc", 4000, 21));
+    // Between two letters, in the name and never in the folder.
+    try std.testing.expectEqual(3 + 234, try tempCut("/a/" ++ plain, 4000, 21));
+    const accented = "/a/ééééé";
+    for ([_]usize{ 3, 4, 5, 12, 13, 14 }, [_]usize{ 3, 3, 5, 11, 13, 13 }) |room, cut| try std.testing.expectEqual(cut, try tempCut(accented, room + 21, 21));
+    try std.testing.expectError(error.NameTooLong, tempCut("/folder/name", 7 + 21, 21));
 }
 
 /// Makes a FIFO for a test, or says it can't: Android's SELinux refuses one to the adb shell

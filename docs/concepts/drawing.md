@@ -87,19 +87,24 @@ their thickness; at 1 that is a whole number of pixels too, which is as clear as
 1.25× and 1.5×. Slanted lines and curves stay smooth. Keep 0 for what moves. With a `Canvas` of your own, call `symbol`.
 
 **A picture.** Drawn smaller than it is, every pixel is the mean of all it covers, so nothing thin goes missing and no
-edge is jagged. That reads the whole picture each time. `draw.Fitted` makes it once, sharper, and keeps it while it is
-shown; `Fitted.sharp` says how sharp. Ask for the size of `rect.snap(scale)`, and call `end` after the frame is drawn.
-`draw.resize.resize` does one picture without keeping it. When an icon theme has the size you need, take that file.
+edge is jagged. That reads the whole picture, so `zui.run` keeps what came out and copies it from the second redraw on,
+if `Image.id` isn't 0 (up to 8 MB; `draw.Smaller`). Change the `id` whenever the pixels change. With a `Canvas` of your
+own, give `replay` one: `.smaller = &smaller`.
+
+`draw.Fitted` makes a picture once, sharper, and keeps it while it is shown; `Fitted.sharp` says how sharp. Call `begin`
+before each build and ask for the size of `rect.snap(scale)`. What a build didn't ask for goes at the next `begin`, or at
+once with `trim`, after the frame is drawn. `draw.resize.resize` does one picture without keeping it. When an icon theme has the size you need, take that file.
 
 On one core of an i5-12400F (ReleaseFast, 2026-12-24, the best of several runs):
 
 | | Time |
 |---|---:|
 | 512 px icon drawn 48 px, each time | 0.11 ms |
+| The same kept by `Smaller` (ReleaseSafe) | 0.001 ms |
 | The same made once by `resize` | 0.50 ms |
 | 4000 × 3000 photo drawn 1200 × 900, each time | 16 ms |
 | The same made once by `resize` | 34 ms |
-| 400 × 300 card with a plain border, `on`, `lit` | 25, 28, 53 µs |
+| 400 × 300 card with a plain border, `on`, `lit` | 23, 23, 31 µs |
 
 ## Shadows
 

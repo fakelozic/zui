@@ -140,6 +140,9 @@ test "Pending matches answers to calls, believes the bus only from the bus, and 
 
 // ---- an object served through `Server` ----
 
+/// More than the connection has room for.
+const mem_size = 1 << 20;
+
 const Counter = struct {
     count: i32 = 0,
     name_buf: [32]u8 = undefined,
@@ -176,6 +179,28 @@ const Counter = struct {
         return error.BadMessage;
     }
 
+    /// An answer bigger than any message; then, for 1, an error that says so, and for 2, one that isn't needed.
+    fn huge(ctx: *anyopaque, call: *bus.Call) bus.HandlerError!void {
+        _ = ctx;
+        const then = try call.args.int32();
+        var w = call.reply("s");
+        w.string(&(@as([mem_size]u8, @splat('x'))));
+        const sent = call.send(&w);
+        std.debug.assert(!sent);
+        if (then == 1) call.fail(bus.errors.access_denied, "too much");
+        if (then == 2) return error.BadMessage;
+        if (then == 3) call.ok();
+    }
+
+    /// Answers over and over.
+    fn twice(ctx: *anyopaque, call: *bus.Call) bus.HandlerError!void {
+        _ = ctx;
+        call.ok();
+        call.fail(bus.errors.access_denied, "no");
+        call.ok();
+        return error.BadMessage;
+    }
+
     fn refuse(ctx: *anyopaque, call: *bus.Call) bus.HandlerError!void {
         _ = ctx;
         call.fail(bus.errors.access_denied, "not you");
@@ -207,6 +232,8 @@ const Counter = struct {
             .{ .name = "Later", .handler = later },
             .{ .name = "Refuse", .handler = refuse },
             .{ .name = "Half", .handler = half },
+            .{ .name = "Huge", .in = "i", .out = "s", .handler = huge },
+            .{ .name = "Twice", .handler = twice },
         },
         .signals = &.{.{ .name = "Changed", .args = "i" }},
         .properties = &.{
@@ -269,6 +296,26 @@ test "a method that fails after starting its answer is answered with the error" 
     defer fake.stop(&c);
     served.init();
     try expectError(try roundTrip(&c, "/org/example/Counter", "org.example.Counter", "Half", "", .{}, 0), bus.errors.invalid_args);
+}
+
+test "a caller gets one answer: an error when the answer doesn't fit, and never two" {
+    var c: Conn = undefined;
+    try start(&c);
+    defer fake.stop(&c);
+    served.init();
+    const path = "/org/example/Counter";
+    try expectError(try roundTrip(&c, path, "org.example.Counter", "Huge", "i", .{@as(i32, 0)}, 0), bus.errors.failed);
+    try testing.expect(!try fake.pending());
+    try expectError(try roundTrip(&c, path, "org.example.Counter", "Huge", "i", .{@as(i32, 1)}, 0), bus.errors.access_denied);
+    try testing.expect(!try fake.pending());
+    try expectError(try roundTrip(&c, path, "org.example.Counter", "Huge", "i", .{@as(i32, 2)}, 0), bus.errors.failed);
+    try testing.expect(!try fake.pending());
+    const empty = (try roundTrip(&c, path, "org.example.Counter", "Huge", "i", .{@as(i32, 3)}, 0)).?;
+    try testing.expectEqual(wire.Kind.reply, empty.kind);
+    try testing.expect(!try fake.pending());
+    const once = (try roundTrip(&c, path, "org.example.Counter", "Twice", "", .{}, 0)).?;
+    try testing.expectEqual(wire.Kind.reply, once.kind);
+    try testing.expect(!try fake.pending());
 }
 
 test "a property asked for without an interface is found by its name" {

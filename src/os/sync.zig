@@ -186,6 +186,18 @@ pub const Counter = struct {
         }
     }
 
+    /// `waitFor` for a count another thread keeps, which may end: false when it did first. That thread
+    /// sets `ended` and then calls `add` once more, to wake who waits.
+    pub fn waitUnless(c: *Counter, target: u32, ended: *const std.atomic.Value(bool)) bool {
+        while (true) {
+            const now = @atomicLoad(u32, &c.value, .acquire);
+            // Before the count: the last `add` counts nothing.
+            if (ended.load(.acquire)) return false;
+            if (reached(now, target)) return true;
+            _ = linux.futex_4arg(&c.value, .{ .cmd = .WAIT, .private = true }, now, null);
+        }
+    }
+
     /// The count now.
     pub fn get(c: *const Counter) u32 {
         return @atomicLoad(u32, &c.value, .acquire);
@@ -204,6 +216,27 @@ test "popNewest takes the back item and leaves the order of the rest" {
     try std.testing.expectEqual(@as(?u32, 4), q.popNewest());
     try std.testing.expectEqual(@as(?u32, 3), q.pop());
     try std.testing.expectEqual(@as(?u32, null), q.popNewest());
+}
+
+test "waiting for a count ends when the thread that keeps it does" {
+    const Keeper = struct {
+        count: Counter = .{},
+        ended: std.atomic.Value(bool) = .init(false),
+        fn run(k: *@This()) void {
+            k.count.add();
+            @import("sys.zig").sleepNs(5 * std.time.ns_per_ms);
+            k.ended.store(true, .release);
+            k.count.add();
+        }
+    };
+    var k: Keeper = .{};
+    const t = try std.Thread.spawn(.{}, Keeper.run, .{&k});
+    // The second is never counted.
+    try std.testing.expect(!k.count.waitUnless(2, &k.ended));
+    t.join();
+    try std.testing.expect(!k.count.waitUnless(1, &k.ended));
+    var none: std.atomic.Value(bool) = .init(false);
+    try std.testing.expect(k.count.waitUnless(1, &none));
 }
 
 test "a bell rung before the wait isn't lost, and rings since the last take count once" {

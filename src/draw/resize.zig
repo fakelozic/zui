@@ -111,13 +111,14 @@ fn channels(p: u32) Four {
 }
 
 /// Pictures at the size they are shown in, each made once (`resize`) and let go when it is no longer shown.
-/// Call `end` once a frame is drawn.
+/// Call `begin` before each build, and `get` for each picture in it. Before the first `begin` nothing can be asked for.
 pub const Fitted = struct {
     gpa: std.mem.Allocator,
     /// As for `resize`.
     sharp: f32 = crisp,
     kept: std.ArrayList(Kept) = .empty,
     made: u64 = 0,
+    begun: bool = false,
 
     const Kept = struct { from: [*]const u32, id: u64, size: [2]u32, image: Image, shown: bool = true };
 
@@ -129,9 +130,10 @@ pub const Fitted = struct {
     }
 
     /// `image` as `w` × `h` device pixels: `rect.snap(scale)`'s size for one drawn in `rect`. The pixels stay
-    /// until an `end` before which it wasn't asked for. Without memory for it, `image` itself, which
+    /// until the `begin` or `trim` after a build that didn't ask for it. Without memory for it, `image` itself, which
     /// `Canvas.image` then makes smaller each time.
     pub fn get(f: *Fitted, image: Image, w: u32, h: u32) Image {
+        std.debug.assert(f.begun);
         if (w == 0 or h == 0 or (image.width == w and image.height == h)) return image;
         for (f.kept.items) |*k| {
             if (k.from != image.pixels.ptr or k.id != image.id or k.size[0] != image.width or k.size[1] != image.height or k.image.width != w or k.image.height != h) continue;
@@ -152,14 +154,21 @@ pub const Fitted = struct {
         return small;
     }
 
-    /// Lets go of what `get` wasn't asked for since the last time. Only once the frame is drawn: its
-    /// list has the pictures' pixels.
-    pub fn end(f: *Fitted) void {
+    /// Starts a build: lets go of what the last one didn't ask for. The pictures of the last one stay until the
+    /// next `begin`, so its list can be drawn, and drawn again, until this one's list takes its place.
+    pub fn begin(f: *Fitted) void {
+        f.trim();
+        for (f.kept.items) |*k| k.shown = false;
+        f.begun = true;
+    }
+
+    /// Lets go at once of what the build that just ended didn't ask for, for a window that may not build again for long.
+    /// Only once no older list will be drawn. Does nothing more the second time.
+    pub fn trim(f: *Fitted) void {
         var i = f.kept.items.len;
         while (i > 0) {
             i -= 1;
-            const k = &f.kept.items[i];
-            if (k.shown) k.shown = false else f.gpa.free(f.kept.swapRemove(i).image.pixels);
+            if (!f.kept.items[i].shown) f.gpa.free(f.kept.swapRemove(i).image.pixels);
         }
     }
 };
@@ -228,6 +237,7 @@ test "pictures are made once, kept while they are shown, and known apart" {
     const from: [32 * 32]u32 = @splat(0xff336699);
     var f: Fitted = .{ .gpa = testing.allocator };
     defer f.deinit();
+    f.begin();
     const big = whole(&from, 32, 32);
     // As big as it is: nothing to make.
     try testing.expectEqual(big.pixels.ptr, f.get(big, 32, 32).pixels.ptr);
@@ -235,11 +245,17 @@ test "pictures are made once, kept while they are shown, and known apart" {
     const smaller = f.get(big, 8, 8);
     try testing.expectEqual(small, f.get(big, 16, 16));
     try testing.expect(small.id != smaller.id);
-    f.end();
+    f.begin();
     try testing.expectEqual(small, f.get(big, 16, 16));
-    f.end();
+    // The list with the other may still be drawn, until this one is.
+    try testing.expectEqual(2, f.kept.items.len);
+    f.trim();
+    f.trim();
     try testing.expectEqual(1, f.kept.items.len);
-    f.end();
+    // Drawn again and again without a build, it stays; a build without it lets it go.
+    try testing.expectEqual(small.pixels[0], f.kept.items[0].image.pixels[0]);
+    f.begin();
+    f.begin();
     try testing.expectEqual(0, f.kept.items.len);
     // Made again, perhaps at the same address: another number, or the damage tracker would take it for the old.
     try testing.expect(f.get(big, 16, 16).id != small.id);
@@ -252,6 +268,7 @@ test "without memory a picture is drawn as it is, and nothing leaks" {
         var failing: std.testing.FailingAllocator = .init(testing.allocator, .{ .fail_index = n });
         var f: Fitted = .{ .gpa = failing.allocator() };
         defer f.deinit();
+        f.begin();
         const got = f.get(big, 9, 9);
         try testing.expect(got.pixels.ptr == big.pixels.ptr or got.width == 9);
     }

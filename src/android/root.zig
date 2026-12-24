@@ -275,6 +275,8 @@ pub const Glue = struct {
     events: os.Queue(Event, 32) = .{},
     posted: u32 = 0,
     handled: os.sync.Counter = .{},
+    /// The app thread has ended: nothing will be handled any more.
+    ended: std.atomic.Value(bool) = .init(false),
     thread: ?std.Thread = null,
     lock: os.Mutex = .{},
     shared: Shared = .{},
@@ -285,6 +287,7 @@ pub const Glue = struct {
         // The app thread never started: no one would take the event, or say that it was handled.
         if (g.thread == null) return;
         while (!g.events.push(event)) {
+            if (g.ended.load(.acquire)) return;
             // Android waits for these, and frees the window or the queue afterwards: they must get through.
             // The app thread is only slow, so there will be room.
             if (!wait) {
@@ -294,7 +297,13 @@ pub const Glue = struct {
             os.sys.sleepNs(std.time.ns_per_ms);
         }
         g.posted +%= 1;
-        if (wait) g.handled.waitFor(g.posted);
+        if (wait) _ = g.handled.waitUnless(g.posted, &g.ended);
+    }
+
+    /// The app thread's last word: whoever waits for it, now or later, goes on.
+    fn over(g: *Glue) void {
+        g.ended.store(true, .release);
+        g.handled.add();
     }
 
     fn update(g: *Glue, comptime field: []const u8, value: anytype) void {
@@ -561,6 +570,8 @@ fn Runner(comptime State: type, comptime state: *State, comptime options: Option
         font_set: text.Fonts,
         cache: text.GlyphCache,
         renderer: text.Renderer,
+        /// Big pictures at the small size they are shown at.
+        smaller: draw.Smaller,
         window: present.Window = .{},
         input: ?*ndk.AInputQueue = null,
         choreographer: ?*ndk.AChoreographer = null,
@@ -851,7 +862,7 @@ fn Runner(comptime State: type, comptime state: *State, comptime options: Option
             const t1 = os.sys.monoNs();
             const whole: draw.DeviceRect = .whole(r.window.width, r.window.height);
             var canvas = r.window.canvas(r.scale);
-            const opts: draw.ReplayOptions = .{ .background = r.ui.theme.background, .text = r.renderer.textRenderer() };
+            const opts: draw.ReplayOptions = .{ .background = r.ui.theme.background, .text = r.renderer.textRenderer(), .smaller = &r.smaller };
             var drawn: u64 = 0;
             const dirty: []const draw.DeviceRect = if (r.redraw_all) &.{whole} else changed.items();
             draw.replay(&canvas, &r.ui.list, dirty, opts);
@@ -881,9 +892,16 @@ fn Runner(comptime State: type, comptime state: *State, comptime options: Option
         }
 
         fn run(g: *Glue) void {
+            defer g.over();
+            // It couldn't start: the activity closes, instead of staying there with nothing in it.
+            if (!live(g)) ndk.ANativeActivity_finish(g.activity);
+        }
+
+        /// The app, from its first event to its last. False if it couldn't start.
+        fn live(g: *Glue) bool {
             const gpa = std.heap.c_allocator;
-            const looper = ndk.ALooper_prepare(ndk.looper_prepare_allow_non_callbacks) orelse return log(.err, "zui: no looper", .{});
-            const r = gpa.create(R) catch return log(.err, "zui: out of memory", .{});
+            const looper = ndk.ALooper_prepare(ndk.looper_prepare_allow_non_callbacks) orelse return failed("no looper");
+            const r = gpa.create(R) catch return failed("out of memory");
             defer gpa.destroy(r);
             r.* = .{
                 .glue = g,
@@ -893,10 +911,12 @@ fn Runner(comptime State: type, comptime state: *State, comptime options: Option
                 .ui = undefined,
                 .fonts = &r.font_set,
                 .font_set = if (options.fonts) |make| make() else ui.fonts.inter(),
-                .cache = text.GlyphCache.init(gpa, .{}) catch return log(.err, "zui: out of memory", .{}),
+                .cache = text.GlyphCache.init(gpa, .{}) catch return failed("out of memory"),
                 .renderer = undefined,
+                .smaller = .{ .gpa = gpa },
             };
             defer r.cache.deinit();
+            defer r.smaller.deinit();
             r.renderer = .{ .fonts = r.fonts, .cache = &r.cache };
             r.ui = .init(gpa, .{ .fonts = r.fonts, .theme = options.theme orelse &ui.Theme.dark });
             defer r.ui.deinit();
@@ -936,6 +956,12 @@ fn Runner(comptime State: type, comptime state: *State, comptime options: Option
                     else => {},
                 }
             }
+            return true;
+        }
+
+        fn failed(comptime why: []const u8) bool {
+            log(.err, "zui: " ++ why, .{});
+            return false;
         }
     };
 }

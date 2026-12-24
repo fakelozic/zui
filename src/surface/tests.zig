@@ -1918,6 +1918,22 @@ test "a frame drawn before a resize isn't shown at the old size: the next one ha
     _ = try drawFrame(&t, 0xff000003);
     try h.sync();
     try testing.expectEqual([2]i32{ 300, 180 }, h.comp.bufferSize(id).?);
+    // A size of the app's own, and a shadow: what isn't shown sends no geometry, and doesn't count as shown.
+    _ = try h.pump(&t);
+    const geometry = h.comp.surface(id).?.geometry;
+    t.surface.damageAll();
+    const before = (try t.begin()) orelse return error.NoFrame;
+    t.setMargin(.{ .left = 10, .top = 10, .right = 10, .bottom = 10 });
+    _ = t.resizeTo(.{ 260, 160 });
+    try t.present(&before);
+    try t.surface.commit(false);
+    try h.sync();
+    try testing.expectEqual(geometry, h.comp.surface(id).?.geometry);
+    try testing.expectEqual(null, t.picked.?.shown);
+    _ = try drawFrame(&t, 0xff000004);
+    try h.sync();
+    try testing.expectEqual([4]i32{ 10, 10, 260, 160 }, h.comp.surface(id).?.geometry);
+    try testing.expect(t.picked.?.shown != null);
     try h.finish();
 }
 

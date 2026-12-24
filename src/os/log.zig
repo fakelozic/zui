@@ -378,12 +378,34 @@ const echo = struct {
     fn shown(out: *[printed]u8, terminal: bool, text: []const u8) ![]const u8 {
         const clear = if (terminal) "\r\x1b[K" else "";
         const sep = if (app_len > 0) ": " else "";
-        const all = try std.fmt.bufPrint(out, "{s}{s}{s}{s}\n", .{ clear, app_buf[0..app_len], sep, text });
-        // A file's name or a program's output may hold escape sequences, which a terminal would obey.
-        for (all[clear.len..]) |*c| if (std.ascii.isControl(c.*) and c.* != '\n' and c.* != '\t') {
+        const head = try std.fmt.bufPrint(out, "{s}{s}{s}", .{ clear, app_buf[0..app_len], sep });
+        // A file's name or a program's output may hold escape sequences, which a terminal would obey (the
+        // second set of control characters too, U+0080 to U+009F), or a line break and a made-up line.
+        for (head[clear.len..]) |*c| if (std.ascii.isControl(c.*)) {
             c.* = '?';
         };
-        return all;
+        var n = head.len;
+        var at: usize = 0;
+        while (at < text.len) {
+            const len = std.unicode.utf8ByteSequenceLength(text[at]) catch 0;
+            const one = text[at..@min(text.len, at + len)];
+            // 0 for what isn't UTF-8, a byte at a time.
+            const code: u21 = if (len > 0 and one.len == len) std.unicode.utf8Decode(one) catch 0 else 0;
+            const put: []const u8, const step: usize = switch (code) {
+                // What comes after a line break stands in, so it can't pass for a line of its own.
+                '\n' => .{ if (at + 1 < text.len) "\n  " else "\n", 1 },
+                '\t' => .{ one, 1 },
+                0...8, 0xb...0x1f, 0x7f => .{ "?", 1 },
+                0x80...0x9f => .{ "?", 2 },
+                else => .{ one, one.len },
+            };
+            if (n + put.len + 1 > out.len) break;
+            @memcpy(out[n..][0..put.len], put);
+            n += put.len;
+            at += step;
+        }
+        out[n] = '\n';
+        return out[0 .. n + 1];
     }
 
     fn flush() void {
@@ -434,6 +456,8 @@ test "lines before start carry the app's name once it is set" {
     setApp("tape");
     try std.testing.expectEqualStrings("tape: odd\n", try echo.shown(&out, false, "odd"));
     try std.testing.expectEqualStrings("\r\x1b[Ktape: a?[2Jb\tc?\n", try echo.shown(&out, true, "a\x1b[2Jb\tc\r"));
+    // The other escape (U+009B), alone and as a byte that isn't UTF-8, and a line that isn't ours.
+    try std.testing.expectEqualStrings("tape: é?2J?\n  tape: all is well\n", (try echo.shown(&out, true, "é\u{9b}2J\x9b\ntape: all is well"))[4..]);
     setApp(&@as([record.prefix_limit + 5]u8, @splat('x')));
     try std.testing.expectEqual(record.prefix_limit, app_len);
     _ = try echo.shown(&out, true, &@as([echo.width]u8, @splat('y')));

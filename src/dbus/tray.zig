@@ -344,9 +344,12 @@ pub const Tray = struct {
 
     /// Takes the item's name, follows the watcher, and registers. False if a message didn't fit.
     pub fn start(t: *Tray, c: *Conn) bool {
-        // On a new connection the name may be free, and the watcher another.
+        // On a new connection the name may be free, and the watcher another. The old one's answers never
+        // come, and its serials are used again; what waited for room is asked for afresh by the watcher.
         t.unique_len = 0;
         t.watcher_len = 0;
+        t.pending.clear();
+        t.unsent = .{};
         var ok = t.pending.expectFromBus(bus.requestName(c, t.busName(), bus.name_flags.do_not_queue), .{ .what = .name, .watcher = t.watcher });
         ok = t.pending.expectFromBus(bus.addMatch(c, .{ .sender = bus.bus_name, .interface = bus.bus_name, .member = "NameOwnerChanged", .arg0 = watcher_name }), .{ .what = .match, .watcher = t.watcher }) and ok;
         // Assumed online until the watcher says otherwise, as ksni did.

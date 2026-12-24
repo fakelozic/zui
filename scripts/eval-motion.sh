@@ -24,15 +24,16 @@ usage() {
     exit 2
 }
 [ $# -ge 3 ] && [ $# -le 4 ] || usage
-run=$1 task=$2 answer=$3 cost=${4:-null}
+run=$1 task=$2 answer=$3 given=${4:-null}
 [[ $run =~ ^[A-Za-z0-9._-]+$ ]] || usage
 case $task in reversal | fling | sequence) ;; *) usage ;; esac
 # The answer's path is the caller's, from where they are.
 case $answer in /*) ;; *) answer=$here/$answer ;; esac
 [ -f "$answer" ] || { echo "no file $answer" >&2; exit 2; }
+command -v python3 >/dev/null || { echo "python3 is missing" >&2; exit 2; }
 # On one line: each result is a line.
-if ! cost=$(/usr/bin/env python3 -c 'import json, sys; print(json.dumps(json.loads(sys.argv[1]), separators=(",", ":")))' "$cost" 2>/dev/null); then
-    echo "the cost isn't JSON: $4" >&2
+if ! cost=$(/usr/bin/env python3 -c 'import json, sys; print(json.dumps(json.loads(sys.argv[1]), separators=(",", ":")))' "$given" 2>/dev/null); then
+    echo "the cost isn't JSON: $given" >&2
     exit 2
 fi
 

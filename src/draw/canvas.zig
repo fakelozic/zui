@@ -64,33 +64,92 @@ pub const Border = struct {
     /// `strength` look like equal steps on any fill.
     pub fn on(fill: Color, strength: f32) Border {
         if (!(strength > 0)) return .{};
-        return .{ .width = hairline, .color = edgeOf(fill, strength), .over = true };
+        return .{ .width = hairline, .color = Edges.of(fill).at(strength), .over = true };
     }
 
     /// `on` with the light from above: a dark box shines most along its top, a light one is darkest along its
     /// bottom. For what is raised: a card, a button, an app's icon.
     pub fn lit(fill: Color, strength: f32) Border {
         if (!(strength > 0)) return .{};
-        const most = edgeOf(fill, strength);
-        const least = edgeOf(fill, strength * 0.5);
+        const edges: Edges = .of(fill);
+        const most = edges.at(strength);
+        const least = edges.at(strength * 0.5);
         const lighter = most.r > 0.5;
         return .{ .width = hairline, .color = if (lighter) most else least, .bottom = if (lighter) least else most, .over = true };
     }
 
-    /// White or black, as see-through as it takes for a contrast of 3 to the power of `strength` on `fill`.
-    fn edgeOf(fill: Color, strength: f32) Color {
-        const solid = fill.withAlpha(1);
-        // Up to here white reaches 3:1, and from 0.1 black does.
-        const ink: Color = if (color_mod.luminance(solid) < 0.18) .white else .black;
-        const wanted = std.math.pow(f32, 3, @min(strength, 1));
-        var low: f32 = 0;
-        var high: f32 = 1;
-        for (0..12) |_| {
-            const middle = (low + high) / 2;
-            if (color_mod.contrast(solid.mix(ink, middle), solid) < wanted) low = middle else high = middle;
+    /// The edges a fill can have.
+    const Edges = struct {
+        solid: Color,
+        light: f32,
+        ink: Color,
+
+        fn of(fill: Color) Edges {
+            const solid = fill.withAlpha(1);
+            const light = color_mod.luminance(solid);
+            // Up to here white reaches 3:1, and from 0.1 black does.
+            return .{ .solid = solid, .light = light, .ink = if (light < 0.18) .white else .black };
         }
-        return ink.withAlpha(high);
-    }
+
+        /// White or black, as see-through as it takes for a contrast of 3 to the power of `strength`: the least of
+        /// 4096 steps that does.
+        fn at(e: Edges, strength: f32) Color {
+            const wanted = std.math.pow(f32, 3, @min(strength, 1));
+            var step = e.guess(wanted);
+            // The guess is hardly ever more than a step off. Halving finds it where it is.
+            for (0..3) |_| {
+                if (step < steps and !e.reaches(step, wanted)) {
+                    step += 1;
+                } else if (step > 1 and e.reaches(step - 1, wanted)) {
+                    step -= 1;
+                } else break;
+            } else step = e.halved(wanted);
+            return e.ink.withAlpha(@as(f32, @floatFromInt(step)) / steps);
+        }
+
+        const steps = 4096;
+
+        fn reaches(e: Edges, step: u32, wanted: f32) bool {
+            const there = color_mod.luminance(e.solid.mix(e.ink, @as(f32, @floatFromInt(step)) / steps));
+            return !((@max(there, e.light) + 0.05) / (@min(there, e.light) + 0.05) < wanted);
+        }
+
+        fn halved(e: Edges, wanted: f32) u32 {
+            var low: u32 = 0;
+            var high: u32 = steps;
+            while (high - low > 1) {
+                const middle = (low + high) / 2;
+                if (e.reaches(middle, wanted)) high = middle else low = middle;
+            }
+            return high;
+        }
+
+        /// Right for a grey; two steps of Newton's method bring any other colour there.
+        fn guess(e: Edges, wanted: f32) u32 {
+            const aim = if (e.ink.r > 0.5) wanted * (e.light + 0.05) - 0.05 else (e.light + 0.05) / wanted - 0.05;
+            const from = grey(e.light);
+            var t = (grey(aim) - from) / (e.ink.r - from);
+            for (0..2) |_| {
+                var there: f32 = 0;
+                var slope: f32 = 0;
+                for ([_]f32{ e.solid.r, e.solid.g, e.solid.b }, [_]f32{ 0.2126, 0.7152, 0.0722 }) |v, share| {
+                    const mixed = v + (e.ink.r - v) * t;
+                    const one = color_mod.linear(mixed);
+                    there += share * one;
+                    slope += share * (e.ink.r - v) * (if (mixed <= 0.03928) 1.0 / 12.92 else 2.4 * one / (mixed + 0.055));
+                }
+                t -= (there - aim) / slope;
+            }
+            // Also where a colour isn't one (NaN): `halved` then has the last word.
+            if (!(t > 0)) return 1;
+            return if (t >= 1) steps else @intFromFloat(@max(@ceil(t * steps), 1));
+        }
+
+        /// The grey as light as `light`.
+        fn grey(light: f32) f32 {
+            return if (light <= 0.03928 / 12.92) light * 12.92 else 1.055 * std.math.pow(f32, light, 1.0 / 2.4) - 0.055;
+        }
+    };
 
     fn shows(b: Border) bool {
         return !b.color.isClear() or !(b.bottom orelse Color.transparent).isClear();
@@ -422,8 +481,7 @@ pub const Canvas = struct {
         // Pixels at least this far inside are solid fill: no edge, no border.
         const solid = 0.5 + bw;
         // A quarter at a time, mirrored; the paths below are for small clips of big boxes.
-        const changes = bw > 0 and style.border.bottom != null;
-        if (!changes and c.boxQuarters(outer, area, shape, bw, fill, if (bw > 0) inks.at(0) else Premul.zero, solid)) return;
+        if (c.boxQuarters(outer, area, shape, bw, fill, &inks, solid)) return;
         const cache = if (shape.r > 0) c.tryCache() else null;
         defer if (cache) |owned| c.doneWith(owned);
         const corner = if (cache) |owned| Corner.get(owned, shape, outer, c.split) else null;
@@ -468,7 +526,9 @@ pub const Canvas = struct {
     /// each distance worked out there is drawn up to four times. No span searches: the walk itself
     /// finds the ends. Returns false (and draws nothing) when the clip is so small against the
     /// box that walking the box's own edges would cost more than the old way.
-    fn boxQuarters(c: *Canvas, outer: DeviceRect, area: DeviceRect, s: Shape, bw: f32, fill: Premul, edge: Premul, solid: f32) bool {
+    ///
+    /// A border of two colours has another on each row: the two rows' edges are then kept apart.
+    fn boxQuarters(c: *Canvas, outer: DeviceRect, area: DeviceRect, s: Shape, bw: f32, fill: Premul, inks: *const Inks, solid: f32) bool {
         // The mirror is exact while `px` and `|px - cx|` are: whole and half numbers well under 2^23.
         const limit = 1 << 22;
         if (@max(@abs(outer.x0), @abs(outer.x1), @abs(outer.y0), @abs(outer.y1)) > limit) return false;
@@ -488,6 +548,10 @@ pub const Canvas = struct {
         // Out here: ReleaseSafe fills an `undefined` array with 0xaa wherever it is declared, and per
         // row that was a tenth of a circle's time.
         var buf: [64]Edge = undefined;
+        var lower: [64]Edge = undefined;
+        const two = bw > 0 and inks.bottom != null;
+        var edge = if (bw > 0) inks.at(@intCast(area.y0)) else Premul.zero;
+        var below = edge;
         var t = top;
         // Only the rows of the top half that are, or mirror, a row of the area.
         const last_t = @min(ym, @max(area.y1, mirror_y + 1 - area.y0));
@@ -498,6 +562,10 @@ pub const Canvas = struct {
                 if (mirror_y - t != t and mirror_y - t >= area.y0 and mirror_y - t < area.y1) @intCast(mirror_y - t) else null,
             };
             if (rows[0] == null and rows[1] == null) continue;
+            if (two) {
+                if (rows[0]) |y| edge = inks.at(y);
+                if (rows[1]) |y| below = inks.at(y);
+            }
             const py = @as(f32, @floatFromInt(t)) + 0.5;
             const qy = @abs(py - s.cy) - (s.hh - s.r);
             const corner_row = qy > 0 and s.r > 0;
@@ -541,20 +609,21 @@ pub const Canvas = struct {
                 const cover = coverage(d);
                 if (cover <= 0) continue;
                 buf[count] = .{ .x = x, .color = boxColor(fill, edge, bw, d, cover) };
+                if (two) lower[count] = .{ .x = x, .color = boxColor(fill, below, bw, d, cover) };
                 count += 1;
                 if (count == buf.len) {
-                    c.edgesAt(rows, area, mirror_x, buf[0..count]);
+                    c.edgesOf(rows, area, mirror_x, buf[0..count], if (two) lower[0..count] else null);
                     count = 0;
                 }
             }
-            c.edgesAt(rows, area, mirror_x, buf[0..count]);
+            c.edgesOf(rows, area, mirror_x, buf[0..count], if (two) lower[0..count] else null);
             // The middle, from `mid` to its mirror.
             const lo = @max(mid, area.x0);
             const hi = @min(mirror_x + 1 - mid, area.x1);
-            if (lo < hi) for (rows) |maybe| if (maybe) |y| {
+            if (lo < hi) for (rows, [2]Premul{ edge, below }) |maybe, ink| if (maybe) |y| {
                 if (mid_d) |d| {
                     const cover = coverage(d);
-                    if (cover > 0) overSpan(c.format, c.row(y)[@intCast(lo)..@intCast(hi)], boxColor(fill, edge, bw, d, cover));
+                    if (cover > 0) overSpan(c.format, c.row(y)[@intCast(lo)..@intCast(hi)], boxColor(fill, ink, bw, d, cover));
                 } else c.blendSpan(y, @intCast(lo), @intCast(hi), fill);
             };
         }
@@ -562,6 +631,13 @@ pub const Canvas = struct {
     }
 
     const Edge = struct { x: i32, color: Premul };
+
+    /// `edgesAt`, the lower row with edges of its own if it has them.
+    fn edgesOf(c: *Canvas, rows: [2]?usize, area: DeviceRect, mirror_x: i32, upper: []const Edge, lower: ?[]const Edge) void {
+        const other = lower orelse return c.edgesAt(rows, area, mirror_x, upper);
+        c.edgesAt(.{ rows[0], null }, area, mirror_x, upper);
+        c.edgesAt(.{ null, rows[1] }, area, mirror_x, other);
+    }
 
     /// Blends each edge pixel at its column and the mirrored one, on both rows. `edges` run left
     /// to right in the left half, so the clip is checked for the run, not for each pixel.
@@ -828,9 +904,11 @@ pub const Canvas = struct {
         // same coverage as a full one.
         const area = c.bounds(full);
         if (area.isEmpty()) return;
-        const w: usize = full.width();
-        const h: usize = full.height();
-        if (w > Scratch.side or h > Scratch.side) return;
+        // One with too much room round it, for a stroke or for lines that move, may fit by itself.
+        const tight = if (full.width() > Scratch.side or full.height() > Scratch.side) reachOf(full, m, points, ends) orelse return else full;
+        const off: [2]f32 = .{ @floatFromInt(tight.x0 - full.x0), @floatFromInt(tight.y0 - full.y0) };
+        const w: usize = tight.width();
+        const h: usize = tight.height();
         const cov = c.scratch.mask[0 .. w * h];
         @memset(cov, 0);
         var r: raster.Raster = .init(&c.scratch.acc, w, h);
@@ -841,12 +919,35 @@ pub const Canvas = struct {
             const contour = points[start..end];
             for (contour, 0..) |a, i| {
                 const b = contour[(i + 1) % contour.len];
-                r.line(m.apply(a), m.apply(b));
+                const from = m.apply(a);
+                const to = m.apply(b);
+                r.line(.{ from[0] - off[0], from[1] - off[1] }, .{ to[0] - off[0], to[1] - off[1] });
             }
             start = end;
         }
         r.finish(cov);
-        c.blendMask(full, area, cov, p);
+        const seen = area.meet(tight);
+        if (!seen.isEmpty()) c.blendMask(tight, seen, cov, p);
+    }
+
+    /// The part of `full` that a path's points reach. Null when there is none, or it is too big for the scratch.
+    fn reachOf(full: DeviceRect, m: Mapping, points: []const [2]f32, ends: []const u32) ?DeviceRect {
+        const used = if (ends.len == 0) 0 else @min(ends[ends.len - 1], points.len);
+        var lo: [2]f32 = @splat(std.math.inf(f32));
+        var hi: [2]f32 = @splat(-std.math.inf(f32));
+        for (points[0..used]) |raw| {
+            const at = m.apply(raw);
+            for (0..2) |i| {
+                lo[i] = @min(lo[i], at[i]);
+                hi[i] = @max(hi[i], at[i]);
+            }
+        }
+        for (&lo, &hi, [2]u32{ full.width(), full.height() }) |*a, *b, side| {
+            a.* = @floor(@max(a.*, 0));
+            b.* = @ceil(@min(b.*, @as(f32, @floatFromInt(side))));
+            if (!(b.* > a.* and b.* - a.* <= Scratch.side)) return null;
+        }
+        return .{ .x0 = full.x0 + geom.toInt(lo[0]), .y0 = full.y0 + geom.toInt(lo[1]), .x1 = full.x0 + geom.toInt(hi[0]), .y1 = full.y0 + geom.toInt(hi[1]) };
     }
 
     /// Strokes the contours of a path `width` logical pixels wide, with round ends and joins
@@ -1025,7 +1126,7 @@ pub const Canvas = struct {
     /// Draws `img` into the logical `rect`, its corners cut by a box shape, at `opacity`: copied when it is as big
     /// as that in device pixels, scaled when it isn't. Made bigger, it is drawn smoothly between its pixels (bilinear,
     /// in premultiplied space). Made smaller, each pixel is the mean of all it covers, so nothing thin goes missing;
-    /// that reads all of the picture that is redrawn, each time. `Fitted` does it once, and sharper.
+    /// that reads all of the picture that is redrawn, each time. A replay with a `Smaller` does it once; `Fitted` does it once, and sharper.
     pub fn image(c: *Canvas, rect: Rect, radius: f32, exponent: f32, img: Image, opacity: f32) void {
         if (img.width == 0 or img.height == 0) return;
         const stride: usize = if (img.stride == 0) img.width else img.stride;
@@ -3011,9 +3112,10 @@ fn boxPlain(c: *Canvas, rect: Rect, style: BoxStyle) void {
     const shape = Shape.init(outer, c.scale.px(style.radius), style.exponent);
     const bw = @min(c.scale.line(style.border.width), @min(shape.hw, shape.hh));
     const fill = style.fill.premultiplied();
-    const edge = if (bw > 0) style.border.color.premultiplied() else Premul.zero;
-    if (fill.a == 0 and edge.a == 0) return;
+    const inks = style.border.inks(fill, outer.y0, outer.y1);
+    if (fill.a == 0 and !(bw > 0 and style.border.shows())) return;
     for (@intCast(area.y0)..@intCast(area.y1)) |y| {
+        const edge = if (bw > 0) inks.at(y) else Premul.zero;
         const py = @as(f32, @floatFromInt(y)) + 0.5;
         for (@intCast(area.x0)..@intCast(area.x1)) |x| {
             const px = @as(f32, @floatFromInt(x)) + 0.5;
@@ -3037,7 +3139,7 @@ test "a box's spans paint what painting each pixel alone paints" {
             .radius = case.radius,
             .exponent = case.exponent,
             .fill = colors[r.uintLessThan(usize, colors.len)],
-            .border = .{ .width = if (r.boolean()) 0 else r.float(f32) * 4, .color = colors[r.uintLessThan(usize, colors.len)] },
+            .border = .{ .width = if (r.boolean()) 0 else r.float(f32) * 4, .color = colors[r.uintLessThan(usize, colors.len)], .bottom = if (r.boolean()) null else colors[r.uintLessThan(usize, colors.len)], .over = r.boolean() },
         };
         var c = case.canvases(r, &a, &b);
         boxPlain(&c[0], case.rect, style);
@@ -3073,7 +3175,7 @@ test "big circles and round-ended boxes paint what painting each pixel alone pai
             .radius = if (r.uintLessThan(u8, 4) == 0) side * r.float(f32) / 2 else side / 2,
             .exponent = exponents[r.uintLessThan(usize, exponents.len)],
             .fill = Color.hex(0x3060ff).withAlpha(if (r.boolean()) 1 else 0.7),
-            .border = .{ .width = if (r.boolean()) 0 else r.float(f32) * 3, .color = .white },
+            .border = .{ .width = if (r.boolean()) 0 else r.float(f32) * 3, .color = .white, .bottom = if (r.boolean()) null else .hexAlpha(0xff8000, 0.3), .over = r.boolean() },
         };
         for (a, b) |*x, *y| {
             x.* = r.int(u32) | 0xff000000;
@@ -3711,6 +3813,63 @@ test "a border goes from faint to sharp on any fill, and lets the fill through" 
             }
         }
     }
+}
+
+test "an edge's strength is found quickly, and is the one halving finds" {
+    var prng: std.Random.DefaultPrng = .init(24);
+    const r = prng.random();
+    for (0..6000) |n| {
+        const fill: Color = if (n < 256) .hex(@intCast(n * 0x010101)) else if (n % 2 == 0) .hex(r.int(u24)) else .{ .r = r.float(f32), .g = r.float(f32), .b = r.float(f32), .a = r.float(f32) };
+        const strength = if (n % 7 == 0) 1 else r.float(f32) * r.float(f32) * 1.2;
+        // As it was found at first: 12 halvings of the way from 0 to 1.
+        const solid = fill.withAlpha(1);
+        const ink: Color = if (color_mod.luminance(solid) < 0.18) .white else .black;
+        const wanted = std.math.pow(f32, 3, @min(strength, 1));
+        var low: f32 = 0;
+        var high: f32 = 1;
+        for (0..12) |_| {
+            const middle = (low + high) / 2;
+            if (color_mod.contrast(solid.mix(ink, middle), solid) < wanted) low = middle else high = middle;
+        }
+        try testing.expectEqual(ink.withAlpha(high), Border.Edges.of(fill).at(strength));
+    }
+    // Not a colour, or not on the scale: something is drawn, and nothing stops.
+    for ([_]f32{ std.math.nan(f32), std.math.inf(f32), -3, 9 }) |odd| {
+        const a = Border.lit(.{ .r = odd, .g = 0.2, .b = 0.2, .a = 1 }, 0.5).color.a;
+        try testing.expect(a >= 0 and a <= 1);
+    }
+}
+
+test "a big symbol is drawn, sharp or not, as long as its lines fit the scratch" {
+    const w = 640;
+    const pixels = try testing.allocator.alloc(u32, w * w);
+    defer testing.allocator.free(pixels);
+    const other = try testing.allocator.alloc(u32, w * w);
+    defer testing.allocator.free(other);
+    const box = [_][2]f32{ .{ 2, 2 }, .{ 22, 2 }, .{ 22, 22 }, .{ 2, 22 } };
+    // At 505 the room for a line that moves is already more than 512; at 600 the box itself is 500.
+    for ([_]f32{ 480, 505, 511, 600 }) |size| for ([_]f32{ 0, 0.5, 1 }) |sharp| {
+        var c = testCanvas(pixels, w, w, .argb8888, .one);
+        @memset(pixels, 0);
+        const rect: Rect = .{ .x = 9.3, .y = 12.6, .w = size, .h = size };
+        c.symbol(rect, .{ 24, 24 }, &box, &.{4}, .{ .fill = .white, .sharp = sharp });
+        var sum: u64 = 0;
+        for (pixels) |p| sum += p >> 24;
+        const side = size * 20 / 24;
+        try testing.expectApproxEqAbs(side * side, @as(f32, @floatFromInt(sum)) / 255, side * 4);
+        // In the right place: the first and last rows and columns.
+        const first: usize = @intFromFloat(@round(9.3 + size * 2 / 24));
+        const last: usize = @intFromFloat(@round(9.3 + size * 22 / 24));
+        try testing.expect(pixels[300 * w + first + 1] == 0xffffffff and pixels[300 * w + last - 2] == 0xffffffff);
+        try testing.expect(pixels[300 * w + first - 2] == 0 and pixels[300 * w + last + 1] == 0);
+        // A part of it is the same.
+        var part = c;
+        part.pixels = other;
+        part.clip = .sized(30, 31, 400, 77);
+        @memset(other, 0);
+        part.symbol(rect, .{ 24, 24 }, &box, &.{4}, .{ .fill = .white, .sharp = sharp });
+        for (31..108) |y| try testing.expectEqualSlices(u32, pixels[y * w + 30 ..][0..400], other[y * w + 30 ..][0..400]);
+    };
 }
 
 test "a lit border shines most at the top of a dark box, and is darkest at the bottom of a light one" {

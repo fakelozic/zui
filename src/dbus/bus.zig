@@ -441,38 +441,50 @@ pub const Call = struct {
     answered: bool = false,
     /// A reply was started with `reply` and hasn't been sent: a handler that fails now still owes an answer.
     unsent: bool = false,
+    /// `send` couldn't send it. Without another answer from the handler the caller gets an error.
+    lost: bool = false,
 
     /// Starts the reply. Write the body, then `send`.
     pub fn reply(call: *Call, signature: []const u8) wire.Writer {
         call.answered = true;
         call.unsent = true;
+        call.lost = false;
         return call.conn.reply(call.message, signature);
     }
 
     /// Sends a reply started with `reply`. Nothing is sent if the caller wanted no reply.
-    /// False if it didn't fit.
+    /// False if it didn't fit: answer with `fail`, or leave it, and the caller gets an error.
     pub fn send(call: *Call, w: *wire.Writer) bool {
-        call.unsent = false;
-        if (!call.message.wantsReply()) return true;
-        return call.conn.send(w);
+        const sent = !call.message.wantsReply() or call.conn.send(w);
+        call.unsent = !sent;
+        call.lost = !sent;
+        return sent;
     }
 
-    /// Answers with an empty reply.
+    /// Answers with an empty reply. Nothing happens once the call has its answer.
     pub fn ok(call: *Call) void {
-        call.answered = true;
-        call.conn.replyEmpty(call.message);
+        if (call.settle()) call.conn.replyEmpty(call.message);
     }
 
-    /// Answers with an error.
+    /// Answers with an error, also in place of a reply that was started and not sent. Nothing
+    /// happens once the call has its answer.
     pub fn fail(call: *Call, name: []const u8, text: []const u8) void {
-        call.answered = true;
-        call.conn.fail(call.message, name, text);
+        if (call.settle()) call.conn.fail(call.message, name, text);
     }
 
     /// Keeps the caller to answer later (see `Caller`); no reply is sent now.
     pub fn later(call: *Call) Caller {
-        call.answered = true;
+        _ = call.settle();
         return .of(call.message);
+    }
+
+    /// The call gets its answer now. False if it had one: a caller must never get two.
+    fn settle(call: *Call) bool {
+        const owed = !call.answered or call.unsent;
+        call.answered = true;
+        call.unsent = false;
+        call.lost = false;
+        return owed;
     }
 };
 
@@ -524,9 +536,9 @@ pub const Server = struct {
         if (!eq(u8, m.signature, method.in)) return c.fail(m, errors.invalid_args, "arguments of the wrong type");
         var call: Call = .{ .conn = c, .message = m, .object = o, .args = m.body() };
         method.handler(o.ctx, &call) catch |err| {
-            if (!call.answered or call.unsent) return err;
-            return;
+            if (!call.answered or (call.unsent and !call.lost)) return err;
         };
+        if (call.lost) return c.fail(m, errors.failed, "the answer didn't fit");
         if (!call.answered) c.replyEmpty(m);
     }
 

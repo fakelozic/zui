@@ -482,6 +482,8 @@ pub const Toplevel = struct {
 
     /// Shows a frame from `begin`, with the window geometry if it changed.
     pub fn present(t: *Toplevel, f: *const Frame) Error!void {
+        // Not shown, so nothing of it counts as shown.
+        if (try t.surface.outdated(f)) return t.surface.present(f);
         try t.sendGeometry();
         try t.surface.present(f);
         if (t.picked) |*pk| if (pk.shown == null and std.meta.eql(pk.size, t.window)) {

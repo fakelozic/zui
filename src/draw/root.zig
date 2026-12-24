@@ -48,6 +48,8 @@ pub const dither = @import("dither.zig");
 pub const glow = @import("glow.zig");
 /// Pictures made smaller or bigger, sharply, and kept at that size.
 pub const resize = @import("resize.zig");
+/// Big pictures drawn small, made once.
+pub const smaller = @import("smaller.zig");
 
 /// A colour with straight alpha.
 pub const Color = color.Color;
@@ -77,6 +79,8 @@ pub const Gradient = canvas.Gradient;
 pub const Image = canvas.Image;
 /// Pictures kept at the size they are shown in.
 pub const Fitted = resize.Fitted;
+/// Big pictures kept at the small size they are drawn at, for `ReplayOptions.smaller`.
+pub const Smaller = smaller.Smaller;
 /// The default corner exponent (5, G2).
 pub const g2_exponent = canvas.g2_exponent;
 /// The exponent of a circular corner (2).

@@ -256,7 +256,7 @@ pub const Clipboard = struct {
         errdefer sys.close(c.fd);
         var random: [8]u8 = undefined;
         _ = try sys.check(linux.getrandom(&random, random.len, 0));
-        _ = std.fmt.bufPrint(&c.mark, "{s}{x:0>16}", .{ mark_start, std.mem.readInt(u64, &random, .little) }) catch unreachable;
+        c.mark = markOf(std.mem.readInt(u64, &random, .little));
         c.manager = try globals.bind(conn, p.wl_data_device_manager, 3) orelse 0;
         if (c.manager != 0 and seat != 0) c.device = try p.wl_data_device_manager.get_data_device(conn, c.manager, seat);
         return c;
@@ -433,6 +433,12 @@ pub const Clipboard = struct {
         return new;
     }
 
+    fn markOf(number: u64) [mark_start.len + 16]u8 {
+        var mark: [mark_start.len + 16]u8 = undefined;
+        _ = std.fmt.bufPrint(&mark, "{s}{x:0>16}", .{ mark_start, number }) catch unreachable;
+        return mark;
+    }
+
     // ── copying ──────────────────────────────────────────────────────────────────────────────
 
     /// What `copy` can fail with.
@@ -446,10 +452,13 @@ pub const Clipboard = struct {
         if (c.device == 0) return error.Unsupported;
         var new = try c.make(content.all());
         errdefer c.forget(&new);
-        try p.wl_data_source.offer(c.conn, new.source, &c.mark);
+        // One for each copy: a clipboard manager may offer an older one again, with its mark.
+        const mark = markOf(1 +% (std.fmt.parseInt(u64, c.mark[mark_start.len..], 16) catch unreachable));
+        try p.wl_data_source.offer(c.conn, new.source, &mark);
         try p.wl_data_device.set_selection(c.conn, c.device, new.source, serial);
         c.forgetOwn();
         c.own = new;
+        c.mark = mark;
         // Until the compositor says otherwise.
         c.own_there = true;
     }

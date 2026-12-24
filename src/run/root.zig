@@ -129,6 +129,8 @@ pub fn Runner(comptime State: type) type {
         shipped: text.Fonts,
         cache: text.GlyphCache,
         renderer: text.Renderer,
+        /// Big pictures at the small size they are shown at.
+        smaller: draw.Smaller,
         theme: *const ui.Theme,
         state: *State,
         view: *const fn (*ui.Ui, *State) void,
@@ -153,6 +155,7 @@ pub fn Runner(comptime State: type) type {
                 .shipped = if (options.fonts == null) ui.fonts.inter() else .{},
                 .cache = try .init(gpa, .{}),
                 .renderer = undefined,
+                .smaller = .{ .gpa = gpa },
                 .theme = options.theme orelse theme,
                 .state = state,
                 .view = options.view,
@@ -184,6 +187,7 @@ pub fn Runner(comptime State: type) type {
             r.seat.deinit();
             r.ui.deinit();
             r.cache.deinit();
+            r.smaller.deinit();
             r.* = undefined;
         }
 
@@ -235,6 +239,7 @@ pub fn Runner(comptime State: type) type {
                 draw.replay(&canvas, &r.ui.list, frame.redraw.items(), .{
                     .background = r.theme.background,
                     .text = r.renderer.textRenderer(),
+                    .smaller = &r.smaller,
                 });
                 try r.window.present(&frame);
                 r.presents += 1;

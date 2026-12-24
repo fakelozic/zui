@@ -546,8 +546,7 @@ pub const Surface = struct {
     /// frame then, all of it.
     pub fn present(s: *Surface, f: *const Frame) Error!void {
         const c = &s.display.conn;
-        const size = try s.bufferSize();
-        if (f.width != size[0] or f.height != size[1] or f.scale.per120 != s.wanted().per120) {
+        if (try s.outdated(f)) {
             s.damage_all = true;
             return;
         }
@@ -580,6 +579,12 @@ pub const Surface = struct {
         // What starting up needed isn't needed again: some 100 KB.
         if (!s.shown) os.crew.releaseStack();
         s.shown = true;
+    }
+
+    /// Whether `present` would leave `f` out: its size or scale is no longer the wanted one.
+    pub fn outdated(s: *const Surface, f: *const Frame) Error!bool {
+        const size = try s.bufferSize();
+        return f.width != size[0] or f.height != size[1] or f.scale.per120 != s.wanted().per120;
     }
 
     /// Commits pending state (regions, a role's settings) without a new buffer. With `frame`,

@@ -720,6 +720,7 @@ test "the Glow look's light, painted once and laid in a pane's corner" {
 test "a card and its app icon, sharp at any scale" {
     var fitted: @import("root.zig").Fitted = .{ .gpa = testing.allocator };
     defer fitted.deinit();
+    fitted.begin();
     const from: [64 * 64]u32 = @splat(0xff3355cc);
     const icon: canvas_mod.Image = .{ .pixels = &from, .width = 64, .height = 64 };
     const line = [_][2]f32{ .{ 5, 5 }, .{ 5, 19 }, .{ 19, 19 } };
@@ -741,7 +742,7 @@ test "a card and its app icon, sharp at any scale" {
     var px: [100 * 60]u32 = undefined;
     var c: Canvas = .init(&px, 100, 60, .xrgb8888, scale);
     replay_mod.replayAll(&c, &l, .{ .background = .hex(0x101116) });
-    fitted.end();
+    fitted.trim();
     try testing.expectEqual(1, fitted.kept.items.len);
     try testing.expectEqual(@as(u32, 0xff3355cc), px[30 * 100 + 30]);
 }

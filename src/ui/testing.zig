@@ -67,6 +67,8 @@ pub const Harness = struct {
     fonts: text.Fonts,
     cache: text.GlyphCache,
     renderer: text.Renderer,
+    /// Big pictures drawn small, as `zui.run` keeps them.
+    smaller: draw.Smaller,
     /// The UI under test.
     ui: Ui,
     /// Logical size.
@@ -99,6 +101,7 @@ pub const Harness = struct {
             .fonts = fonts_mod.inter(),
             .cache = try .init(gpa, .{}),
             .renderer = undefined,
+            .smaller = .{ .gpa = gpa },
             .ui = undefined,
             .size = options.size,
             .scale = options.scale,
@@ -117,6 +120,7 @@ pub const Harness = struct {
     pub fn deinit(h: *Harness) void {
         h.ui.deinit();
         h.cache.deinit();
+        h.smaller.deinit();
         h.gpa.free(h.pixels);
         h.* = undefined;
     }
@@ -145,6 +149,7 @@ pub const Harness = struct {
         return .{
             .background = if (h.format == .xrgb8888) h.theme.background else .transparent,
             .text = h.renderer.textRenderer(),
+            .smaller = &h.smaller,
         };
     }
 

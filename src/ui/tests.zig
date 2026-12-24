@@ -580,6 +580,77 @@ test "steady frames allocate nothing (frames 10 to 20, hovering and clicking)" {
     try testing.expectEqual(marks[1], failing.resize_index);
 }
 
+/// Many widgets with ids of the app's own, in any order.
+const Crowd = struct {
+    ids: [600]root.Id = undefined,
+    len: usize = 0,
+    fresh: usize = 0,
+    clicked: root.Id = 0,
+
+    fn view(ui: *Ui, s: *Crowd) void {
+        ui.column(.{});
+        defer ui.end();
+        s.fresh = 0;
+        for (s.ids[0..s.len]) |id| {
+            const st = ui.claim(id, .button, "x") orelse return;
+            std.debug.assert(st.id == id);
+            s.fresh += @intFromBool(st.fresh);
+            // What it is remembered by, to see that each finds its own.
+            if (st.fresh) st.rect = .{ .x = @floatFromInt(id % 1000), .y = 0, .w = 1, .h = 1 };
+            if (st.rect.x != @as(f32, @floatFromInt(id % 1000))) s.clicked = id;
+        }
+    }
+};
+
+test "each widget finds its own state, whatever the order, and new ones and old ones come and go" {
+    var prng: std.Random.DefaultPrng = .init(6);
+    const r = prng.random();
+    for ([_]usize{ std.math.maxInt(usize), 40 }) |limit| {
+        var failing: testing.FailingAllocator = .init(testing.allocator, .{});
+        var h: Harness = undefined;
+        try h.init(failing.allocator(), .{ .check_every_frame = false });
+        defer h.deinit();
+        var s: Crowd = .{};
+        var known: std.AutoHashMapUnmanaged(root.Id, void) = .empty;
+        defer known.deinit(testing.allocator);
+        for (0..60) |n| {
+            var next: Crowd = .{ .len = r.uintAtMost(usize, s.ids.len) };
+            // Half of them from the frame before, the others in steps of 1 or 2^32.
+            for (next.ids[0..next.len], 0..) |*id, i| {
+                const step: u64 = if (n % 3 == 0) 1 << 32 else 1;
+                id.* = if (i < s.len and r.boolean()) s.ids[i] else (n * 1000 + i + 1) * step;
+            }
+            // Without memory for its table it looks through them all.
+            if (n > 30) failing.fail_index = if (limit == 40) failing.alloc_index else std.math.maxInt(usize);
+            r.shuffle(root.Id, next.ids[0..next.len]);
+            var want: usize = 0;
+            for (next.ids[0..next.len]) |id| want += @intFromBool(!known.contains(id));
+            _ = h.frame(Crowd.view, &next) catch |e| {
+                try testing.expect(e == error.OutOfMemory and limit == 40);
+                break;
+            };
+            try testing.expectEqual(want, next.fresh);
+            try testing.expectEqual(0, next.clicked);
+            known.clearRetainingCapacity();
+            for (next.ids[0..next.len]) |id| try known.put(testing.allocator, id, {});
+            s = next;
+        }
+    }
+}
+
+test "the same id twice is an error, however many widgets there are" {
+    var h: Harness = undefined;
+    try h.init(testing.allocator, .{ .check_every_frame = false });
+    defer h.deinit();
+    var s: Crowd = .{ .len = 300 };
+    for (s.ids[0..300], 1..) |*id, i| id.* = i;
+    s.ids[299] = 250;
+    try testing.expectError(error.DuplicateId, h.frame(Crowd.view, &s));
+    s.ids[299] = 300;
+    std.mem.reverse(root.Id, s.ids[0..300]);
+    _ = try h.frame(Crowd.view, &s);
+}
+
 test "a frame that runs out of memory is reported, and the next one is whole" {
     var failing = std.testing.FailingAllocator.init(testing.allocator, .{});
     var h: Harness = undefined;

@@ -200,6 +200,22 @@ test "the item takes its name, follows the watcher and registers; offline when i
     try testing.expect(app.tray.online());
 }
 
+test "started again and again on new connections, the tray goes online each time" {
+    for (0..12) |n| {
+        var c: Conn = undefined;
+        fake = .{};
+        try fake.start(&c, mem.buffers());
+        defer fake.stop(&c);
+        _ = try fake_bus.nextOf(&c); // NameAcquired
+        if (n == 0) app.init(look);
+        // The bus goes away before it answers, so what was asked stays open.
+        try testing.expect(app.tray.start(&c));
+        try testing.expect(app.tray.online());
+        const register = try fake.receiveOther();
+        try testing.expect(register.is(tray.watcher_name, "RegisterStatusNotifierItem"));
+    }
+}
+
 test "a late failure from the watcher that went away leaves the new one's tray online" {
     var c: Conn = undefined;
     try start(&c);

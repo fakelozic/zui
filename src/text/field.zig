@@ -235,7 +235,9 @@ pub const Field = struct {
         const start = f.whole(i);
         if (way == .back or start == i) return start;
         var it: Letters = .{ .s = s, .at = start };
-        return it.next() orelse s.len;
+        // The first is where it starts.
+        while (it.next()) |end| if (end > i) return end;
+        return s.len;
     }
 
     /// `at`, or the start of the letter it is inside of.
@@ -311,6 +313,23 @@ test "field: a step by word stays out of letters made of a sign and marks" {
         try testing.expect(f.caret <= 3 or f.caret >= 10);
     };
     try testing.expectEqual(f.words.items.len, f.caret);
+}
+
+test "field: a step by word goes on from a sign that joins what follows" {
+    const gpa = testing.allocator;
+    var f: Field = .{};
+    defer f.deinit(gpa);
+    // U+0600 makes one letter with what comes after it, but is a word of its own.
+    for ([_][]const u8{ "\u{0600}#", "a \u{0600}# b", "\u{0600}\u{0600}. x" }) |words| {
+        f.set(gpa, words, 0);
+        f.move(.back, .all, false);
+        var before: usize = 0;
+        while (f.caret < words.len) {
+            f.move(.on, .word, false);
+            try testing.expect(f.caret > before);
+            before = f.caret;
+        }
+    }
 }
 
 test "field: a paste that doesn't fit ends with a whole letter" {

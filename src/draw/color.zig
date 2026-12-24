@@ -163,7 +163,8 @@ pub fn luminance(c: Color) f32 {
     return 0.2126 * linear(c.r) + 0.7152 * linear(c.g) + 0.0722 * linear(c.b);
 }
 
-fn linear(v: f32) f32 {
+/// How light one channel is, 0 to 1: sRGB's curve as WCAG 2 has it.
+pub fn linear(v: f32) f32 {
     return if (v <= 0.03928) v / 12.92 else std.math.pow(f32, (v + 0.055) / 1.055, 2.4);
 }
 

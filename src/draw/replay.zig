@@ -16,6 +16,7 @@ const Color = color_mod.Color;
 const DeviceRect = geom.DeviceRect;
 const Canvas = canvas_mod.Canvas;
 const List = list_mod.List;
+const Smaller = @import("smaller.zig").Smaller;
 
 /// Draws text runs. `zui.draw` doesn't know fonts; `zui.text` provides this (its `Renderer`). The
 /// run is drawn onto `canvas`, whose clip is already set.
@@ -62,6 +63,8 @@ pub const Options = struct {
     background: Color = .transparent,
     /// Text runs are skipped without one.
     text: ?TextRenderer = null,
+    /// Keeps big pictures at the small size they are drawn at. The pixels are the same with and without.
+    smaller: ?*Smaller = null,
     /// Repaints of `split_area` pixels and more are shared with these threads. The pixels are the
     /// same with and without.
     helpers: ?Helpers = null,
@@ -101,6 +104,7 @@ fn covers(cmd: *const list_mod.Command, area: DeviceRect, scale: geom.Scale) boo
 pub fn replay(c: *Canvas, l: *const List, dirty: []const DeviceRect, opts: Options) void {
     const saved = c.clip;
     defer c.clip = saved;
+    if (dirty.len > 0) if (opts.smaller) |s| s.prepare(l, saved.meet(c.whole()), c.scale, dirty);
     // Several rectangles walk the list several times: where each command lands is worked out once.
     var buf: [2048]DeviceRect = undefined;
     const lands: ?[]const DeviceRect = if (dirty.len > 1 and l.commands.items.len <= buf.len) placesOf(l, c, &buf) else null;
@@ -250,7 +254,10 @@ fn draw(c: *Canvas, l: *const List, cmd: *const list_mod.Command, opts: Options)
                 if (!r.drawKnown.?(r.ctx, c, t, l.textOf(t))) split.missed.store(true, .monotonic);
             } else r.drawRun(r.ctx, c, t, l.textOf(t));
         },
-        .image => |i| c.image(i.rect, i.radius, i.exponent, i.image, i.opacity),
+        .image => |i| {
+            const known = if (opts.smaller) |s| s.look(i.image, i.rect.snap(c.scale)) else null;
+            c.image(i.rect, i.radius, i.exponent, known orelse i.image, i.opacity);
+        },
         .path => |*p| {
             const pts = l.pointsOf(p);
             const ends = l.endsOf(p);
