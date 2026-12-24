@@ -30,7 +30,7 @@ Every change an app might notice, newest first. Breaking changes say how to migr
   most, not 221, and are kept for any radius up to 32 device pixels.
 - What an opaque box or gradient hides isn't painted: a caret that blinks in a field no longer paints the page and the card
   under it first. `draw.covers`.
-- A frame is built in a third less time and compared with the last one in a fifth to a quarter less. **Migration** —
+- A frame is built in a third to a half less time and compared with the last one in a fifth to a quarter less. **Migration** —
   `draw.list.hashCommand` takes a seed and returns the number, instead of feeding a `Wyhash`.
 - **Migration** — `draw.canvas.coverage` is gone, and `Shape.solidSpan` counts from the edge, not from half a pixel in
   (pass 0 for 0.5). `Shape.near(x, y, 0).cover(0)` is a pixel's coverage.

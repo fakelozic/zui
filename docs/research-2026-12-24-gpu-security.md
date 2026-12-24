@@ -83,6 +83,9 @@ The painter won't start if one of these locks doesn't hold. Chromium's GPU proce
 [a list like it](https://chromium.googlesource.com/chromium/src/+/HEAD/sandbox/policy/linux/bpf_gpu_policy_linux.cc), a much longer
 one (source). A shorter one is possible because the painter does one thing.
 
+There is also less in there to misuse. Beside NVIDIA's driver the system's EGL loads Mesa's too, and LLVM with it. The painter keeps those
+out when the card is NVIDIA's: 28 MB less code in the process (measured).
+
 What would be left to someone inside: what apps show while they are there, and the driver. That is why apps on the internet get
 a painter of their own (section 5).
 

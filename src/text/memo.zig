@@ -25,7 +25,8 @@ pub fn serial() Serial {
     return std.math.cast(Serial, given.fetchAdd(1, .monotonic) + 1) orelse 0;
 }
 
-/// A table of `slots` (a power of two) answers, each in the one place its key goes to.
+/// A table of `slots` (a power of two) answers, each in one of the two places its key goes to. With only one, two answers a
+/// page needs could push each other out in every frame, and each was looked up in the font again every time.
 fn Table(comptime V: type, comptime slots: usize) type {
     return struct {
         const Self = @This();
@@ -35,28 +36,40 @@ fn Table(comptime V: type, comptime slots: usize) type {
             value: Atomic(V) = .init(0),
             /// Odd while the entry is being written.
             turn: Atomic(u32) = .init(0),
+
+            inline fn read(e: *Entry, key: u64) ?V {
+                const turn = e.turn.load(.acquire);
+                // Each of these loads comes after the one before it. Whoever sees a new key or value
+                // sees the turn that was taken to write it.
+                const found = e.key.load(.acquire);
+                const value = e.value.load(.acquire);
+                if (found != key or turn & 1 != 0 or e.turn.load(.monotonic) != turn) return null;
+                return value;
+            }
         };
         entries: [slots]Entry = @splat(.{}),
 
-        fn at(t: *Self, key: u64) *Entry {
+        inline fn at(key: u64) usize {
             const shift = comptime @as(u7, 64) - std.math.log2_int(usize, slots);
-            return &t.entries[@intCast((key *% 0x9E3779B97F4A7C15) >> shift)];
+            return @intCast((key *% 0x9E3779B97F4A7C15) >> shift);
         }
 
-        /// The answer for `key`, if it is there.
+        /// The answer for `key`, if it is in the first of its places. Short, as it is inlined where text is measured.
         inline fn get(t: *Self, key: u64) ?V {
-            const e = t.at(key);
-            const turn = e.turn.load(.acquire);
-            // Each of these loads comes after the one before it. Whoever sees a new key or value
-            // sees the turn that was taken to write it.
-            const found = e.key.load(.acquire);
-            const value = e.value.load(.acquire);
-            if (found != key or turn & 1 != 0 or e.turn.load(.monotonic) != turn) return null;
-            return value;
+            return t.entries[at(key)].read(key);
+        }
+
+        /// The answer from its other place, for before the font is asked.
+        fn getOther(t: *Self, key: u64) ?V {
+            return t.entries[at(key) ^ 1].read(key);
         }
 
         fn put(t: *Self, key: u64, value: V) void {
-            const e = t.at(key);
+            const i = at(key);
+            const one = &t.entries[i];
+            const two = &t.entries[i ^ 1];
+            // The one written less often, so they take turns.
+            const e = if (one.key.load(.monotonic) == key or one.turn.load(.monotonic) <= two.turn.load(.monotonic)) one else two;
             const turn = e.turn.load(.monotonic);
             if (turn & 1 != 0 or e.turn.cmpxchgStrong(turn, turn +% 1, .acquire, .monotonic) != null) return;
             e.key.store(key, .release);
@@ -73,9 +86,15 @@ var letters: Table(u64, 512) = .{};
 var sequences: Table(u32, 256) = .{};
 var pairs: Table(u32, 4096) = .{};
 
-/// The glyph and advance of `code` in the face `face`, if known.
+/// The glyph and advance of `code` in the face `face`, if known and in the first place it may be in.
 pub inline fn letter(face: Serial, code: u21) ?Letter {
     const v = letters.get(@as(u64, face) << 32 | code) orelse return null;
+    return .{ .glyph = @truncate(v >> 32), .advance = @bitCast(@as(u32, @truncate(v))) };
+}
+
+/// The same from the second place such an answer may be in. Look there before asking the font.
+pub fn letterElsewhere(face: Serial, code: u21) ?Letter {
+    const v = letters.getOther(@as(u64, face) << 32 | code) orelse return null;
     return .{ .glyph = @truncate(v >> 32), .advance = @bitCast(@as(u32, @truncate(v))) };
 }
 
@@ -87,7 +106,7 @@ pub fn putLetter(face: Serial, code: u21, l: Letter) void {
 /// What a run of characters that may be one emoji stands for, if known. `key` is a hash of the font's
 /// number and the characters, not 0.
 pub inline fn sequence(key: u64) ?u32 {
-    return sequences.get(key);
+    return sequences.get(key) orelse sequences.getOther(key);
 }
 
 /// Remembers `sequence`.
@@ -99,9 +118,14 @@ fn pairKey(face: Serial, left: u16, right: u16) u64 {
     return @as(u64, face) << 32 | @as(u32, left) << 16 | right;
 }
 
-/// The kerning between two glyphs of the face `face`, in font units, if known.
+/// The kerning between two glyphs of the face `face`, in font units, if known and in the first place it may be in.
 pub inline fn pair(face: Serial, left: u16, right: u16) ?f32 {
     return @bitCast(pairs.get(pairKey(face, left, right)) orelse return null);
+}
+
+/// The same from the second place such an answer may be in. Look there before asking the font.
+pub fn pairElsewhere(face: Serial, left: u16, right: u16) ?f32 {
+    return @bitCast(pairs.getOther(pairKey(face, left, right)) orelse return null);
 }
 
 /// Remembers `pair`.

@@ -119,6 +119,14 @@ pixel with the canvas's. It needs a card and shows nothing on the screen; withou
 One case is further off: ink on ink, such as a word that crosses another. The shape says which box it lies on, not which word, so
 the pixels where both have an edge are up to 15 of 255 lighter or darker.
 
-On an RTX 3060, a 1080p page with 200 lines of text went from the app's draw list to the finished picture in 0.31 ms (p95 0.49), over
-the socket and back. The painter was ready 58 ms after it was started, and 0.23 s after a first connection that systemd had
-to start it for (2026-12-24, ReleaseSafe).
+## What it costs
+
+On an RTX 3060 (24 December 2026, ReleaseSafe), a 1080p page with 200 lines of text goes from the app's draw list to the finished
+picture in 0.26 ms (p95 0.45), over the socket and back. One processor core paints the same page in 1.1 ms. For twenty cards with
+shadows, icons and switches at 4K the card takes 0.6 ms and the processor 8.
+
+The painter has 13 MB of its own for all apps together, nearly all of it the driver's, and is ready 60 ms after it was
+started. The first time, and after an update of the driver, that is a quarter of a second: the driver compiles the shader,
+and the painter starts itself once more so as not to keep the 50 MB that took. With NVIDIA's card it loads NVIDIA's driver only.
+
+An app writes its frames straight into the memory it shares with the painter, and keeps 8 bytes for each letter on the page.

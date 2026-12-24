@@ -79,9 +79,14 @@ pub const Face = struct {
     }
 
     /// The kerning between two glyphs, in font units.
-    pub fn kern(f: *const Face, left: u16, right: u16) f32 {
-        const k = if (f.kerning) |*k| k else return 0;
-        if (memo.pair(f.serial, left, right)) |known| return known;
+    pub inline fn kern(f: *const Face, left: u16, right: u16) f32 {
+        if (f.kerning == null) return 0;
+        return memo.pair(f.serial, left, right) orelse f.askKern(left, right);
+    }
+
+    noinline fn askKern(f: *const Face, left: u16, right: u16) f32 {
+        if (memo.pairElsewhere(f.serial, left, right)) |known| return known;
+        const k = &f.kerning.?;
         const found = if (f.font.variation) |*v| k.pairVaried(left, right, v) else @as(f32, @floatFromInt(k.pair(left, right)));
         memo.putPair(f.serial, left, right, found);
         return found;
@@ -89,8 +94,12 @@ pub const Face = struct {
 
     /// The glyph for `code` and how far the pen moves after it, in font units: what
     /// `font.glyphIndex` and `font.advance` give, remembered.
-    pub fn letter(f: *const Face, code: u21) memo.Letter {
-        if (memo.letter(f.serial, code)) |known| return known;
+    pub inline fn letter(f: *const Face, code: u21) memo.Letter {
+        return memo.letter(f.serial, code) orelse f.askLetter(code);
+    }
+
+    noinline fn askLetter(f: *const Face, code: u21) memo.Letter {
+        if (memo.letterElsewhere(f.serial, code)) |known| return known;
         const glyph = f.font.glyphIndex(code);
         const found: memo.Letter = .{ .glyph = glyph, .advance = f.font.advance(glyph) };
         memo.putLetter(f.serial, code, found);
