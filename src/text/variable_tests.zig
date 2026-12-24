@@ -348,9 +348,11 @@ test "an instance's ink is where it was laid out, at 1x, 1.25x and 1.5x" {
     const fonts = try instances();
     var cache: GlyphCache = try .init(gpa, .{});
     defer cache.deinit();
-    var renderer: render.Renderer = .{ .fonts = &fonts, .cache = &cache };
+    var still: GlyphCache = try .init(gpa, .{ .grid = .off });
+    defer still.deinit();
     var pixels: [96 * 48]u32 = undefined;
-    for ([_]draw.Scale{ .one, .{ .per120 = 150 }, .{ .per120 = 180 } }) |scale| for (0..fonts.count) |id| {
+    for ([_]*GlyphCache{ &still, &cache }) |by| for ([_]draw.Scale{ .one, .{ .per120 = 150 }, .{ .per120 = 180 } }) |scale| for (0..fonts.count) |id| {
+        var renderer: render.Renderer = .{ .fonts = &fonts, .cache = by };
         const face = fonts.get(@intCast(id));
         const s = scale.factor();
         const size: f32 = 22;
@@ -359,6 +361,7 @@ test "an instance's ink is where it was laid out, at 1x, 1.25x and 1.5x" {
         for ([_]f32{ 6, 6.2, 6.45, 6.8 }) |x| {
             @memset(&pixels, 0xff000000);
             var canvas: draw.Canvas = .init(&pixels, 96, 48, .xrgb8888, scale);
+            canvas.tone = .plain; // so that numbers are coverage
             _ = renderer.drawText(&canvas, .{ .face = @intCast(id), .size = size }, x, 1.3, .white, "H", null);
             const baseline: usize = @intFromFloat(@round((1.3 + face.ascent(size)) * s));
             var ink: f64 = 0;
@@ -373,10 +376,11 @@ test "an instance's ink is where it was laid out, at 1x, 1.25x and 1.5x" {
                 if (row >= baseline) try testing.expectEqual(@as(u32, 0), v);
             };
             try testing.expect(above > 120); // a hairline at weight 180 is under a pixel wide
-            // Its centre is within the quarter pixel glyphs are placed to.
+            // Its centre is within the quarter pixel glyphs are placed to, and the quarter its strokes may move.
             const want = (x + shape.moment[0] / shape.area * face.perUnit(size)) * s;
             const off = want - centre / ink;
-            try testing.expect(off > -0.03 and off < 0.28);
+            const most: f64 = if (by == &still) 0 else by.grid.sideways;
+            try testing.expect(off > -0.03 - most and off < 0.28 + most);
         }
     };
 }

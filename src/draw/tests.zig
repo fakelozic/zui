@@ -717,6 +717,32 @@ test "the Glow look's light, painted once and laid in a pane's corner" {
     try testing.expect(pixels[pixels.len - 1] != ground);
 }
 
+test "a symbol from its SVG's path and from code are the same, and round at any size" {
+    var a: List = .init(testing.allocator);
+    defer a.deinit();
+    const at: Rect = .{ .x = 4, .y = 4, .w = 240, .h = 240 };
+    var l = &a;
+    // snippet: curves
+    // A magnifying glass, as its SVG file has it. As smooth at 400 pixels as at 24.
+    try l.svg(at, .{ 24, 24 }, "M4 11a7 7 0 1 0 14 0a7 7 0 1 0-14 0M16 16l5 5", .{ .stroke = .white, .stroke_width = 1.5 });
+    // The same from code.
+    var pen = l.pen(at, .{ 24, 24 });
+    pen.circle(.{ 11, 11 }, .{ 7, 7 });
+    pen.moveTo(.{ 16, 16 });
+    pen.lineTo(.{ 21, 21 });
+    try pen.finish(.{ .stroke = .white, .stroke_width = 1.5 });
+    // end-snippet
+    // How far every cut lies from the circle, in logical pixels.
+    var n: usize = 0;
+    for (l.points.items) |p| {
+        if (p[0] >= 16 and p[1] >= 16) continue;
+        n += 1;
+        try testing.expectApproxEqAbs(@as(f32, 70), std.math.hypot(p[0] - 11, p[1] - 11) * 10, 0.02);
+    }
+    // Two circles of 70 pixels, cut to a hundredth of a pixel: over 90 lines each.
+    try testing.expect(n > 180);
+}
+
 test "a card and its app icon, sharp at any scale" {
     var fitted: @import("root.zig").Fitted = .{ .gpa = testing.allocator };
     defer fitted.deinit();

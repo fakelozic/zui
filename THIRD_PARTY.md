@@ -18,7 +18,7 @@ licences. Each is listed here with where it lives in this repository and what wa
   - area left of the buffer is added to its first column, so a shape cut by the left edge still
     covers the right pixels;
   - non-finite and very large coordinates are refused or clamped, for damaged fonts;
-  - cubic curve flattening added next to the quadratic one.
+  - cubic curve flattening added next to the quadratic one, and both cut curves finer.
 
 ## Wayland protocol files (MIT, and the older MIT-style licence of wlroots)
 

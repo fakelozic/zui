@@ -3,6 +3,7 @@
 //! - `Color`, `Rect`, `DeviceRect`, `Scale`: the shared types (color.zig, geom.zig). Logical pixels
 //!   in, device pixels out; box edges and 1 px borders snap to whole device pixels.
 //! - `List`: one frame's drawing commands as plain data (list.zig).
+//! - `List.svg`, `Pen`: shapes with curves, cut to the size they are drawn at (pen.zig).
 //! - `Damage`, `Region`, `BufferAge`: what changed and what each buffer must redraw (damage.zig).
 //! - `Change`, `Todo`, `Move`: a scrolled list's pixels are moved, not drawn again (shift.zig).
 //! - `Glide`: what moved since the last frame, to be drawn between pixels (glide.zig).
@@ -28,6 +29,8 @@ pub const raster = @import("raster.zig");
 pub const canvas = @import("canvas.zig");
 /// The draw list and its commands.
 pub const list = @import("list.zig");
+/// Shapes with curves, from code or from an SVG's path data.
+pub const pen = @import("pen.zig");
 /// Damage tracking: regions, fingerprints, buffer age.
 pub const damage = @import("damage.zig");
 /// Scrolling: moving the pixels that only went up or down.
@@ -65,6 +68,8 @@ pub const Scale = geom.Scale;
 pub const Raster = raster.Raster;
 /// The CPU canvas.
 pub const Canvas = canvas.Canvas;
+/// How edges are mixed with what is under them (`Canvas.tone`).
+pub const Tone = canvas.Tone;
 /// XRGB8888 or ARGB8888.
 pub const Format = canvas.Format;
 /// Fill, border, radius and corner exponent of a box.
@@ -87,6 +92,10 @@ pub const g2_exponent = canvas.g2_exponent;
 pub const circle_exponent = canvas.circle_exponent;
 /// A frame's drawing commands.
 pub const List = list.List;
+/// Draws a shape with curves into a list (`List.pen`).
+pub const Pen = pen.Pen;
+/// Whether an SVG's path data has no mistake, found while compiling.
+pub const svgOk = pen.svgOk;
 /// One drawing command.
 pub const Command = list.Command;
 /// A set of dirty rectangles.

@@ -10,6 +10,20 @@ Every change an app might notice, newest first. Breaking changes say how to migr
   `zui.android`, `module("zui")` for the zui it was built with, and `path("kotlin")` for what was
   `src/android/kotlin`. In the code, `zui.android.X` is now `@import("zui_roid").X`. Names, JNI symbols and
   `ZuiActivity` are the same.
+- Everything is drawn better, and looks a little different without a change in your app:
+  - Letters are fitted to the pixel grid, up to 72 device pixels an em: level strokes lie on whole pixels, and
+    letters are as tall as in a browser on Linux (FreeType's light hinting). No width changes. `text.Grid`,
+    `run.Options.grid`, `GlyphCache.Options.grid`; `.off` has them as before.
+  - Edges are mixed a little by light, so light words on a dark window are no longer too thin. `draw.Tone`,
+    `run.Options.tone`, `Canvas.tone`; `.plain` has them as before.
+  - The edges of round corners, circles and lines cover what they really cover of each pixel, not half a pixel less the
+    distance. They are smoother where they slant, and hairlines as light as they are thin.
+  - Curves in letters and emoji are cut finer: big ones no longer show corners.
+- `List.svg` draws an SVG's path data and `List.pen` a shape with curves from code, both cut for the size they are drawn
+  at: no corners when an icon is big. `draw.Pen`, `draw.svgOk`. Paths of over 512 device pixels are drawn now.
+- Icons drawn with lines take a quarter less time at 100% and half at 200%, round boxes about a third less.
+- **Migration** — `draw.canvas.coverage` is gone, and `Shape.solidSpan` counts from the edge, not from half a pixel in
+  (pass 0 for 0.5). `Shape.near(x, y, 0).cover(0)` is a pixel's coverage.
 - Edges from faint to sharp: `Border.on(fill, strength)` and `Border.lit`, one device pixel wide, by their contrast with
   the box they are on. `Border.over`, `Border.bottom`, `Border.hairline`. See docs/concepts/drawing.md.
 - Sharp symbols: `PathStyle.sharp` puts a symbol's straight lines on whole pixels at every scale. `Canvas.symbol`.
@@ -41,8 +55,7 @@ Every change an app might notice, newest first. Breaking changes say how to migr
 - Fixed on Android: when an app's activity is made again before the old one is gone, each hears its own insets, theme and
   back, and the old one's thread ends before the new one starts: both used the app's one state.
 - Fixed: a file whose name is longer than 234 bytes can be saved (`os.private_file`).
-- Fixed: a big symbol with `sharp` lost its fill a little sooner than a soft one. Both are drawn now as long as their
-  lines fit in 512 device pixels.
+- Fixed: a big symbol with `sharp` lost its fill a little sooner than a soft one.
 - Fixed: Ctrl+Right stays no longer in front of a sign that joins what follows it (Arabic's number sign).
 - Fixed: an older copy of the app's own, offered again by a clipboard manager, is pasted as it was, not as the newest one.
 - Fixed: a window frame left out because the size changed sends no window geometry, and a size the app picked doesn't

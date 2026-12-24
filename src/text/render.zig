@@ -142,8 +142,8 @@ pub const Renderer = struct {
     /// glyphs up, and gives null at the first one that isn't there.
     fn paint(fonts: *const layout.Fonts, cache: anytype, canvas: *draw.Canvas, run: *const draw.list.Text, words: []const u8) ?f32 {
         const style: layout.Style = .{ .face = run.face, .size = run.size, .spacing = run.spacing, .tabular = run.tabular };
-        const color = run.color.premultiplied();
-        if (color.a == 0) return layout.measure(fonts, style, words);
+        const ink: draw.canvas.Ink = .init(run.color.premultiplied(), canvas.tone);
+        if (ink.color.a == 0) return layout.measure(fonts, style, words);
         const s = canvas.scale.factor();
         const px_size = run.size * s;
         // The baseline on a whole device pixel: text stays sharp at 1.25× and 1.5×.
@@ -167,10 +167,10 @@ pub const Renderer = struct {
                 cache.get(run.face, face, px_size, p.glyph, quarter) orelse continue;
             if (g.w == 0) continue;
             if (part != 0) {
-                drawBetween(canvas, draw.geom.toInt(whole) + g.left, baseline + g.top, &g, part, color);
+                drawBetween(canvas, draw.geom.toInt(whole) + g.left, baseline + g.top, &g, part, &ink);
                 continue;
             }
-            canvas.mask(draw.geom.toInt(whole) + g.left, baseline + g.top, g.w, g.h, g.coverage, g.w, color);
+            canvas.letter(draw.geom.toInt(whole) + g.left, baseline + g.top, g.w, g.h, g.coverage, g.w, &ink);
         }
         return pen.x;
     }
@@ -195,13 +195,13 @@ pub const Renderer = struct {
 
 /// Draws a glyph `part` / 256 of a pixel lower than `y`: each row takes that much from the row
 /// above it. A few rows at a time, so it needs no memory of its own.
-fn drawBetween(canvas: *draw.Canvas, x: i32, y: i32, g: *const cache_mod.Glyph, part: u8, color: draw.Premul) void {
+fn drawBetween(canvas: *draw.Canvas, x: i32, y: i32, g: *const cache_mod.Glyph, part: u8, ink: *const draw.canvas.Ink) void {
     const V = @Vector(16, u16);
     const w: usize = g.w;
     const none: [2048]u8 = @splat(0);
     var buf: [4096]u8 = undefined;
     // Wider than any letter on a screen.
-    if (w > none.len) return canvas.mask(x, y, g.w, g.h, g.coverage, g.w, color);
+    if (w > none.len) return canvas.letter(x, y, g.w, g.h, g.coverage, g.w, ink);
     const up: u16 = part;
     const stay: u16 = 256 - up;
     const rows = buf.len / w;
@@ -220,7 +220,7 @@ fn drawBetween(canvas: *draw.Canvas, x: i32, y: i32, g: *const cache_mod.Glyph, 
             }
             while (k < w) : (k += 1) out[k] = @intCast((here[k] * stay + above[k] * up + 128) >> 8);
         }
-        canvas.mask(x, y + @as(i32, @intCast(top)), g.w, @intCast(n), buf[0 .. n * w], w, color);
+        canvas.letter(x, y + @as(i32, @intCast(top)), g.w, @intCast(n), buf[0 .. n * w], w, ink);
     }
 }
 

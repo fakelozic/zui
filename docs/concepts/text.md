@@ -373,6 +373,16 @@ font's `tnum` feature, so it works with any font.
   allocate nothing.
 - **Baselines** snap to whole device pixels, so text stays sharp at 1.5×. Text that moves glides
   between them until it stops ([Gliding](drawing.md#gliding)).
+- **Letters are fitted to the pixels** (`text.Grid`). On a 1× screen a stroke is 1.3 pixels thick, and one that starts
+  between two pixels is grey on both sides. So the level strokes go to whole pixels: first the lines all letters share
+  (baseline, "x" height, capitals), then the bars of "e" and "A". The heights are those FreeType's light hinting gives,
+  which browsers and Electron apps show on Linux: 14 px Inter has an "x" of 8 pixels, not 7.7, and an "H" of 11. An
+  upright stroke moves by a quarter of a pixel at most. Widths and spacing stay the font's, so `measure` says the same
+  with and without. Up to 40 device pixels an em letters are fitted in full, from 72 not at all, and in between less and
+  less, so growing text never jumps. `Grid.off` draws the font as it is; with `zui.run`, set `Options.grid`, and with a
+  cache of your own `GlyphCache.Options.grid`.
+- **Contrast**: letters are mixed with what is under them a little by light, so that light words on dark aren't
+  too thin ([Contrast](drawing.md#contrast)).
 
 Draw lists store text as plain bytes. `text.Renderer` is the bridge: pass
 `renderer.textRenderer()` to `draw.replay` and it draws the text commands.

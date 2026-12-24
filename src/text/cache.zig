@@ -28,6 +28,8 @@
 const std = @import("std");
 const draw = @import("draw");
 const layout = @import("layout.zig");
+const grid_mod = @import("grid.zig");
+const Grid = grid_mod.Grid;
 const pictures_mod = @import("pictures.zig");
 
 /// A cached glyph's coverage: `w` × `h` bytes, its top-left `left`, `top` device pixels from the
@@ -62,6 +64,8 @@ pub const GlyphCache = struct {
         /// The most bytes of emoji kept, four for each pixel. Nothing until the first is drawn, and then
         /// as much as is drawn: 200 at 14 px and 2x are 1 MB.
         picture_bytes: usize = 8 << 20,
+        /// How letters are fitted to the pixel grid; `.off` draws them as the font has them.
+        grid: Grid = .{},
     };
 
     /// The smallest step the arena grows by.
@@ -82,6 +86,8 @@ pub const GlyphCache = struct {
         top: i16 = 0,
     };
 
+    const Met = struct { face: layout.FaceId, variation: u32, zones: grid_mod.Zones };
+
     /// Where the arena and scratch come from, as they grow.
     gpa: std.mem.Allocator,
     entries: []Entry,
@@ -98,6 +104,13 @@ pub const GlyphCache = struct {
     /// The emoji (pictures.zig).
     pictures: pictures_mod.Pictures = .{},
     max_picture_bytes: usize,
+    /// How letters are fitted (`Options.grid`). Call `clear` after changing it.
+    grid: Grid,
+    /// The glyph being rasterised.
+    outline: grid_mod.Outline,
+    /// The faces met last, and how many there have been.
+    faces: [8]Met = undefined,
+    faces_met: usize = 0,
     /// How many glyphs were rasterised (not found): for tests and tuning.
     rasterised: u64 = 0,
     // Where the last `raster` put its trimmed box in the mask.
@@ -112,7 +125,7 @@ pub const GlyphCache = struct {
         const most = std.math.ceilPowerOfTwo(u32, @max(opts.max_slots, slots)) catch return error.OutOfMemory;
         const entries = try gpa.alloc(Entry, slots);
         @memset(entries, .{});
-        return .{ .gpa = gpa, .entries = entries, .max_slots = most, .max_bytes = opts.bytes, .max_side = opts.max_side, .max_picture_bytes = opts.picture_bytes };
+        return .{ .gpa = gpa, .entries = entries, .max_slots = most, .max_bytes = opts.bytes, .max_side = opts.max_side, .max_picture_bytes = opts.picture_bytes, .grid = opts.grid, .outline = .{ .gpa = gpa } };
     }
 
     /// Doubles the slot table, keeping every glyph (their coverage stays where it is). False at
@@ -138,6 +151,7 @@ pub const GlyphCache = struct {
         c.gpa.free(c.arena);
         c.gpa.free(c.mask);
         c.gpa.free(c.acc);
+        c.outline.deinit();
         c.pictures.deinit(c.gpa);
         c.* = undefined;
     }
@@ -176,6 +190,7 @@ pub const GlyphCache = struct {
     /// Forgets every glyph and emoji (after fonts change).
     pub fn clear(c: *GlyphCache) void {
         c.forget();
+        c.faces_met = 0;
         c.pictures.clear();
     }
 
@@ -236,7 +251,7 @@ pub const GlyphCache = struct {
         if (c.lookUp(key, variation)) |e| return if (e.at == refused) null else c.glyphOf(e.*);
         var slot = c.slotOf(key, variation);
         // Drawn at the key's size, so every size in the step looks the same (ZUI-19).
-        const e = c.raster(face, @as(f32, @floatFromInt(size_key)) / 16, id, quarter) catch |err| switch (err) {
+        const e = c.raster(face_id, face, @as(f32, @floatFromInt(size_key)) / 16, id, quarter) catch |err| switch (err) {
             // There may be some next time.
             error.OutOfMemory => return null,
             error.Refused => return c.refuse(key, variation),
@@ -293,63 +308,46 @@ pub const GlyphCache = struct {
         };
     }
 
-    /// How finely a variable font's curves are drawn (`draw.Raster.fineness`): twice the lines of a
-    /// static face, whose look this leaves alone. Against 16x supersampling, at 64 px the edge
-    /// pixels more than 10 levels (of 255) off went from 20% to 1% (2026-12-12).
-    const varied_fineness = 48;
-
     /// The least coverage that isn't rounded to none.
     const inked = 0.5 / 255.0;
 
-    /// How far an outline reaches, in font units: a sink for `Font.outline`. A curve stays between its
-    /// points, so they are enough. The box in the font's own header isn't asked: an instance's points
-    /// are elsewhere, and a font may say it wrong.
-    const Reach = struct {
-        lo: [2]f32 = @splat(std.math.inf(f32)),
-        hi: [2]f32 = @splat(-std.math.inf(f32)),
-
-        fn add(b: *Reach, x: f32, y: f32) void {
-            b.lo = .{ @min(b.lo[0], x), @min(b.lo[1], y) };
-            b.hi = .{ @max(b.hi[0], x), @max(b.hi[1], y) };
-        }
-        /// See `draw.Raster`.
-        pub fn moveTo(b: *Reach, x: f32, y: f32) void {
-            b.add(x, y);
-        }
-        /// See `draw.Raster`.
-        pub fn lineTo(b: *Reach, x: f32, y: f32) void {
-            b.add(x, y);
-        }
-        /// See `draw.Raster`.
-        pub fn quadTo(b: *Reach, x1: f32, y1: f32, x: f32, y: f32) void {
-            b.add(x1, y1);
-            b.add(x, y);
-        }
-        /// See `draw.Raster`.
-        pub fn close(_: *Reach) void {}
-    };
+    /// The shared heights of a face, measured at its first letter.
+    fn zonesOf(c: *GlyphCache, face_id: layout.FaceId, face: *const layout.Face) error{OutOfMemory}!*const grid_mod.Zones {
+        const variation = face.variationKey();
+        for (c.faces[0..@min(c.faces_met, c.faces.len)]) |*m| if (m.face == face_id and m.variation == variation) return &m.zones;
+        // The oldest makes room: a weight that glides passes many.
+        const zones: grid_mod.Zones = try .of(&face.font, &c.outline);
+        const m = &c.faces[c.faces_met % c.faces.len];
+        c.faces_met += 1;
+        m.* = .{ .face = face_id, .variation = variation, .zones = zones };
+        return &m.zones;
+    }
 
     /// Rasterises into a box the outline fits in, then keeps only the inked part. The box used to be
     /// guessed from the advance, which cut off accents: they have none, and lie left of the pen.
-    fn raster(c: *GlyphCache, face: *const layout.Face, px_size: f32, id: u16, quarter: u2) error{ OutOfMemory, Refused }!Entry {
+    fn raster(c: *GlyphCache, face_id: layout.FaceId, face: *const layout.Face, px_size: f32, id: u16, quarter: u2) error{ OutOfMemory, Refused }!Entry {
         c.rasterised += 1;
         const f = &face.font;
         const per_unit = px_size / f.units_per_em;
         const shift = @as(f32, @floatFromInt(quarter)) / 4;
-        var reach: Reach = .{};
-        f.outline(id, &reach, .identity) catch return error.Refused;
+        const zones = if (Grid.strength(px_size) > 0 and (c.grid.level or c.grid.sideways > 0)) try c.zonesOf(face_id, face) else null;
+        const o = &c.outline;
+        o.reset();
+        f.outline(id, o, .identity) catch return error.Refused;
+        if (o.short) return error.OutOfMemory;
         // No outline: a space.
-        if (reach.lo[0] > reach.hi[0]) {
+        if (o.empty()) {
             c.raster_w = 0;
             c.trim_x = 0;
             c.trim_y = 0;
             return .{ .w = 0, .h = 0, .left = 0, .top = 0 };
         }
+        const warps: grid_mod.Warps = if (zones) |z| c.grid.warps(z, o, per_unit, shift, f.advance(id)) else .{};
         // From the pen to the box's left and top, whole pixels, with one to spare for rounding.
-        const lead_f = @ceil(-reach.lo[0] * per_unit - shift) + 1;
-        const above_f = @ceil(reach.hi[1] * per_unit) + 1;
-        const w_f = lead_f + @ceil(reach.hi[0] * per_unit + shift) + 1;
-        const h_f = above_f + @ceil(-reach.lo[1] * per_unit) + 1;
+        const lead_f = @ceil(-warps.across.at(o.lo[0] * per_unit) - shift) + 1;
+        const above_f = @ceil(warps.up.at(o.hi[1] * per_unit)) + 1;
+        const w_f = lead_f + @ceil(warps.across.at(o.hi[0] * per_unit) + shift) + 1;
+        const h_f = above_f + @ceil(-warps.up.at(o.lo[1] * per_unit)) + 1;
         // Said so that a NaN is refused too.
         const most: f32 = @floatFromInt(c.max_side);
         if (!(w_f <= most and h_f <= most and @abs(lead_f) < 16384 and @abs(above_f) < 16384)) return error.Refused;
@@ -364,8 +362,7 @@ pub const GlyphCache = struct {
         r.scale = per_unit;
         r.origin_x = lead_f + shift;
         r.origin_y = above_f;
-        if (f.variation != null) r.fineness = varied_fineness;
-        f.outline(id, &r, .identity) catch return error.Refused;
+        o.draw(&r, &warps);
         r.finish(m);
         var x0 = box_w;
         var x1: usize = 0;
@@ -610,8 +607,10 @@ test "no ink is cut off: accents, which lie left of the pen, wide letters and bi
     _ = try fonts.add(@embedFile("inter_medium"));
     _ = try fonts.add(@embedFile("inter_variable"));
     try fonts.vary(1, &.{.{ .tag = "wght".*, .value = 650 }});
-    var cache: GlyphCache = try .init(gpa, .{});
+    var cache: GlyphCache = try .init(gpa, .{ .grid = .off });
     defer cache.deinit();
+    var fitted: GlyphCache = try .init(gpa, .{});
+    defer fitted.deinit();
     const side = 1600;
     const acc = try gpa.alloc(f32, (side + 2) * side);
     defer gpa.free(acc);
@@ -623,20 +622,54 @@ test "no ink is cut off: accents, which lie left of the pen, wide letters and bi
         const face = fonts.get(@intCast(id));
         const glyph = face.font.glyphIndex(code);
         if (glyph == 0) continue;
-        const got = cache.get(@intCast(id), face, px, glyph, 1).?;
-        var have: f64 = 0;
-        for (got.coverage) |v| have += @as(f64, @floatFromInt(v)) / 255;
-        // The same outline with room on every side.
-        @memset(mask, 0);
-        var r: draw.Raster = .init(acc, side, side);
-        r.scale = px / face.font.units_per_em;
-        r.origin_x = 700.25;
-        r.origin_y = 1000;
-        try face.font.outline(glyph, &r, .identity);
-        r.finish(mask);
-        var want: f64 = 0;
-        for (mask) |v| want += v;
-        try std.testing.expect(want > 0);
-        try std.testing.expectApproxEqRel(want, have, 0.03);
+        // The same outline with room on every side, as it is and moved.
+        for ([_]*GlyphCache{ &cache, &fitted }) |c| {
+            const got = c.get(@intCast(id), face, px, glyph, 1).?;
+            var have: f64 = 0;
+            for (got.coverage) |v| have += @as(f64, @floatFromInt(v)) / 255;
+            @memset(mask, 0);
+            var r: draw.Raster = .init(acc, side, side);
+            r.scale = px / face.font.units_per_em;
+            r.origin_x = 700.25;
+            r.origin_y = 1000;
+            if (c == &cache) {
+                try face.font.outline(glyph, &r, .identity);
+            } else {
+                var o: grid_mod.Outline = .{ .gpa = gpa };
+                defer o.deinit();
+                const zones: grid_mod.Zones = try .of(&face.font, &o);
+                o.reset();
+                try face.font.outline(glyph, &o, .identity);
+                const warps = c.grid.warps(&zones, &o, r.scale, 0.25, face.font.advance(glyph));
+                o.draw(&r, &warps);
+            }
+            r.finish(mask);
+            var want: f64 = 0;
+            for (mask) |v| want += v;
+            try std.testing.expect(want > 0);
+            try std.testing.expectApproxEqRel(want, have, 0.03);
+        }
     };
+}
+
+test "a face whose heights couldn't be measured for lack of memory is measured when there is some" {
+    var fonts: layout.Fonts = .{};
+    _ = try fonts.add(@embedFile("inter_medium"));
+    const face = fonts.get(0);
+    const glyph = face.font.glyphIndex('x');
+    var whole: GlyphCache = try .init(std.testing.allocator, .{});
+    defer whole.deinit();
+    const want = whole.get(0, face, 14, glyph, 0).?;
+    for (1..8) |allowed| {
+        var failing: std.testing.FailingAllocator = .init(std.testing.allocator, .{});
+        var cache: GlyphCache = try .init(failing.allocator(), .{});
+        defer cache.deinit();
+        failing.fail_index = failing.alloc_index + allowed - 1;
+        failing.resize_fail_index = failing.resize_index;
+        const first = cache.get(0, face, 14, glyph, 0);
+        failing.fail_index = std.math.maxInt(usize);
+        failing.resize_fail_index = std.math.maxInt(usize);
+        const got = first orelse cache.get(0, face, 14, glyph, 0).?;
+        try std.testing.expectEqualSlices(u8, want.coverage, got.coverage);
+    }
 }

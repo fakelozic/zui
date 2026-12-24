@@ -17,6 +17,8 @@ pub const variable = @import("variable.zig");
 pub const layout = @import("layout.zig");
 /// The glyph cache.
 pub const cache = @import("cache.zig");
+/// Fitting letters to the pixel grid.
+pub const grid = @import("grid.zig");
 /// Putting text into a draw list and drawing it.
 pub const render = @import("render.zig");
 /// Fonts from the system: a font file mapped read-only, shared with every program that maps it.
@@ -62,6 +64,8 @@ pub const Fit = layout.Fit;
 pub const Pen = layout.Pen;
 /// Rasterised glyphs, kept.
 pub const GlyphCache = cache.GlyphCache;
+/// How letters are fitted to the pixel grid.
+pub const Grid = grid.Grid;
 /// Draws text runs during a replay.
 pub const Renderer = render.Renderer;
 /// One line of text being typed: words, caret, selection, undo.
@@ -108,6 +112,7 @@ test {
     std.testing.refAllDecls(emoji.EmojiFont);
     std.testing.refAllDecls(colr.Colr);
     std.testing.refAllDecls(pictures.Pictures);
+    std.testing.refAllDecls(grid);
     _ = @import("tests.zig");
     _ = @import("emoji_tests.zig");
     _ = @import("variable_tests.zig");
