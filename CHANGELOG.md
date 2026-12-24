@@ -28,6 +28,8 @@ Every change an app might notice, newest first. Breaking changes say how to migr
 - Drawing takes less time and gives the same pictures: a page of text a third less, one with icons and boxes that move
   about half, round boxes 40 to 65%, new letters 20 to 50%. The corners kept from one frame to the next take 33 KB at
   most, not 221, and are kept for any radius up to 32 device pixels.
+- The shadow of a box that moves or grows takes a third of the time, a big soft one a fifth: a frame of the motion example
+  0.52 ms, not 0.93. `draw.canvas.erf` is gone, and with it a table of 16 KB in every program.
 - What an opaque box or gradient hides isn't painted: a caret that blinks in a field no longer paints the page and the card
   under it first. `draw.covers`.
 - A frame is built in a third to a half less time and compared with the last one in a fifth to a quarter less. **Migration** —

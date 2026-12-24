@@ -488,13 +488,13 @@ there are. A thousand springs take about 0.02 ms, 0.3% of a frame at 144 Hz. A `
 `Sample` 24. `animate` with an unchanged target costs a comparison.
 
 **A whole frame** of `examples/motion` with the spring selector, puck and card moving.
-The headless test builds the view, finds the damage and paints the changed areas.
+The headless test builds the view, finds the damage and paints the changed areas. Measured again on 2026-12-24.
 
 | Window | median | p95 | p99 | over 6.94 ms |
 |---|---|---|---|---|
-| 560×420 (1×) | 0.37 ms | 0.88 ms | 1.11 ms | 0 of 3,000 |
-| 840×630 (1.5×) | 0.76 ms | 1.75 ms | 2.01 ms | 0 of 3,000 |
-| 1120×840 (2×) | 1.23 ms | 3.05 ms | 3.43 ms | 0 of 3,000 |
+| 560×420 (1×) | 0.18 ms | 0.34 ms | 0.58 ms | 0 of 3,000 |
+| 840×630 (1.5×) | 0.33 ms | 0.66 ms | 1.14 ms | 0 of 3,000 |
+| 1120×840 (2×) | 0.52 ms | 1.09 ms | 1.91 ms | 0 of 3,000 |
 
 6.94 ms is a frame at 144 Hz. After the warm-up these frames allocate nothing, which is also a test.
 

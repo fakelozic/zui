@@ -354,7 +354,9 @@ and text tests also run on ARM64 under qemu.
 Rounded boxes are drawn in spans. On each row, the part that is surely inside the shape needs no
 distance to the edge. A box fills it in one go, a gradient takes a vector at a time, and a
 shadow skips what the box covers. A shadow pixel a whole pixel clear of its box skips the box's
-corner maths too. On a box's top and bottom edges, every pixel between the corners is the same
+corner maths too. A shadow's pixels are worked out a vector at a time, with an error function that only
+multiplies and divides once: the shadow of a box that moves or grows can't be kept, and one pixel at a
+time it was three quarters of such a frame. On a box's top and bottom edges, every pixel between the corners is the same
 distance from the edge, so it gets one colour, worked out once and blended as a span. A box between
 two pixels (one that moves) has no corner worth keeping, so its edges are worked out each time, a
 vector at a time. The fifth root in that formula is a guess from the bits of the number and two

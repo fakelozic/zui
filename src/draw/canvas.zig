@@ -933,57 +933,20 @@ pub const Canvas = struct {
         }
         // This strip will be painted again.
         if (c.split) |split| if (split.missed.load(.monotonic)) return;
-        // What depends only on the column (the full-width share across) is worked out once here,
-        // and what depends only on the row once per row (`Blurred.row`): per pixel that leaves a
-        // multiply on straight rows. Same arithmetic in the same order, so the same pixels; about
-        // 10× faster than working it all out per pixel (zui, 2026-12-09).
-        var columns: [4096]f32 = undefined;
         const x0: usize = @intCast(area.x0);
-        const width: usize = @intCast(area.x1 - area.x0);
-        const have_columns = blurred.sigma >= 0.25 and width <= columns.len;
-        if (have_columns) {
-            const k = std.math.sqrt1_2 / blurred.sigma;
-            for (columns[0..width], x0..) |*col, x| {
-                const px = @as(f32, @floatFromInt(x)) + 0.5;
-                col.* = Blurred.across(px - blurred.cx, blurred.hw, k);
-            }
-        }
+        const x1: usize = @intCast(area.x1);
         for (@intCast(area.y0)..@intCast(area.y1)) |y| {
             const py = @as(f32, @floatFromInt(y)) + 0.5;
             const shade = blurred.row(py);
             if (shade.kind == .none) continue;
-            // Under the box nothing is drawn: skip its solid middle without working out a distance
-            // for each pixel (most of a window's shadow area; zui, 2026-12-11).
-            const under0, const under1 = owner.solidSpan(py, 0, x0, x0 + width);
-            const clear_row = @abs(py - owner.cy) >= owner.hh + 1;
-            // Each pixel's value worked out alone, a stretch at a time; then rounded, scaled and
-            // blended `lanes` at a time. A pixel whose share rounds to 0 is left alone: before
-            // 2026-12-11 a zero colour was blended there, which changed nothing but an XRGB
-            // pixel's unused alpha byte.
-            for ([2][2]usize{ .{ x0, under0 }, .{ under1, x0 + width } }) |part| {
+            // Under the box nothing is drawn: skip its solid middle, most of a window's shadow area.
+            const under0, const under1 = owner.solidSpan(py, 0, x0, x1);
+            for ([2][2]usize{ .{ x0, under0 }, .{ under1, x1 } }) |part| {
                 var x = part[0];
                 while (x < part[1]) {
                     var values: [256]f32 = undefined;
                     const n = @min(values.len, part[1] - x);
-                    for (values[0..n], x..) |*v, at| {
-                        const px = @as(f32, @floatFromInt(at)) + 0.5;
-                        // A pixel a whole pixel clear of the box's rectangle has none of the box
-                        // over it, whatever the corners: no distance (with its powers) to work out.
-                        const off_box = clear_row or @abs(px - owner.cx) >= owner.hw + 1;
-                        const covered = if (off_box) 0 else owner.near(px, py, 0).cover(0);
-                        // Nothing under the box: a value of 0 draws nothing.
-                        if (covered >= 1) {
-                            v.* = 0;
-                            continue;
-                        }
-                        // Away from the corners every step of a stepped row has the whole
-                        // Gaussian: the same value all along, worked out once for the row.
-                        const value = if (shade.kind == .stepped and @abs(px - blurred.cx) <= shade.inner_reach)
-                            shade.inner
-                        else
-                            blurred.valueIn(&shade, px, py, if (have_columns) columns[at - x0] else null);
-                        v.* = value * (1 - covered);
-                    }
+                    blurred.beside(&owner, &shade, x, py, values[0..n]);
                     coverRow(c.format, c.row(y)[x..][0..n], values[0..n], p);
                     x += n;
                 }
@@ -2200,38 +2163,57 @@ pub const Shape = struct {
         }
         var i: usize = 0;
         while (i < out.len) : (i += lanes) {
-            const step = s.sharesStep(rounded, x + @as(i32, @intCast(i)), py, border);
+            const step = s.sharesStep(x + @as(i32, @intCast(i)), py, border);
             const n = @min(lanes, out.len - i);
             if (n == lanes) out[i..][0..lanes].* = step else @memcpy(out[i..], step[0..n]);
         }
     }
 
-    fn sharesStep(s: *const Shape, rounded: bool, x: i32, py: f32, border: f32) [lanes]Share {
+    fn sharesStep(s: *const Shape, x: i32, py: f32, border: f32) [lanes]Share {
         const columns = @as(@Vector(lanes, i32), @splat(x)) + std.simd.iota(i32, lanes);
-        const px = @as(Floats, @floatFromInt(columns)) + every(Floats, 0.5);
+        return Share.several(s.nearRow(@as(Floats, @floatFromInt(columns)) + every(Floats, 0.5), py, border), border);
+    }
+
+    /// `near` for `lanes` pixels of a row.
+    fn nearRow(s: *const Shape, px: Floats, py: f32, inset: f32) NearOf(Floats) {
+        const row_qy = @abs(py - s.cy) - (s.hh - s.r);
+        const rounded = s.r > 0 and row_qy > 0;
         const qx = @abs(px - every(Floats, s.cx)) - every(Floats, s.hw - s.r);
-        const qy = every(Floats, @abs(py - s.cy) - (s.hh - s.r));
+        const qy = every(Floats, row_qy);
         const straight = @max(qx, qy) - every(Floats, s.r);
         const zero = every(Floats, 0);
         const in_corner = qx > zero;
-        if (!rounded or !@reduce(.Or, in_corner)) return Share.several(.{ .d = straight }, border);
+        if (!rounded or !@reduce(.Or, in_corner)) return .{ .d = straight };
+        if (!s.quick()) return s.nearEach(px, py, inset);
         // Outside the corner any place in it does: it isn't looked at.
         const cx = pick(Floats, in_corner, qx, every(Floats, s.r));
         const at = s.around(Floats, cx, qy);
         // So far out that the formula leaves f32's range.
-        if (!@reduce(.And, at.steep < every(Floats, 1e18))) {
-            var out: [lanes]Share = undefined;
-            for (&out, @as([lanes]f32, px)) |*o, one| o.* = .of(s.near(one, py, border), border);
-            return out;
-        }
+        if (!@reduce(.And, at.steep < every(Floats, 1e18))) return s.nearEach(px, py, inset);
         const turn = s.turned(Floats, cx, qy, at);
         const good = in_corner & (turn.long > zero) & (turn.short >= zero) & (turn.bend >= zero);
-        return Share.several(.{
+        return .{
             .d = pick(Floats, in_corner, at.d, straight),
             .long = pick(Floats, good, turn.long, every(Floats, 1)),
             .short = pick(Floats, good, turn.short, zero),
             .bend = pick(Floats, good, turn.bend, zero),
-        }, border);
+        };
+    }
+
+    /// `nearRow`, a pixel at a time.
+    fn nearEach(s: *const Shape, px: Floats, py: f32, inset: f32) NearOf(Floats) {
+        var d: [lanes]f32 = undefined;
+        var long: [lanes]f32 = undefined;
+        var short: [lanes]f32 = undefined;
+        var bend: [lanes]f32 = undefined;
+        for (@as([lanes]f32, px), 0..) |one, i| {
+            const at = s.near(one, py, inset);
+            d[i] = at.d;
+            long[i] = at.long;
+            short[i] = at.short;
+            bend[i] = at.bend;
+        }
+        return .{ .d = d, .long = long, .short = short, .bend = bend };
     }
 
     /// The columns at least `depth` in from both sides, within `area`; none are [`area.x1`, `area.x1`).
@@ -2416,12 +2398,13 @@ const Blurred = struct {
         k: f32 = 0,
         /// Straight rows: erf(hi * k) - erf(lo * k), the Gaussian's share down the column.
         span: f32 = 0,
-        /// Stepped rows: the box's half width at each step's row, and the Gaussian there.
+        /// Stepped rows: the box's half width at each step's row, and how much of the Gaussian that step has. Steps next to
+        /// each other of the same width, as all are between the corners, count as one.
         half: [steps]f32 = undefined,
         weight: [steps]f32 = undefined,
-        step: f32 = 0,
+        count: usize = 0,
         /// Stepped rows: within `inner_reach` of the centre (across) every step's share across is
-        /// exactly 1 (`erfFast` is ±1 from 4 on, and this keeps a margin), so the value there is
+        /// exactly 1 (`erf` is ±1 from 4 on, and this keeps a margin), so the value there is
         /// `inner`, summed as `valueIn` sums it. A negative reach: no such pixels.
         inner_reach: f32 = -1,
         inner: f32 = 0,
@@ -2438,56 +2421,84 @@ const Blurred = struct {
         // All those rows straight (clear of the corners): exact in both directions.
         const straight = b.hh - b.r;
         if (y - hi >= -straight and y - lo <= straight) {
-            return .{ .kind = .straight, .k = k, .span = erf(hi * k) - erf(lo * k) };
+            return .{ .kind = .straight, .k = k, .span = erf(f32, hi * k) - erf(f32, lo * k) };
         }
         const shape: Shape = .{ .cx = b.cx, .cy = b.cy, .hw = b.hw, .hh = b.hh, .r = b.r, .e = b.e };
-        var r: Row = .{ .kind = .stepped, .k = k, .step = (hi - lo) / steps };
-        var t = lo + r.step / 2;
+        var r: Row = .{ .kind = .stepped, .k = k };
+        const step = (hi - lo) / steps;
+        var t = lo + step / 2;
         var narrowest = b.hw;
-        for (&r.half, &r.weight) |*half, *weight| {
-            half.* = shape.halfWidthAt(y - t);
-            weight.* = gaussian(t, b.sigma);
-            narrowest = @min(narrowest, half.*);
-            t += r.step;
+        for (0..steps) |_| {
+            const half = shape.halfWidthAt(y - t);
+            if (r.count == 0 or r.half[r.count - 1] != half) {
+                r.half[r.count] = half;
+                r.weight[r.count] = 0;
+                r.count += 1;
+            }
+            r.weight[r.count - 1] += gaussian(t, b.sigma) * step;
+            narrowest = @min(narrowest, half);
+            t += step;
         }
         // Where (x ± half) * k is at least 4.01 for every step's half, with a pixel to spare.
         r.inner_reach = narrowest - 4.01 / k - 1;
-        const one: f32 = 1;
-        for (r.weight) |weight| r.inner += one * weight * r.step;
+        for (r.weight[0..r.count]) |weight| r.inner += weight;
         return r;
     }
 
-    /// The shadow's value at (`px`, `py`) on row `r`. `full` is `across(px - cx, hw, k)` when the
-    /// caller worked it out for the column; it stands in for every step at the box's full width.
-    fn valueIn(b: *const Blurred, r: *const Row, px: f32, py: f32, full: ?f32) f32 {
-        const x = px - b.cx;
+    /// The shadow's value at (`px`, `py`) on row `r`. `T` is an f32 or `Floats`.
+    inline fn valueIn(b: *const Blurred, comptime T: type, r: *const Row, px: T, py: f32) T {
+        const x = px - every(T, b.cx);
         switch (r.kind) {
-            .none => return 0,
+            .none => return every(T, 0),
             .sharp => {
                 const shape: Shape = .{ .cx = b.cx, .cy = b.cy, .hw = b.hw, .hh = b.hh, .r = b.r, .e = b.e };
-                return shape.near(px, py, 0).cover(0);
+                return (if (T == f32) shape.near(px, py, 0) else shape.nearRow(px, py, 0)).cover(0);
             },
-            .straight => return (full orelse across(x, b.hw, r.k)) * 0.5 * r.span,
+            .straight => return across(T, x, b.hw, r.k) * every(T, 0.5 * r.span),
             .stepped => {
-                var total: f32 = 0;
-                for (r.half, r.weight) |half, weight| {
-                    const a = if (half == b.hw) (full orelse across(x, half, r.k)) else across(x, half, r.k);
-                    total += a * weight * r.step;
-                }
+                var total = every(T, 0);
+                for (r.half[0..r.count], r.weight[0..r.count]) |half, weight| total += across(T, x, half, r.k) * every(T, weight);
                 return total;
             },
         }
     }
 
+    /// The shadow beside its box on the row at `py`, from column `x` on: its value, less what `owner` covers of the pixel.
+    ///
+    /// `lanes` pixels at a time. One at a time, with `erf` from a table, was three quarters of a frame in which a box
+    /// with a shadow moved or grew (2026-12-24).
+    fn beside(b: *const Blurred, owner: *const Shape, r: *const Row, x: usize, py: f32, out: []f32) void {
+        const clear_row = @abs(py - owner.cy) >= owner.hh + 1;
+        var i: usize = 0;
+        while (i < out.len) : (i += lanes) {
+            const columns = @as(@Vector(lanes, i32), @splat(@intCast(x + i))) + std.simd.iota(i32, lanes);
+            const px = @as(Floats, @floatFromInt(columns)) + every(Floats, 0.5);
+            // Away from the corners every step of a stepped row has the whole Gaussian: the same value all along.
+            const inner = r.kind == .stepped and @reduce(.And, @abs(px - every(Floats, b.cx)) <= every(Floats, r.inner_reach));
+            var values = if (inner) every(Floats, r.inner) else b.valueIn(Floats, r, px, py);
+            if (!clear_row) {
+                // A pixel a whole pixel clear of the box's rectangle has none of the box over it, whatever the corners.
+                const off_box = @abs(px - every(Floats, owner.cx)) >= every(Floats, owner.hw + 1);
+                if (!@reduce(.And, off_box)) {
+                    const covered = pick(Floats, off_box, every(Floats, 0), owner.nearRow(px, py, 0).cover(0));
+                    values *= every(Floats, 1) - covered;
+                }
+            }
+            const n = @min(lanes, out.len - i);
+            if (n == lanes) out[i..][0..lanes].* = values else @memcpy(out[i..], @as([lanes]f32, values)[0..n]);
+        }
+    }
+
     fn value(b: *const Blurred, px: f32, py: f32) f32 {
         const r = b.row(py);
-        return b.valueIn(&r, px, py, null);
+        return b.valueIn(f32, &r, px, py);
     }
 
     /// The share of a Gaussian across `x` that lies within `-half .. half`.
-    fn across(x: f32, half: f32, k: f32) f32 {
-        if (half <= 0) return 0;
-        return 0.5 * (erfFast((x + half) * k) - erfFast((x - half) * k));
+    inline fn across(comptime T: type, x: T, half: f32, k: f32) T {
+        if (half <= 0) return every(T, 0);
+        const per = every(T, k);
+        return every(T, 0.5) * (erf(T, (x + every(T, half)) * per) - erf(T, (x - every(T, half)) * per));
     }
 
     fn gaussian(x: f32, sigma: f32) f32 {
@@ -2704,7 +2715,7 @@ const ShadowTiles = struct {
         const o = key.owner;
         const b = key.blur;
         const r = @max(o.r, 1);
-        // Across, erfFast has saturated at both edges for every step.
+        // Across, `erf` has saturated at both edges for every step.
         // Down, the whole six-sigma interval lies on the straight sides.
         const xs = Axis.init(key.w, o.cx, o.hw - r, b.cx, b.hw - b.r - 4.01 * b.sigma / std.math.sqrt1_2);
         const ys = Axis.init(key.h, o.cy, o.hh - r, b.cy, b.hh - b.r - 3 * b.sigma);
@@ -2724,46 +2735,36 @@ const ShadowTiles = struct {
         for (0..ys.stride) |row| {
             const py = ys.centre(row);
             const shade = b.row(py);
-            for (0..xs.stride) |col| {
-                const px = xs.centre(col);
-                const off = @abs(px - o.cx) >= o.hw + 1 or @abs(py - o.cy) >= o.hh + 1;
-                const under = if (off) 0 else o.near(px, py, 0).cover(0);
-                tile.mask[row * xs.stride + col] = if (under >= 1) 0 else color_mod.byte(b.valueIn(&shade, px, py, null) * (1 - under));
-            }
+            // Its columns are the shadow's own up to the middle, and those after the middle.
+            const line = tile.mask[row * xs.stride ..][0..xs.stride];
+            const before = @min(xs.first + 1, xs.stride);
+            fill(&o, &b, &shade, 0, py, line[0..before]);
+            fill(&o, &b, &shade, xs.last, py, line[before..]);
         }
         return tile;
     }
+
+    fn fill(owner: *const Shape, blur: *const Blurred, shade: *const Blurred.Row, x: usize, py: f32, out: []u8) void {
+        var done: usize = 0;
+        while (done < out.len) {
+            var values: [256]f32 = undefined;
+            const n = @min(values.len, out.len - done);
+            blur.beside(owner, shade, x + done, py, values[0..n]);
+            _ = coverBytes(out[done..][0..n], values[0..n]);
+            done += n;
+        }
+    }
 };
 
-const erf_samples = 4096;
-const erf_step: f32 = 4.0 / @as(f32, erf_samples);
-/// `erf` at `erf_samples` + 1 even steps over 0 to 4, worked out when compiling.
-const erf_table: [erf_samples + 2]f32 = blk: {
-    @setEvalBranchQuota(1_000_000);
-    var t: [erf_samples + 2]f32 = undefined;
-    for (&t, 0..) |*v, i| v.* = erf(@as(f32, @floatFromInt(i)) * erf_step);
-    break :blk t;
-};
-
-/// `erf` read from a table, linear between samples: within 5e-7 of `erf` (measured), far below
-/// what 8-bit colour can show, and several times cheaper. Past 4 it is ±1 (erf(4) is 1 - 1.5e-8).
-/// The shadow's hot path uses it.
-fn erfFast(x: f32) f32 {
-    const f = @abs(x) * (1.0 / erf_step);
-    if (!(f < erf_samples)) return if (x < 0) -1 else 1;
-    const i: usize = @intFromFloat(f);
-    const frac = f - @as(f32, @floatFromInt(i));
-    const v = erf_table[i] + (erf_table[i + 1] - erf_table[i]) * frac;
-    return if (x < 0) -v else v;
-}
-
-/// The error function (Abramowitz and Stegun 7.1.26; error under 1.5e-7).
-pub fn erf(x: f32) f32 {
-    const sign: f32 = if (x < 0) -1 else 1;
-    const a = @abs(x);
-    const t = 1 / (1 + 0.3275911 * a);
-    const y = 1 - (((((1.061405429 * t - 1.453152027) * t) + 1.421413741) * t - 0.284496736) * t + 0.254829592) * t * @exp(-a * a);
-    return sign * y;
+/// The error function, for an f32 or a vector of them, by multiplying and one division (Abramowitz and Stegun 7.1.28):
+/// within 2e-6, a thousandth of what 8-bit colour can show, and exactly ±1 from 4 on.
+inline fn erf(comptime T: type, x: T) T {
+    const a = @min(@abs(x), every(T, 4));
+    var s = every(T, 0.0000430638);
+    inline for (.{ 0.0002765672, 0.0001520143, 0.0092705272, 0.0422820123, 0.0705230784, 1 }) |k| s = s * a + every(T, k);
+    inline for (0..4) |_| s *= s;
+    const v = every(T, 1) - every(T, 1) / s;
+    return pick(T, x < every(T, 0), -v, v);
 }
 
 /// A gradient's colours along its line, and the pattern each pixel is rounded with. Every pixel's
@@ -2950,9 +2951,6 @@ const Ramp = struct {
         while (x < dst.len) : (x += step) dst[x..][0..step].* = word;
     }
 };
-
-/// 0, 1, 2 ... across one vector step.
-const steps_across: PerPixel = std.simd.iota(u8, lanes);
 
 fn premulF(c: Color) [4]f32 {
     // As `Color.premultiplied`: NaN gives 0, so a gradient stop can't turn opaque or exceed alpha.
@@ -3909,21 +3907,31 @@ test "the blurred box sums to its area" {
     try testing.expectApproxEqRel(area, total, 0.02);
 }
 
-test "the erf table is as close as erf itself" {
-    var worst: f32 = 0;
-    var x: f32 = -5;
-    while (x < 5) : (x += 0.000731) worst = @max(worst, @abs(erfFast(x) - erf(x)));
-    // Measured 4.9e-7: far below what 8-bit colour can show (1/255 is 3.9e-3).
-    try testing.expect(worst < 1e-6);
-    try testing.expectEqual(@as(f32, 0), erfFast(0));
-    try testing.expectEqual(@as(f32, 1), erfFast(std.math.inf(f32)));
-    try testing.expectEqual(@as(f32, -1), erfFast(-std.math.inf(f32)));
-}
-
-test "erf matches known values" {
-    try testing.expectApproxEqAbs(@as(f32, 0.8427008), erf(1), 1e-6);
-    try testing.expectApproxEqAbs(@as(f32, -0.5204999), erf(-0.5), 1e-6);
-    try testing.expectEqual(@as(f32, 0), erf(0));
+test "erf is close to the real one, the same many at a time, and 1 from 4 on" {
+    const known = [_][2]f32{ .{ 0.1, 0.1124629160 }, .{ 0.5, 0.5204998778 }, .{ 1, 0.8427007929 }, .{ 1.5, 0.9661051465 }, .{ 2, 0.9953222650 }, .{ 3, 0.9999779095 } };
+    for (known) |k| {
+        try testing.expectApproxEqAbs(k[1], erf(f32, k[0]), 2e-6);
+        try testing.expectApproxEqAbs(-k[1], erf(f32, -k[0]), 2e-6);
+    }
+    // Against its own slope, 2/sqrt(pi) exp(-x²), summed in f64.
+    var sum: f64 = 0;
+    var before: f32 = 0;
+    const step = 1.0 / 4096.0;
+    for (0..4 * 4096) |i| {
+        const middle = (@as(f64, @floatFromInt(i)) + 0.5) * step;
+        sum += std.math.two_sqrtpi * @exp(-middle * middle) * step;
+        const x: f32 = @floatCast(middle + step / 2.0);
+        const v = erf(f32, x);
+        try testing.expectApproxEqAbs(sum, v, 2e-6);
+        try testing.expect(v >= before - 2e-6);
+        before = v;
+        try testing.expectEqual(@as([lanes]f32, @splat(-v)), @as([lanes]f32, erf(Floats, @splat(-x))));
+    }
+    try testing.expectEqual(0, erf(f32, 0));
+    for ([_]f32{ 4, 4.1, 77, 1e30, std.math.inf(f32) }) |x| {
+        try testing.expectEqual(1, erf(f32, x));
+        try testing.expectEqual(-1, erf(f32, -x));
+    }
 }
 
 test "boxes off the canvas draw nothing and don't trip" {
@@ -4171,17 +4179,8 @@ fn shadowPlain(c: *Canvas, rect: Rect, radius: f32, exponent: f32, sh: Shadow) v
         .sigma = @max(sh.blur, 0) * s / 2,
     };
     if (blurred.hw <= 0 or blurred.hh <= 0) return;
-    var columns: [4096]f32 = undefined;
     const x0: usize = @intCast(area.x0);
     const width: usize = @intCast(area.x1 - area.x0);
-    const have_columns = blurred.sigma >= 0.25 and width <= columns.len;
-    if (have_columns) {
-        const k = std.math.sqrt1_2 / blurred.sigma;
-        for (columns[0..width], x0..) |*col, x| {
-            const px = @as(f32, @floatFromInt(x)) + 0.5;
-            col.* = Blurred.across(px - blurred.cx, blurred.hw, k);
-        }
-    }
     for (@intCast(area.y0)..@intCast(area.y1)) |y| {
         const py = @as(f32, @floatFromInt(y)) + 0.5;
         const shade = blurred.row(py);
@@ -4190,8 +4189,7 @@ fn shadowPlain(c: *Canvas, rect: Rect, radius: f32, exponent: f32, sh: Shadow) v
             const px = @as(f32, @floatFromInt(x)) + 0.5;
             const under = owner.near(px, py, 0).cover(0);
             if (under >= 1) continue;
-            const full: ?f32 = if (have_columns) columns[x - x0] else null;
-            const v = blurred.valueIn(&shade, px, py, full) * (1 - under);
+            const v = blurred.valueIn(f32, &shade, px, py) * (1 - under);
             if (v <= 0) continue;
             c.blendAt(x, y, p.scale(color_mod.byte(v)));
         }
