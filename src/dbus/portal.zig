@@ -155,7 +155,9 @@ pub const Appearance = struct {
     /// Looks at `m`: an answer to one of its calls, `SettingChanged`, or the portal coming or
     /// going. Returns what changed (nothing for messages that aren't its own).
     pub fn handle(a: *Appearance, c: *Conn, m: *const wire.Message) Changed {
-        if (a.pending.takeFrom(m, a.owner())) |what| {
+        // The bus says who the portal is before it passes the first question on, so an answer from someone before that
+        // is nobody's.
+        if (a.pending.takeFrom(m, a.owner() orelse "")) |what| {
             // The bus saying that the portal is gone says nothing about the setting.
             if (what != .owner) if (a.owner()) |from| if (!std.mem.eql(u8, m.sender, from)) return .{};
             return a.answered(c, m, what);
@@ -239,11 +241,11 @@ pub const Appearance = struct {
         var sig = r.variant() catch return .{};
         // `Read` answers `v`, and portals put the value in one more variant inside it.
         if (unwrap and std.mem.eql(u8, sig, "v")) sig = r.variant() catch return .{};
-        a.known = true;
         var changed: Changed = .{};
         switch (k) {
             .color_scheme => {
                 const raw = readCount(r, sig) orelse return .{};
+                a.known = true;
                 // Values the spec doesn't name are "no preference".
                 const next: ColorScheme = if (raw <= 2) @fromBackingInt(raw) else .no_preference;
                 changed.color_scheme = next != a.color_scheme;
@@ -251,6 +253,7 @@ pub const Appearance = struct {
             },
             .contrast => {
                 const raw = readCount(r, sig) orelse return .{};
+                a.known = true;
                 const next: Contrast = if (raw <= 1) @fromBackingInt(raw) else .normal;
                 changed.contrast = next != a.contrast;
                 a.contrast = next;
@@ -259,6 +262,7 @@ pub const Appearance = struct {
                 if (!std.mem.eql(u8, sig, "(ddd)")) return .{};
                 r.alignTo(8) catch return .{};
                 const rgb: Rgb = .{ .r = r.double() catch return .{}, .g = r.double() catch return .{}, .b = r.double() catch return .{} };
+                a.known = true;
                 // Out of range (or not a number) means "no accent", as the spec says.
                 const in_range = for ([_]f64{ rgb.r, rgb.g, rgb.b }) |v| {
                     if (!(v >= 0 and v <= 1)) break false;

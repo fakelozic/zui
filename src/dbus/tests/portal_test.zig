@@ -90,6 +90,34 @@ test "ReadOne gives the scheme, accent and contrast; the rules ask only for the 
     try testing.expectEqualStrings("type='signal',sender='org.freedesktop.DBus',interface='org.freedesktop.DBus',member='NameOwnerChanged',arg0='org.freedesktop.portal.Desktop'", fake.match(1));
 }
 
+test "an answer that comes before the portal is known isn't believed" {
+    var c: Conn = undefined;
+    try start(&c);
+    defer fake.stop(&c);
+    var a: portal.Appearance = .{};
+    try testing.expect(a.start(&c));
+    var m = try expectRead("ReadOne", "color-scheme");
+    // The bus has said who the portal is by now, but the app hasn't read it yet.
+    var forged = fake.replyFrom(":1.66", &m, "v");
+    forged.variant("u");
+    forged.uint32(1);
+    fake.send(&forged);
+    var seen = false;
+    for (0..4) |_| {
+        const got = try fake_bus.nextOf(&c);
+        if (std.mem.eql(u8, got.sender, ":1.66")) seen = true;
+        if (got.kind == .reply and std.mem.eql(u8, got.sender, bus.bus_name) and std.mem.eql(u8, got.signature, "s")) continue; // held back
+        try testing.expect(!a.handle(&c, &got).any());
+    }
+    try testing.expect(seen and !a.known);
+    // The real one still counts, once the owner is known.
+    @memcpy(a.owner_buf[0..portal_owner.len], portal_owner);
+    a.owner_len = portal_owner.len;
+    replyCount(&m, 2, false);
+    try testing.expect((try pump(&c, &a)).color_scheme);
+    try testing.expectEqual(portal.ColorScheme.prefer_light, a.color_scheme);
+}
+
 test "an older portal without ReadOne is read with Read, whose value comes wrapped" {
     var c: Conn = undefined;
     try start(&c);

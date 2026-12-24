@@ -257,7 +257,7 @@ const most_tokens = 4;
 /// Events waiting for the app; more are dropped.
 const most_events = 16;
 
-const Ask = struct { what: enum { name, match, register }, watcher: u32 };
+const Ask = struct { what: enum { name, match, owner, register }, watcher: u32 };
 
 /// What a full send queue kept from going out.
 const Unsent = struct {
@@ -268,10 +268,11 @@ const Unsent = struct {
     tooltip: bool = false,
     status: bool = false,
     menu: bool = false,
+    click: bool = false,
     layout: bool = false,
 
     fn any(u: Unsent) bool {
-        return u.register or u.title or u.icon or u.attention_icon or u.tooltip or u.status or u.menu or u.layout;
+        return u.register or u.title or u.icon or u.attention_icon or u.tooltip or u.status or u.menu or u.click or u.layout;
     }
 };
 
@@ -282,7 +283,7 @@ pub const Tray = struct {
     name_buf: [64]u8 = undefined,
     name_len: usize = 0,
     /// The connection's unique name, once the bus has refused the name above. Empty before.
-    unique_buf: [64]u8 = undefined,
+    unique_buf: [255]u8 = undefined,
     unique_len: usize = 0,
     /// Goes up with each menu change; trays ask for the layout again when it does.
     menu_revision: u32 = 1,
@@ -298,8 +299,8 @@ pub const Tray = struct {
     /// Goes up each time the watcher comes or goes. An answer from an earlier one says nothing
     /// about the watcher there is now.
     watcher: u32 = 0,
-    /// The watcher's unique name, once a change has told it; only it is believed then.
-    watcher_buf: [64]u8 = undefined,
+    /// The watcher's unique name, once the bus has told it. Only it and the bus are believed.
+    watcher_buf: [255]u8 = undefined,
     watcher_len: usize = 0,
     is_online: bool = false,
     /// The item's object, served by the app's `bus.Server` (see `objects`).
@@ -352,6 +353,8 @@ pub const Tray = struct {
         t.unsent = .{};
         var ok = t.pending.expectFromBus(bus.requestName(c, t.busName(), bus.name_flags.do_not_queue), .{ .what = .name, .watcher = t.watcher });
         ok = t.pending.expectFromBus(bus.addMatch(c, .{ .sender = bus.bus_name, .interface = bus.bus_name, .member = "NameOwnerChanged", .arg0 = watcher_name }), .{ .what = .match, .watcher = t.watcher }) and ok;
+        // Asked before the registration, so that it is known before the watcher can answer that.
+        ok = t.pending.expectFromBus(bus.getNameOwner(c, watcher_name), .{ .what = .owner, .watcher = t.watcher }) and ok;
         // Assumed online until the watcher says otherwise, as ksni did.
         t.is_online = true;
         return t.register(c) and ok;
@@ -375,9 +378,14 @@ pub const Tray = struct {
     /// going. True if it was the tray's.
     pub fn handle(t: *Tray, c: *Conn, m: *const wire.Message) bool {
         if (t.unsent.any()) _ = t.resend(c);
-        if (t.pending.takeFrom(m, if (t.watcher_len > 0) t.watcher_buf[0..t.watcher_len] else null)) |ask| {
+        if (t.pending.takeFrom(m, t.watcher_buf[0..t.watcher_len])) |ask| {
             switch (ask.what) {
                 .match => {},
+                // The bus answers in order: a change that came before this is older.
+                .owner => {
+                    var r = m.body();
+                    t.setWatcher(if (m.kind == .reply and std.mem.eql(u8, m.signature, "s")) r.string() catch "" else "");
+                },
                 .name => if (!granted(m)) {
                     // Someone else has the name (another PID namespace with our pid), or the bus
                     // allows none like it (a sandbox): the watcher would look for the item
@@ -400,8 +408,7 @@ pub const Tray = struct {
         const change = bus.nameOwnerChanged(m) orelse return false;
         if (!std.mem.eql(u8, change.name, watcher_name)) return false;
         t.dropAnswers();
-        t.watcher_len = if (change.new.len <= t.watcher_buf.len) change.new.len else 0;
-        @memcpy(t.watcher_buf[0..t.watcher_len], change.new[0..t.watcher_len]);
+        t.setWatcher(change.new);
         if (change.new.len == 0) {
             t.is_online = false;
             t.unsent.register = false; // no watcher to register with: the next one asks again
@@ -414,6 +421,11 @@ pub const Tray = struct {
         }
         _ = t.register(c);
         return true;
+    }
+
+    fn setWatcher(t: *Tray, name: []const u8) void {
+        t.watcher_len = if (name.len <= t.watcher_buf.len) name.len else 0;
+        @memcpy(t.watcher_buf[0..t.watcher_len], name[0..t.watcher_len]);
     }
 
     /// The next thing the user did, oldest first.
@@ -459,6 +471,7 @@ pub const Tray = struct {
         if (old.status != look.status) u.status = true;
         // The `Menu` property is a path, or none.
         if ((old.menu.len > 0) != (look.menu.len > 0)) u.menu = true;
+        if (old.item_is_menu != look.item_is_menu) u.click = true;
         if (!sameMenu(old.menu, look.menu)) {
             t.menu_revision +%= 1;
             u.layout = true;
@@ -478,6 +491,16 @@ pub const Tray = struct {
         if (u.attention_icon) u.attention_icon = !signal(c, "NewAttentionIcon");
         if (u.tooltip) u.tooltip = !signal(c, "NewToolTip");
         if (u.menu) u.menu = !signal(c, "NewMenu");
+        if (u.click) {
+            // The item's own interface has no signal for it.
+            var w = c.signal(item_path, "org.freedesktop.DBus.Properties", "PropertiesChanged", "sa{sv}as");
+            w.string(item_interface_name);
+            w.endArray(w.beginArray(8));
+            const names = w.beginArray(4);
+            w.string("ItemIsMenu");
+            w.endArray(names);
+            u.click = !c.send(&w);
+        }
         if (u.status) {
             var w = c.signal(item_path, item_interface_name, "NewStatus", "s");
             w.string(t.look.status.text());

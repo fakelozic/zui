@@ -266,9 +266,9 @@ while (app.tray.nextEvent()) |e| switch (e) {
 ```
 
 - **Changing it.** `update(conn, new_look)` swaps the look and tells the tray only what changed
-  (`NewTitle`, `NewIcon`, `NewToolTip`, `NewStatus`, a new menu revision), so it fetches only
-  that. The look's slices are the app's: they must stay valid until the next `update`. If the
-  send queue is full, what couldn't go is kept (`behind()` says so) and sent by `resend`, the
+  (`NewTitle`, `NewIcon`, `NewAttentionIcon`, `NewToolTip`, `NewStatus`, `NewMenu`, a new menu
+  revision, and `PropertiesChanged` for `ItemIsMenu`), so it fetches only that. The look's slices
+  are the app's: they must stay valid until the next `update`. If the send queue is full, what couldn't go is kept (`behind()` says so) and sent by `resend`, the
   next `update` or the next `handle`: call `resend` once the connection has flushed.
 - **Icons.** An `icon_name` from the theme, or `icon` pixmaps (ARGB, not premultiplied; see
   `argbFromRgba`) at every size you have, so the tray never scales one into a blur. A pixmap

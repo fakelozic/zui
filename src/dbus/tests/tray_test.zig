@@ -56,6 +56,7 @@ var app: App = .{};
 
 fn start(c: *Conn) !void {
     fake = .{};
+    fake.setOwner(tray.watcher_name, ":1.30");
     try fake.start(c, mem.buffers());
     _ = try fake_bus.nextOf(c); // NameAcquired
     app.init(look);
@@ -153,6 +154,9 @@ test "the item takes its name, follows the watcher and registers; offline when i
     const match_answer = try fake_bus.nextOf(&c);
     try testing.expectEqual(wire.Kind.reply, match_answer.kind);
     try testing.expect(app.tray.handle(&c, &match_answer));
+    // And who the watcher is.
+    const owner_answer = try fake_bus.nextOf(&c);
+    try testing.expect(app.tray.handle(&c, &owner_answer));
     try testing.expect(app.tray.online());
 
     // No watcher: the bus fails the call.
@@ -216,6 +220,41 @@ test "started again and again on new connections, the tray goes online each time
     }
 }
 
+test "only the watcher answers a registration, from the first one on" {
+    var c: Conn = undefined;
+    try start(&c);
+    defer fake.stop(&c);
+    // The longest unique name there may be.
+    const long = ":1." ++ @as([252]u8, @splat('3'));
+    fake.setOwner(tray.watcher_name, long);
+    try testing.expect(app.tray.start(&c));
+    const register = try fake.receiveOther();
+    fake.failFrom(":1.66", &register, bus.errors.failed, "forged");
+    var answer = fake.replyFrom(long, &register, "");
+    fake.send(&answer);
+    while (app.tray.nextEvent() == null) {
+        const m = try fake_bus.nextOf(&c);
+        const forged = std.mem.eql(u8, m.sender, ":1.66");
+        try testing.expectEqual(!forged, app.tray.handle(&c, &m));
+        try testing.expect(app.tray.online());
+    }
+}
+
+test "a click that opens the menu is news, like everything else" {
+    var c: Conn = undefined;
+    try start(&c);
+    defer fake.stop(&c);
+    var l = look;
+    l.item_is_menu = !look.item_is_menu;
+    app.tray.update(&c, l);
+    const m = try fake.receive();
+    try testing.expect(m.is("org.freedesktop.DBus.Properties", "PropertiesChanged"));
+    try testing.expectEqualStrings(tray.item_path, m.path);
+    try testing.expectEqualStrings("sa{sv}as", m.signature);
+    try testing.expect(std.mem.find(u8, m.data, "ItemIsMenu") != null);
+    try testing.expect(!try fake.pending());
+}
+
 test "a late failure from the watcher that went away leaves the new one's tray online" {
     var c: Conn = undefined;
     try start(&c);
@@ -274,7 +313,7 @@ test "a full send queue holds back a registration and changes; resend sends them
     const first = try fake.receiveOther();
     var answer = fake.replyFrom(":1.30", &first, "");
     fake.send(&answer);
-    for (0..3) |_| {
+    for (0..4) |_| {
         const m = try fake_bus.nextOf(&c);
         try testing.expect(app.tray.handle(&c, &m));
     }
@@ -322,7 +361,7 @@ test "a registration held back during a handover goes out though the last one fa
     try testing.expect(app.tray.start(&c));
     const first = try fake.receiveOther();
     fake.failFrom(":1.30", &first, "org.example.Refused", "no");
-    for (0..3) |_| {
+    for (0..4) |_| {
         const m = try fake_bus.nextOf(&c);
         try testing.expect(app.tray.handle(&c, &m));
     }
@@ -773,7 +812,7 @@ test "a name the bus refuses: the item registers its unique name instead" {
             fake.send(&w);
         } else fake.failFrom(bus.bus_name, &asked, "org.freedesktop.DBus.Error.AccessDenied", "no");
         var refused = try fake_bus.nextOf(&c);
-        while (refused.reply_serial != ask_serial) refused = try fake_bus.nextOf(&c);
+        while (refused.reply_serial != ask_serial) : (refused = try fake_bus.nextOf(&c)) try testing.expect(app.tray.handle(&c, &refused));
         try testing.expect(app.tray.handle(&c, &refused));
         try testing.expectEqualStrings(":1.7", app.tray.busName());
         const second = try fake.receiveOther();
