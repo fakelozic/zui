@@ -20,9 +20,8 @@
 //!
 //! **Client-side frame (Mutter).** Without `zxdg_decoration_manager_v1`, or when the compositor
 //! picks client-side, `decorations` is `.client` and the app must draw its own title bar and
-//! edges. TODO(phase 3a): tape's frame (shadow margin, squircle corners, resize grips, a title
-//! bar) belongs to `zui.ui`; this layer gives the pieces it needs: `margin` for the shadow,
-//! `move`, `resize` and `showMenu`. A window with no title bar at all has its frame already:
+//! edges. This layer gives the pieces: `margin` for the shadow, `move`, `resize` and `showMenu`. A
+//! window with no title bar has its frame already, rounded corners and resize grips included:
 //! `Chrome` (chrome.zig).
 
 const std = @import("std");

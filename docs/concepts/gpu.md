@@ -96,7 +96,7 @@ The painter takes each app for hostile. [The audit](../research-2026-12-24-gpu-s
 | Shapes in a frame | 16,384 |
 | Letters and pictures at a time | 4,096, in 1 MB of letters and 4 MB of pictures |
 | Work in a frame | the window painted over 40 times |
-| Frames on the card | 1 |
+| Frames on the card | 1 from each app |
 | Windows | 16, of up to 3 pictures, 512 MB together, and 2 GB for all apps |
 | The painter's time | a quarter: after each ask an app waits three times as long as it took |
 | Connections from one process | 4, of 64 in all |
@@ -107,6 +107,10 @@ A frame that is too much is `refused`, and the app may go on. Anything that no w
 
 `zui.os.confine.lock` is what the painter uses, and any program can. Afterwards it can open no file, reach no network, start no
 program, and make only the kernel calls it named. What is open stays open. It can't be undone.
+
+Lock before you start threads. Before Landlock's version 8 the lock on files holds for the thread that asks and what it starts,
+not for threads that run already; `held.files` is false when that leaves a file open to them. Files a driver must open again are
+named in `.files`: the painter names `/dev/nvidiactl`, and nothing else, when it runs on NVIDIA's own driver.
 
 ```zig
 const held = zui.os.confine.lock(.{ .calls = &.{ .read, .write, .ppoll, .close, .exit_group } });

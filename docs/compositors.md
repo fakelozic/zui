@@ -49,8 +49,8 @@ the window. A window with a shadow margin around it would get its blur shifted b
 Without `xdg-decoration` a window has no title bar unless it draws one. `Toplevel` reports
 `decorations == .client` and offers the pieces a frame needs: a `margin` for a shadow (the
 surface grows around the window, see [Surfaces](concepts/surfaces.md)), `move`, `resize` and
-`showMenu` after a press. tape's frame (shadow, squircle corners, resize
-grips, a title bar) moves into `zui.ui` in phase 3a. Seen in lull and tape.
+`showMenu` after a press. `Chrome` puts them together for a window without a title bar: rounded
+corners, resize grips and moving. Seen in lull and tape.
 
 ### Frame callbacks stop for hidden windows
 
@@ -135,7 +135,7 @@ desktop tests.
 ## Not known yet
 
 - `xdg_popup` placement (flip and slide) differs most between compositors; it comes with popups
-  in phase 4, and its cases will be listed here.
+  later, and its cases will be listed here.
 - What zui has run on: a KDE Plasma desktop, through the apps built on it (lull, and ryos's file
   manager, picture viewer and calculator), and headless KWin 6.8.4 and Mutter 51.1 in the
   sandbox. In the sandbox, the probe's window (both), layer bar and catcher (KWin) were configured

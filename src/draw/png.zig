@@ -1,5 +1,5 @@
 //! PNG: a small encoder and decoder for 8-bit RGBA pictures, for golden-image tests and for looking
-//! at what the canvas drew. Not a general PNG reader (phase 5 brings that).
+//! at what the canvas drew. Not a general PNG reader.
 //!
 //! Started from tape's `gui/png.zig` (chunks, CRC, IHDR), which wrote stored (uncompressed) deflate
 //! blocks. This one compresses with std's flate and filters each row the way libpng's heuristic

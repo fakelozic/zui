@@ -4,7 +4,7 @@
 //! (zui-stress, 2026-12-22). Remembered, a character takes about 5.
 //!
 //! One set of fixed tables serves every face in the program. They are statics: they allocate nothing
-//! and cost no memory until used, and then at most 76 KB (6 more once there are emoji). A face is
+//! and cost no memory until used, and then at most 76 KB (4 more once there are emoji). A face is
 //! known by its serial number, which is never given twice, so an entry can't outlive what it was
 //! worked out from: a face moved to another instance (`Fonts.vary`) gets a new number and starts again.
 //!

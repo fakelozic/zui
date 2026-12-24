@@ -40,8 +40,9 @@ integration and GPU rendering.
 | `run` | `src/run/root.zig` | `os`, `wl`, `draw`, `text`, `surface`, `input`, `motion`, `ui` | `zui.run`: the Wayland adapter that feeds a `Ui` from the seat and presents its frames |
 | `zui` | `src/zui.zig` | all of the above | re-exports each layer: `zui.os`, `zui.wl`, ..., `zui.ui`, `zui.Ui`, `zui.run` |
 
-Tools that run at build time live in `tools/`: `doccheck.zig`, `docsnip.zig` and `apidoc.zig` (see
-[CONTRIBUTING.md](../CONTRIBUTING.md)).
+Tools that run at build time live in `tools/`: `scanner.zig` (the Wayland bindings from their XML),
+`doccheck.zig`, `docsnip.zig` and `apidoc.zig` (see [CONTRIBUTING.md](../CONTRIBUTING.md)). Beside them
+are `bench_canvas.zig`, which times the canvas, and `painter.zig`, the GPU painter's process.
 
 ## How the build enforces the layering
 

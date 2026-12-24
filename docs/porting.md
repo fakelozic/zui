@@ -25,7 +25,8 @@ end-to-end checks pass unchanged.
 
 zui draws on the CPU and has its own Wayland client. EGL on Wayland needs libwayland's
 `wl_display`, so an app that draws with OpenGL, or lets libmpv draw into its context, can't use
-`zui.surface` yet: that is the GPU tier, phase 7 of the [plan](../PLAN.md). The rest of zui
+`zui.surface` yet: that is the GPU tier of the [plan](../PLAN.md). (`zui.gpu` is an
+[experiment](concepts/gpu.md) that paints zui's own drawing, not an app's OpenGL.) The rest of zui
 doesn't depend on `zui.surface`, so such an app moves in two parts. tape did the first:
 
 | tape had | It uses now |

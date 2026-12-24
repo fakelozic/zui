@@ -134,8 +134,8 @@ measurements behind those choices.
 
 The Wayland client speaks the wire protocol directly. The desktop build needs no
 C development packages. Optional libraries such as libxkbcommon load at run time
-when a feature needs them. The [design](PLAN.md) describes the planned GPU path
-for video and larger views.
+when a feature needs them. Painting on the graphics card is [an experiment](docs/concepts/gpu.md)
+that no app uses yet; the [design](PLAN.md) describes where it leads, for video and larger views.
 
 ## Development
 

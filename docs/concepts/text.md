@@ -19,7 +19,7 @@ plainly, what it can't do.
   where the pen is, not where the font's anchors would put it. See
   [Whole characters](#whole-characters).
 
-These come with the HarfBuzz and fontconfig tier in phase 7. Until then, use the default tier
+These come with an optional HarfBuzz tier, not built yet. Until then, use the default tier
 for Latin, Greek and Cyrillic UI text.
 
 ## Fonts and faces
@@ -242,7 +242,7 @@ Each is one glyph and one [whole character](#whole-characters): no cut or line b
 **How big.** As the font has it at the text's size, which in Noto is about 1.25 em wide, but never
 higher than the line box of the letters, so a line is as high with emoji as without. Beside a
 monospace font an emoji is exactly two cells wide. Emoji fade with the text's alpha; its colour
-doesn't touch them. They sit on whole pixels, so one looks the same wherever it stands.
+doesn't touch them, except the few parts a font leaves to it. They sit on whole pixels, so one looks the same wherever it stands.
 
 **What can be drawn:** fonts with `COLR` pictures over TrueType outlines, version 1 (every paint and
 blend mode) and version 0 (flat layers). Noto Color Emoji is one in the form Fedora installs, as

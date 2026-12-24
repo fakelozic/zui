@@ -3,7 +3,7 @@
 //! `zui.ui` doesn't draw pixels; it fills a `List` with commands (boxes, gradients, text runs, images,
 //! icon paths, dithered light, clip push and pop, and the blur-region shape). The CPU canvas replays it
 //! (replay.zig), the damage tracker compares it with the last frame's (damage.zig), and the GPU
-//! painter of phase 7 will read the same list (PLAN.md §4.5).
+//! painter (experimental, `src/gpu`) reads the same list.
 //!
 //! Commands are grouped into **elements** (`element`): an element is what the damage tracker
 //! compares between frames, by its key. A widget with an id uses its id; text that only shows

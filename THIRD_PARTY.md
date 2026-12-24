@@ -34,7 +34,8 @@ licences. Each is listed here with where it lives in this repository and what wa
 - **Where:** `assets/fonts/Inter-Medium.ttf`, `assets/fonts/Inter-Bold.ttf` and
   `assets/fonts/InterVariable.ttf`. `zui.ui.fonts` offers them, and a program holds only the ones
   it uses: Medium and Bold when `zui.run` is given no fonts, InterVariable when the app names it.
-- **From:** Inter by Rasmus Andersson, <https://github.com/rsms/inter>, version 4.001, unchanged.
+- **From:** Inter by Rasmus Andersson, <https://github.com/rsms/inter>, release 4.1, unchanged (the
+  files call themselves "Version 4.001").
   InterVariable.ttf is `docs/font-files/InterVariable.ttf` of the tag `v4.1` (879,708 bytes,
   SHA-256 `4989b125924991b90d05b2d16e0e388c48f7d5bb8b30539bbf9c755278d0ccaf`).
 - **Copyright:** Copyright (c) 2016 The Inter Project Authors.

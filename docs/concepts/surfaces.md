@@ -637,8 +637,8 @@ if (catcher.wantsCommit()) try catcher.present(); // one clear pixel, stretched 
 
 It draws one clear pixel and stretches it over the output with a viewport, so it costs almost
 no memory (a full-size buffer would be 8 MB at 1080p). Without a viewporter it falls back to a
-full-size buffer it never writes: untouched shared-memory pages stay zero, so clear, and cost
-nothing. An empty region catches nothing, so every click goes to what is below; `null` catches
+full-size buffer it never writes: untouched shared-memory pages stay zero, so clear, and take
+memory only once the compositor reads them. An empty region catches nothing, so every click goes to what is below; `null` catches
 everywhere.
 
 ## Locking the screen

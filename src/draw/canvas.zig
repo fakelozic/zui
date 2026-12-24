@@ -39,7 +39,7 @@ pub const Format = enum {
 
 /// The default corner exponent: a superellipse `|x|^5 + |y|^5 = r^5` in each corner. Any exponent
 /// above 2 meets the straight sides with zero curvature ("G2"); 5 is the curve tape, ryos and their
-/// Hyprland config use. Phase 7 ties this to the GPU shader's copy with a comptime check.
+/// Hyprland config use. The GPU painter gets each shape's own.
 pub const g2_exponent: f32 = 5;
 /// A plain circular arc ("G1").
 pub const circle_exponent: f32 = 2;

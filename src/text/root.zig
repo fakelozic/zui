@@ -4,7 +4,7 @@
 //! and the font-rs rasteriser (in `zui.draw`). It keeps grapheme clusters together when cutting
 //! text and combines common accents when the font has the corresponding letter. Emoji are drawn from a
 //! colour font (`Fonts.emoji`). Complex shaping (Arabic, Indic) and font fallback await the optional
-//! HarfBuzz tier (phase 7).
+//! HarfBuzz tier, not built yet.
 //! docs/concepts/text.md says what that means for an app.
 
 const std = @import("std");
