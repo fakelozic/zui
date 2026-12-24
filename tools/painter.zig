@@ -31,6 +31,7 @@ pub fn main(init: std.process.Init.Minimal) u8 {
         say("no door: start it from a systemd socket (LISTEN_FDS=1, a listening SOCK_SEQPACKET socket)\n");
         return 4;
     };
+    onlyItsDriver(env);
     var why: []const u8 = "";
     var card = gpu.Card.open(null, &why) catch {
         say("no card: ");
@@ -43,6 +44,7 @@ pub fn main(init: std.process.Init.Minimal) u8 {
         say("the card can't paint\n");
         return 2;
     };
+    if (env.get(again) == null and ownMemory() > 32 << 20) startAgain(door);
     var painter = gpu.Painter(gpu.Card).init(std.heap.smp_allocator, &card, door) catch {
         say("no memory\n");
         return 2;
@@ -71,6 +73,63 @@ fn doorFrom(env: os.Environ) ?sys.fd_t {
     return door;
 }
 
+/// Set in the environment of a painter that has started itself anew.
+const again = "ZUI_PAINTER_AGAIN";
+
+extern "c" fn setenv(name: [*:0]const u8, value: [*:0]const u8, overwrite: c_int) c_int;
+extern "c" var environ: [*:null]?[*:0]const u8;
+
+/// The first time, and after each update of the driver, its cache hasn't got the shader. Then the driver compiles it in
+/// this very process and never gives back what that took: NVIDIA's kept 54 to 68 MB instead of 12 (620, 2026-12-24). So
+/// the painter starts itself once more, as the same process with the same door, and finds the shader in the cache. That
+/// takes some 60 ms. Returns only if it couldn't.
+fn startAgain(door: sys.fd_t) void {
+    if (setenv(again, "1", 1) != 0) return;
+    // Nothing the driver opened goes along, and the door does.
+    const close_on_exec = 4;
+    _ = linux.syscall3(.close_range, @intCast(door + 1), std.math.maxInt(u32), close_on_exec);
+    _ = linux.fcntl(door, linux.F.SETFD, 0);
+    const argv = [_:null]?[*:0]const u8{"zui-painter"};
+    _ = linux.execve("/proc/self/exe", &argv, environ);
+    _ = linux.fcntl(door, linux.F.SETFD, linux.FD_CLOEXEC);
+}
+
+/// How much memory only this process has, in bytes. 0 if the kernel doesn't say.
+fn ownMemory() u64 {
+    const fd = sys.open("/proc/self/statm", .{ .CLOEXEC = true }, 0) catch return 0;
+    defer sys.close(fd);
+    var buf: [128]u8 = undefined;
+    var words = std.mem.tokenizeAny(u8, buf[0 .. sys.read(fd, &buf) catch 0], " \n");
+    _ = words.next();
+    const here = std.fmt.parseInt(u64, words.next() orelse "", 10) catch return 0;
+    const shared = std.fmt.parseInt(u64, words.next() orelse "", 10) catch return 0;
+    return (here -| shared) * std.heap.pageSize();
+}
+
+/// libEGL loads the driver of every maker it finds, and asks each whether the card is its. With NVIDIA's card that brings
+/// Mesa and LLVM in too: 4 MB of this process's own and 28 MB of code that it has no use for once locked in. So it is
+/// told which one to load, unless somebody has told it already.
+fn onlyItsDriver(env: os.Environ) void {
+    const which = "__EGL_VENDOR_LIBRARY_FILENAMES";
+    if (env.get(which) != null) return;
+    var buf: [64]u8 = undefined;
+    for (128..192) |i| {
+        // The card `Card.open` takes: the first that opens.
+        const node = std.fmt.bufPrintSentinel(&buf, "/dev/dri/renderD{d}", .{i}, 0) catch unreachable;
+        sys.close(sys.open(node, .{ .ACCMODE = .RDWR, .CLOEXEC = true }, 0) catch continue);
+        const link = std.fmt.bufPrintSentinel(&buf, "/sys/class/drm/renderD{d}/device/driver", .{i}, 0) catch unreachable;
+        var to: [256]u8 = undefined;
+        const len = sys.check(linux.readlink(link, &to, to.len)) catch return;
+        if (!std.mem.endsWith(u8, to[0..len], "/nvidia")) return;
+        for ([_][*:0]const u8{ "/etc/glvnd/egl_vendor.d/10_nvidia.json", "/usr/share/glvnd/egl_vendor.d/10_nvidia.json" }) |file| {
+            _ = sys.stat(file, true) catch continue;
+            _ = setenv(which, file, 0);
+            return;
+        }
+        return;
+    }
+}
+
 /// One of everything, small.
 fn rehearse(card: *gpu.Card) gpu.card.Error!void {
     var sheet = try card.makeSheet(64, 64, std.math.maxInt(u64));
@@ -81,7 +140,7 @@ fn rehearse(card: *gpu.Card) gpu.card.Error!void {
     try card.putMark(&guest, .{ .width = 2, .height = 2, .picture = true }, &px);
     try card.putMark(&guest, .{ .width = 4, .height = 4 }, &px);
     var shapes: [4]gpu.Shape = undefined;
-    for (&shapes, 0..) |*s, kind| s.* = .{ .rect = .{ 1, 1, 2, 2 }, .clip = .{ 0, 0, 64, 64 }, .kind = @intCast(kind), .width = 1 };
+    for (&shapes, 0..) |*s, kind| s.* = .{ .rect = .{ 1, 1, 2, 2 }, .clip = .{ 0, 0, 64, 64 }, .kind = @intCast(kind), .width = 0.5 };
     const fence = try card.paint(&sheet, &guest, &shapes, .whole(64, 64), .{ .color = @splat(255) });
     defer sys.close(fence);
     var wait = [_]linux.pollfd{.{ .fd = fence, .events = linux.POLL.IN, .revents = 0 }};

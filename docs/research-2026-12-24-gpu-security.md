@@ -36,7 +36,7 @@ The trial of the day before was made to measure speed. It took what an app sent 
 |---|---|---|---|
 | Show a letter another app sent, by its place in the shared atlas | 64 of 64 pixels read back exactly | Each app has textures of its own. It names a mark by number, and the painter looks up the place | `one app can't show or change what another one sent` |
 | Write over another app's letter | Worked: a window could be made to say something else | The painter chooses the place. A number in use can't be sent again | the same, and `an app reaches only the marks it sent` |
-| Send 16,384 sound shapes, each as large as a 4K window | 12.5–14 s of the card's time with shadows, 2.3 s with plain boxes. Nothing else can draw meanwhile | Every frame's work is added up first. More than 64 windows' worth is refused, about 9 ms at 4K | `a frame that would hold up the card is refused` |
+| Send 16,384 sound shapes, each as large as a 4K window | 12.5–14 s of the card's time with shadows, 2.3 s with plain boxes. Nothing else can draw meanwhile | Every frame's work is added up first. More than 40 windows' worth is refused, about 9 ms at 4K | `a frame that would hold up the card is refused` |
 | Shapes of random bytes, and numbers that are no numbers | No fault in 2,000 frames | Refused before the card sees them | `fuzz: the gate`, `noise` |
 | Change a shape after it was checked | Not tried on the trial | Each is copied once, and only the copy is looked at | `a hostile app loses its line` |
 | Cut the shared memory short, so that the painter crashes reading it | Not tried on the trial | The painter makes the memory and seals its size | `a desk keeps its size` |

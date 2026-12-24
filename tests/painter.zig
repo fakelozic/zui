@@ -199,6 +199,8 @@ test "a painter that is locked in paints for two apps, into windows they can han
     var buf: [64]u8 = undefined;
     const memory = try std.fmt.bufPrintSentinel(&buf, "/proc/{d}/mem", .{h.pid}, 0);
     try testing.expectError(error.Failed, sys.open(memory, .{ .CLOEXEC = true }, 0));
+    // What the driver needs to compile the shader, the first time, doesn't stay (tools/painter.zig).
+    try testing.expect(try h.status("RssAnon") < 48 * 1024);
     std.debug.print("painter: ready after {d} ms; a 1080p page there and back in {d} µs, p95 {d}; {d} MB of its own, {d} MB with what it shares\n", .{
         ready / std.time.ns_per_ms, times[100] / 1000, times[190] / 1000, try h.status("RssAnon") / 1024, try h.status("VmRSS") / 1024,
     });

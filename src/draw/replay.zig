@@ -1,9 +1,10 @@
 //! Replays a draw list onto the CPU canvas, only inside the dirty rectangles.
 //!
-//! Each dirty rectangle starts with the background, usually transparent on ARGB. An opaque first
-//! box or gradient covering the rectangle can replace that clear. Commands draw clipped to it. Since every pixel
-//! depends only on the commands that touch it, this gives the same pixels as drawing the whole frame,
-//! and drawing the same rectangle twice gives the same pixels as once (no alpha build-up).
+//! Each dirty rectangle starts with the background, usually transparent on ARGB, or with the last opaque
+//! box or gradient that covers all of it: what lies under that isn't painted. Commands draw clipped to
+//! the rectangle. Since every pixel depends only on the commands that touch it, this gives the same pixels
+//! as drawing the whole frame, and drawing the same rectangle twice gives the same pixels as once (no
+//! alpha build-up).
 
 const std = @import("std");
 const color_mod = @import("color.zig");
@@ -80,12 +81,26 @@ pub const split_area = 512 * 1024;
 /// is done.
 const strip_area = 128 * 1024;
 
-/// Can the first command overwrite every dirty pixel regardless of the previous frame?
-fn covers(cmd: *const list_mod.Command, area: DeviceRect, scale: geom.Scale) bool {
+/// Whether a command paints every pixel of `area` in a colour that lets nothing through: then nothing before it shows
+/// there. Of a box it is the middle that does, between its border and its corners.
+pub fn covers(cmd: *const list_mod.Command, area: DeviceRect, scale: geom.Scale) bool {
     switch (cmd.*) {
-        // Exactly the fillRect path in Canvas.box, with no paint before it.
-        .box => |b| return b.shadow == null and !b.moving and b.style.radius == 0 and b.style.border.width == 0 and
-            b.style.fill.a == 1 and b.rect.snap(scale).holds(area),
+        .box => |*b| {
+            if (b.style.fill.a != 1) return false;
+            const outer = b.rect.snap(scale);
+            if (!outer.holds(area)) return false;
+            const width = scale.line(b.style.border.width);
+            const radius = scale.px(b.style.radius);
+            // Most often the window's own ground.
+            if (width == 0 and radius == 0 and !b.moving) return true;
+            if (!(width < 1 << 20 and radius < 1 << 20)) return false;
+            // One that moves lies up to a pixel further in than its whole pixels.
+            const inner = outer.grow(-(@as(i32, @intFromFloat(@ceil(@max(width, 0)))) + @as(i32, if (b.moving) 2 else 0)));
+            if (!inner.holds(area)) return false;
+            // The corners are squares as large as the radius: `area` keeps clear of them by its rows or by its columns.
+            const corner = @as(i32, @intFromFloat(@ceil(@max(radius, 0)))) + 1;
+            return (area.y0 >= inner.y0 +| corner and area.y1 <= inner.y1 -| corner) or (area.x0 >= inner.x0 +| corner and area.x1 <= inner.x1 -| corner);
+        },
         .gradient => |g| {
             if (g.radius != 0 or g.stop_count == 0 or !std.math.isFinite(g.angle * std.math.pi)) return false;
             for (g.stops[0..@min(g.stop_count, g.stops.len)]) |s| {
@@ -207,12 +222,28 @@ fn paintBands(c: *Canvas, l: *const List, area: DeviceRect, opts: Options) void 
     }
 }
 
+/// The last command that paints all of `area` by itself, whatever was there. While a caret blinks in a field on a card on
+/// a page, that is the field.
+fn lastCover(l: *const List, area: DeviceRect, scale: geom.Scale, whole: DeviceRect) ?usize {
+    var clips: list_mod.ClipStack = .init(whole);
+    var last: ?usize = null;
+    for (l.commands.items, 0..) |*cmd, i| switch (cmd.*) {
+        .clip_push, .clip_pop => clips.apply(cmd, scale),
+        .box, .gradient => if (covers(cmd, area, scale) and clips.top.holds(area)) {
+            last = i;
+        },
+        else => {},
+    };
+    return last;
+}
+
 /// `lands` is `placesOf` the list, when it is known.
 fn paintArea(c: *Canvas, l: *const List, area: DeviceRect, opts: Options, lands: ?[]const DeviceRect) void {
     c.clip = area;
     // For a strip, the area it is part of.
     const split_whole = if (c.split) |split| split.clip else area;
-    if (l.commands.items.len == 0 or !covers(&l.commands.items[0], area, c.scale)) c.clear(area, opts.background);
+    const cover = lastCover(l, area, c.scale, c.whole());
+    if (cover == null) c.clear(area, opts.background);
     var clips: list_mod.ClipStack = .init(c.whole());
     for (l.commands.items, 0..) |*cmd, i| {
         switch (cmd.*) {
@@ -221,7 +252,7 @@ fn paintArea(c: *Canvas, l: *const List, area: DeviceRect, opts: Options, lands:
                 continue;
             },
             .blur_region => continue,
-            else => {},
+            else => if (i < cover orelse 0) continue,
         }
         const seen = if (lands) |all| all[i] else list_mod.paintBounds(cmd, c.scale).meet(clips.top);
         const reach = seen.meet(area);
@@ -360,7 +391,8 @@ test "only a covering opaque rectangle skips the clear, even at fractional scale
             }
             list.reset();
             try list.box(rect, style, shadow);
-            try t.expectEqual(i == 0, covers(&list.commands.items[0], area, c.scale));
+            // Nor does a shadow show under its own box.
+            try t.expectEqual(i == 0 or i == 5, covers(&list.commands.items[0], area, c.scale));
             @memset(&want, 0xff883311);
             pixels = want;
             ref.clear(area, bg);
@@ -370,6 +402,60 @@ test "only a covering opaque rectangle skips the clear, even at fractional scale
             try t.expectEqualSlices(u32, &want, &pixels);
         }
     }
+}
+
+test "what an opaque box hides isn't painted, and nobody can tell" {
+    const t = std.testing;
+    const side = 160;
+    var list = List.init(t.allocator);
+    defer list.deinit();
+    const Pixels = [side * side]u32;
+    const got = try t.allocator.create(Pixels);
+    defer t.allocator.destroy(got);
+    const want = try t.allocator.create(Pixels);
+    defer t.allocator.destroy(want);
+    var rng: std.Random.DefaultPrng = .init(24);
+    const r = rng.random();
+    var hidden: usize = 0;
+    for (0..if (@import("builtin").mode == .debug) 300 else 1500) |_| {
+        list.reset();
+        const scale: geom.Scale = .{ .per120 = ([_]u32{ 120, 150, 160, 180, 240 })[r.uintLessThan(usize, 5)] };
+        const span = side / scale.factor();
+        for (0..6) |_| {
+            const clipped = r.uintLessThan(u8, 5) == 0;
+            if (clipped) try list.pushClip(.{ .x = r.float(f32) * span / 3, .y = r.float(f32) * span / 3, .w = span / 2, .h = span / 2 });
+            const style: canvas_mod.BoxStyle = .{
+                .fill = .hexAlpha(r.int(u24), if (r.boolean()) 1 else 0.6),
+                .radius = if (r.boolean()) r.float(f32) * 20 else 0,
+                .exponent = 2 + r.float(f32) * 3,
+                .border = if (r.boolean()) .{ .width = r.float(f32) * 3, .color = .hexAlpha(r.int(u24), 0.5) } else .{},
+            };
+            const rect: geom.Rect = .{ .x = r.float(f32) * 20 - 5, .y = r.float(f32) * 20 - 5, .w = span * (0.4 + r.float(f32)), .h = span * (0.4 + r.float(f32)) };
+            const shadow: ?canvas_mod.Shadow = if (r.boolean()) .{ .blur = r.float(f32) * 12, .dy = 2, .color = .hexAlpha(0, 0.5) } else null;
+            try list.add(.{ .box = .{ .rect = rect, .style = style, .shadow = shadow, .moving = r.uintLessThan(u8, 4) == 0 } });
+            if (clipped) try list.popClip();
+        }
+        const area: DeviceRect = .sized(r.uintLessThan(u31, side - 40), r.uintLessThan(u31, side - 40), 1 + r.uintLessThan(u31, 40), 1 + r.uintLessThan(u31, 40));
+        var c = Canvas.init(got, side, side, .argb8888, scale);
+        var ref = Canvas.init(want, side, side, .argb8888, scale);
+        for (got, want) |*a, *b| {
+            a.* = r.int(u32) | 0xff000000;
+            b.* = a.*;
+        }
+        hidden += @intFromBool(lastCover(&list, area, scale, c.whole()) != null);
+        replay(&c, &list, &.{area}, .{});
+        ref.clear(area, .transparent);
+        var clips: list_mod.ClipStack = .init(ref.whole());
+        for (list.commands.items) |*cmd| switch (cmd.*) {
+            .clip_push, .clip_pop => clips.apply(cmd, scale),
+            else => {
+                ref.clip = clips.top.meet(area);
+                if (!ref.clip.isEmpty()) draw(&ref, &list, cmd, .{});
+            },
+        };
+        try t.expectEqualSlices(u32, want, got);
+    }
+    try t.expect(hidden > 60);
 }
 
 test "an opaque background replaces the clear only when it covers the whole dirty rectangle" {

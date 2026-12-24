@@ -93,7 +93,7 @@ The painter takes each app for hostile. [The audit](../research-2026-12-24-gpu-s
 |---|---|
 | Shapes in a frame | 16,384 |
 | Letters and pictures at a time | 4,096, in 1 MB of letters and 4 MB of pictures |
-| Work in a frame | the window painted over 64 times |
+| Work in a frame | the window painted over 40 times |
 | Frames on the card | 1 |
 | Windows | 16, of up to 3 pictures, 512 MB together |
 | Connections from one process | 4, of 64 in all |

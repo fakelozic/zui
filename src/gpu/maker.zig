@@ -164,6 +164,7 @@ pub const Maker = struct {
         m.bytes.clearRetainingCapacity();
         const window: draw.DeviceRect = .whole(size[0], size[1]);
         m.grounds = .{ .window = window, .base = premulOf(m.base.color) };
+        const here = area.meet(window);
         var clips: draw.list.ClipStack = .init(window);
         for (l.commands.items) |*cmd| {
             switch (cmd.*) {
@@ -180,6 +181,16 @@ pub const Maker = struct {
             // that is painted.
             const seen = all.meet(area);
             const shows = !seen.isEmpty();
+            if (shows and seen.eql(here) and draw.covers(cmd, here, scale)) {
+                // Nothing before it shows, and here a box is one colour: the card clears to that.
+                m.shapes.clearRetainingCapacity();
+                if (cmd.* == .box) {
+                    const fill = cmd.box.style.fill.premultiplied();
+                    m.base.color = rgba(fill);
+                    m.grounds.lay(cmd.box.rect.snap(scale).meet(all), fill);
+                    continue;
+                }
+            }
             switch (cmd.*) {
                 .box => |*b| {
                     const outer = b.rect.snap(scale);
@@ -202,7 +213,7 @@ pub const Maker = struct {
         const s = if (b.moving) draw.canvas.Shape.between(b.rect, scale, b.style.radius, b.style.exponent) else own;
         var shade: draw.Premul = .zero;
         if (b.shadow) |sh| if (!b.rect.isEmpty()) {
-            try m.shadow(b, sh, own, scale, clipOf(seen));
+            try m.shadow(b, sh, outer, own, scale, seen);
             // Half of the shadow at the box's edge, of which the box itself keeps half off.
             shade = sh.color.premultiplied().scale(64);
         };
@@ -247,7 +258,7 @@ pub const Maker = struct {
     }
 
     /// As `Canvas.shadow`: the blurred box, and the box itself, under which nothing is drawn.
-    fn shadow(m: *Maker, b: *const draw.list.Box, sh: draw.canvas.Shadow, own: draw.canvas.Shape, scale: draw.Scale, clip: [4]i16) Trouble!void {
+    fn shadow(m: *Maker, b: *const draw.list.Box, sh: draw.canvas.Shadow, outer: draw.DeviceRect, own: draw.canvas.Shape, scale: draw.Scale, seen: draw.DeviceRect) Trouble!void {
         const color = sh.color.premultiplied();
         if (color.a == 0) return;
         const k = scale.factor();
@@ -257,9 +268,9 @@ pub const Maker = struct {
         if (!(w > 0 and h > 0)) return;
         // Under one that moves it reaches a pixel further in (`Canvas.boxBetween`).
         const under: f32 = if (b.moving) @min(1, @min(own.hw, own.hh)) else 0;
-        try m.put(.{
+        const one: Shape = .{
             .rect = .{ (b.rect.x + sh.dx) * k - spread, (b.rect.y + sh.dy) * k - spread, w, h },
-            .clip = clip,
+            .clip = clipOf(seen),
             .fill = rgba(color),
             .edge = shape_mod.radiusBytes(own.r - under),
             .own = .{ whole(own.cx - own.hw + under), whole(own.cy - own.hh + under), whole(own.cx + own.hw - under), whole(own.cy + own.hh - under) },
@@ -267,7 +278,20 @@ pub const Maker = struct {
             .exponent = own.e,
             .width = @max(sh.blur, 0) * k / 2,
             .kind = @backingInt(Kind.shadow),
-        });
+        };
+        // A large box has nothing of it under its middle: four strips around that, not a pixel of it for the card to try.
+        const middle = outer.grow(-@as(i32, @intFromFloat(@ceil(own.r + under))) - 1).meet(seen);
+        if (middle.isEmpty() or middle.area() < 64 * 64) return m.put(one);
+        for ([4]draw.DeviceRect{
+            .{ .x0 = seen.x0, .y0 = seen.y0, .x1 = seen.x1, .y1 = middle.y0 },
+            .{ .x0 = seen.x0, .y0 = middle.y1, .x1 = seen.x1, .y1 = seen.y1 },
+            .{ .x0 = seen.x0, .y0 = middle.y0, .x1 = middle.x0, .y1 = middle.y1 },
+            .{ .x0 = middle.x1, .y0 = middle.y0, .x1 = seen.x1, .y1 = middle.y1 },
+        }) |strip| if (!strip.isEmpty()) {
+            var part_ = one;
+            part_.clip = clipOf(strip);
+            try m.put(part_);
+        };
     }
 
     /// A whole coordinate. One too far out for the shape is far outside any window.

@@ -120,6 +120,8 @@ pub const BufferAge = damage.BufferAge;
 pub const TextRenderer = replay_mod.TextRenderer;
 /// Threads that help with a large repaint.
 pub const Helpers = replay_mod.Helpers;
+/// Whether nothing before a command shows in an area.
+pub const covers = replay_mod.covers;
 /// Options for `replay`.
 pub const ReplayOptions = replay_mod.Options;
 /// Redraws dirty rectangles from a list.

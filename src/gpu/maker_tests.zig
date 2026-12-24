@@ -218,3 +218,24 @@ test "what lies on two things is drawn in two parts, each told what is under it"
     try testing.expectEqual([4]u8{ 0x20, 0x21, 0x24, 255 }, last.ground);
     try testing.expectEqual([4]i16{ 94, 22, 99, 30 }, last.clip);
 }
+
+test "under a box that hides everything, nothing crosses" {
+    const d = try testing.allocator.create(Desk);
+    defer testing.allocator.destroy(d);
+    try d.init();
+    defer d.deinit();
+    try d.page(0);
+    const field: draw.Color = .hex(0x35363a);
+    try d.list.box(.{ .x = 30, .y = 60, .w = 120, .h = 28 }, .{ .radius = 6, .fill = field, .border = .lit(field, 0.5) }, .{ .blur = 4, .color = .black });
+    try d.list.box(.{ .x = 40, .y = 66, .w = 1, .h = 16 }, .{ .fill = .white }, null);
+    // Only the caret, on the field's own colour.
+    const caret: draw.DeviceRect = .sized(38, 66, 6, 16);
+    try testing.expectEqual(.yes, try d.maker.make(d.room(), &d.list, .one, .{ 320, 180 }, caret, &d.words, .black));
+    try testing.expectEqual(1, d.maker.shapes.items.len);
+    try testing.expectEqual([4]u8{ 0x35, 0x36, 0x3a, 255 }, d.maker.base.color);
+    try testing.expectEqual(d.maker.base.color, d.maker.shapes.items[0].ground);
+    // As soon as a corner of it is to be painted, so is what it lies on, down to the card.
+    try testing.expectEqual(.yes, try d.maker.make(d.room(), &d.list, .one, .{ 320, 180 }, .sized(30, 60, 14, 22), &d.words, .black));
+    try testing.expect(d.maker.shapes.items.len > 2);
+    try testing.expectEqual([4]u8{ 0x20, 0x21, 0x24, 255 }, d.maker.base.color);
+}

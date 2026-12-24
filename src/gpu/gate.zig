@@ -133,12 +133,12 @@ pub const Gate = struct {
         return pixels * cost(kind, s) + shape_cost;
     }
 
-    /// What a pixel of it costs against a pixel of a plain box: 0.14, 0.23 and 0.8 ms for a whole 4K window on an RTX
-    /// 3060 (2026-12-24).
+    /// What a pixel of it costs at most, against a pixel of a plain box. For a whole 4K window an RTX 3060 takes 0.23 ms
+    /// with a plain box, 0.33 with one that is all edge, 0.87 with a shadow and 0.26 with a picture cut round (2026-12-24).
     fn cost(kind: Kind, s: *const Shape) u64 {
         return switch (kind) {
             .box => if (s.width > 0 or s.radius > 0) 2 else 1,
-            .shadow => 6,
+            .shadow => 4,
             .letter, .picture => 1,
         };
     }
@@ -147,10 +147,10 @@ pub const Gate = struct {
     const shape_cost = 16;
 };
 
-/// The most work a frame may be: the window painted over 64 times, counted in pixels of a plain box. An app's page is
+/// The most work a frame may be: the window painted over 40 times, counted in pixels of a plain box. An app's page is
 /// painted two to six times over. At 4K this is 9 ms of an RTX 3060's time.
 pub fn allowed(width: u32, height: u32) u64 {
-    return 64 * @max(@as(u64, width) * height, 512 * 512) + Limits.shapes * Gate.shape_cost;
+    return 40 * @max(@as(u64, width) * height, 512 * 512) + Limits.shapes * Gate.shape_cost;
 }
 
 const testing = std.testing;
