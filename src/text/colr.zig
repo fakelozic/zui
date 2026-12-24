@@ -414,9 +414,10 @@ const Edges = struct {
         if ((from[1] <= 0 and by[1] <= 0 and to[1] <= 0) or (from[1] >= h and by[1] >= h and to[1] >= h) or (from[0] >= w and by[0] >= w and to[0] >= w)) return;
         const dev = [2]f32{ from[0] - 2 * by[0] + to[0], from[1] - 2 * by[1] + to[1] };
         const square = dev[0] * dev[0] + dev[1] * dev[1];
-        if (!(square >= 0.05) or (from[0] <= 0 and by[0] <= 0 and to[0] <= 0)) return e.line(from, to);
-        // Within about 0.05 pixels of the curve (`draw.Raster.fineness` has the sums).
-        const n: usize = @intFromFloat(std.math.clamp(@ceil(@sqrt(@sqrt(square * 20))), 1, 512));
+        // As fine as letters (`draw.Raster.fineness`): at 20, big ones were up to 21 levels in 255 off.
+        const fine = 256;
+        if (!(square * fine >= 1) or (from[0] <= 0 and by[0] <= 0 and to[0] <= 0)) return e.line(from, to);
+        const n: usize = @intFromFloat(std.math.clamp(@ceil(@sqrt(@sqrt(square * fine))), 1, 512));
         const step = 1 / @as(f32, @floatFromInt(n));
         var last = from;
         for (1..n) |i| {

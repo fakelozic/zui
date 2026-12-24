@@ -23,7 +23,7 @@
 //! past `x = xnext`); area left of the buffer is added to its first column, so a shape cut by the
 //! left edge still covers the right pixels (zui; font-rs and lull dropped it); non-finite and huge
 //! coordinates are refused or clamped (zui, for fuzzed fonts); quadratic flattening as in font-rs's
-//! `draw_quad`, and cubic flattening added (zui).
+//! `draw_quad` but finer, and cubic flattening added (zui).
 
 const std = @import("std");
 
@@ -44,9 +44,10 @@ pub const Raster = struct {
     origin_x: f32 = 0,
     origin_y: f32 = 0,
     y_up: bool = true,
-    /// How finely quadratic curves are split into lines. font-rs's 3 stays within about 0.14 px of
-    /// the curve. The error falls with the square root: 48, twice as many lines, stays within 0.04.
-    fineness: f32 = 3,
+    /// How finely curves are split into lines. They stay within 0.25 / sqrt(fineness) pixels of the
+    /// curve: 256 within a 64th, which no 8-bit edge can show. font-rs's 3 was 0.14 px off, enough to see
+    /// corners in round letters and icons (2026-12-24).
+    fineness: f32 = 256,
     pen: [2]f32 = .{ 0, 0 },
     start: [2]f32 = .{ 0, 0 },
     /// The rows any edge has touched: the others have no coverage.
@@ -106,7 +107,7 @@ pub const Raster = struct {
         const devx = p0[0] - 2 * p1[0] + p2[0];
         const devy = p0[1] - 2 * p1[1] + p2[1];
         const devsq = devx * devx + devy * devy;
-        if (!(devsq >= 0.333)) return r.line(p0, p2); // also NaN
+        if (!(r.fineness * devsq >= 1)) return r.line(p0, p2); // also NaN
         const n = segments(@sqrt(@sqrt(r.fineness * devsq)));
         const step = 1 / @as(f32, @floatFromInt(n));
         var p = p0;
@@ -122,14 +123,15 @@ pub const Raster = struct {
         r.line(p, p2);
     }
 
-    /// A cubic curve in pixels, flattened into lines: enough segments that each stays within about
-    /// a tenth of a pixel of the curve.
+    /// A cubic curve in pixels, flattened into lines as finely as `quad` does.
     pub fn cubic(r: *Raster, p0: [2]f32, p1: [2]f32, p2: [2]f32, p3: [2]f32) void {
         const ddx = @max(@abs(p0[0] - 2 * p1[0] + p2[0]), @abs(p1[0] - 2 * p2[0] + p3[0]));
         const ddy = @max(@abs(p0[1] - 2 * p1[1] + p2[1]), @abs(p1[1] - 2 * p2[1] + p3[1]));
         const dd = @sqrt(ddx * ddx + ddy * ddy);
-        if (!(dd >= 0.1)) return r.line(p0, p3);
-        const n = segments(@sqrt(dd * 0.75 / 0.1));
+        // A piece of 1/n strays by 0.75 * dd / n² at most.
+        const pieces = @sqrt(dd * 3 * @sqrt(r.fineness));
+        if (!(pieces >= 1)) return r.line(p0, p3);
+        const n = segments(pieces);
         const step = 1 / @as(f32, @floatFromInt(n));
         var p = p0;
         var t: f32 = 0;

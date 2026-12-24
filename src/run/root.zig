@@ -57,6 +57,11 @@ pub fn Options(comptime State: type) type {
         /// they must outlive the window, and the view may move a variable face to another weight
         /// before it draws any text (`text.Fonts.vary`).
         fonts: ?*const text.Fonts = null,
+        /// How letters are fitted to the pixel grid. `.off`: as the font has them, softer on a 1× screen.
+        grid: text.Grid = .{},
+        /// How the edges of letters, symbols and round corners are mixed with what is under them.
+        /// `.plain`: as most toolkits do, a little thin for light words on dark.
+        tone: draw.Tone = .{},
         /// Motion and fades (false: reduced motion). The view can change it with `Ui.setMotion`.
         motion: bool = true,
         /// Typing for text targets (`Ui.textTarget`): libxkbcommon is loaded for the person's layout,
@@ -129,6 +134,8 @@ pub fn Runner(comptime State: type) type {
         shipped: text.Fonts,
         cache: text.GlyphCache,
         renderer: text.Renderer,
+        /// `Options.tone`.
+        tone: draw.Tone,
         /// Big pictures at the small size they are shown at.
         smaller: draw.Smaller,
         theme: *const ui.Theme,
@@ -153,8 +160,9 @@ pub fn Runner(comptime State: type) type {
                 .ui = undefined,
                 .fonts = options.fonts orelse &r.shipped,
                 .shipped = if (options.fonts == null) ui.fonts.inter() else .{},
-                .cache = try .init(gpa, .{}),
+                .cache = try .init(gpa, .{ .grid = options.grid }),
                 .renderer = undefined,
+                .tone = options.tone,
                 .smaller = .{ .gpa = gpa },
                 .theme = options.theme orelse theme,
                 .state = state,
@@ -236,6 +244,7 @@ pub fn Runner(comptime State: type) type {
             s.animate(r.ui.animating);
             if (r.window.wantsFrame()) if (try r.window.begin()) |frame| {
                 var canvas = frame.canvas();
+                canvas.tone = r.tone;
                 draw.replay(&canvas, &r.ui.list, frame.redraw.items(), .{
                     .background = r.theme.background,
                     .text = r.renderer.textRenderer(),

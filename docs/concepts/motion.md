@@ -333,8 +333,7 @@ fn pop(ui: *zui.Ui, p: f32, x: f32, y: f32) void {
 }
 ```
 
-Text and images can't be turned or scaled this way yet, and a path can fill at most 512 device pixels a
-side.
+Text and images can't be turned or scaled this way yet.
 
 ## Recipe: add your own animation
 

@@ -15,6 +15,7 @@
 const std = @import("std");
 const color_mod = @import("color.zig");
 const geom = @import("geom.zig");
+const pen_mod = @import("pen.zig");
 const canvas = @import("canvas.zig");
 const dither = @import("dither.zig");
 
@@ -77,7 +78,8 @@ pub const Image = struct {
 /// How a path is painted: filled, stroked, or both, and how sharp.
 pub const PathStyle = canvas.PathStyle;
 
-/// An icon or other shape made of straight-line contours in a `view` box drawn into `rect`.
+/// An icon or other shape made of straight-line contours in a `view` box drawn into `rect` (`List.svg` cuts curves
+/// into them).
 pub const Path = struct {
     rect: Rect,
     view: [2]f32,
@@ -221,7 +223,22 @@ pub const List = struct {
         try l.add(.{ .image = img });
     }
 
-    /// A path of straight-line contours, copied into the list.
+    /// An icon or other shape as an SVG has it in `<path d="…">`, in a `view` box drawn into `rect`. Its curves are
+    /// cut to the size they are drawn at, so it is as smooth at 400 pixels as at 24. A mistake in `d` ends it there,
+    /// as in a browser; `draw.svgOk` finds one while compiling.
+    pub fn svg(l: *List, rect: Rect, view: [2]f32, d: []const u8, style: PathStyle) error{OutOfMemory}!void {
+        var p = l.pen(rect, view);
+        pen_mod.svg(&p, d) catch {};
+        try p.finish(style);
+    }
+
+    /// A shape with curves, drawn from code: move, line, curve, `finish`.
+    pub fn pen(l: *List, rect: Rect, view: [2]f32) pen_mod.Pen {
+        return .init(l, rect, view);
+    }
+
+    /// A path of straight-line contours, copied into the list. For curves use `svg` or `pen`: lines cut for one size
+    /// show their corners at a bigger one.
     pub fn path(l: *List, rect: Rect, view: [2]f32, contours: []const []const [2]f32, style: PathStyle) error{OutOfMemory}!void {
         const points_start: u32 = @intCast(l.points.items.len);
         const ends_start: u32 = @intCast(l.ends.items.len);

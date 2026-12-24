@@ -242,8 +242,7 @@ pub const Chrome = struct {
 /// How much of device pixel (`x`, `y`) the window draws once its corners are cut: 1 inside, 0
 /// outside, between on the curve. The same sum as `cut`'s.
 pub fn coverAt(shape: *const Shape, x: i64, y: i64) f32 {
-    const d = shape.distance(@as(f32, @floatFromInt(x)) + 0.5, @as(f32, @floatFromInt(y)) + 0.5);
-    return std.math.clamp(0.5 - d, 0, 1);
+    return shape.near(@as(f32, @floatFromInt(x)) + 0.5, @as(f32, @floatFromInt(y)) + 0.5, 0).cover(0);
 }
 
 const Kind = enum { blur, solid };
@@ -370,8 +369,7 @@ const CornerTable = struct {
         for (0..@intCast(reach)) |j| for (0..@intCast(reach)) |i| {
             const x = x0 + @as(i32, @intCast(i));
             const y = y0 + @as(i32, @intCast(j));
-            const d = shape.distance(@as(f32, @floatFromInt(x)) + 0.5, @as(f32, @floatFromInt(y)) + 0.5);
-            const cover = std.math.clamp(0.5 - d, 0, 1);
+            const cover = coverAt(shape, x, y);
             t.k[j * size + i] = if (cover >= 1) keep else if (cover <= 0) 0 else @intFromFloat(@round(cover * 256));
         };
         t.shape = shape.*;
@@ -409,8 +407,7 @@ fn cut(pixels: []u32, stride: usize, shape: *const Shape, r: draw.DeviceRect, ta
                 if (k != CornerTable.keep) pixels[i] = scaleBy(pixels[i], k);
                 continue;
             };
-            const d = shape.distance(@as(f32, @floatFromInt(x)) + 0.5, @as(f32, @floatFromInt(y)) + 0.5);
-            const cover = std.math.clamp(0.5 - d, 0, 1);
+            const cover = coverAt(shape, x, y);
             if (cover >= 1) continue;
             pixels[i] = fade(pixels[i], cover);
         }

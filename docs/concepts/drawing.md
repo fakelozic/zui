@@ -31,7 +31,7 @@ what can be drawn:
 - **gradient**: a linear gradient in a rounded box, up to four stops, [without stripes](#gradients)
 - **text**: a run of UTF-8 text with a face, size and colour (see [Text](text.md))
 - **image**: premultiplied pixels in a rounded box, scaled when their size differs (see [Sharpness](#sharp-pictures-symbols-and-edges))
-- **path**: an icon outline as polylines, filled or stroked, as sharp as you ask
+- **path**: an icon or other shape, filled or stroked, with real [curves](#curves), as sharp as you ask
 - **dither**: light drawn as dots
 - **clip push and pop**: limit drawing to a rectangle
 - **blur region**: where the compositor should blur behind a see-through window
@@ -46,6 +46,64 @@ Boxes have **squircle** corners by default: a superellipse with exponent 5
 (`draw.canvas.g2_exponent`). The curve leaves the straight side gently, so the corner looks
 smooth rather than stuck on. Set `BoxStyle.exponent = draw.canvas.circle_exponent` (2) for a
 plain round corner. Any value from 1 to 20 works.
+
+## Curves
+
+A shape is as smooth as the curve you give it. A circle cut into 24 lines looks round at 24 pixels, and at 240 you see
+its corners. So give zui the curve, not the lines:
+
+<!-- snippet: src/draw/tests.zig#curves -->
+```zig
+// A magnifying glass, as its SVG file has it. As smooth at 400 pixels as at 24.
+try l.svg(at, .{ 24, 24 }, "M4 11a7 7 0 1 0 14 0a7 7 0 1 0-14 0M16 16l5 5", .{ .stroke = .white, .stroke_width = 1.5 });
+// The same from code.
+var pen = l.pen(at, .{ 24, 24 });
+pen.circle(.{ 11, 11 }, .{ 7, 7 });
+pen.moveTo(.{ 16, 16 });
+pen.lineTo(.{ 21, 21 });
+try pen.finish(.{ .stroke = .white, .stroke_width = 1.5 });
+```
+
+`List.svg` takes what stands in `<path d="…">`, every command of SVG 1.1. Curves are cut for the size they are drawn
+at, to within a hundredth of a logical pixel. `draw.svgOk` checks the text while compiling. `List.path` still takes
+lines, for what is made of lines, such as a chart.
+
+**When a picture gets bigger**, as when someone zooms in, there are two cases. An icon given as `svg` or with `pen` is
+drawn anew and stays crisp. A picture made of pixels has only the detail it was saved with: `draw.Fitted` enlarges it
+as sharply as can be, but a 24 px picture at 240 px stays soft. Give the biggest one you have. When the desktop itself
+zooms (KWin's Zoom effect), it enlarges the finished window, and no app can add detail to that.
+
+**The edge of a shape** lies across pixels, and each gets as much of the colour as the shape covers of it. The canvas
+works that area out from how far the edge is, which way it runs and how much it bends there. Most toolkits go by the
+distance alone, as zui did before 2026-12-24. That is too hard an edge wherever it slants: small stairs, which zooming in
+shows. Against the true area, in steps of 256:
+
+| | By distance alone | Now |
+|---|---:|---:|
+| Round corners, 6 to 24 px: on average | 1 to 4 | under 0.5 |
+| Round corners, 6 to 24 px: at most | 3 to 13 | 1 |
+| A 2 px line, round ends included: on average | 6 | 1 |
+| A 2 px dot: on average | 10 | 2 |
+
+Lines thinner than a pixel are as light as they are thin, however they run.
+
+## Contrast
+
+A screen's numbers aren't light: 128 gives off about a fifth of the light of 255. An edge pixel that white covers by half
+should give half the light, but halfway between the numbers is much too dark. So white words on a dark window come out
+too thin, and black ones on a light window too bold. `Canvas.tone` corrects as much of that as you like at the edges of
+letters, symbols, round corners and pictures, by the colour under each pixel:
+
+| `Tone` | Default | |
+|---|---:|---|
+| `light` | 0.3 | lighter ink than what is under it; 0 mixes the numbers, 1 the light |
+| `dark` | 0 | darker ink; up from 0 it gets thinner |
+
+The default is close to what Chromium shows on Linux: light words are 5 to 11% bolder than there, dark ones 3%
+lighter. At 0.8 light words are as bold as the font means them, a fifth bolder than anyone is used to. `Tone.plain`
+mixes the numbers everywhere. With `zui.run`, set `Options.tone`. Fills, shadows and gradients are always mixed as
+numbers, as the compositor does behind a see-through window. Where the window is see-through, the edge bends less, and
+not at all where nothing is under it.
 
 ## Sharp pictures, symbols and edges
 
@@ -270,7 +328,7 @@ that ends the movement. `Ui` does this by itself; `Ui.Options.glide = false` tur
 
 ## What the canvas doesn't do
 
-- No gamma-correct blending.
+- Fills, shadows and gradients are mixed as numbers, not as light; only edges are corrected ([Contrast](#contrast)).
 - A `Canvas` is drawn on by one thread at a time. `draw.replay` can share a large repaint between
   threads ([below](#several-threads)).
 - A full redraw still paints the whole buffer. Accurate damage keeps small updates cheap.
@@ -302,7 +360,7 @@ distance from the edge, so it gets one colour, worked out once and blended as a 
 Between two stops a gradient's colour is a start and a slope per channel, worked out once, and its
 pixels are made eight at a time. A row of a straight gradient repeats the same eight pixels.
 
-By default canvases share a `draw.canvas.PaintCache`. It stores distances for whole-pixel G2
+By default canvases share a `draw.canvas.PaintCache`. It stores the corners of whole-pixel G2
 radii up to 24 and up to 32 shadow masks; a new one takes the place of the one drawn longest ago.
 Only one copy of a repeated middle row or column is stored. The masks hold coverage, so a button
 can change colour without rebuilding the mask. The cache reserves about 4 MiB of address space in
