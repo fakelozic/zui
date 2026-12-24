@@ -72,8 +72,9 @@ const Tag = struct {
         var rest = tag.attributes;
         while (std.mem.findScalar(u8, rest, '=')) |equals| {
             const key = std.mem.trim(u8, rest[0..equals], " \t\r\n");
-            const open = std.mem.findScalarPos(u8, rest, equals, '"') orelse return null;
-            const close = std.mem.findScalarPos(u8, rest, open + 1, '"') orelse return null;
+            // XML quotes a value with either sign.
+            const open = std.mem.findAnyPos(u8, rest, equals, "\"'") orelse return null;
+            const close = std.mem.findScalarPos(u8, rest, open + 1, rest[open]) orelse return null;
             if (std.mem.eql(u8, key, wanted)) return rest[open + 1 .. close];
             rest = rest[close + 1 ..];
         }

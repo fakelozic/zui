@@ -23,6 +23,11 @@ Every change an app might notice, newest first. Breaking changes say how to migr
   5000 buttons, not 13.
 - Fixed: a D-Bus answer that doesn't fit leaves the caller with an error, not waiting; a call never gets two answers.
   A tray started again on a new connection forgets what it asked on the old one, so it goes online there.
+- Fixed: a D-Bus call that had its answer and is then given another with `Call.reply` and `send` keeps the first: `send`
+  says false. A handler that starts its answer and never sends it leaves the caller with an error, not waiting.
+- Fixed: with `DBUS_SESSION_BUS_ADDRESS` set but empty, `Conn.connectSession` uses `$XDG_RUNTIME_DIR/bus`, as with it
+  unset. It failed with `NoBus`; only `Address.session` had been put right.
+- Fixed: an app's own Wayland XML files may quote with `'` (`protocols` in build.zig).
 - Fixed: a D-Bus answer too big for the app's own read buffer comes out as an error, `dbus.conn.too_big`. It was dropped,
   and what waited for it waited for ever.
 - Fixed: a view that leaves out `ui.dragged` for one build, while something waits, is told by a `.cancel` that the drag

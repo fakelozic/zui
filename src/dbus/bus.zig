@@ -439,22 +439,22 @@ pub const Call = struct {
     args: wire.Reader,
     /// True once answered (or kept for later).
     answered: bool = false,
-    /// A reply was started with `reply` and hasn't been sent: a handler that fails now still owes an answer.
+    /// A reply was started with `reply` and hasn't been sent: a handler that ends now still owes an answer.
     unsent: bool = false,
     /// `send` couldn't send it. Without another answer from the handler the caller gets an error.
     lost: bool = false,
 
     /// Starts the reply. Write the body, then `send`.
     pub fn reply(call: *Call, signature: []const u8) wire.Writer {
-        call.answered = true;
-        call.unsent = true;
-        call.lost = false;
+        call.unsent = call.settle();
         return call.conn.reply(call.message, signature);
     }
 
     /// Sends a reply started with `reply`. Nothing is sent if the caller wanted no reply.
-    /// False if it didn't fit: answer with `fail`, or leave it, and the caller gets an error.
+    /// False if it didn't fit: answer with `fail`, or leave it, and the caller gets an error. False
+    /// too, and nothing is sent, when the call already had its answer.
     pub fn send(call: *Call, w: *wire.Writer) bool {
+        if (!call.unsent) return false;
         const sent = !call.message.wantsReply() or call.conn.send(w);
         call.unsent = !sent;
         call.lost = !sent;
@@ -538,7 +538,7 @@ pub const Server = struct {
         method.handler(o.ctx, &call) catch |err| {
             if (!call.answered or (call.unsent and !call.lost)) return err;
         };
-        if (call.lost) return c.fail(m, errors.failed, "the answer didn't fit");
+        if (call.unsent) return c.fail(m, errors.failed, if (call.lost) "the answer didn't fit" else "the answer was never sent");
         if (!call.answered) c.replyEmpty(m);
     }
 

@@ -26,8 +26,8 @@ Then do M1 step 1.
 | os | `src/os/` | Raw syscalls, `spawn`, `signals`, `load` | `os.sys.fstat` is raw `statx` |
 | wl | `src/wl/` | Own wire client from `protocols/*.xml` | `wl/sys.zig` stays separate (§6) |
 | surface | `src/surface/` | `Display`, `Toplevel`, `LayerSurface`, lock, `shm`, `Loop` | Frame callbacks only; no `wp_presentation`, no `xdg_popup`. `pace_resize`, `reclaim_hidden_ns` opt-in, unmeasured on a compositing KWin |
-| input | `src/input/` | `Seat`, pointer frames with `Scroll`, xkb by `dlopen`, Compose, repeat | Clipboard: text and files. Touch is a capability bit only. No drag and drop |
-| draw, text | `src/draw/`, `src/text/` | CPU `Canvas`, damage, `replay`, goldens; TrueType, variable fonts, graphemes | No shaping, fallback, emoji or RTL ([text.md](docs/concepts/text.md)) |
+| input | `src/input/` | `Seat`, pointer frames with `Scroll`, xkb by `dlopen`, Compose, repeat | Clipboard, and dragging in and out: text and files. Touch is a capability bit only |
+| draw, text | `src/draw/`, `src/text/` | CPU `Canvas`, damage, `replay`, goldens; TrueType, variable fonts, graphemes | Emoji from a `COLR` font. No shaping, fallback or RTL ([text.md](docs/concepts/text.md)) |
 | motion | `src/motion/` | Time-pure `Track`, springs, timelines, `Grip` | — |
 | ui | `src/ui/` | `Ui`; `button`, `toggle`, `segmented`, `flex`, `custom`, `handle`, `textTarget`; queries `find`, `focused`, `held`; `testing.Harness` | `Event` has no scroll or touch id. No scroll region. Segmented has no Up/Down |
 | ui, private | `src/ui/slider.zig`, `slider_test.zig` | Reviewed model: `Model`, `Rail`, `Gesture` (16 bytes), `key` | Reached only from the `ui` test block |
@@ -377,7 +377,7 @@ starting point, and a broken answer that fails with its reason.
 
 | Item | Brought back when |
 |---|---|
-| GPU tier, HarfBuzz, font fallback, emoji, RTL | A physical measurement, after profiling, shows the CPU path missing §2, or an app ships text that needs them. Opt-in either way |
+| GPU tier, HarfBuzz, font fallback, RTL | A physical measurement, after profiling, shows the CPU path missing §2, or an app ships text that needs them. Opt-in either way |
 | AT-SPI export | M2's semantic data is complete; then a separate spike |
 | Popups, menus, dropdowns, dialogs, tooltips, toasts | An app workflow is blocked on one |
 | Images and icons | Tape rows are the next downstream move |

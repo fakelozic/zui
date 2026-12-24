@@ -216,7 +216,8 @@ pub const Conn = struct {
     /// of a list in turn. Never blocks. When none works, the first entry's error (`NoBus` if
     /// there was none).
     pub fn connectSession(c: *Conn, env: os.Environ) Error!void {
-        const text = env.get("DBUS_SESSION_BUS_ADDRESS") orelse return c.connect(try Address.session(env));
+        const text = env.get("DBUS_SESSION_BUS_ADDRESS") orelse "";
+        if (text.len == 0) return c.connect(try Address.session(env));
         var list: Address.List = .of(text);
         var first: ?Error = null;
         while (true) {

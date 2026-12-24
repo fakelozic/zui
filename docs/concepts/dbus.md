@@ -43,7 +43,7 @@ whatever waits for it goes on.
 
 `conn.connectSession(env)` finds the session bus the way libdbus does: each `unix:` entry of
 `DBUS_SESSION_BUS_ADDRESS` with a `path=` or an `abstract=` name, in turn, until one connects
-(the spec's list of addresses), or else `$XDG_RUNTIME_DIR/bus`. It takes an `os.Environ`, so it works from `std.process.Init.Minimal`.
+(the spec's list of addresses), or, with that unset or empty, `$XDG_RUNTIME_DIR/bus`. It takes an `os.Environ`, so it works from `std.process.Init.Minimal`.
 
 It returns at once. The sign-in (`AUTH EXTERNAL`, which proves our user id through the socket)
 and `Hello` finish as the app pumps the connection. Calls made before then wait in the buffer
@@ -166,7 +166,8 @@ The server does the rest:
   returns `error.BadMessage` (a number out of range, say) gets the same.
 - An unknown path, interface, method or property gets the standard error for it.
 - A call that names no interface finds the method by name, as the spec allows.
-- A handler that doesn't answer gets an empty reply sent for it. One that wants to answer
+- A handler that doesn't answer gets an empty reply sent for it, and one that starts an answer
+  and never sends it an error. A caller never gets two answers. A handler that wants to answer
   later calls `call.later()`, keeps the `bus.Caller`, and answers with `caller.ok(&conn)` or
   `caller.fail(...)` when it knows.
 - `org.freedesktop.DBus.Properties` (`Get`, `GetAll`, `Set`) comes from the interface's tables.

@@ -13,9 +13,13 @@ See [Compositors](compositors.md) for what was tested on KWin and Mutter.
 The runner handles keys by position by default. If you need typed text, enable
 `.text = true` and install libxkbcommon at run time. See [text targets](concepts/ui.md#typing-into-a-text-target).
 
-For Android, start with [zui-roid](https://github.com/fakelozic/zui-roid), which shows the same `view`
-in an Android app. [`scripts/android-tests.sh`](../scripts/android-tests.sh) runs zui's own tests on
-a phone.
+### Android
+
+zui is made for Linux, and this guide is about that. For an Android app, start with
+[zui-roid](https://github.com/fakelozic/zui-roid) instead: it shows the same `view` in an Android app.
+Depend on zui-roid alone and take the `zui` module from it, as its
+[example](https://github.com/fakelozic/zui-roid/tree/main/examples/hello) does. Don't also add zui with the steps
+below: its types wouldn't fit those of the zui that zui-roid was built with.
 
 ## Run an example
 

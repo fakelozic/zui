@@ -5,9 +5,13 @@
   </picture>
 </h1>
 
-Build native Wayland apps in Zig. Describe your window in a `view` function and let
-`zui.run` handle input, redraws and frame timing. If you already have an event loop,
-you can use the [individual modules](docs/architecture.md#module-map) on their own.
+Build native Linux apps in Zig, straight on Wayland. Describe your window in a `view`
+function and let `zui.run` handle input, redraws and frame timing. If you already have an
+event loop, you can use the [individual modules](docs/architecture.md#module-map) on their own.
+
+zui is made for Linux. To show the same view on Android, use
+**[zui-roid](https://github.com/fakelozic/zui-roid)**, a package of its own:
+see [Platforms](#platforms).
 
 **[Getting started](docs/getting-started.md)** · [Examples](examples) · [Guides and API](docs/README.md) · [Changelog](CHANGELOG.md)
 
@@ -65,18 +69,39 @@ After `zig build examples`, run an example from `zig-out/bin/`.
 
 ## Platforms
 
-On Linux, zui draws on the CPU into Wayland shared memory. It supports fractional
-scaling, layer surfaces, session locks and blur where the compositor provides them.
-See the [compositor notes](docs/compositors.md) for KWin, Mutter and Hyprland.
+| To make an app for | Depend on |
+|---|---|
+| **Linux**, on Wayland | zui, this repository |
+| **Android** 12 and later | [zui-roid](https://github.com/fakelozic/zui-roid), which brings zui with it |
 
-On Android 12 and later, [zui-roid](https://github.com/fakelozic/zui-roid) shows the same view.
-It is a package of its own on top of zui, so that zui can put Linux first. See the
-[Android calculator](https://github.com/fakelozic/zroid-tools/tree/main/apps/calculator)
-for a complete app. The shared GPU renderer and Windows backend are planned.
+### Linux
+
+Linux is what zui is made, tested and measured for. It needs Linux 6.0 or newer, glibc and a
+Wayland compositor. It draws on the CPU into shared memory, and supports fractional scaling,
+layer surfaces, session locks and blur where the compositor provides them. See the
+[compositor notes](docs/compositors.md) for KWin, Mutter and Hyprland.
+
+### Android
+
+[zui-roid](https://github.com/fakelozic/zui-roid) shows the `view` you would give to `zui.run`
+in an Android app, with touch, insets, the back gesture, haptics and the clipboard. Widgets,
+text and drawing are zui's own.
+
+- **Depend on zui-roid alone**, and take the `zui` module from it. A zui of your own beside it
+  would have types that don't fit.
+- Start with its [README](https://github.com/fakelozic/zui-roid#readme), which has a small app
+  with its whole build. The [calculator](https://github.com/fakelozic/zroid-tools/tree/main/apps/calculator)
+  is a complete one.
+- Android changes and problems belong in that repository. zui has no Android window code, so
+  that it can put Linux first ([decision 0006](docs/decisions/0006-android-in-its-own-package.md)).
+
+There is no X11, Windows, macOS or iOS version. The [roadmap](NEXT_PLAN.md) says what comes next.
 
 ## Made with zui
 
-- [RyOS](https://github.com/fakelozic/ryos/tree/main/apps) uses zui in six standalone
+On Linux:
+
+- [RyOS](https://github.com/fakelozic/ryos/tree/main/apps) uses zui in seven standalone
   desktop apps, including Buzz, a file manager with previews, drag and drop and a
   separate Details window. The desktop shell has its own rendering code.
 - [lull](https://github.com/fakelozic/lull) uses zui for its window, floating timer,
@@ -85,6 +110,11 @@ for a complete app. The shared GPU renderer and Windows backend are planned.
   rendering time down from 66 ms to 17.5 ms.
 - [tape](https://github.com/fakelozic/tape) uses the OS, keyboard and PNG modules.
   It keeps its own OpenGL window so libmpv can render video into it.
+
+On Android:
+
+- [Calculator](https://github.com/fakelozic/zroid-tools/tree/main/apps/calculator) is a whole
+  zui app, through zui-roid.
 - [still](https://github.com/fakelozic/zroid-tools/tree/main/apps/still) uses zui to
   rasterise text and coordinate threads in an Android camera app.
 - [Tempo](https://github.com/fakelozic/zroid-tools/tree/main/apps/tempo) uses zui to

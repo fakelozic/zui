@@ -464,6 +464,11 @@ test "connect finds a bus listening at a path, and fails where nothing listens" 
     }
     try fake.handshake(&c);
     try testing.expect(c.ready());
+
+    // Set but empty is as good as unset: the runtime folder's bus, which listens at the same path.
+    const folder = try std.fmt.bufPrintSentinel(&value, "XDG_RUNTIME_DIR={s}", .{dir.slice()}, 0);
+    try c.connectSession(.{ .block = &[_:null]?[*:0]const u8{ "DBUS_SESSION_BUS_ADDRESS=", folder.ptr } });
+    try testing.expect(c.state == .authenticating);
 }
 
 test "the buffers come from the caller's allocator and go back to it" {

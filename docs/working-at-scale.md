@@ -14,6 +14,10 @@ decided in [PLAN.md](../PLAN.md) §13 (Linux 6.x, so 6.0 or newer, then Android,
 stable), KDE Plasma is the first desktop, and the current next steps are in
 [NEXT_PLAN.md](../NEXT_PLAN.md).
 
+**Since 2026-12-24** zui is for Linux, and Android is a package of its own,
+[zui-roid](https://github.com/fakelozic/zui-roid) ([decision 0006](decisions/0006-android-in-its-own-package.md)).
+Where this page puts an Android backend inside zui, read zui-roid.
+
 ## Where zui was on 2026-12-11
 
 - 80 Zig files, about 28,000 lines, 371 tests. Linux (Wayland) only.

@@ -201,6 +201,23 @@ const Counter = struct {
         return error.BadMessage;
     }
 
+    /// Answers, then starts another answer and sends that too.
+    fn again(ctx: *anyopaque, call: *bus.Call) bus.HandlerError!void {
+        _ = ctx;
+        call.ok();
+        var w = call.reply("i");
+        w.int32(2);
+        const sent = call.send(&w);
+        std.debug.assert(!sent);
+        return error.BadMessage;
+    }
+
+    /// Starts its answer and forgets to send it.
+    fn started(ctx: *anyopaque, call: *bus.Call) bus.HandlerError!void {
+        _ = ctx;
+        _ = call.reply("i");
+    }
+
     fn refuse(ctx: *anyopaque, call: *bus.Call) bus.HandlerError!void {
         _ = ctx;
         call.fail(bus.errors.access_denied, "not you");
@@ -234,6 +251,8 @@ const Counter = struct {
             .{ .name = "Half", .handler = half },
             .{ .name = "Huge", .in = "i", .out = "s", .handler = huge },
             .{ .name = "Twice", .handler = twice },
+            .{ .name = "Again", .handler = again },
+            .{ .name = "Started", .handler = started },
         },
         .signals = &.{.{ .name = "Changed", .args = "i" }},
         .properties = &.{
@@ -313,8 +332,20 @@ test "a caller gets one answer: an error when the answer doesn't fit, and never 
     const empty = (try roundTrip(&c, path, "org.example.Counter", "Huge", "i", .{@as(i32, 3)}, 0)).?;
     try testing.expectEqual(wire.Kind.reply, empty.kind);
     try testing.expect(!try fake.pending());
-    const once = (try roundTrip(&c, path, "org.example.Counter", "Twice", "", .{}, 0)).?;
-    try testing.expectEqual(wire.Kind.reply, once.kind);
+    for ([_][]const u8{ "Twice", "Again" }) |name| {
+        const once = (try roundTrip(&c, path, "org.example.Counter", name, "", .{}, 0)).?;
+        try testing.expectEqual(wire.Kind.reply, once.kind);
+        try testing.expectEqualStrings("", once.signature);
+        try testing.expect(!try fake.pending());
+    }
+}
+
+test "a method that starts its answer and never sends it is answered with an error" {
+    var c: Conn = undefined;
+    try start(&c);
+    defer fake.stop(&c);
+    served.init();
+    try expectError(try roundTrip(&c, "/org/example/Counter", "org.example.Counter", "Started", "", .{}, 0), bus.errors.failed);
     try testing.expect(!try fake.pending());
 }
 

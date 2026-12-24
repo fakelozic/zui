@@ -378,9 +378,6 @@ pub const Toplevel = struct {
         return @intCast(v);
     }
 
-    /// The window size to use for a proposal: 0 on an axis leaves it to us (the size it had when
-    /// it last floated if it floats again, else the current size, or the starting one), and the
-    /// result stays within the minimum and maximum.
     /// The size a configure proposes, `asked`, after the app's own pick (`Picked`) has its say;
     /// ends the pick when its time is over.
     fn askedSize(t: *Toplevel, asked: [2]u32, states: States) [2]u32 {
@@ -405,6 +402,9 @@ pub const Toplevel = struct {
         return asked;
     }
 
+    /// The window size to use for a proposal: 0 on an axis leaves it to us (the size it had when
+    /// it last floated if it floats again, else the current size, or the starting one). The result
+    /// stays within the minimum and maximum, but for a side a maximized or full-screen window is given.
     fn pick(t: *const Toplevel, asked: [2]u32, states: States) [2]u32 {
         // A window that has never floated (it started maximized) floats at its starting size,
         // as GTK4 does, not at the maximized one.

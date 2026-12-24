@@ -15,7 +15,7 @@ The [changelog](../CHANGELOG.md) lists API changes and migration steps.
 | Add a search box | [Search](concepts/find.md) |
 | Test a view without a display | [Headless harness](concepts/ui.md#testing-a-view-without-a-window) and [motion replay](concepts/motion.md) |
 | Keep my event loop | [Porting an app](porting.md), [surfaces](concepts/surfaces.md) and [event loop](concepts/loop.md) |
-| Share a view with Android | [zui-roid](https://github.com/fakelozic/zui-roid), the Android adapter |
+| Make an Android app | [zui-roid](https://github.com/fakelozic/zui-roid), a package of its own. zui is for Linux: see [Platforms](../README.md#platforms) |
 | Change the library | [Architecture](architecture.md), [contributing](../CONTRIBUTING.md) and [roadmap](../NEXT_PLAN.md) |
 
 ## Concepts
@@ -50,6 +50,7 @@ One short page per big decision: the context, what was decided, and what follows
 | [0003](decisions/0003-licence-mit.md) | zui is MIT-licensed |
 | [0004](decisions/0004-interface-descriptors.md) | Each protocol interface is a constant descriptor, so an app's own protocols share zui's connection |
 | [0005](decisions/0005-widget-ids.md) | Widget ids are 64-bit hashes of the label in a scope, with a `.key` for changing labels |
+| [0006](decisions/0006-android-in-its-own-package.md) | Android is a package of its own, zui-roid, so that zui can put Linux first |
 
 ## Reference
 

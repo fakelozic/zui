@@ -536,6 +536,9 @@ or this machine before the plan was changed.
 
 ## 13. Platforms (decided 2026-12-09)
 
+*Since 2026-12-24 Android is a package of its own, [zui-roid](https://github.com/fakelozic/zui-roid), and zui is for
+Linux first: see [decision 0006](docs/decisions/0006-android-in-its-own-package.md). What follows is the plan of the time.*
+
 - **Linux 6.x is the base**, because Android phones run 6.x kernels. No code is kept for kernels before 6. (The one fallback left in `os.spawn`, marking
   descriptors close-on-exec one by one, stays: a seccomp sandbox can refuse `close_range` on any kernel.)
 - **Android is the next platform.** Windows comes only once everything works and is stable. So `ui` and `zui.run`

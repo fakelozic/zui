@@ -302,7 +302,7 @@ Verified directly in Chromium `70cd5c0c85b881165675295605d16399d9adfdca`:
   `OneCopyRasterBufferProvider` GPU staging pools and `SyncToken` barriers,
   `wp_linux_drm_syncobj_surface_v1` timelines ([wayland_surface.cc:438-489](https://github.com/chromium/chromium/blob/70cd5c0c85b881165675295605d16399d9adfdca/ui/ozone/platform/wayland/host/wayland_surface.cc#L438-L489)),
   and dual active/pending layer trees. zui is a single-process CPU `wl_shm` client (and on Android,
-  uses `ASurfaceTransaction_setBufferWithRelease` in [src/android/present.zig:157-365](../src/android/present.zig#L157-L365)).
+  uses `ASurfaceTransaction_setBufferWithRelease` in [present.zig](https://github.com/fakelozic/zui-roid/blob/main/src/present.zig)).
 
 ### 3.3 Concrete small CPU/Wayland design for M4 scrolling and failure modes
 
@@ -451,7 +451,7 @@ directory prefix is gone at `70cd5c0c`) and
 | Wayland buffers & M3 | [src/surface/surface.zig:513-535](../src/surface/surface.zig#L513-L535), [src/surface/shm.zig:119-186](../src/surface/shm.zig#L119-L186), [src/draw/geom.zig:27-68](../src/draw/geom.zig#L27-L68) | `damage_buffer`, `BufferAge`, exact `f64` `Scale.device`, opt-in `pace_resize` / `reclaim_hidden_ns` | M3 `wp_presentation` ring: keep earlier feedback pending on out-of-order `discarded`, cap in-flight count |
 | M4 scrolling | [src/input/pointer.zig:101-125](../src/input/pointer.zig#L101-L125), [src/ui/event.zig:91-109](../src/ui/event.zig#L91-L109), [src/run/root.zig:298-346](../src/run/root.zig#L298-L346) | Wayland `Scroll` (`value120`, smooth, stop, inverted) decoded cleanly | Add `ui.Event.scroll`, map in `run.translate`, add `latched_scroll` + `i32` remainder + no-chain default + visible-range list |
 | M5 editing & focus | [src/ui/typing.zig:51-130](../src/ui/typing.zig#L51-L130), [src/ui/ui.zig:637-755,1025-1040,1147-1185](../src/ui/ui.zig#L637-L755), [src/text/unicode.zig:38-84](../src/text/unicode.zig#L38-L84) | Bounded 4096-byte `typing.Queue`, `textTarget`/`typed`, Unicode 18 grapheme `Breaker` | Fixed-ring undo with `TextfieldModel` merge rules, bidirectional grapheme step, `saved_focus` liveness guard, password rules, stop caret timer on blur |
-| Android | [src/android/present.zig:157-365](../src/android/present.zig#L157-L365), [src/android/touch.zig](../src/android/touch.zig) | 3-buffer `AHardwareBuffer` layer with per-buffer `stale` damage and release fence | Keep exact `mul255` so Android NEON matches Linux x86-64 goldens byte for byte |
+| Android | [present.zig](https://github.com/fakelozic/zui-roid/blob/main/src/present.zig), [touch.zig](https://github.com/fakelozic/zui-roid/blob/main/src/touch.zig) | 3-buffer `AHardwareBuffer` layer with per-buffer `stale` damage and release fence | Keep exact `mul255` so Android NEON matches Linux x86-64 goldens byte for byte |
 
 ---
 
