@@ -777,7 +777,8 @@ test "a card that eases to its place glides in every frame, and is sharp in the 
                 try testing.expect(!text.moving);
                 break;
             }
-            if (i > 0 and std.mem.eql(u32, before.items, h.pixels)) stood += 1;
+            // Once it is where it will rest, its shadow rests with it, and only the number goes on a little.
+            if (i > 0 and text.moving and std.mem.eql(u32, before.items, h.pixels)) stood += 1;
             glided += @intFromBool(text.moving);
             before.clearRetainingCapacity();
             try before.appendSlice(testing.allocator, h.pixels);

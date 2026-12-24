@@ -204,7 +204,8 @@ fn canBand(c: *const Canvas, l: *const List) bool {
     if (l.commands.items.len < 2 or l.commands.items.len > 256) return false;
     for (l.commands.items) |*cmd| switch (cmd.*) {
         .box => |b| if (b.shadow) |sh| {
-            if (!c.shadowCached(b.rect, b.style, sh)) return false;
+            // The shadow of one that moves is new in every frame.
+            if (b.moving or !c.shadowCached(b.rect, b.style, sh)) return false;
         },
         .gradient, .dither, .clip_push, .clip_pop, .blur_region => {},
         .text, .path, .image => return false,
@@ -276,7 +277,7 @@ fn draw(c: *Canvas, l: *const List, cmd: *const list_mod.Command, opts: Options)
     switch (cmd.*) {
         .box => |b| {
             if (b.moving) return c.boxBetween(b.rect, b.style, b.shadow);
-            if (b.shadow) |s| c.shadow(b.rect, b.style.radius, b.style.exponent, s);
+            if (b.shadow) |s| c.shadowOf(b.rect, b.style, s);
             c.box(b.rect, b.style);
         },
         .gradient => |g| c.gradient(g),
@@ -396,7 +397,7 @@ test "only a covering opaque rectangle skips the clear, even at fractional scale
             @memset(&want, 0xff883311);
             pixels = want;
             ref.clear(area, bg);
-            if (shadow) |s| ref.shadow(rect, style.radius, style.exponent, s);
+            if (shadow) |s| ref.shadowOf(rect, style, s);
             ref.box(rect, style);
             replay(&c, &list, &.{area}, .{ .background = bg });
             try t.expectEqualSlices(u32, &want, &pixels);

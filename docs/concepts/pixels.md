@@ -53,8 +53,8 @@ zui snaps instead:
   It is never zero.
 - **Text baselines** round to a device pixel. Glyphs inside a line still sit on quarter pixels
   across, so spacing stays even.
-- **Round corners and shadows are not snapped.** Curves are drawn with smooth edges at their
-  true place; only the straight sides snap.
+- **Round corners are not snapped.** Curves are drawn with smooth edges at their true place; only the
+  straight sides snap. A shadow is thrown from the box as it is drawn.
 
 - **What moves glides** between pixels until it stops ([Gliding](drawing.md#gliding)).
 

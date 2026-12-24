@@ -35,12 +35,13 @@ pub const Shape = extern struct {
     /// What it lies on, as far as the app knows. Edges mix by light (`draw.Tone`), and for that the shader has to know
     /// both colours, but can't read what is there. A wrong one costs a little of the edge's look.
     ground: [4]u8 = @splat(0),
-    /// A shadow: the box it belongs to, as left, top, right, bottom. A letter or picture: the painter puts its place in
-    /// the atlas here; what the app wrote is dropped.
+    /// A shadow: how far it is moved right and down from its box and how much bigger it is on each side, in 64ths of a
+    /// pixel, then `BoxStyle.solid` (`draw.canvas.Cast`). A letter or picture: the painter puts its place in the atlas
+    /// here; what the app wrote is dropped.
     own: [4]i16 = @splat(0),
     radius: f32 = 0,
     exponent: f32 = 2,
-    /// A box: the border's width. A shadow: the Gaussian's standard deviation. A letter or picture: how much of a pixel
+    /// A box: the border's width. A shadow: the Gaussian's standard deviation, 0 for a hard one. A letter or picture: how much of a pixel
     /// lower it lies, under 1, for one that moves.
     width: f32 = 0,
     /// A `Kind`, as a plain number: the other side may have written anything.

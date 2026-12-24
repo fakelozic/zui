@@ -211,13 +211,18 @@ pub const Maker = struct {
     }
 
     fn box(m: *Maker, b: *const draw.list.Box, outer: draw.DeviceRect, scale: draw.Scale, all: draw.DeviceRect, seen: draw.DeviceRect) Trouble!void {
-        const own: draw.canvas.Shape = .init(outer, scale.px(b.style.radius), b.style.exponent);
-        const s = if (b.moving) draw.canvas.Shape.between(b.rect, scale, b.style.radius, b.style.exponent) else own;
+        const s: draw.canvas.Shape = if (b.moving)
+            .between(b.rect, scale, b.style.radius, b.style.exponent)
+        else
+            .init(outer, scale.px(b.style.radius), b.style.exponent);
         var shade: draw.Premul = .zero;
         if (b.shadow) |sh| if (!b.rect.isEmpty()) {
-            try m.shadow(b, sh, outer, own, scale, seen);
-            // Half of the shadow at the box's edge, of which the box itself keeps half off.
-            shade = sh.color.premultiplied().scale(64);
+            const cast: draw.canvas.Cast = .of(sh, scale);
+            if (!cast.hidden()) {
+                try m.shadow(sh, cast, b.style.solid(), outer, &s, seen);
+                // Half of the shadow at the box's edge, of which a clear box keeps half off.
+                shade = sh.color.premultiplied().scale(64 + 21 * @as(u8, b.style.solid()));
+            }
         };
         const fill = b.style.fill.premultiplied();
         const width = @max(@min(scale.line(b.style.border.width), @min(s.hw, s.hh)), 0);
@@ -259,30 +264,26 @@ pub const Maker = struct {
         return if (b.over) fill.scale(255 - p.a).plus(p) else p;
     }
 
-    /// As `Canvas.shadow`: the blurred box, and the box itself, under which nothing is drawn.
-    fn shadow(m: *Maker, b: *const draw.list.Box, sh: draw.canvas.Shadow, outer: draw.DeviceRect, own: draw.canvas.Shape, scale: draw.Scale, seen: draw.DeviceRect) Trouble!void {
+    /// As `Canvas.shadowOf`: the blurred box, and where from it the box itself lies, under which nothing is drawn.
+    fn shadow(m: *Maker, sh: draw.canvas.Shadow, cast: draw.canvas.Cast, solid: u2, outer: draw.DeviceRect, own: *const draw.canvas.Shape, seen: draw.DeviceRect) Trouble!void {
         const color = sh.color.premultiplied();
         if (color.a == 0) return;
-        const k = scale.factor();
-        const spread = sh.spread * k;
-        const w = b.rect.w * k + 2 * spread;
-        const h = b.rect.h * k + 2 * spread;
-        if (!(w > 0 and h > 0)) return;
-        // Under one that moves it reaches a pixel further in (`Canvas.boxBetween`).
-        const under: f32 = if (b.moving) @min(1, @min(own.hw, own.hh)) else 0;
+        const s = cast.shape(own.*);
+        if (!(s.hw > 0 and s.hh > 0)) return;
         const one: Shape = .{
-            .rect = .{ (b.rect.x + sh.dx) * k - spread, (b.rect.y + sh.dy) * k - spread, w, h },
+            .rect = .{ s.cx - s.hw, s.cy - s.hh, 2 * s.hw, 2 * s.hh },
             .clip = clipOf(seen),
             .fill = rgba(color),
-            .edge = shape_mod.radiusBytes(own.r - under),
-            .own = .{ whole(own.cx - own.hw + under), whole(own.cy - own.hh + under), whole(own.cx + own.hw - under), whole(own.cy + own.hh - under) },
-            .radius = std.math.clamp((b.style.radius + sh.spread) * k, 0, @min(w, h) / 2),
+            .edge = shape_mod.radiusBytes(own.r),
+            .own = .{ try fine(cast.dx), try fine(cast.dy), try fine(cast.spread), solid },
+            .radius = s.r,
             .exponent = own.e,
-            .width = @max(sh.blur, 0) * k / 2,
+            .width = cast.sigma,
             .kind = @backingInt(Kind.shadow),
         };
         // A large box has nothing of it under its middle: four strips around that, not a pixel of it for the card to try.
-        const middle = outer.grow(-@as(i32, @intFromFloat(@ceil(own.r + under))) - 1).meet(seen);
+        // One that moves lies up to a pixel further in.
+        const middle = outer.grow(-@as(i32, @intFromFloat(@ceil(own.r))) - 2).meet(seen);
         if (middle.isEmpty() or middle.area() < 64 * 64) return m.put(one);
         for ([4]draw.DeviceRect{
             .{ .x0 = seen.x0, .y0 = seen.y0, .x1 = seen.x1, .y1 = middle.y0 },
@@ -296,9 +297,11 @@ pub const Maker = struct {
         };
     }
 
-    /// A whole coordinate. One too far out for the shape is far outside any window.
-    fn whole(v: f32) i16 {
-        return @intFromFloat(std.math.clamp(@round(v), std.math.minInt(i16), std.math.maxInt(i16)));
+    /// In 64ths of a pixel, as `Cast` keeps it. A shadow thrown farther than 511 pixels is the app's own to paint.
+    fn fine(v: f32) Trouble!i16 {
+        const at = v * draw.canvas.Cast.fine;
+        if (@abs(at) > std.math.maxInt(i16)) return error.TooBig;
+        return @intFromFloat(at);
     }
 
     fn put(m: *Maker, s: Shape) Trouble!void {

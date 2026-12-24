@@ -100,10 +100,7 @@ pub const Gate = struct {
         switch (kind) {
             .box, .shadow => {
                 if (rect[2] < 0 or rect[3] < 0) return error.BadNumber;
-                if (kind == .shadow) {
-                    if (s.own[2] < s.own[0] or s.own[3] < s.own[1]) return error.BadNumber;
-                    reach = @ceil(3 * s.width) + 1;
-                }
+                if (kind == .shadow) reach = @ceil(3 * s.width) + 1;
             },
             .letter, .picture => {
                 if (s.mark >= Limits.marks) return error.UnknownMark;
@@ -187,13 +184,13 @@ test "sound shapes pass, and each kind of nonsense is refused by name" {
         @field(s, case[1]) = case[2];
         try testing.expectError(case[0], g.pass(&.{s}, &into, 200, 100));
     }
-    // The box a shadow belongs to can't be inside out.
+    // Where from a shadow its box lies may be anything: the shader reads numbers of it, no memory.
     var s = plain();
     s.kind = @backingInt(Kind.shadow);
-    s.own = .{ 5, 5, 4, 9 };
-    try testing.expectError(error.BadNumber, g.pass(&.{s}, &into, 200, 100));
-    s.own = .{ -32768, 5, 32767, 5 };
-    _ = try g.pass(&.{s}, &into, 200, 100);
+    for ([_][4]i16{ .{ 5, 5, 4, 9 }, .{ -32768, 5, 32767, -1 } }) |own| {
+        s.own = own;
+        _ = try g.pass(&.{s}, &into, 200, 100);
+    }
 }
 
 test "an app reaches only the marks it sent, whatever place it claims" {
@@ -269,7 +266,7 @@ pub fn sound(s: *const Shape, w: u32, h: u32) bool {
     if (s.rect[2] < 0 or s.rect[3] < 0) return false;
     if (s.clip[0] < 0 or s.clip[1] < 0 or s.clip[2] > w or s.clip[3] > h) return false;
     if (!(s.exponent >= 1 and s.exponent <= 20 and s.radius >= 0 and s.width >= 0)) return false;
-    if (s.kind < 2) return s.kind == 0 or (s.own[0] <= s.own[2] and s.own[1] <= s.own[3]);
+    if (s.kind < 2) return true;
     const lower: f32 = if (s.width > 0) 1 else 0;
     return s.width < 1 and s.own[0] >= 0 and s.own[1] >= 0 and @as(f32, @floatFromInt(s.own[0])) + s.rect[2] <= Limits.atlas and
         @as(f32, @floatFromInt(s.own[1])) + s.rect[3] - lower <= Limits.atlas;

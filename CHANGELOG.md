@@ -25,6 +25,12 @@ Every change an app might notice, newest first. Breaking changes say how to migr
   - Curves in letters and emoji are cut finer: big ones no longer show corners.
 - `List.svg` draws an SVG's path data and `List.pen` a shape with curves from code, both cut for the size they are drawn
   at: no corners when an icon is big. `draw.Pen`, `draw.svgOk`. Paths of over 512 device pixels are drawn now.
+  - Letters are counted in sixteenths of a pixel where their strokes overlap (Inter Variable does that a lot), and lines
+    of a symbol that cross cover together what they really cover: no blots where they meet.
+  - Shadows meet their boxes without a seam or a dark rim, see-through boxes that move no longer show theirs along the
+    edges, and `Shadow.spread` treats corners as CSS does. `Canvas.shadowOf`, `draw.canvas.Cast`.
+- A page of cards with shadows that scrolls at a scale such as 133% paints them six times as fast: cards of one size share
+  one.
 - Drawing takes less time and gives the same pictures: a page of text a third less, one with icons and boxes that move
   about half, round boxes 40 to 65%, new letters 20 to 50%. The corners kept from one frame to the next take 33 KB at
   most, not 221, and are kept for any radius up to 32 device pixels.
@@ -47,6 +53,10 @@ Every change an app might notice, newest first. Breaking changes say how to migr
 - `draw.color.contrast` and `luminance`, which `ui.theme` still has too.
 - A page whose widgets are all other ones, or come in another order, is built as fast as the same page again: 1.3 ms for
   5000 buttons, not 13.
+- Fixed: an offer nobody asked for could take the clipboard's place, a drag refused by the app's own window ended as
+  `dropped`, and a window resized while hidden answered with a frame of the old size.
+- Fixed: the tray and the settings portal believe only the program that owns their name, from the first answer on.
+- `draw.png.decode` checks each chunk's sum, their order, and the size against the bytes there are.
 - Fixed: a D-Bus answer that doesn't fit leaves the caller with an error, not waiting; a call never gets two answers.
   A tray started again on a new connection forgets what it asked on the old one, so it goes online there.
 - Fixed: a D-Bus call that had its answer and is then given another with `Call.reply` and `send` keeps the first: `send`

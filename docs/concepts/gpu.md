@@ -120,7 +120,7 @@ moving by parts of a pixel, at 100, 125, 133, 150 and 200%, on glass and on a so
 pixel with the canvas's. It needs a card and shows nothing on the screen; without one it skips itself.
 
 One case is further off: ink on ink, such as a word that crosses another. The shape says which box it lies on, not which word, so
-the pixels where both have an edge are up to 15 of 255 lighter or darker.
+the pixels where both have an edge are up to 18 of 255 lighter or darker.
 
 ## What it costs
 

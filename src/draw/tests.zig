@@ -838,3 +838,87 @@ test "no number an app hands over stops the painter" {
     c.gradient(.{ .rect = .{ .x = 0, .y = 0, .w = w, .h = h }, .angle = 90, .stop_count = 2, .stops = .{ .{ .at = 0, .color = .black }, .{ .at = 1e-40, .color = .black }, undefined, undefined } });
     for (px) |v| try testing.expectEqual(@as(u32, 0xff000000), v);
 }
+
+/// The error function to 3e-7 (Abramowitz and Stegun 7.1.28).
+fn erf(x: f64) f64 {
+    const a = @abs(x);
+    var p: f64 = 0.0000430638;
+    for ([_]f64{ 0.0002765672, 0.0001520143, 0.0092705272, 0.0422820123, 0.0705230784, 1 }) |k| p = p * a + k;
+    const v = 1 - std.math.pow(f64, p, -16);
+    return if (x < 0) -v else v;
+}
+
+test "a shadow meets the edge of its box, clear, glass or solid, resting or between two pixels" {
+    // Down the middle of a wide box it is a matter of one line: what of each pixel is above the edge, with shadow, and what
+    // is below, without. The truth is worked out at 32 heights in each pixel.
+    const w = 64;
+    const h = 72;
+    var px: [w * h]u32 = undefined;
+    const Cast = canvas_mod.Cast;
+    for ([_]u32{ 120, 150 }) |per120| for ([_]f32{ 0, 0.25, 0.5, 0.75 }) |off| for ([_]bool{ false, true }) |moves| for ([_]f32{ 0, 1.0 / 3.0, 2.0 / 3.0, 1 }) |solid| {
+        for ([_]canvas_mod.Shadow{ .{}, .{ .dy = 3 }, .{ .spread = 4 }, .{ .dy = 1, .blur = 3 }, .{ .dy = 4, .blur = 12 }, .{ .dy = 6, .blur = 16, .spread = -4 } }) |look| {
+            const s: Scale = .{ .per120 = per120 };
+            const k = s.factor();
+            var sh = look;
+            sh.color = Color.black.withAlpha(0.4);
+            const rect: Rect = .{ .x = -60, .y = (20 + off) / k, .w = 200, .h = 30 / k };
+            const style: canvas_mod.BoxStyle = .{ .fill = Color.white.withAlpha(solid) };
+            @memset(&px, 0xffffffff);
+            var c: Canvas = .init(&px, w, h, .xrgb8888, s);
+            if (moves) c.boxBetween(rect, style, sh) else {
+                c.shadowOf(rect, style, sh);
+                c.box(rect, style);
+            }
+            const rests = rect.snap(s);
+            const top: f64 = if (moves) 20 + @as(f64, off) else @floatFromInt(rests.y0);
+            const tall: f64 = if (moves) 30 else @floatFromInt(rests.height());
+            const cast: Cast = .of(sh, s);
+            const sigma = @as(f64, @max(sh.blur, 0)) * k / 2;
+            for (0..h) |y| {
+                var light: f64 = 0;
+                for (0..32) |i| {
+                    const at = @as(f64, @floatFromInt(y)) + (@as(f64, @floatFromInt(i)) + 0.5) / 32 - top;
+                    if (at > 0 and at < tall) {
+                        light += 1.0 / 32.0;
+                        continue;
+                    }
+                    const above = at - cast.dy + cast.spread;
+                    const below = tall + cast.dy + cast.spread - at;
+                    const shade: f64 = if (sigma == 0)
+                        @floatFromInt(@intFromBool(above > 0 and below > 0))
+                    else
+                        0.5 * (erf(above / sigma / std.math.sqrt2) + erf(below / sigma / std.math.sqrt2));
+                    light += (1 - 0.4 * shade) / 32;
+                }
+                const got: f64 = @floatFromInt(px[y * w + w / 2] & 0xff);
+                try testing.expectApproxEqAbs(light * 255, got, 6);
+            }
+        }
+    };
+}
+
+test "a shadow that isn't seen is not painted, and a wide one keeps square corners" {
+    const w = 60;
+    const h = 60;
+    const Cast = canvas_mod.Cast;
+    var a: [w * h]u32 = @splat(0xffffffff);
+    var b: [w * h]u32 = @splat(0xffffffff);
+    for ([_]f32{ 10, 10.25, 10.5 }) |at| for ([_]f32{ 0, 0.5, 1 }) |solid| for ([_]f32{ 0, -3 }) |spread| {
+        const rect: Rect = .{ .x = at, .y = at, .w = 30, .h = 24 };
+        const style: canvas_mod.BoxStyle = .{ .radius = 9, .fill = Color.white.withAlpha(solid) };
+        const none: canvas_mod.Shadow = .{ .spread = spread, .color = .black };
+        var c: [2]Canvas = .{ .init(&a, w, h, .argb8888, .one), .init(&b, w, h, .argb8888, .one) };
+        c[0].boxBetween(rect, style, none);
+        c[1].boxBetween(rect, style, null);
+        c[0].shadowOf(rect, style, none);
+        try testing.expect(c[0].shadowBounds(rect, none).isEmpty());
+        try testing.expectEqualSlices(u32, &b, &a);
+    };
+    // As CSS says: r + s * (1 + (r / s - 1)^3), and no curve from none.
+    const box: canvas_mod.Shape = .{ .cx = 50, .cy = 50, .hw = 40, .hh = 30, .r = 0, .e = 5 };
+    for ([_][3]f32{ .{ 0, 6, 0 }, .{ 1, 6, 3.5277777 }, .{ 5, 6, 10.972222 }, .{ 6, 6, 12 }, .{ 10, 6, 16 }, .{ 10, -4, 6 }, .{ 3, -4, 0 }, .{ 30, -35, 0 } }) |t| {
+        var one = box;
+        one.r = t[0];
+        try testing.expectApproxEqAbs(t[2], Cast.of(.{ .spread = t[1] }, .one).shape(one).r, 1e-3);
+    }
+}

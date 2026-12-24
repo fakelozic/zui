@@ -123,6 +123,7 @@ float half_width(float y, vec2 half_size, float r, float e) {
 }
 
 float shadow(vec2 p, vec2 middle, vec2 half_size, float r, float e, float sigma) {
+    // 0 for a hard one; any other is over 0.28 (`draw.canvas.Cast`).
     if (sigma < 0.25) return cover(near(p, middle, half_size, r, e, 0.0), 0.0);
     float k = 0.70710678 / sigma;
     vec2 q = p - middle;
@@ -171,12 +172,15 @@ void main() {
     float r = v_look.x;
     float e = v_look.y;
     if (v_kind == 1u) {
-        // Nothing under the box itself.
+        // Nothing under the box itself, and at its edge as much more as the box will hide there (Canvas's
+        // Blurred.beside).
         vec4 b = floor(v_edge * 255.0 + 0.5);
         float own_radius = b.x / 256.0 + b.y + b.z * 256.0 + b.w * 65536.0;
-        float under = cover(near(p, (v_own.xy + v_own.zw) * 0.5, (v_own.zw - v_own.xy) * 0.5, own_radius, e, 0.0), 0.0);
+        float under = cover(near(p, middle - v_own.xy / 64.0, half_size - v_own.z / 64.0, own_radius, e, 0.0), 0.0);
         if (under >= 1.0) discard;
-        share(v_fill, shadow(p, middle, half_size, r, e, width) * (1.0 - under));
+        float all_ = shadow(p, middle, half_size, r, e, width);
+        float free = width < 0.25 ? max(all_ - under, 0.0) : all_ * (1.0 - under);
+        share(v_fill, min(free / max(1.0 - under * clamp(v_own.w / 3.0, 0.0, 1.0), 1e-6), 1.0));
         return;
     }
     if (v_kind == 3u) {

@@ -173,6 +173,18 @@ of 16 gives a Gaussian with σ = 8. The shadow is left out under the box itself,
 see-through box shows what is behind it, not its own shadow. A pixel whose share of the shadow
 rounds to nothing is not touched at all.
 
+- **It belongs to the box as drawn.** At rest a box lies on whole pixels, and its shadow is thrown from there, as in
+  Chromium. So cards of one size have one shadow at any scale, and it is worked out once.
+- **It meets the box without a seam.** A pixel at the box's edge is partly the box's. `Canvas.shadowOf` knows how solid
+  the box is (in thirds) and puts there what will look right once the box is over it: all of the shadow beside a solid
+  card, only the free part's beside clear glass. `Canvas.shadow` knows no box, and does the latter.
+- **Spread** keeps a square corner square, and makes a small radius grow less than the shadow, as CSS says.
+- A shadow with no blur, spread or offset lies under its box, and isn't painted.
+
+Against a truth worked out at 64 points in each pixel, a box at rest with its shadow is at most 14 of 255 off, where a
+hard shadow meets glass, and mostly under 5. Before 2026-12-24 it was up to 89, and a see-through box that moved had its
+shadow showing along its edges.
+
 ## Damage
 
 Redrawing a whole window every frame wastes power. zui redraws only what changed.
@@ -324,7 +336,7 @@ that ends the movement. `Ui` does this by itself; `Ui.Options.glide = false` tur
 - A list that scrolls by whole device pixels stays sharp, and so does a jump of more than 24.
 - Square plain boxes never glide: panes that touch would let a line through between them. Nor do
   pictures and gradients. Paths always were drawn where they are.
-- The shadow of a gliding box stays on whole pixels.
+- Its shadow glides with it, and rests when it does.
 - A gliding button costs 20 µs instead of 7, a whole 1440p list that glides 0.1 ms more.
 
 ## What the canvas doesn't do
@@ -372,9 +384,8 @@ takes the place of the one drawn longest ago.
 Only one copy of a repeated middle row or column is stored. The masks hold coverage, so a button
 can change colour without rebuilding the mask. The cache reserves about 4 MiB of address space in
 static storage and allocates nothing per frame. Only what is used costs memory: about 8 KiB for a
-card's shadow. It kept four masks before 2026-12-22, and at 4/3 scale, where equal cards start at
-nine different parts of a pixel, it made every one again on every frame. A canvas draws directly if the cache is busy. Set `canvas.cache = null` to turn it off or point the
-field at a private cache initialised with `.{}`.
+card's shadow. A box that fades in goes through four masks. A canvas draws directly if the cache is busy. Set
+`canvas.cache = null` to turn it off or point the field at a private cache initialised with `.{}`.
 
 Small redraws reuse shadow masks that are already available. A small clip alone won't cause
 the renderer to build a mask. A first opaque, square-cornered box with no border or shadow

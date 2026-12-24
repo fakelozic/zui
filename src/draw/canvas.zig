@@ -196,6 +196,18 @@ pub const BoxStyle = struct {
     exponent: f32 = g2_exponent,
     fill: Color = .transparent,
     border: Border = .{},
+
+    /// How much its edge hides of what lies behind, in thirds: `Cast.solid`.
+    pub fn solid(b: *const BoxStyle) u2 {
+        const fill = std.math.clamp(b.fill.a, 0, 1);
+        var a = fill;
+        if (b.border.width > 0) {
+            const line = if (b.border.bottom) |last| (b.border.color.a + last.a) / 2 else b.border.color.a;
+            a = std.math.clamp(line, 0, 1);
+            if (b.border.over) a += fill * (1 - a);
+        }
+        return @intFromFloat(@round(a * 3));
+    }
 };
 
 /// How a path is painted: filled, stroked, or both (fill first).
@@ -230,6 +242,61 @@ pub const Shadow = struct {
     /// How much bigger than the box it is, before blurring.
     spread: f32 = 0,
     color: Color = .transparent,
+};
+
+/// Where a shadow lies, against the box it belongs to, in device pixels.
+pub const Cast = struct {
+    /// How far it is moved right and down.
+    dx: f32,
+    /// See `dx`.
+    dy: f32,
+    /// How much bigger than the box it is on each side.
+    spread: f32,
+    /// The Gaussian's standard deviation; 0 for a hard shadow. A little more than the blur asks for: a pixel shows
+    /// what falls on all of it, and that blurs as well.
+    sigma: f32,
+
+    /// Its places are kept in 64ths of a pixel, which the painter on the card can say exactly too.
+    pub const fine = 64;
+    /// The farthest it is moved or spread.
+    pub const far = 1 << 14;
+
+    /// What `sh` is at `scale`.
+    pub fn of(sh: Shadow, scale: Scale) Cast {
+        const s = scale.factor();
+        const blur = @max(sh.blur, 0) * s / 2;
+        return .{
+            .dx = kept(sh.dx * s),
+            .dy = kept(sh.dy * s),
+            .spread = kept(sh.spread * s),
+            .sigma = if (blur > 0) @sqrt(@min(blur, far) * @min(blur, far) + 1.0 / 12.0) else 0,
+        };
+    }
+
+    fn kept(v: f32) f32 {
+        return @round(std.math.clamp(if (v == v) v else 0, -far, far) * fine) / fine;
+    }
+
+    /// Whether all of it lies under its box, so that none of it is seen.
+    pub fn hidden(c: Cast) bool {
+        return c.sigma == 0 and @max(@abs(c.dx), @abs(c.dy)) <= -c.spread;
+    }
+
+    /// How far from the box it reaches at most, moved or not.
+    fn reach(c: Cast) f32 {
+        return c.spread + 3 * c.sigma;
+    }
+
+    /// The shape that throws it.
+    pub fn shape(c: Cast, box: Shape) Shape {
+        const hw = @max(box.hw + c.spread, 0);
+        const hh = @max(box.hh + c.spread, 0);
+        // As CSS has it: a square corner stays square however far the shadow spreads, and a small radius grows less.
+        const by = c.spread;
+        const near = if (by > 0) @min(box.r / by, 1) - 1 else 0;
+        const r = if (by > 0 and box.r <= 0) 0 else box.r + by * (1 + near * near * near);
+        return .{ .cx = box.cx + c.dx, .cy = box.cy + c.dy, .hw = hw, .hh = hh, .r = std.math.clamp(r, 0, @min(hw, hh)), .e = box.e };
+    }
 };
 
 /// One colour stop of a gradient: `at` runs from 0 (start) to 1 (end).
@@ -522,12 +589,10 @@ pub const Canvas = struct {
     /// (`Glide`).
     pub fn boxBetween(c: *Canvas, rect: Rect, style: BoxStyle, sh: ?Shadow) void {
         if (rect.isEmpty()) return;
-        // The shadow stays on whole pixels, and reaches a pixel under the box: its soft edge
-        // would show a line without shadow.
-        if (sh) |shade| c.shadowAround(rect, style.radius, style.exponent, shade, 1);
+        const shape: Shape = .between(rect, c.scale, style.radius, style.exponent);
+        if (sh) |shade| c.shadowAround(rect, shape, style.solid(), shade);
         const area = c.bounds(rect.cover(c.scale, 1));
         if (area.isEmpty()) return;
-        const shape: Shape = .between(rect, c.scale, style.radius, style.exponent);
         const bw = @min(c.scale.line(style.border.width), @min(shape.hw, shape.hh));
         const fill = style.fill.premultiplied();
         const whole_box = rect.snap(c.scale);
@@ -872,35 +937,26 @@ pub const Canvas = struct {
         });
     }
 
-    /// The device pixels a shadow can touch.
+    /// The device pixels a shadow can touch, of a box that rests or moves.
     pub fn shadowBounds(c: *const Canvas, rect: Rect, sh: Shadow) DeviceRect {
-        const reach = sh.spread + 1.5 * @max(sh.blur, 0);
-        const moved: Rect = .{ .x = rect.x + sh.dx - reach, .y = rect.y + sh.dy - reach, .w = rect.w + 2 * reach, .h = rect.h + 2 * reach };
-        return moved.cover(c.scale, 1);
-    }
-
-    /// The device row in the middle of a box's shadow.
-    pub fn shadowMiddle(c: *const Canvas, rect: Rect, sh: Shadow) f32 {
-        const s = c.scale.factor();
-        const spread = sh.spread * s;
-        return rect.y * s + sh.dy * s - spread + (rect.h * s + 2 * spread) / 2;
-    }
-
-    fn shadowShapes(c: *const Canvas, rect: Rect, radius: f32, exponent: f32, sh: Shadow) struct { Shape, Blurred } {
-        const s = c.scale.factor();
-        const owner = Shape.init(rect.snap(c.scale), c.scale.px(radius), exponent);
-        const spread = sh.spread * s;
-        const sx0 = rect.x * s + sh.dx * s - spread;
-        const blurred: Blurred = .{
-            .cx = sx0 + (rect.w * s + 2 * spread) / 2,
-            .cy = c.shadowMiddle(rect, sh),
-            .hw = @max(rect.w * s / 2 + spread, 0),
-            .hh = @max(rect.h * s / 2 + spread, 0),
-            .r = std.math.clamp((radius + sh.spread) * s, 0, @max(@min(rect.w * s / 2 + spread, rect.h * s / 2 + spread), 0)),
-            .e = clampExponent(exponent),
-            .sigma = @max(sh.blur, 0) * s / 2,
+        const cast: Cast = .of(sh, c.scale);
+        if (rect.isEmpty() or cast.hidden()) return .{};
+        const d = rect.snap(c.scale);
+        // A box that moves is up to half a pixel from where it would rest.
+        const reach = cast.reach() + 1;
+        const r: DeviceRect = .{
+            .x0 = d.x0 +| geom.toInt(@floor(cast.dx - reach)),
+            .y0 = d.y0 +| geom.toInt(@floor(cast.dy - reach)),
+            .x1 = d.x1 +| geom.toInt(@ceil(cast.dx + reach)),
+            .y1 = d.y1 +| geom.toInt(@ceil(cast.dy + reach)),
         };
-        return .{ owner, blurred };
+        return if (r.isEmpty()) .{} else r;
+    }
+
+    /// The device row in the middle of the shadow of a box that rests.
+    pub fn shadowMiddle(c: *const Canvas, rect: Rect, sh: Shadow) f32 {
+        const d = rect.snap(c.scale);
+        return @as(f32, @floatFromInt(d.y0)) + @as(f32, @floatFromInt(d.height())) / 2 + Cast.of(sh, c.scale).dy;
     }
 
     /// Whether this shadow can be replayed in small clips without rebuilding the mask.
@@ -909,29 +965,33 @@ pub const Canvas = struct {
         if (rect.isEmpty()) return false;
         const cache = c.tryCache() orelse return false;
         defer c.doneWith(cache);
-        const owner, const blur = c.shadowShapes(rect, style.radius, style.exponent, sh);
-        const key = ShadowTiles.keyOf(c.shadowBounds(rect, sh), owner, blur) orelse return false;
+        const owner = c.shapeOf(rect, style.radius, style.exponent);
+        const key = ShadowTiles.keyOf(c.shadowBounds(rect, sh), owner, .of(.of(sh, c.scale), owner, style.solid())) orelse return false;
         return cache.shadows.find(key) != null;
     }
 
     /// A soft shadow outside the box `rect` (with corners `radius`, `exponent`), as CSS `box-shadow`
     /// draws one: a Gaussian blur of the box, worked out per pixel from the error function (no blur
-    /// pass), and left out under the box itself so see-through glass doesn't show it.
+    /// pass), and left out under the box itself so see-through glass doesn't show it. For a box that is painted over
+    /// it, `shadowOf` meets its edge without a seam.
     pub fn shadow(c: *Canvas, rect: Rect, radius: f32, exponent: f32, sh: Shadow) void {
-        c.shadowAround(rect, radius, exponent, sh, 0);
+        c.shadowAround(rect, c.shapeOf(rect, radius, exponent), 0, sh);
     }
 
-    /// `shadow`, reaching `under` device pixels under the box.
-    fn shadowAround(c: *Canvas, rect: Rect, radius: f32, exponent: f32, sh: Shadow, under: f32) void {
+    /// The shadow of a box that `box` paints next with `style`.
+    pub fn shadowOf(c: *Canvas, rect: Rect, style: BoxStyle, sh: Shadow) void {
+        c.shadowAround(rect, c.shapeOf(rect, style.radius, style.exponent), style.solid(), sh);
+    }
+
+    fn shadowAround(c: *Canvas, rect: Rect, owner: Shape, solid: u2, sh: Shadow) void {
         const p = sh.color.premultiplied();
         if (p.a == 0 or rect.isEmpty()) return;
+        const cast: Cast = .of(sh, c.scale);
+        if (cast.hidden()) return;
         const bounds_rect = c.shadowBounds(rect, sh);
         const area = c.bounds(bounds_rect);
         if (area.isEmpty()) return;
-        var owner, const blurred = c.shadowShapes(rect, radius, exponent, sh);
-        owner.hw = @max(0, owner.hw - under);
-        owner.hh = @max(0, owner.hh - under);
-        owner.r = @max(0, owner.r - under);
+        const blurred: Blurred = .of(cast, owner, solid);
         if (blurred.hw <= 0 or blurred.hh <= 0) return;
         if (c.tryCache()) |cache| {
             defer c.doneWith(cache);
@@ -2405,9 +2465,18 @@ const Blurred = struct {
     hh: f32,
     r: f32,
     e: f32,
+    /// 0 for a hard shadow.
     sigma: f32,
+    /// How much the edge of its box hides, in thirds. Only the pixels at that edge depend on it, and thirds are near
+    /// enough there: a box that fades in needs four masks, not one a frame.
+    solid: u2 = 0,
 
     const steps = 6;
+
+    fn of(cast: Cast, owner: Shape, solid: u2) Blurred {
+        const s = cast.shape(owner);
+        return .{ .cx = s.cx, .cy = s.cy, .hw = s.hw, .hh = s.hh, .r = s.r, .e = s.e, .sigma = cast.sigma, .solid = solid };
+    }
 
     /// What `valueIn` needs that depends only on the row, worked out once per row.
     const Row = struct {
@@ -2429,7 +2498,7 @@ const Blurred = struct {
     };
 
     fn row(b: *const Blurred, py: f32) Row {
-        if (b.sigma < 0.25) return .{ .kind = .sharp };
+        if (b.sigma == 0) return .{ .kind = .sharp };
         const y = py - b.cy;
         const k = std.math.sqrt1_2 / b.sigma;
         // The Gaussian's offsets t (from the pixel, down) whose rows y - t are inside the box.
@@ -2481,7 +2550,12 @@ const Blurred = struct {
         }
     }
 
-    /// The shadow beside its box on the row at `py`, from column `x` on: its value, less what `owner` covers of the pixel.
+    /// The shadow beside its box on the row at `py`, from column `x` on. It goes only on the part of a pixel that `owner`
+    /// leaves free. But the box is then painted over all of the pixel, as much as it covers of it, and hides some of the
+    /// shadow too: there has to be more of it by that. So a pixel of which a solid box covers a part has all of the
+    /// shadow, one of a clear box only the free part's, and in the end either looks as if both had been cut exactly.
+    /// (Until 2026-12-24 it was the free part's always, a bright seam around solid boxes; and one that moved had a
+    /// pixel of shadow showing through it all around.)
     ///
     /// `lanes` pixels at a time. One at a time, with `erf` from a table, was three quarters of a frame in which a box
     /// with a shadow moved or grew (2026-12-24).
@@ -2499,7 +2573,10 @@ const Blurred = struct {
                 const off_box = @abs(px - every(Floats, owner.cx)) >= every(Floats, owner.hw + 1);
                 if (!@reduce(.And, off_box)) {
                     const covered = pick(Floats, off_box, every(Floats, 0), owner.nearRow(px, py, 0).cover(0));
-                    values *= every(Floats, 1) - covered;
+                    // A hard shadow's edge and the box's run side by side, mostly: what both cover is under the box.
+                    const free = if (r.kind == .sharp) @max(values - covered, every(Floats, 0)) else values * (every(Floats, 1) - covered);
+                    const hides = every(Floats, @as(f32, @floatFromInt(b.solid)) / 3);
+                    values = free / @max(every(Floats, 1) - covered * hides, every(Floats, 1e-6));
                 }
             }
             const n = @min(lanes, out.len - i);
@@ -2679,7 +2756,7 @@ const ShadowTiles = struct {
     };
 
     fn keyOf(bounds: DeviceRect, owner: Shape, blur: Blurred) ?Key {
-        if (blur.sigma < 0.25 or bounds.width() > 16384 or bounds.height() > 16384 or
+        if (blur.sigma == 0 or bounds.width() > 16384 or bounds.height() > 16384 or
             bounds.x1 > 1 << 22 or bounds.y1 > 1 << 22) return null;
         var key: Key = .{ .owner = owner, .blur = blur, .w = bounds.width(), .h = bounds.height() };
         // Only normalise a centre if translating it by whole pixels loses
@@ -4379,20 +4456,8 @@ fn shadowPlain(c: *Canvas, rect: Rect, radius: f32, exponent: f32, sh: Shadow) v
     if (p.a == 0 or rect.isEmpty()) return;
     const area = c.bounds(c.shadowBounds(rect, sh));
     if (area.isEmpty()) return;
-    const s = c.scale.factor();
     const owner = Shape.init(rect.snap(c.scale), c.scale.px(radius), exponent);
-    const spread = sh.spread * s;
-    const sx0 = rect.x * s + sh.dx * s - spread;
-    const sy0 = rect.y * s + sh.dy * s - spread;
-    const blurred: Blurred = .{
-        .cx = sx0 + (rect.w * s + 2 * spread) / 2,
-        .cy = sy0 + (rect.h * s + 2 * spread) / 2,
-        .hw = @max(rect.w * s / 2 + spread, 0),
-        .hh = @max(rect.h * s / 2 + spread, 0),
-        .r = std.math.clamp((radius + sh.spread) * s, 0, @max(@min(rect.w * s / 2 + spread, rect.h * s / 2 + spread), 0)),
-        .e = clampExponent(exponent),
-        .sigma = @max(sh.blur, 0) * s / 2,
-    };
+    const blurred: Blurred = .of(.of(sh, c.scale), owner, 0);
     if (blurred.hw <= 0 or blurred.hh <= 0) return;
     const x0: usize = @intCast(area.x0);
     const width: usize = @intCast(area.x1 - area.x0);
@@ -4404,7 +4469,8 @@ fn shadowPlain(c: *Canvas, rect: Rect, radius: f32, exponent: f32, sh: Shadow) v
             const px = @as(f32, @floatFromInt(x)) + 0.5;
             const under = owner.near(px, py, 0).cover(0);
             if (under >= 1) continue;
-            const v = blurred.valueIn(f32, &shade, px, py) * (1 - under);
+            const all = blurred.valueIn(f32, &shade, px, py);
+            const v = if (shade.kind == .sharp) all - under else all * (1 - under);
             if (v <= 0) continue;
             c.blendAt(x, y, p.scale(color_mod.byte(v)));
         }
@@ -5289,7 +5355,7 @@ test "a screen of cards keeps all its shadows, and the one drawn longest ago mak
     c.cache = cache;
     const draw = struct {
         fn f(canvas: *Canvas, i: usize) void {
-            canvas.shadow(.{ .x = 20, .y = 20, .w = 40 + @as(f32, @floatFromInt(i)), .h = 30 }, 6, 5, .{ .blur = 8, .color = .black });
+            canvas.shadowOf(.{ .x = 20, .y = 20, .w = 40 + @as(f32, @floatFromInt(i)), .h = 30 }, .{ .radius = 6, .exponent = 5, .fill = .white }, .{ .blur = 8, .color = .black });
         }
     }.f;
     const has = struct {

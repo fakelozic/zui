@@ -168,7 +168,7 @@ pub const Mark = struct {
                     shaded = true;
                     const probe: canvas.Canvas = .{ .pixels = &.{}, .width = 0, .height = 0, .stride = 0, .format = .argb8888, .scale = scale, .clip = .{} };
                     const middle = @as(f64, probe.shadowMiddle(b.rect, sh)) - @as(f64, @floatFromInt(m.y));
-                    h = hash(h, std.mem.asBytes(&[_]f64{ middle, b.rect.h }));
+                    h = hash(h, std.mem.asBytes(&middle));
                     h = hash(h, std.mem.asBytes(&[_]i32{ bounds.y0 - m.y, bounds.y1 - m.y }));
                 };
                 if (!shaded) {
