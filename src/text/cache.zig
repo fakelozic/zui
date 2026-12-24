@@ -168,7 +168,7 @@ pub const GlyphCache = struct {
     }
 
     /// Makes the raster scratch big enough for a `w` × `h` box. False when memory ran out.
-    fn scratch(c: *GlyphCache, w: usize, h: usize) bool {
+    fn scratch(c: *GlyphCache, w: usize, h: usize, cells: usize) bool {
         const most: usize = c.max_side;
         // Grown by half again past what is needed, so a run of growing sizes doesn't reallocate
         // each time; never past a `max_side` box.
@@ -178,8 +178,8 @@ pub const GlyphCache = struct {
             c.mask = &.{};
             c.mask = c.gpa.alloc(f32, grown) catch return false;
         }
-        if (c.acc.len < (w + 2) * h) {
-            const grown = @min((most + 2) * most, (w + 2) * h * 3 / 2);
+        if (c.acc.len < cells) {
+            const grown = @max(cells, @min((most + 2) * most, cells * 3 / 2));
             c.gpa.free(c.acc);
             c.acc = &.{};
             c.acc = c.gpa.alloc(f32, grown) catch return false;
@@ -330,6 +330,9 @@ pub const GlyphCache = struct {
         };
     }
 
+    /// How many cells a letter may take at once, if it has no more of its own: 64 KB of them.
+    const fine_cells = 1 << 14;
+
     /// The least coverage that isn't rounded to none.
     const inked = 0.5 / 255.0;
 
@@ -377,20 +380,31 @@ pub const GlyphCache = struct {
         const above: i32 = @intFromFloat(above_f);
         const box_w: usize = @intFromFloat(w_f);
         const box_h: usize = @intFromFloat(h_f);
-        if (!c.scratch(box_w, box_h)) return error.OutOfMemory;
+        // Counted finely: nearly every letter of a font whose weight can be changed is made of parts that lie over
+        // each other. A big one is drawn some rows at a time, so that it needs no more memory for it.
+        const cells = @max(fine_cells, (box_w + 2) * box_h);
+        const rows = std.math.clamp(cells / draw.Raster.cellsFor(box_w, 1, true), 1, box_h);
+        if (!c.scratch(box_w, box_h, draw.Raster.cellsFor(box_w, rows, true))) return error.OutOfMemory;
         const m = c.mask[0 .. box_w * box_h];
         @memset(m, 0);
-        var r: draw.Raster = .init(c.acc, box_w, box_h);
-        r.scale = per_unit;
-        r.origin_x = lead_f + shift;
-        r.origin_y = above_f;
-        o.draw(&r, &warps);
-        r.finish(m);
+        var inked_rows: [2]usize = .{ box_h, 0 };
+        var from: usize = 0;
+        while (from < box_h) : (from += rows) {
+            const n = @min(rows, box_h - from);
+            var r: draw.Raster = .initFine(c.acc, box_w, n);
+            r.scale = per_unit;
+            r.origin_x = lead_f + shift;
+            r.origin_y = above_f - @as(f32, @floatFromInt(from));
+            o.draw(&r, &warps);
+            r.finish(m[from * box_w ..][0 .. n * box_w]);
+            const of = r.inked();
+            if (of[0] < of[1]) inked_rows = .{ @min(inked_rows[0], from + of[0]), @max(inked_rows[1], from + of[1]) };
+        }
         var x0 = box_w;
         var x1: usize = 0;
         var y0 = box_h;
         var y1: usize = 0;
-        for (@min(r.top, r.bottom)..r.bottom) |y| {
+        for (@min(inked_rows[0], inked_rows[1])..inked_rows[1]) |y| {
             const row = m[y * box_w ..][0..box_w];
             const first = for (row, 0..) |v, x| {
                 if (v >= inked) break x;
@@ -621,6 +635,47 @@ test "a warm cache allocates nothing, and one out of memory skips the glyph" {
         _ = warm.get(0, face, 16, face.font.glyphIndex(ch), 0);
     };
     try std.testing.expectEqual(allocations, counting.allocations);
+}
+
+test "a letter made of parts that lie over each other is as dark as one that isn't" {
+    const gpa = std.testing.allocator;
+    var fonts: layout.Fonts = .{};
+    _ = try fonts.add(@embedFile("inter_variable"));
+    var cache: GlyphCache = try .init(gpa, .{ .grid = .off });
+    defer cache.deinit();
+    // Each pixel against the same outline drawn 16 times as large, where a wrong pixel is a 256th of one.
+    const k = 16;
+    const side = 48;
+    const acc = try gpa.alloc(f32, draw.Raster.cellsFor(side * k, side * k, false));
+    defer gpa.free(acc);
+    const mask = try gpa.alloc(f32, side * side * k * k);
+    defer gpa.free(mask);
+    for ([_]f32{ 450, 650 }) |wght| {
+        try fonts.vary(0, &.{.wght(wght)});
+        const face = fonts.get(0);
+        // The last one is drawn some rows at a time.
+        for ([_]f32{ 13, 14, 38 }) |px| for ("#$&+4ADKPQRXYZefktwx{}") |code| {
+            const glyph = face.font.glyphIndex(code);
+            const got = cache.get(0, face, px, glyph, 0).?;
+            @memset(mask, 0);
+            var r: draw.Raster = .init(acc, side * k, side * k);
+            r.scale = px * k / face.font.units_per_em;
+            r.origin_x = 4 * k;
+            r.origin_y = 36 * k;
+            try face.font.outline(glyph, &r, .identity);
+            r.finish(mask);
+            for (0..got.h) |y| for (0..got.w) |x| {
+                const row: usize = @intCast(@as(i32, @intCast(y)) + got.top + 36);
+                const col: usize = @intCast(@as(i32, @intCast(x)) + got.left + 4);
+                var sum: f32 = 0;
+                for (0..k) |v| for (mask[(row * k + v) * side * k + col * k ..][0..k]) |m| {
+                    sum += m;
+                };
+                // Counted plainly it was 128 at the worst.
+                try std.testing.expectApproxEqAbs(sum * 255 / (k * k), @as(f32, @floatFromInt(got.coverage[y * got.w + x])), 36);
+            };
+        };
+    }
 }
 
 test "no ink is cut off: accents, which lie left of the pen, wide letters and big ones" {

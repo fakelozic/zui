@@ -154,9 +154,11 @@ Good to know:
 - **Not supported:** CFF2 outlines, alternate glyphs that swap in along an axis (the dollar sign
   with a shorter stroke in heavy weights of some fonts), and composite glyphs placed by matching
   points. Underline and strikeout metrics aren't read.
-- **Overlapping strokes.** Variable fonts keep strokes as separate, overlapping shapes. The
-  rasteriser adds their coverage, so a pixel on an edge where two strokes cross can be a little
-  too dark. At UI sizes we could only find such pixels by comparing with a 16× bigger drawing.
+- **Overlapping strokes.** Variable fonts keep strokes as separate, overlapping shapes, and the
+  rasteriser adds up what they cover. Letters are therefore counted in sixteenths of a pixel, as
+  FreeType does. Counted in whole ones, 78 to 100 of Inter's first 315 characters had a pixel more
+  than 10 of 255 too dark at 12 to 22 px, such as the crossbars of `4`, `A` and `t`, the worst by
+  128. Now it is 1 to 12, the worst by 22. A letter takes 2 µs longer the first time it is drawn.
 - **Kerning** adds up every kerning rule the font has, as HarfBuzz does. Static faces keep zui's
   older reading, which stops at the first rule that names the pair. Inter Medium therefore misses
   some kerning beside quotes, brackets and dashes that Inter Variable has.
@@ -361,7 +363,8 @@ font's `tnum` feature, so it works with any font.
 ## Drawing
 
 - **The rasteriser** is a port of font-rs: it finds each pixel's exact coverage from the
-  outline's signed area. It also draws icon paths.
+  outline's signed area. It also draws icon paths. `Raster.initFine` is for shapes that lie over
+  each other.
 - **The glyph cache** (`text.GlyphCache`) grows to what is drawn, up to the sizes you choose
   (1 MB of glyphs and 16,384 slots by default), so its defaults cost a few kB for a few lines of
   text. Each glyph is drawn at four positions within a pixel, a quarter apart, so text placed at

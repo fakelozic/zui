@@ -31,7 +31,7 @@ const std = @import("std");
 /// glyph or icon is millions of pixels wide, and it keeps every float-to-int conversion in range.
 const most_coord: f32 = 1 << 22;
 
-/// Coverage accumulation over a caller's buffer. `acc` must hold `(width + 2) * height` floats.
+/// Coverage accumulation over a caller's buffer. `acc` must hold `cellsFor(width, height, false)` floats.
 /// Points given to `moveTo`/`lineTo`/`quadTo`/`cubicTo` are mapped by `scale` and the origin;
 /// `line`, `quad` and `cubic` take pixels directly.
 pub const Raster = struct {
@@ -50,16 +50,45 @@ pub const Raster = struct {
     fineness: f32 = 256,
     pen: [2]f32 = .{ 0, 0 },
     start: [2]f32 = .{ 0, 0 },
-    /// The rows any edge has touched: the others have no coverage.
+    /// The rows of `acc` any edge has touched: the others have no coverage. `inked` has them in pixels.
     top: usize = std.math.maxInt(usize),
     /// The row after the last touched one.
     bottom: usize = 0,
+    /// Counts in cells of a quarter pixel. See `initFine`.
+    fine: bool = false,
+
+    /// How many cells a pixel has each way when they are fine.
+    const cells_a_side = 4;
 
     /// A raster over `acc`, cleared. Asserts `acc` is big enough.
     pub fn init(acc: []f32, width: usize, height: usize) Raster {
-        std.debug.assert(acc.len >= (width + 2) * height);
-        @memset(acc[0 .. (width + 2) * height], 0);
-        return .{ .acc = acc, .width = width, .height = height };
+        return begin(acc, width, height, false);
+    }
+
+    /// A raster for shapes that lie over each other. What two of them cover of one pixel is added up, up to all of
+    /// it: right inside, too much on an edge that both have, or where one's edge crosses the other's. Here that is
+    /// done in each sixteenth of a pixel, so little of it is left. It takes 16 times as many cells.
+    pub fn initFine(acc: []f32, width: usize, height: usize) Raster {
+        return begin(acc, width, height, true);
+    }
+
+    /// How many floats a raster needs.
+    pub fn cellsFor(width: usize, height: usize, fine: bool) usize {
+        const k: usize = if (fine) cells_a_side else 1;
+        return (width * k + 2) * height * k;
+    }
+
+    fn begin(acc: []f32, width: usize, height: usize, fine: bool) Raster {
+        const cells = cellsFor(width, height, fine);
+        std.debug.assert(acc.len >= cells);
+        @memset(acc[0..cells], 0);
+        return .{ .acc = acc, .width = width, .height = height, .fine = fine };
+    }
+
+    /// The rows of pixels any edge has touched: from the first, up to but not the second.
+    pub fn inked(r: *const Raster) [2]usize {
+        const k: usize = if (r.fine) cells_a_side else 1;
+        return if (r.top < r.bottom) .{ r.top / k, std.math.divCeil(usize, r.bottom, k) catch unreachable } else .{ 0, 0 };
     }
 
     fn map(r: *const Raster, x: f32, y: f32) [2]f32 {
@@ -104,6 +133,7 @@ pub const Raster = struct {
 
     /// A quadratic curve in pixels, flattened into lines (font-rs `draw_quad`).
     pub fn quad(r: *Raster, p0: [2]f32, p1: [2]f32, p2: [2]f32) void {
+        if (r.misses(@min(p0[1], p1[1], p2[1]), @max(p0[1], p1[1], p2[1]))) return;
         const devx = p0[0] - 2 * p1[0] + p2[0];
         const devy = p0[1] - 2 * p1[1] + p2[1];
         const devsq = devx * devx + devy * devy;
@@ -125,6 +155,7 @@ pub const Raster = struct {
 
     /// A cubic curve in pixels, flattened into lines as finely as `quad` does.
     pub fn cubic(r: *Raster, p0: [2]f32, p1: [2]f32, p2: [2]f32, p3: [2]f32) void {
+        if (r.misses(@min(p0[1], p1[1], p2[1], p3[1]), @max(p0[1], p1[1], p2[1], p3[1]))) return;
         const ddx = @max(@abs(p0[0] - 2 * p1[0] + p2[0]), @abs(p1[0] - 2 * p2[0] + p3[0]));
         const ddy = @max(@abs(p0[1] - 2 * p1[1] + p2[1]), @abs(p1[1] - 2 * p2[1] + p3[1]));
         const dd = @sqrt(ddx * ddx + ddy * ddy);
@@ -148,6 +179,11 @@ pub const Raster = struct {
         r.line(p, p3);
     }
 
+    /// Whether nothing between two heights is in any row.
+    fn misses(r: *const Raster, least: f32, most: f32) bool {
+        return most <= 0 or least >= @as(f32, @floatFromInt(r.height));
+    }
+
     fn segments(v: f32) usize {
         // A bound on the work per curve: a fuzzed font can't make one curve cost seconds.
         return 1 + @as(usize, @intFromFloat(@floor(std.math.clamp(v, 0, 4096))));
@@ -158,8 +194,11 @@ pub const Raster = struct {
     }
 
     /// An edge between two points, in pixels (font-rs `draw_line`).
-    pub fn line(r: *Raster, a: [2]f32, b: [2]f32) void {
-        const all: @Vector(4, f32) = .{ a[0], a[1], b[0], b[1] };
+    pub fn line(r: *Raster, from: [2]f32, to: [2]f32) void {
+        var all: @Vector(4, f32) = .{ from[0], from[1], to[0], to[1] };
+        if (r.fine) all *= @splat(cells_a_side);
+        const a: [2]f32 = .{ all[0], all[1] };
+        const b: [2]f32 = .{ all[2], all[3] };
         // Said so that a NaN is among the others.
         if (@reduce(.And, @abs(all) <= @as(@Vector(4, f32), @splat(most_coord)))) return r.edge(a, b);
         if (finite(a) and finite(b)) r.edge(clampPoint(a), clampPoint(b));
@@ -170,17 +209,18 @@ pub const Raster = struct {
         const dir: f32, const p0, const p1 = if (a[1] < b[1]) .{ 1, a, b } else .{ -1, b, a };
         if (p1[1] <= 0) return;
         const y0: usize = if (p0[1] < 0) 0 else @intFromFloat(p0[1]);
-        const y_end: usize = @min(r.height, @as(usize, @intFromFloat(@ceil(p1[1]))));
+        const k: usize = if (r.fine) cells_a_side else 1;
+        const y_end: usize = @min(r.height * k, @as(usize, @intFromFloat(@ceil(p1[1]))));
         if (y0 >= y_end) return;
         r.top = @min(r.top, y0);
         r.bottom = @max(r.bottom, y_end);
-        const stride = r.width + 2;
+        const stride = r.width * k + 2;
         // An edge that stays clear of both sides, half a pixel more than its steps' rounding, needs no look at each
         // cell: nearly every one of a letter's.
         const least = @min(p0[0], p1[0]);
         const most = @max(p0[0], p1[0]);
         const rows = r.acc[y0 * stride .. y_end * stride];
-        if (least >= 0.5 and most <= @as(f32, @floatFromInt(r.width)) + 0.5 and stride < 1 << 14)
+        if (least >= 0.5 and most <= @as(f32, @floatFromInt(r.width * k)) + 0.5 and stride < 1 << 14)
             walk(true, rows, stride, dir, p0, p1, y0, y_end)
         else
             walk(false, rows, stride, dir, p0, p1, y0, y_end);
@@ -261,12 +301,47 @@ pub const Raster = struct {
     /// The coverage of each pixel, 0 to 1, raised into `mask` (`width * height`) where higher. Shapes
     /// drawn one after another into the same mask therefore join, not add.
     pub fn finish(r: *const Raster, mask: []f32) void {
+        if (r.fine) return r.finishFine(mask);
         for (@min(r.top, r.bottom)..r.bottom) |y| {
             var sum: f32 = 0;
             const row = r.acc[y * (r.width + 2) ..][0..r.width];
             for (row, mask[y * r.width ..][0..r.width]) |cell, *out| {
                 sum += cell;
                 out.* = @max(out.*, @min(@abs(sum), 1));
+            }
+        }
+    }
+
+    fn finishFine(r: *const Raster, mask: []f32) void {
+        const k = cells_a_side;
+        const Side = @Vector(k, f32);
+        const stride = r.width * k + 2;
+        const from, const to = r.inked();
+        for (from..to) |y| {
+            var rows: [k][]const f32 = undefined;
+            for (&rows, 0..) |*row, i| row.* = r.acc[(y * k + i) * stride ..][0 .. r.width * k];
+            var sum: Side = @splat(0);
+            var level: f32 = 0; // what a pixel no edge is in has covered
+            for (mask[y * r.width ..][0..r.width], 0..) |*out, x| {
+                var across: [k]Side = undefined;
+                var any: Side = @splat(0);
+                for (&across, rows) |*v, row| {
+                    v.* = row[x * k ..][0..k].*;
+                    any += @abs(v.*);
+                }
+                if (@reduce(.Max, any) == 0) {
+                    out.* = @max(out.*, level);
+                    continue;
+                }
+                var covered: Side = @splat(0);
+                inline for (0..k) |i| {
+                    var down: Side = undefined;
+                    inline for (0..k) |j| down[j] = across[j][i];
+                    sum += down;
+                    covered += @min(@abs(sum), @as(Side, @splat(1)));
+                }
+                out.* = @max(out.*, @reduce(.Add, covered) / (k * k));
+                level = @reduce(.Add, @min(@abs(sum), @as(Side, @splat(1)))) / k;
             }
         }
     }
@@ -299,6 +374,46 @@ test "a filled square covers exactly its area" {
     try std.testing.expectApproxEqAbs(@as(f32, 16), squareTotal(2.5, 2, 6.5, 6, 10, 10, &mask, &acc), 0.001);
     try std.testing.expectApproxEqAbs(@as(f32, 0.5), mask[3 * 10 + 2], 0.001);
     try std.testing.expectApproxEqAbs(@as(f32, 1), mask[3 * 10 + 3], 0.001);
+}
+
+test "shapes that lie over each other are counted once, on their edges too" {
+    var mask: [8 * 8]f32 = undefined;
+    var acc: [Raster.cellsFor(8, 8, true)]f32 = undefined;
+    // Two bars, one across the other. Each covers half of each pixel in the middle: three quarters together.
+    const bars = [2][4]f32{ .{ 1, 3.5, 7, 4.5 }, .{ 3.5, 1, 4.5, 7 } };
+    for ([_]bool{ false, true }) |fine| {
+        var r: Raster = .begin(&acc, 8, 8, fine);
+        @memset(&mask, 0);
+        for (bars) |b| for ([4][2][2]f32{ .{ .{ b[0], b[1] }, .{ b[0], b[3] } }, .{ .{ b[0], b[3] }, .{ b[2], b[3] } }, .{ .{ b[2], b[3] }, .{ b[2], b[1] } }, .{ .{ b[2], b[1] }, .{ b[0], b[1] } } }) |e| r.line(e[0], e[1]);
+        r.finish(&mask);
+        try std.testing.expectEqual([2]usize{ 1, 7 }, r.inked());
+        try std.testing.expectApproxEqAbs(@as(f32, if (fine) 0.75 else 1), mask[3 * 8 + 3], 0.001);
+        try std.testing.expectApproxEqAbs(@as(f32, 0.5), mask[3 * 8 + 1], 0.001);
+        try std.testing.expectApproxEqAbs(@as(f32, 0), mask[1 * 8 + 1], 0.001);
+        // Raised, not added, as when it is counted plainly.
+        r.finish(&mask);
+        try std.testing.expectApproxEqAbs(@as(f32, 0.5), mask[3 * 8 + 1], 0.001);
+    }
+}
+
+test "counted finely, a shape on its own is the same" {
+    var prng = std.Random.DefaultPrng.init(24);
+    const random = prng.random();
+    var plain: [24 * 20]f32 = undefined;
+    var fine: [24 * 20]f32 = undefined;
+    var acc: [Raster.cellsFor(24, 20, true)]f32 = undefined;
+    for (0..200) |_| {
+        // A triangle, which can't lie over itself. It may reach past every side.
+        var p: [3][2]f32 = undefined;
+        for (&p) |*v| v.* = .{ random.float(f32) * 40 - 8, random.float(f32) * 32 - 6 };
+        for ([_]*[24 * 20]f32{ &plain, &fine }, [_]bool{ false, true }) |mask, how| {
+            @memset(mask, 0);
+            var r: Raster = .begin(&acc, 24, 20, how);
+            for (0..3) |i| r.line(p[i], p[(i + 1) % 3]);
+            r.finish(mask);
+        }
+        for (plain, fine) |a, b| try std.testing.expectApproxEqAbs(a, b, 0.002);
+    }
 }
 
 test "a shape cut by the left edge still covers the pixels to its right" {
