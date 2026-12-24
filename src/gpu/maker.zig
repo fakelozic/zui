@@ -293,12 +293,9 @@ pub const Maker = struct {
             .y1 = all.y1 - steps[1] * device,
         };
         try m.alone(l, cmd, moved);
-        var h: [2]std.hash.Wyhash = .{ .init(3), .init(4) };
-        for (&h) |*half| {
-            draw.list.hashCommand(&m.aside, &m.aside.commands.items[0], half);
-            half.update(std.mem.asBytes(&scale.per120));
-        }
-        const key = @as(u128, h[0].final()) << 64 | h[1].final();
+        const look = &m.aside.commands.items[0];
+        const seed = @as(u64, scale.per120) << 8;
+        const key = @as(u128, draw.list.hashCommand(&m.aside, look, seed | 3)) << 64 | draw.list.hashCommand(&m.aside, look, seed | 4);
         const known = m.numbers.get(key) orelse blk: {
             const w: usize = @intCast(near.x1);
             const tall: usize = @intCast(near.y1);

@@ -449,12 +449,8 @@ test "dithered light replays the same in dirty pieces as whole, and a new t is n
     try t.expect(lit > 100);
 
     // The damage tracker sees the next step of an animation.
-    var h0: std.hash.Wyhash = .init(0);
-    list_mod.hashCommand(&list, &list.commands.items[2], &h0);
     var g2 = list.commands.items[2];
     g2.dither.effect.glow.light.t = 0.2;
-    var h1: std.hash.Wyhash = .init(0);
-    list_mod.hashCommand(&list, &g2, &h1);
-    try t.expect(h0.final() != h1.final());
+    try t.expect(list_mod.hashCommand(&list, &list.commands.items[2], 0) != list_mod.hashCommand(&list, &g2, 0));
     try t.expect(!list_mod.paintBounds(&list.commands.items[2], scale).isEmpty());
 }

@@ -399,9 +399,12 @@ pub fn paintBounds(cmd: *const Command, scale: Scale) DeviceRect {
     };
 }
 
-/// Feeds a command's look into a hash: everything that changes its pixels, including the bytes
+/// A command's look as a number, with `seed` in it: everything that changes its pixels, including the bytes
 /// and points it refers to (not where they sit in the list's buffers).
-pub fn hashCommand(l: *const List, cmd: *const Command, h: *std.hash.Wyhash) void {
+pub fn hashCommand(l: *const List, cmd: *const Command, seed: u64) u64 {
+    // Or the buffer below is filled first, which takes longer than hashing it. `pack` checks where it writes.
+    @setRuntimeSafety(false);
+    const hash = std.hash.Wyhash.hash;
     // Its values side by side, then hashed at once: a call per value took twice as long, and was
     // the most of a frame in which little changed.
     var bytes: [@sizeOf(Command) * 2]u8 = undefined;
@@ -410,16 +413,13 @@ pub fn hashCommand(l: *const List, cmd: *const Command, h: *std.hash.Wyhash) voi
     switch (cmd.*) {
         inline else => |*payload| pack(&bytes, &n, payload.*),
     }
-    h.update(bytes[0..n]);
-    switch (cmd.*) {
-        .text => |*t| h.update(l.textOf(t)),
-        .path => |*p| {
-            h.update(std.mem.sliceAsBytes(l.pointsOf(p)));
-            h.update(std.mem.sliceAsBytes(l.endsOf(p)));
-        },
-        .dither => |*d| if (d.effect == .glow) h.update(l.nearOf(d)),
-        else => {},
-    }
+    const look = hash(seed, bytes[0..n]);
+    return switch (cmd.*) {
+        .text => |*t| hash(look, l.textOf(t)),
+        .path => |*p| hash(hash(look, std.mem.sliceAsBytes(l.pointsOf(p))), std.mem.sliceAsBytes(l.endsOf(p))),
+        .dither => |*d| if (d.effect == .glow) hash(look, l.nearOf(d)) else look,
+        else => look,
+    };
 }
 
 /// Puts a plain value into `out` field by field, never its padding: floats by their bits, slices by
@@ -507,14 +507,10 @@ test "a command's hash follows its text, not where the text sits" {
     try a.text(run, "same");
     try b.text(run, "another");
     try b.text(run, "same");
-    var ha: std.hash.Wyhash = .init(0);
-    var hb: std.hash.Wyhash = .init(0);
-    hashCommand(&a, &a.commands.items[1], &ha);
-    hashCommand(&b, &b.commands.items[1], &hb);
-    try testing.expectEqual(ha.final(), hb.final());
-    var hc: std.hash.Wyhash = .init(0);
-    hashCommand(&a, &a.commands.items[0], &hc);
-    try testing.expect(hc.final() != hb.final());
+    const same = hashCommand(&a, &a.commands.items[1], 0);
+    try testing.expectEqual(same, hashCommand(&b, &b.commands.items[1], 0));
+    try testing.expect(same != hashCommand(&a, &a.commands.items[0], 0));
+    try testing.expect(same != hashCommand(&a, &a.commands.items[1], 1));
 }
 
 test "paint bounds include the shadow's spill" {

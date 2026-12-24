@@ -155,7 +155,8 @@ pub const Mark = struct {
         const bounds = list_mod.paintBounds(cmd, scale);
         var m: Mark = .{ .shape = 0, .y = 0, .seen = bounds.meet(clip), .clip = clip, .flat = none };
         if (m.seen.isEmpty()) return m;
-        var h: std.hash.Wyhash = .init(0x7a75_695f_7368_6674);
+        const hash = std.hash.Wyhash.hash;
+        var h: u64 = 0x7a75_695f_7368_6674;
         // A copy that starts at row 0, in whole device pixels where its pixels follow those.
         var c = cmd.*;
         switch (c) {
@@ -167,8 +168,8 @@ pub const Mark = struct {
                     shaded = true;
                     const probe: canvas.Canvas = .{ .pixels = &.{}, .width = 0, .height = 0, .stride = 0, .format = .argb8888, .scale = scale, .clip = .{} };
                     const middle = @as(f64, probe.shadowMiddle(b.rect, sh)) - @as(f64, @floatFromInt(m.y));
-                    h.update(std.mem.asBytes(&[_]f64{ middle, b.rect.h }));
-                    h.update(std.mem.asBytes(&[_]i32{ bounds.y0 - m.y, bounds.y1 - m.y }));
+                    h = hash(h, std.mem.asBytes(&[_]f64{ middle, b.rect.h }));
+                    h = hash(h, std.mem.asBytes(&[_]i32{ bounds.y0 - m.y, bounds.y1 - m.y }));
                 };
                 if (!shaded) {
                     const s = b.style;
@@ -194,14 +195,13 @@ pub const Mark = struct {
                 m.y = bounds.y0;
                 // As the canvas works it out (`mapping`).
                 p.rect.y = scale.px(p.rect.y) - @as(f32, @floatFromInt(m.y));
-                h.update(std.mem.asBytes(&bounds.height()));
+                h = hash(h, std.mem.asBytes(&bounds.height()));
             },
             // Their pattern stays on the screen when they move.
             .gradient, .dither => {},
             .clip_push, .clip_pop, .blur_region => {},
         }
-        list_mod.hashCommand(l, &c, &h);
-        m.shape = h.final();
+        m.shape = list_mod.hashCommand(l, &c, h);
         return m;
     }
 };

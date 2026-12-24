@@ -355,7 +355,7 @@ fn fingerprints(l: *const List, scale: Scale, whole: DeviceRect, gpa: std.mem.Al
     var clips: list_mod.ClipStack = .init(whole);
     var groups = l.groups();
     while (groups.next()) |g| {
-        var h: std.hash.Wyhash = .init(0x7a75_695f_6461_6d67);
+        var h: u64 = 0x7a75_695f_6461_6d67;
         var bounds: DeviceRect = .{};
         for (l.commands.items[g.first..g.end]) |*cmd| {
             switch (cmd.*) {
@@ -368,12 +368,11 @@ fn fingerprints(l: *const List, scale: Scale, whole: DeviceRect, gpa: std.mem.Al
             }
             const m = marks.take(l, cmd, scale, clips.top);
             if (m.seen.isEmpty()) continue;
-            h.update(std.mem.asBytes(&m.shape));
-            h.update(std.mem.asBytes(&m.y));
-            h.update(std.mem.asBytes(&m.clip));
+            const place = [6]i32{ m.y, m.clip.x0, m.clip.y0, m.clip.x1, m.clip.y1, 0 };
+            h = std.hash.Wyhash.hash(h, std.mem.asBytes(&[4]u64{ m.shape, @bitCast(place[0..2].*), @bitCast(place[2..4].*), @bitCast(place[4..6].*) }));
             bounds = bounds.join(m.seen);
         }
-        try out.append(gpa, .{ .key = g.key, .hash = h.final(), .bounds = bounds, .order = @intCast(out.items.len) });
+        try out.append(gpa, .{ .key = g.key, .hash = h, .bounds = bounds, .order = @intCast(out.items.len) });
     }
 }
 

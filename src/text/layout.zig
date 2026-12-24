@@ -199,13 +199,20 @@ pub const Chars = struct {
     at: usize = 0,
 
     /// The next character, or null at the end.
-    pub fn next(it: *Chars) ?Char {
-        if (it.at >= it.bytes.len) return null;
+    ///
+    /// Part of the loop it is called in: from a call, a `Char` comes back through memory, written in other pieces
+    /// than it is read in, and the processor waits for that. It was a third of what measuring a line took.
+    pub inline fn next(it: *Chars) ?Char {
         const start = it.at;
-        if (it.bytes[start] < 0x80) {
-            it.at = start + 1;
-            return .{ .code = it.bytes[start], .start = start, .end = start + 1 };
-        }
+        if (start >= it.bytes.len) return null;
+        const first = it.bytes[start];
+        if (first >= 0x80) return it.wide(start);
+        it.at = start + 1;
+        return .{ .code = first, .start = start, .end = start + 1 };
+    }
+
+    /// One of more than one byte.
+    noinline fn wide(it: *Chars, start: usize) Char {
         const len = std.unicode.utf8ByteSequenceLength(it.bytes[start]) catch return it.bad(start);
         if (len > it.bytes.len - start) return it.bad(start);
         const code = std.unicode.utf8Decode(it.bytes[start..][0..len]) catch return it.bad(start);
@@ -270,7 +277,7 @@ pub const Pen = struct {
     }
 
     /// The next glyph, moving the pen past it.
-    pub fn next(p: *Pen) ?Placed {
+    pub inline fn next(p: *Pen) ?Placed {
         return (p.move() orelse return null).placed;
     }
 
@@ -296,7 +303,7 @@ pub const Pen = struct {
         if (at < p.chars.bytes.len and p.chars.bytes[at] >= 0xcc) {
             const then = p.chars.bytes[at];
             if (then & 0xfe == 0xcc) {
-                p.join(&c, &known); // U+0300 to U+037F
+                c, known = p.join(c, known); // U+0300 to U+037F
             } else if (c.code < 0x80 and (then == 0xef or then == 0xe2)) {
                 // A selector or a keycap: "1" and U+FE0F, U+20E3.
                 if (p.emoji) |font| if (p.picture(font, c)) |m| return m;
@@ -349,7 +356,9 @@ pub const Pen = struct {
     }
 
     /// Takes the marks after `c` into it, as many as one character of the font stands for.
-    fn join(p: *Pen, c: *Char, known: *memo.Letter) void {
+    noinline fn join(p: *Pen, first: Char, alone: memo.Letter) struct { Char, memo.Letter } {
+        var c = first;
+        var known = alone;
         var whole = c.code;
         var taken = p.chars.at;
         while (p.chars.next()) |mark| {
@@ -357,11 +366,12 @@ pub const Pen = struct {
             // The font may lack "ẹ" and still have "ệ": look on.
             const letter = p.face.letter(whole);
             if (letter.glyph == 0) continue;
-            c.* = .{ .code = whole, .start = c.start, .end = mark.end };
-            known.* = letter;
+            c = .{ .code = whole, .start = c.start, .end = mark.end };
+            known = letter;
             taken = mark.end;
         }
         p.chars.at = taken;
+        return .{ c, known };
     }
 };
 

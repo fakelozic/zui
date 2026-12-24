@@ -28,6 +28,8 @@ Every change an app might notice, newest first. Breaking changes say how to migr
 - Drawing takes less time and gives the same pictures: a page of text a third less, one with icons and boxes that move
   about half, round boxes 40 to 65%, new letters 20 to 50%. The corners kept from one frame to the next take 33 KB at
   most, not 221, and are kept for any radius up to 32 device pixels.
+- A frame is built in a third less time and compared with the last one in a fifth to a quarter less. **Migration** —
+  `draw.list.hashCommand` takes a seed and returns the number, instead of feeding a `Wyhash`.
 - **Migration** — `draw.canvas.coverage` is gone, and `Shape.solidSpan` counts from the edge, not from half a pixel in
   (pass 0 for 0.5). `Shape.near(x, y, 0).cover(0)` is a pixel's coverage.
 - Edges from faint to sharp: `Border.on(fill, strength)` and `Border.lit`, one device pixel wide, by their contrast with
