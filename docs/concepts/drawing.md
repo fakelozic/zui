@@ -379,8 +379,8 @@ Between two stops a gradient's colour is a start and a slope per channel, worked
 pixels are made eight at a time. A row of a straight gradient repeats the same eight pixels.
 
 By default canvases share a `draw.canvas.PaintCache`. It stores up to 16 corners, of any radius
-up to 32 device pixels and any exponent, at most 2 KiB each, and up to 32 shadow masks; a new one
-takes the place of the one drawn longest ago.
+up to 32 device pixels and any exponent, at most 2 KiB each, 24 shadow masks and two big ones, such as
+a panel's at 200%; a new one takes the place of the one drawn longest ago.
 Only one copy of a repeated middle row or column is stored. The masks hold coverage, so a button
 can change colour without rebuilding the mask. The cache reserves about 4 MiB of address space in
 static storage and allocates nothing per frame. Only what is used costs memory: about 8 KiB for a

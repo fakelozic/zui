@@ -30,7 +30,7 @@ Every change an app might notice, newest first. Breaking changes say how to migr
   - Shadows meet their boxes without a seam or a dark rim, see-through boxes that move no longer show theirs along the
     edges, and `Shadow.spread` treats corners as CSS does. `Canvas.shadowOf`, `draw.canvas.Cast`.
 - A page of cards with shadows that scrolls at a scale such as 133% paints them six times as fast: cards of one size share
-  one.
+  one. A panel's big shadow is kept at 150 and 200% too: 0.08 and 0.15 ms when it is painted again, not 0.6 and 1.
 - Drawing takes less time and gives the same pictures: a page of text a third less, one with icons and boxes that move
   about half, round boxes 40 to 65%, new letters 20 to 50%. The corners kept from one frame to the next take 33 KB at
   most, not 221, and are kept for any radius up to 32 device pixels.

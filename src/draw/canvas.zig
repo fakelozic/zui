@@ -2717,13 +2717,15 @@ const ShadowTiles = struct {
         used: u64 = 0,
         x: Axis = undefined,
         y: Axis = undefined,
-        mask: [128 * 1024]u8 = undefined,
     };
-    /// At a fractional scale, equal boxes start at different parts of a pixel, and each part needs a
-    /// mask of its own: nine for a grid at 4/3. With only 4 kept, every one was made again on every
-    /// frame, 8 of a 1440p frame's 12 ms (zui-stress, 2026-12-22). Only what is drawn into costs
-    /// memory: about 8 KB for a card's shadow.
-    tiles: [32]Tile = @splat(.{}),
+    const few = 24;
+    const small = 128 * 1024;
+    const large = 512 * 1024;
+    /// What each holds is in `masks`, or for the last ones in `wide`: a panel's at 150 to 200%, whose soft part is that
+    /// much bigger. Only what is drawn into costs memory: about 8 KB for a card's shadow.
+    tiles: [few + 2]Tile = @splat(.{}),
+    masks: [few][small]u8 = undefined,
+    wide: [2][large]u8 = undefined,
     draws: u64 = 0,
 
     const Axis = struct {
@@ -2771,19 +2773,25 @@ const ShadowTiles = struct {
         // Reuse the mask on partial redraws too, but don't build one for a small clip.
         const seen = if (c.split) |strip| strip.clip.meet(bounds).meet(c.whole()) else area;
         const tile = cache.get(key, seen.area() * 2 >= bounds.area(), c.split) orelse return false;
+        const mask = cache.maskOf(tile);
         const left: usize = @intCast(area.x0 - bounds.x0);
         const right: usize = @intCast(area.x1 - bounds.x0);
         const mid0 = std.math.clamp(tile.x.first, left, right);
         const mid1 = std.math.clamp(tile.x.last, mid0, right);
         for (@intCast(area.y0)..@intCast(area.y1)) |y| {
             const row = tile.y.source(@intCast(@as(i32, @intCast(y)) - bounds.y0));
-            const cov = tile.mask[row * tile.x.stride ..][0..tile.x.stride];
+            const cov = mask[row * tile.x.stride ..][0..tile.x.stride];
             const dst = c.row(y)[@intCast(area.x0)..@intCast(area.x1)];
             if (left < mid0) maskRow(c.format, dst[0 .. mid0 - left], cov[left..mid0], p);
             if (mid0 < mid1 and cov[tile.x.first] > 0) overSpan(c.format, dst[mid0 - left .. mid1 - left], p.scale(cov[tile.x.first]));
             if (mid1 < right) maskRow(c.format, dst[mid1 - left ..], cov[tile.x.source(mid1)..][0 .. right - mid1], p);
         }
         return true;
+    }
+
+    fn maskOf(cache: *ShadowTiles, tile: *const Tile) []u8 {
+        const i = tile - &cache.tiles[0];
+        return if (i < few) &cache.masks[i] else &cache.wide[i - few];
     }
 
     fn relative(v: *f32, origin: i32) bool {
@@ -2814,13 +2822,15 @@ const ShadowTiles = struct {
         // Down, the whole six-sigma interval lies on the straight sides.
         const xs = Axis.init(key.w, o.cx, o.hw - r, b.cx, b.hw - b.r - 4.01 * b.sigma / std.math.sqrt1_2);
         const ys = Axis.init(key.h, o.cy, o.hh - r, b.cy, b.hh - b.r - 3 * b.sigma);
-        var tile = &cache.tiles[0];
-        if (xs.stride * ys.stride > tile.mask.len) return null;
+        const need = xs.stride * ys.stride;
+        if (need > large) return null;
+        const room = if (need > small) cache.tiles[few..] else cache.tiles[0..few];
         if (split) |strip| {
             strip.missed.store(true, .monotonic);
             return null;
         }
-        for (cache.tiles[1..]) |*t| if (t.used < tile.used) {
+        var tile = &room[0];
+        for (room[1..]) |*t| if (t.used < tile.used) {
             tile = t;
         };
         tile.used = cache.draws;
@@ -2831,7 +2841,7 @@ const ShadowTiles = struct {
             const py = ys.centre(row);
             const shade = b.row(py);
             // Its columns are the shadow's own up to the middle, and those after the middle.
-            const line = tile.mask[row * xs.stride ..][0..xs.stride];
+            const line = cache.maskOf(tile)[row * xs.stride ..][0..xs.stride];
             const before = @min(xs.first + 1, xs.stride);
             fill(&o, &b, &shade, 0, py, line[0..before]);
             fill(&o, &b, &shade, xs.last, py, line[before..]);
@@ -5363,12 +5373,33 @@ test "a screen of cards keeps all its shadows, and the one drawn longest ago mak
             return canvas.shadowCached(.{ .x = 20, .y = 20, .w = 40 + @as(f32, @floatFromInt(i)), .h = 30 }, .{ .radius = 6, .exponent = 5, .fill = .white }, .{ .blur = 8, .color = .black });
         }
     }.f;
-    const n = cache.shadows.tiles.len;
+    const n = ShadowTiles.few;
     for (0..n) |i| draw(&c, i);
     for (0..n) |i| try testing.expect(has(&c, i));
     draw(&c, 0);
     draw(&c, n);
     try testing.expect(has(&c, 0) and !has(&c, 1) and has(&c, 2) and has(&c, n));
+}
+
+test "a panel's big shadow at 200% is kept, and takes no card's place" {
+    const cache = try testing.allocator.create(PaintCache);
+    defer testing.allocator.destroy(cache);
+    cache.* = .{};
+    const pixels = try testing.allocator.alloc(u32, 900 * 700);
+    defer testing.allocator.free(pixels);
+    var c = Canvas.init(pixels, 900, 700, .xrgb8888, .{ .per120 = 240 });
+    c.cache = cache;
+    const style: BoxStyle = .{ .radius = 14, .fill = .white };
+    const card: Rect = .{ .x = 20, .y = 20, .w = 40, .h = 30 };
+    c.shadowOf(card, style, .{ .blur = 8, .color = .black });
+    // Three panels: the last two are kept.
+    for (0..3) |i| {
+        const panel: Rect = .{ .x = 50, .y = 40, .w = 330 + @as(f32, @floatFromInt(i)), .h = 240 };
+        c.shadowOf(panel, style, .{ .dy = 8, .blur = 32, .color = .black });
+        try testing.expect(c.shadowCached(panel, style, .{ .dy = 8, .blur = 32, .color = .black }));
+    }
+    try testing.expect(c.shadowCached(card, style, .{ .blur = 8, .color = .black }));
+    try testing.expect(!c.shadowCached(.{ .x = 50, .y = 40, .w = 330, .h = 240 }, style, .{ .dy = 8, .blur = 32, .color = .black }));
 }
 
 test "a picture's thin line stays when it is drawn small" {
