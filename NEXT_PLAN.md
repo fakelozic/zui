@@ -8,8 +8,8 @@ the ledger [docs/cleanup-2026-12-13.md](docs/cleanup-2026-12-13.md).
 with the least CPU, memory, battery and idle cost, and written and checked reliably by people and
 coding agents.
 
-**Platforms.** Linux 6.0 and later: KDE Plasma on Wayland (KWin) first, then Android. No code for
-older kernels, X11, Windows or iOS.
+**Platforms.** Linux 6.0 and later: KDE Plasma on Wayland (KWin) first. Android comes second, in
+[zui-roid](https://github.com/fakelozic/zui-roid). No code for older kernels, X11, Windows or iOS.
 
 **Never.** No unconditional GPU, no hand-written assembly, no new framework or platform, no app
 pointer kept by zui past the call that lent it, and no architecture without an app that needs it.
@@ -259,6 +259,9 @@ release. One owner; it touches no milestone's files.
   Copy and paste on the scripted compositor.
 
 ### M6 · Android: touch, lifecycle and frame pacing in a real app
+
+Since 2026-12-24 the Android adapter is a repo of its own, [zui-roid](https://github.com/fakelozic/zui-roid). What is
+portable below (step 1, and the syscalls) stays here; the rest is work for zui-roid.
 
 - **Workflow.** One Tempo screen in zroid-tools uses `zui.ui`. Still and Tempo share one zui pin
   (`zroid-tools/build.zig.zon`, now `33e0f25`), and both declare minSdk 31, targetSdk 37

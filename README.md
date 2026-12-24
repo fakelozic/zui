@@ -69,8 +69,8 @@ On Linux, zui draws on the CPU into Wayland shared memory. It supports fractiona
 scaling, layer surfaces, session locks and blur where the compositor provides them.
 See the [compositor notes](docs/compositors.md) for KWin, Mutter and Hyprland.
 
-On Android 12 and later, [`zui.android`](src/android/root.zig) renders the same view
-on the CPU through a small Kotlin host. See the
+On Android 12 and later, [zui-roid](https://github.com/fakelozic/zui-roid) shows the same view.
+It is a package of its own on top of zui, so that zui can put Linux first. See the
 [Android calculator](https://github.com/fakelozic/zroid-tools/tree/main/apps/calculator)
 for a complete app. The shared GPU renderer and Windows backend are planned.
 

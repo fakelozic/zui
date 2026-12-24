@@ -13,9 +13,9 @@ See [Compositors](compositors.md) for what was tested on KWin and Mutter.
 The runner handles keys by position by default. If you need typed text, enable
 `.text = true` and install libxkbcommon at run time. See [text targets](concepts/ui.md#typing-into-a-text-target).
 
-For Android, start with the [activity adapter](../src/android/root.zig). The Kotlin host
-passes window and input events to the native library. The same `view` draws on the CPU.
-[`scripts/android-tests.sh`](../scripts/android-tests.sh) runs the layer tests on a phone.
+For Android, start with [zui-roid](https://github.com/fakelozic/zui-roid), which shows the same `view`
+in an Android app. [`scripts/android-tests.sh`](../scripts/android-tests.sh) runs zui's own tests on
+a phone.
 
 ## Run an example
 

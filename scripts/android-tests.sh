@@ -7,6 +7,7 @@
 #
 # Usage: scripts/android-tests.sh [layer ...]     (default: every layer; e.g. draw text os)
 #        OPTIMIZE=ReleaseSafe scripts/android-tests.sh   (default Debug)
+# The Android adapter, zui-roid, is a repo of its own with a script of its own like this one.
 # Needs: adb with one phone attached, and the NDK in $ANDROID_HOME (or ~/Android/Sdk). The NDK
 # version is the newest installed, or $ANDROID_NDK_VERSION.
 # Build caches stay in the repo's .zig-cache; nothing is written to /tmp.
@@ -35,7 +36,7 @@ darwin_sdk_dir=
 EOF
 
 layers=("$@")
-[ ${#layers[@]} -gt 0 ] || layers=(os wl draw text surface input dbus motion ui run android zui)
+[ ${#layers[@]} -gt 0 ] || layers=(os wl draw text surface input dbus motion ui run zui)
 
 optimize=${OPTIMIZE:-Debug}
 echo "== building for aarch64-linux-android.$api (NDK $ndk), $optimize"

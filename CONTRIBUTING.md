@@ -8,7 +8,7 @@ find the layer you want to change and the modules it can import.
 | If you changed… | Run from the repository root |
 |---|---|
 | A widget or the Wayland runner | `zig build test-ui test-run test-examples` |
-| An individual layer | `zig build test-<layer>`, for example `zig build test-android` |
+| An individual layer | `zig build test-<layer>`, for example `zig build test-draw` |
 | A guide or a code example | `zig build docsnip-check docs` |
 | A public declaration | `zig build doccheck api-check` |
 | The build or package manifest | `scripts/check-consumer.sh` to build a fresh counter offline |
@@ -48,7 +48,7 @@ It runs each step even when an earlier one fails, and exits non-zero if any fail
 10. `zig build docs`: the API reference builds (into `zig-out/docs`).
 
 Other useful steps: `zig build test-<layer>` (one layer: `os`, `dbus`, `wl`, `draw`, `text`, `surface`,
-`input`, `motion`, `ui`, `run`, `android`, `zui`), `zig build test-examples`,
+`input`, `motion`, `ui`, `run`, `zui`), `zig build test-examples`,
 `zig build test-tools`, `zig build test -Dtest-filter=<name>` (repeat the option for several),
 `zig build test -Dfuzz-rounds=1000000` to run the fuzz tests in earnest (the default is 300
 rounds), `zig build fuzz-wl --fuzz=1M` and `zig build fuzz-text --fuzz=1M` for the coverage-guided
@@ -62,6 +62,11 @@ binaries instead of running them, and `-Dlibc-file`, which points Zig at the NDK
 own CPU runs the NEON code, and the goldens are pushed too, so the canvas must draw the PC's bytes
 there. Tests that need what Android doesn't give the adb shell (FIFOs and socket files, which its
 SELinux refuses; `/bin/sh` is `/system/bin/sh`) skip or adapt only on Android.
+
+What only Android needs (the activity, touches, the way to its screen) is in
+[zui-roid](https://github.com/fakelozic/zui-roid), which uses the public `zui` module like any app. A change
+to `os`, `draw`, `text` or `ui` can break it: before a release, run its `scripts/check.sh` with
+`ZUI=` set to this checkout.
 
 ## The rules, in short
 

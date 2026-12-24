@@ -5,6 +5,11 @@ Every change an app might notice, newest first. Breaking changes say how to migr
 
 ## 0.2.0-dev (unreleased)
 
+- **Migration** — `zui.android` is a package of its own, [zui-roid](https://github.com/fakelozic/zui-roid), so that zui
+  can put Linux first. Depend on `zui_roid` and take three things from it: `module("zui_roid")` for what was
+  `zui.android`, `module("zui")` for the zui it was built with, and `path("kotlin")` for what was
+  `src/android/kotlin`. In the code, `zui.android.X` is now `@import("zui_roid").X`. Names, JNI symbols and
+  `ZuiActivity` are the same.
 - Edges from faint to sharp: `Border.on(fill, strength)` and `Border.lit`, one device pixel wide, by their contrast with
   the box they are on. `Border.over`, `Border.bottom`, `Border.hairline`. See docs/concepts/drawing.md.
 - Sharp symbols: `PathStyle.sharp` puts a symbol's straight lines on whole pixels at every scale. `Canvas.symbol`.
@@ -160,7 +165,8 @@ Every change an app might notice, newest first. Breaking changes say how to migr
   or column and the outline a pixel in. `Scale.device` works on the 120ths in 64 bits;
   `Scale.snap`, `line`, `Rect.snap`, `snapped`, `cover`, text baselines and the UI's clip checks
   all go through it. `Scale.fromDevice` turns whole device pixels back into logical ones.
-- `zui.android` runs a zui app as an Android app (Android 12+). `exportActivity` builds the
+- `zui.android` (now [zui-roid](https://github.com/fakelozic/zui-roid)) runs a zui app as an
+  Android app (Android 12+). `exportActivity` builds the
   library behind `ZuiActivity`, a NativeActivity with a small Kotlin host in
   `src/android/kotlin/`. It draws on the CPU, presents through SurfaceControl on Android 16+,
   aims each frame at Android's frame timelines, and passes touches, insets, the back gesture and

@@ -15,7 +15,7 @@ The [changelog](../CHANGELOG.md) lists API changes and migration steps.
 | Add a search box | [Search](concepts/find.md) |
 | Test a view without a display | [Headless harness](concepts/ui.md#testing-a-view-without-a-window) and [motion replay](concepts/motion.md) |
 | Keep my event loop | [Porting an app](porting.md), [surfaces](concepts/surfaces.md) and [event loop](concepts/loop.md) |
-| Share a view with Android | [Activity adapter](../src/android/root.zig) and [Kotlin host](../src/android/kotlin/) |
+| Share a view with Android | [zui-roid](https://github.com/fakelozic/zui-roid), the Android adapter |
 | Change the library | [Architecture](architecture.md), [contributing](../CONTRIBUTING.md) and [roadmap](../NEXT_PLAN.md) |
 
 ## Concepts

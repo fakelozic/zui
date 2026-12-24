@@ -1,5 +1,5 @@
 //! What the widget layer is told: pointer, keys and window focus, in logical pixels, with no
-//! platform types. A platform adapter (`zui.run` on Wayland, the test harness, Android later)
+//! platform types. A platform adapter (`zui.run` on Wayland, the test harness, zui-roid on Android)
 //! turns its own events into these and gives them to `Ui.input` as they come.
 
 /// A pointer button.

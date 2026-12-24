@@ -46,9 +46,6 @@ pub const runner = @import("run");
 /// Opens a window, runs the loop, and calls the app's view whenever the screen must change:
 /// `try zui.run(init, State, &state, .{ .title = "Counter", .view = view });`.
 pub const run = runner.run;
-/// A zui app as an Android app: `exportActivity` makes the library behind `ZuiActivity`, the
-/// Kotlin host in src/android/kotlin/, draw the same view on the CPU into its window.
-pub const android = @import("android");
 
 test {
     @import("std").testing.refAllDecls(@This());

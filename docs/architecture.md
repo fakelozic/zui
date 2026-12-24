@@ -11,13 +11,14 @@ A Wayland app can keep its own event loop, or use `zui.run` to manage a single w
 
 | Responsibility | Entry points |
 |---|---|
-| Present a view | `zui.run` on Wayland, `zui.android.exportActivity` on Android |
+| Present a view | `zui.run` on Wayland, [zui-roid](https://github.com/fakelozic/zui-roid)'s `exportActivity` on Android |
 | Describe the interface | `zui.Ui` for layout, controls, focus and damage tracking |
 | Animate and draw | `zui.motion` for time-based values, `zui.draw` for the CPU canvas and `zui.text` for fonts |
 | Manage a Wayland connection | `zui.wl` for protocols, `zui.surface` for windows and buffers, `zui.input` for input and transfers |
 | Talk to the system | `zui.os` for Linux services and `zui.dbus` for the session bus |
 
-The view layer has no window-system dependency. Both platform adapters drive it,
+The view layer has no window-system dependency. Both platform adapters drive it
+(zui-roid is a package of its own, see [decision 0006](decisions/0006-android-in-its-own-package.md)),
 and the [test harness](concepts/ui.md#testing-a-view-without-a-window) can drive it
 without opening a window. The [roadmap](../NEXT_PLAN.md) covers planned desktop
 integration and GPU rendering.
@@ -36,7 +37,6 @@ integration and GPU rendering.
 | `motion` | `src/motion/root.zig` | (none) | `Track` (springs, flings, tweens), `Part`, `Timeline`, `Keyframes`, `Clock`, `mix`, `Transform` and `Pose`, `Grip`. Pure functions of state and time: no clock, no memory, no drawing |
 | `ui` | `src/ui/root.zig` | `draw`, `text`, `motion` | `Ui` (frames, input, focus, ids and scopes, layout, damage), labels, paragraphs, toggles, segmented controls, buttons (including standalone behaviour in `feel.zig`, for apps with their own renderer), the theme, fades, motion in a view (`Ui.animate` and the rest), drags, the embedded Inter fonts, the headless test harness with `Replay`. No window or platform code, so it ports as it is |
 | `run` | `src/run/root.zig` | `os`, `wl`, `draw`, `text`, `surface`, `input`, `motion`, `ui` | `zui.run`: the Wayland adapter that feeds a `Ui` from the seat and presents its frames |
-| `android` | `src/android/root.zig` | `os`, `draw`, `text`, `ui` | `zui.android`: CPU rendering and input through a small Kotlin activity (`src/android/kotlin/`) |
 | `zui` | `src/zui.zig` | all of the above | re-exports each layer: `zui.os`, `zui.wl`, ..., `zui.ui`, `zui.Ui`, `zui.run` |
 
 Tools that run at build time live in `tools/`: `doccheck.zig`, `docsnip.zig` and `apidoc.zig` (see
