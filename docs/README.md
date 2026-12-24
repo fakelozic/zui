@@ -96,3 +96,5 @@ One short page per big decision: the context, what was decided, and what follows
 - [Helium's independent Chromium and Skia study, 2026-12-19](research-2026-12-19-chromium-skia-helium.md)
   covers mask rounding, baseline CPU builds, glyph eviction, Wayland feedback and text editing.
   Section 2.1 explains how the two studies counted rounding differences.
+- [A GPU painter for zui, 2026-12-24](research-2026-12-24-gpu-ui.md) measures a GPU context in each app
+  against one shared painter and today's canvas, in memory, time and pixels, with a plan in steps.
