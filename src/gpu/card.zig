@@ -122,7 +122,8 @@ pub const Card = struct {
         var only_to_read: [max_layouts]u32 = undefined;
         var found: c_int = 0;
         if (extra.eglQueryDmaBufModifiersEXT(display, argb8888, max_layouts, &all, &only_to_read, &found) == 0) found = 0;
-        for (all[0..@intCast(found)], only_to_read[0..@intCast(found)]) |layout, read_only| {
+        const listed: usize = @intCast(std.math.clamp(found, 0, max_layouts));
+        for (all[0..listed], only_to_read[0..listed]) |layout, read_only| {
             // One plane, so one file: a second would hold what a compressed layout keeps beside the pixels.
             if (read_only != 0 or gbm.gbm_device_get_format_modifier_plane_count(maker, argb8888, layout) != 1) continue;
             card.layout_list[card.layout_count] = layout;
@@ -425,6 +426,8 @@ pub const Card = struct {
         const fd = card.extra.eglDupNativeFenceFDANDROID(card.display, sync);
         errdefer if (fd >= 0) os.sys.close(fd);
         try card.settled();
+        // Whether the driver did that isn't written anywhere.
+        if (fd >= 0) _ = os.sys.linux.fcntl(fd, os.sys.linux.F.SETFD, os.sys.linux.FD_CLOEXEC);
         return if (fd >= 0) fd else error.Lost;
     }
 

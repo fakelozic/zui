@@ -82,8 +82,10 @@ ExecStart=%h/.local/bin/zui-painter
 LimitCORE=0
 ```
 
-It opens the card, paints one small picture, locks itself in and only then listens. It leaves half a minute after the last app.
+It opens the card, paints one small picture, locks itself in and only then looks at what an app sent. It leaves half a minute after the last app.
 Should it fail again and again, systemd stops starting it, and apps stay on the processor.
+
+A window that is refused other pictures has none: ask again for fewer or smaller ones, or paint on the processor.
 
 ## What an app may do
 
@@ -95,7 +97,8 @@ The painter takes each app for hostile. [The audit](../research-2026-12-24-gpu-s
 | Letters and pictures at a time | 4,096, in 1 MB of letters and 4 MB of pictures |
 | Work in a frame | the window painted over 40 times |
 | Frames on the card | 1 |
-| Windows | 16, of up to 3 pictures, 512 MB together |
+| Windows | 16, of up to 3 pictures, 512 MB together, and 2 GB for all apps |
+| The painter's time | a quarter: after each ask an app waits three times as long as it took |
 | Connections from one process | 4, of 64 in all |
 
 A frame that is too much is `refused`, and the app may go on. Anything that no working app says ends the conversation.

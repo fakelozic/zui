@@ -144,6 +144,55 @@ test "an atlas that is full of old letters starts afresh, and too much at once g
     try testing.expect(d.maker.afresh);
 }
 
+test "after a frame that memory ran out for, the next one sends what it uses" {
+    const d = try testing.allocator.create(Desk);
+    defer testing.allocator.destroy(d);
+    try d.init();
+    defer d.deinit();
+    var ran_out: usize = 0;
+    for (0..40) |i| {
+        d.maker.deinit();
+        var some: testing.FailingAllocator = .init(testing.allocator, .{ .fail_index = i });
+        d.maker = .init(some.allocator());
+        d.gate = .{};
+        try d.page(0);
+        const size = draw.Scale.one.bufferSize(320, 180);
+        const made = d.maker.make(d.room(), &d.list, .one, size, .whole(size[0], size[1]), &d.words, .black);
+        // The app paints that one itself: nothing crosses.
+        if (made) |_| try testing.expect(!some.has_induced_failure) else |_| ran_out += 1;
+        some.fail_index = std.math.maxInt(usize);
+        if (made) |_| {} else |_| try d.cross(.one);
+        d.maker.deinit();
+        d.maker = .init(testing.allocator);
+    }
+    try testing.expect(ran_out > 5);
+}
+
+test "a line at the edge of what a shape can say stays home, and so does a pattern that repeats too far away" {
+    const d = try testing.allocator.create(Desk);
+    defer testing.allocator.destroy(d);
+    try d.init();
+    defer d.deinit();
+    for ([_]f64{ 1, -1 }) |way| {
+        try d.page(0);
+        for (d.list.commands.items) |*c| if (c.* == .text) {
+            c.text.baseline = @floatCast(way * shape_mod.far);
+        };
+        const made = try d.maker.make(d.room(), &d.list, .one, .{ 320, 180 }, .whole(320, 180), &d.words, .black);
+        if (made == .cannot) continue;
+        if (d.maker.afresh) d.gate.forget();
+        for (d.maker.marks.items) |m| _ = try d.gate.admit(m);
+        _ = try d.gate.pass(d.maker.shapes.items, &d.checked, 320, 180);
+    }
+    // At 479/120 the pattern repeats after 3832 pixels: a canvas from the corner to there took 94 MB.
+    d.maker.forget();
+    try d.page(0);
+    const scale: draw.Scale = .{ .per120 = 479 };
+    const size = scale.bufferSize(320, 180);
+    _ = try d.maker.make(d.room(), &d.list, scale, size, .whole(size[0], size[1]), &d.words, .black);
+    try testing.expect(d.maker.canvas.capacity * 4 <= 16 << 20);
+}
+
 test "no steady frame allocates" {
     const d = try testing.allocator.create(Desk);
     defer testing.allocator.destroy(d);

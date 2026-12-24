@@ -136,8 +136,10 @@ pub const Maker = struct {
         m.afresh = m.numbers.count() == 0;
         m.frame +%= 1;
         m.tidy();
+        // What a frame that never crosses would have sent, the painter doesn't get.
+        errdefer m.forget();
         return m.list(l, scale, size, area, words) catch |err| switch (err) {
-            error.OutOfMemory => |e| e,
+            error.OutOfMemory => |e| return e,
             error.TooBig => {
                 m.forget();
                 return .cannot;
@@ -146,7 +148,7 @@ pub const Maker = struct {
             error.Full => {
                 m.forget();
                 return m.list(l, scale, size, area, words) catch |again| switch (again) {
-                    error.OutOfMemory => |e| e,
+                    error.OutOfMemory => |e| return e,
                     error.Full, error.TooBig => {
                         m.forget();
                         return .cannot;
@@ -322,7 +324,8 @@ pub const Maker = struct {
         const exact: f32 = @floatCast(scale.device(t.baseline));
         const baseline = if (t.moving) @floor(exact) else scale.snap(t.baseline);
         const lower: f32 = if (t.moving) @floor((exact - baseline) * 256) / 256 else 0;
-        if (!(@abs(baseline) <= shape_mod.far)) return error.TooBig;
+        // With room for how far a letter lies from it.
+        if (!(@abs(baseline) <= shape_mod.far + std.math.minInt(i16))) return error.TooBig;
         // A line lies on one thing, as a rule: then all of it does, with what little reaches out of its box.
         var room: Grounds.Split = undefined;
         const box_: draw.Rect = .{ .x = t.x, .y = t.baseline - face.ascent(t.size), .w = t.bounds.right() - t.size * 0.25 - t.x, .h = face.lineHeight(t.size) };
@@ -447,6 +450,9 @@ pub const Maker = struct {
 
     /// A command near the window's corner, where it looks the same.
     const Near = struct {
+        /// The most pixels of a canvas for one: 16 MB.
+        const most_canvas = 4 << 20;
+
         /// Where it is and where it is moved to, in device pixels.
         all: draw.DeviceRect,
         near: draw.DeviceRect,
@@ -460,16 +466,15 @@ pub const Maker = struct {
             const same: i32 = @intCast(120 / std.math.gcd(scale.per120, 120) * @as(u32, if (pattern) 8 else 1));
             const steps: [2]i32 = .{ stepsTo(all.x0, same, scale), stepsTo(all.y0, same, scale) };
             const device: i32 = @divExact(same * @as(i32, @intCast(scale.per120)), 120);
-            return .{
-                .all = all,
-                .near = .{
-                    .x0 = all.x0 - steps[0] * device,
-                    .y0 = all.y0 - steps[1] * device,
-                    .x1 = all.x1 - steps[0] * device,
-                    .y1 = all.y1 - steps[1] * device,
-                },
-                .by = .{ @floatFromInt(-steps[0] * same), @floatFromInt(-steps[1] * same) },
+            const near: draw.DeviceRect = .{
+                .x0 = all.x0 - steps[0] * device,
+                .y0 = all.y0 - steps[1] * device,
+                .x1 = all.x1 - steps[0] * device,
+                .y1 = all.y1 - steps[1] * device,
             };
+            // At an odd scale that is far from the corner still, and the canvas reaches from there: 94 MB at 479/120.
+            if (@as(i64, near.x1) * near.y1 > most_canvas) return error.TooBig;
+            return .{ .all = all, .near = near, .by = .{ @floatFromInt(-steps[0] * same), @floatFromInt(-steps[1] * same) } };
         }
     };
 
@@ -667,11 +672,12 @@ pub const Maker = struct {
 fn mean(cmd: *const draw.Command) draw.Premul {
     switch (cmd.*) {
         .gradient => |*of| {
-            if (of.stop_count == 0) return .zero;
+            const count = @min(of.stop_count, of.stops.len);
+            if (count == 0) return .zero;
             var sums: [4]f32 = @splat(0);
-            for (of.stops[0..of.stop_count]) |stop| {
+            for (of.stops[0..count]) |stop| {
                 const p = stop.color.premultiplied();
-                for (&sums, [4]u8{ p.r, p.g, p.b, p.a }) |*sum, v| sum.* += @as(f32, @floatFromInt(v)) / @as(f32, @floatFromInt(of.stop_count));
+                for (&sums, [4]u8{ p.r, p.g, p.b, p.a }) |*sum, v| sum.* += @as(f32, @floatFromInt(v)) / @as(f32, @floatFromInt(count));
             }
             return .{ .r = @round(sums[0]), .g = @round(sums[1]), .b = @round(sums[2]), .a = @round(sums[3]) };
         },

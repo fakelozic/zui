@@ -10,7 +10,7 @@
 //!
 //! `Hand` is the card (`Card`), or a stand-in for tests that need none.
 //!
-//! Lock the process in (`os.confine.lock(rules())`) after opening the card and before the first `turn`. tools/painter.zig is the
+//! Lock the process in (`os.confine.lock(rules(card.device))`) after opening the card and before the first `turn`. tools/painter.zig is the
 //! program that does.
 
 const std = @import("std");
@@ -32,15 +32,28 @@ pub const max_guests = 64;
 pub const max_from_one = 4;
 /// The most pixels all of an app's pictures may have together: 512 MB on the card, or five 4K windows of three.
 pub const max_pixels = 128 << 20;
+/// The most those of all apps may have together: 2 GB, or ten 4K windows of three and as many again.
+pub const max_pixels_of_all = 512 << 20;
 
-/// What the painter's process still needs once the card is open (os.confine).
+/// What the painter's process still needs once the card is open (os.confine). `device` is `Card.device`.
 ///
 /// NVIDIA's driver opens its control device anew for every picture that another process shall see, so with that driver this
 /// one file can still be opened. The painter has it open already: whoever got in would gain nothing by it.
-pub fn rules() os.confine.Rules {
-    const control = "/dev/nvidiactl";
-    const there = if (sys.stat(control, true)) |_| true else |_| false;
-    return .{ .calls = if (there) calls ++ callsNamed("openat") else calls, .devices = devices, .files = if (there) &.{control} else &.{} };
+pub fn rules(device: u64) os.confine.Rules {
+    const own = drivenBy(device, "nvidia");
+    return .{ .calls = if (own) calls ++ callsNamed("openat") else calls, .devices = devices, .files = if (own) &.{"/dev/nvidiactl"} else &.{} };
+}
+
+/// Whether the driver of that name has the device. True if the kernel doesn't say.
+fn drivenBy(device: u64, name: []const u8) bool {
+    // `makedev`, as `Card.device` has it.
+    const major = (device >> 8 & 0xfff) | (device >> 32 & ~@as(u64, 0xfff));
+    const minor = (device & 0xff) | (device >> 12 & ~@as(u64, 0xff));
+    var buf: [96]u8 = undefined;
+    const link = std.fmt.bufPrintSentinel(&buf, "/sys/dev/char/{d}:{d}/device/driver", .{ major, minor }, 0) catch return true;
+    var to: [256]u8 = undefined;
+    const len = sys.check(linux.readlink(link, &to, to.len)) catch return true;
+    return std.mem.eql(u8, std.fs.path.basename(to[0..len]), name);
 }
 
 const calls = callsNamed("accept4 recvfrom sendmsg getsockopt setsockopt memfd_create ftruncate fcntl close ppoll clock_gettime " ++
@@ -82,13 +95,16 @@ pub fn Painter(comptime Hand: type) type {
         /// A frame's shapes, out of reach of the app that wrote them.
         checked: []Shape,
         /// A mark's pixels, likewise.
-        pixels: std.ArrayList(u8) = .empty,
+        mark: std.ArrayList(u8) = .empty,
         /// When the last app left.
         alone_since: u64,
         /// How long an app isn't heard after a frame that was refused: it cost nothing on the card, so no fence holds it.
         rest_refused_ns: u64 = 16 * std.time.ns_per_ms,
         /// The same after new pictures. New memory is slow to get, for the whole system.
         rest_window_ns: u64 = 2 * std.time.ns_per_ms,
+        /// The most pixels all apps' pictures may have together, and how many they have.
+        most_pixels: u64 = max_pixels_of_all,
+        pixels: u64 = 0,
 
         const Self = @This();
 
@@ -133,13 +149,14 @@ pub fn Painter(comptime Hand: type) type {
         /// Hangs up on everyone and frees everything but the card.
         pub fn deinit(p: *Self) void {
             for (&p.guests) |*slot| if (slot.* != null) p.hangUp(slot, .ending);
-            p.pixels.deinit(p.gpa);
+            p.mark.deinit(p.gpa);
             p.gpa.free(p.checked);
             p.* = undefined;
         }
 
         /// Paints until nobody has been connected for `idle_ns`. `Lost`: the card was reset, and all on it is gone.
-        pub fn run(p: *Self, idle_ns: u64) error{Lost}!void {
+        /// `Failed`: the kernel won't let it wait for anyone.
+        pub fn run(p: *Self, idle_ns: u64) error{ Lost, Failed }!void {
             while (true) {
                 const now = sys.monoNs();
                 const alone = p.count() == 0;
@@ -156,7 +173,7 @@ pub fn Painter(comptime Hand: type) type {
         }
 
         /// Waits up to `timeout_ns` (null: for as long as it takes) and does one thing for each app that asks for something.
-        pub fn turn(p: *Self, timeout_ns: ?u64) error{Lost}!void {
+        pub fn turn(p: *Self, timeout_ns: ?u64) error{ Lost, Failed }!void {
             var fds: [1 + 2 * max_guests]linux.pollfd = @splat(.{ .fd = -1, .events = 0, .revents = 0 });
             var now = sys.monoNs();
             var until: u64 = if (timeout_ns) |t| now +| t else std.math.maxInt(u64);
@@ -174,7 +191,8 @@ pub fn Painter(comptime Hand: type) type {
                 } else fds[1 + 2 * i].events = linux.POLL.IN;
                 if (g.room == null) until = @min(until, g.since + time_for_hello);
             }
-            sys.poll(&fds, if (until == std.math.maxInt(u64)) null else until -| now) catch return;
+            // It won't work the next time either: with too few open files allowed, say.
+            sys.poll(&fds, if (until == std.math.maxInt(u64)) null else until -| now) catch return error.Failed;
             now = sys.monoNs();
             defer p.first = (p.first + 1) % max_guests;
             for (0..max_guests) |n| {
@@ -191,6 +209,7 @@ pub fn Painter(comptime Hand: type) type {
                     g.fence = -1;
                 }
                 if (socket & linux.POLL.IN != 0) {
+                    const from = sys.monoNs();
                     p.hear(g) catch |err| switch (err) {
                         error.Lost => |e| return e,
                         error.Closed => p.hangUp(slot, null),
@@ -198,6 +217,10 @@ pub fn Painter(comptime Hand: type) type {
                         error.OtherVersion => p.hangUp(slot, .other_version),
                         error.NoMemory => p.hangUp(slot, .no_memory),
                     };
+                    // Whatever an app asks for, a card's fence holds only what the card does. The rest is this thread's
+                    // time, new marks above all, and no app gets more than a quarter of it.
+                    const till = sys.monoNs();
+                    if (slot.*) |still| still.rest_until = @max(still.rest_until, till +| 3 * (till - from));
                 } else if (g.room == null and now -| g.since >= time_for_hello) p.hangUp(slot, .nonsense);
             }
             if (fds[0].revents != 0) p.letIn();
@@ -307,6 +330,7 @@ pub fn Painter(comptime Hand: type) type {
         /// Gives a window's pictures back.
         fn empty(p: *Self, r: *Room, w: *Window) void {
             r.pixels -= w.area();
+            p.pixels -= w.area();
             for (w.sheets[0..w.count]) |*s| p.hand.dropSheet(s);
             w.* = .{};
         }
@@ -328,10 +352,11 @@ pub fn Painter(comptime Hand: type) type {
             var files: [talk.max_files]sys.fd_t = undefined;
             for (0..a.buffer) |i| {
                 const more = @as(u64, a.width) * a.height;
-                if (r.pixels + more > max_pixels) return error.NoMemory;
+                if (r.pixels + more > max_pixels or p.pixels + more > p.most_pixels) return error.NoMemory;
                 w.sheets[i] = try p.hand.makeSheet(a.width, a.height, a.layouts);
                 w.count += 1;
                 r.pixels += more;
+                p.pixels += more;
                 const handed = w.sheets[i].handed;
                 files[i] = handed.file;
                 out.offset[i] = handed.offset;
@@ -354,10 +379,10 @@ pub fn Painter(comptime Hand: type) type {
                 const m = theirs.*;
                 const place = r.gate.admit(m) catch return error.Nonsense;
                 if (m.size() > a.bytes - at) return error.Nonsense;
-                p.pixels.resize(p.gpa, m.size()) catch return error.NoMemory;
-                @memcpy(p.pixels.items, r.desk.pixels()[at..][0..m.size()]);
+                p.mark.resize(p.gpa, m.size()) catch return error.NoMemory;
+                @memcpy(p.mark.items, r.desk.pixels()[at..][0..m.size()]);
                 at += m.size();
-                try p.hand.putMark(&r.paints, place, p.pixels.items);
+                try p.hand.putMark(&r.paints, place, p.mark.items);
             }
             _ = r.gate.pass(r.desk.shapes()[0..a.shapes], p.checked, w.width, w.height) catch |err| switch (err) {
                 error.TooMuchWork => |e| return e,

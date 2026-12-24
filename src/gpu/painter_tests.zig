@@ -26,6 +26,8 @@ const Paper = struct {
     slow: bool = false,
     pending: ?sys.fd_t = null,
     lost: bool = false,
+    /// How long a mark takes.
+    mark_ns: u64 = 0,
     /// Pixels it has room for.
     room: u64 = std.math.maxInt(u64),
 
@@ -71,6 +73,7 @@ const Paper = struct {
         std.debug.assert(pixels.len == @as(usize, at.width) * at.height * @as(usize, if (at.picture) 4 else 1));
         std.debug.assert(@as(usize, at.x) + at.width <= Limits.atlas and @as(usize, at.y) + at.height <= Limits.atlas);
         p.marks += 1;
+        if (p.mark_ns > 0) sys.sleepNs(p.mark_ns);
     }
 
     pub fn paint(p: *Paper, s: *const Sheet, _: *const Guest, shapes: []const Shape, area: draw.DeviceRect, _: gpu.shape.Base) gpu.card.Error!sys.fd_t {
@@ -321,6 +324,57 @@ test "an app that wants too much is refused, and may go on with less" {
     m.shapes.shrinkRetainingCapacity(3);
     try testing.expect(l.frame(0, 0, &m, .whole(3840, 2160)));
     sys.close((try h.next(&l)).done.fence);
+    try h.close();
+}
+
+test "an app whose asks take long waits longer for its next, whatever they are" {
+    const h = try House.open();
+    var greedy = try h.app();
+    defer greedy.close();
+    try testing.expect(greedy.window(0, 100, 50, 1, 1));
+    (try h.next(&greedy)).buffers.close();
+    h.paper.mark_ns = 3 * std.time.ns_per_ms;
+    // Marks and nothing to paint with them: the card is done at once, so no fence holds it.
+    const from = sys.monoNs();
+    for (0..8) |_| {
+        try testing.expect(try simple(&greedy, 0, 0));
+        sys.close((try h.next(&greedy)).done.fence);
+    }
+    // At most a quarter of the painter's time is one app's.
+    try testing.expect(sys.monoNs() - from >= 7 * 4 * h.paper.mark_ns);
+    try h.close();
+}
+
+test "all apps together have only so much of the card's memory" {
+    const h = try House.open();
+    h.painter.most_pixels = 25_000;
+    var a = try h.app();
+    defer a.close();
+    var b = try h.app();
+    defer b.close();
+    try testing.expect(a.window(0, 100, 50, 3, 1));
+    (try h.next(&a)).buffers.close();
+    try testing.expect(b.window(0, 100, 50, 3, 1));
+    try testing.expectEqual(.no_memory, (try h.next(&b)).refused.why.?);
+    try testing.expect(b.window(0, 100, 50, 2, 1));
+    (try h.next(&b)).buffers.close();
+    // What one gives back, another can have.
+    try testing.expect(a.window(0, 0, 0, 0, 0));
+    (try h.next(&a)).buffers.close();
+    try testing.expect(b.window(0, 100, 50, 3, 1));
+    (try h.next(&b)).buffers.close();
+    try h.close();
+}
+
+test "a painter that can't wait says so, and doesn't spin" {
+    const h = try House.open();
+    // ppoll refuses more descriptors than a process may have open.
+    var had: linux.rlimit = undefined;
+    _ = try sys.check(linux.getrlimit(.NOFILE, &had));
+    _ = try sys.check(linux.setrlimit(.NOFILE, &.{ .cur = 64, .max = had.max }));
+    const said = h.painter.turn(0);
+    _ = try sys.check(linux.setrlimit(.NOFILE, &had));
+    try testing.expectError(error.Failed, said);
     try h.close();
 }
 

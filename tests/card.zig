@@ -152,6 +152,14 @@ pub fn others(l: *draw.List, _: *const zui.text.Fonts) error{OutOfMemory}!void {
     try l.popClip();
 }
 
+/// Corners as wide as their box, whose formula passes what a float holds in the middle and far outside.
+pub fn corners(l: *draw.List, _: *const zui.text.Fonts) error{OutOfMemory}!void {
+    for ([_]f32{ 20, 13.7, 5 }, 0..) |e, i| {
+        const in: f32 = @as(f32, @floatFromInt(i)) * 45;
+        try l.box(.{ .x = 10 + in, .y = 5 + in, .w = 400 - 2 * in, .h = 290 - 2 * in }, .{ .radius = 145, .exponent = e, .fill = .hexAlpha(0x2f7cf6 + @as(u24, @intCast(i)) * 0x401000, 0.7), .border = .{ .width = 2.5, .color = .hex(0xf0f0f0) } }, null);
+    }
+}
+
 /// Boxes and lines between two pixels, and icons in light and dark ink.
 pub fn moving(l: *draw.List, fonts: *const zui.text.Fonts) error{OutOfMemory}!void {
     const gear = "M12 8.5a3.5 3.5 0 1 0 0 7 3.5 3.5 0 0 0 0-7zM19.4 13l2 1.5-2 3.4-2.3-.9a7.6 7.6 0 0 1-1.7 1L15 20.5h-4l-.4-2.4a7.6 7.6 0 0 1-1.7-1l-2.3.9-2-3.4L6.6 13";
@@ -177,7 +185,7 @@ test "the card paints what the canvas paints, at five scales, on glass and on a 
     var l: draw.List = .init(gpa);
     defer l.deinit();
     var different = false;
-    for ([_]Scene{ boxes, shadows, letters, others, moving }, [_][]const u8{ "boxes", "shadows", "letters", "others", "moving" }) |scene, name| {
+    for ([_]Scene{ boxes, corners, shadows, letters, others, moving }, [_][]const u8{ "boxes", "corners", "shadows", "letters", "others", "moving" }) |scene, name| {
         l.reset();
         try scene(&l, &app.fonts);
         for ([_]u32{ 120, 150, 180, 240, 160 }) |per120| for ([_]draw.Color{ .transparent, .hex(0xf2f3f5) }) |background| {

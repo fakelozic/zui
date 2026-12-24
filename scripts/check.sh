@@ -2,7 +2,7 @@
 # zui's check: run it before every commit. Each step runs even when an earlier one fails, and the
 # script exits non-zero if any failed. Steps: formatting, every test (the passed count must reach
 # the minimum in scripts/min-tests), a ReleaseSafe build of the tests, the tests under
-# ThreadSanitizer (any race fails the run), the doc-comment check, the docs snippet check, the API
+# ThreadSanitizer (any race fails the run), a build of zui-painter, the doc-comment check, the docs snippet check, the API
 # index check, the motion evaluations, the same replay twice, a fresh app and the API docs build.
 #
 # Usage: scripts/check.sh            (from anywhere inside the repo)
@@ -81,6 +81,8 @@ step "zig fmt --check" zig fmt --check build.zig src tools tests examples evals
 step "tests and motion evaluations" tests
 step "ReleaseSafe build and tests" release
 step "ThreadSanitizer" races
+# In the build it is easiest to get wrong: it never goes without its checks.
+step "the painter, built for speed" zig build painter -Doptimize=ReleaseFast
 step "doccheck" zig build doccheck
 step "docsnip-check" zig build docsnip-check
 step "api-check" zig build api-check

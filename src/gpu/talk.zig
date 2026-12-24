@@ -48,6 +48,8 @@ pub const Ask = extern struct {
     base: shape_mod.Base = .{},
     /// `hello`: the app's `version`.
     version: u32 = 0,
+    /// Would be padding, which goes out as whatever lay there.
+    spare: u32 = 0,
     /// `window`: which of the painter's layouts the compositor can show, a bit each.
     layouts: u64 = 0,
 
@@ -192,14 +194,21 @@ pub fn nextAnswer(fd: sys.fd_t, a: *Answer, files: *[max_files]sys.fd_t) Error!u
     };
     if (got == 0) return error.Closed;
     var count: usize = 0;
+    var too_many = false;
     if (msg.controllen >= head) {
         const header = std.mem.bytesToValue(linux.cmsghdr, control[0..@sizeOf(linux.cmsghdr)]);
         if (header.level == linux.SOL.SOCKET and header.type == linux.SCM.RIGHTS) {
-            count = @min((header.len - head) / @sizeOf(sys.fd_t), max_files);
-            @memcpy(std.mem.sliceAsBytes(files[0..count]), control[head..][0 .. count * @sizeOf(sys.fd_t)]);
+            // There is room for one more than an answer may bring, as the kernel counts in whole words.
+            const all = std.mem.bytesAsSlice(sys.fd_t, control[head..@min(@max(header.len, head), msg.controllen)]);
+            count = @min(all.len, max_files);
+            for (files[0..count], all[0..count]) |*to, f| to.* = f;
+            for (all[count..]) |f| {
+                sys.close(f);
+                too_many = true;
+            }
         }
     }
-    if (got != @sizeOf(Answer) or msg.flags & (linux.MSG.TRUNC | linux.MSG.CTRUNC) != 0) {
+    if (too_many or got != @sizeOf(Answer) or msg.flags & (linux.MSG.TRUNC | linux.MSG.CTRUNC) != 0) {
         for (files[0..count]) |f| sys.close(f);
         return error.Nonsense;
     }
@@ -232,6 +241,8 @@ pub const Desk = struct {
 
     /// The app's view of one it was handed.
     pub fn open(fd: sys.fd_t) sys.Error!Desk {
+        // A shorter one would end this process at the first touch past its end.
+        if ((try sys.fstat(fd)).size < size) return error.Failed;
         return .{ .memory = try sys.mapShared(fd, size) };
     }
 
@@ -289,6 +300,15 @@ test "messages arrive whole, files only one way" {
     const next_free = try sys.eventFd();
     defer sys.close(next_free);
     try testing.expectEqual(free, next_free);
+
+    // More than an answer can bring are all closed, and it is refused.
+    try send(painter, std.mem.asBytes(&Answer{ .kind = 3 }), &.{ file, file, file, file });
+    var none: [max_files]sys.fd_t = undefined;
+    var got_: Answer = undefined;
+    try testing.expectError(error.Nonsense, nextAnswer(app, &got_, &none));
+    const still_free = try sys.eventFd();
+    defer sys.close(still_free);
+    try testing.expectEqual(next_free + 1, still_free);
 
     // One from the painter does.
     try answer(painter, &.{ .kind = 3, .serial = 9 }, &.{file});

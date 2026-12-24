@@ -192,11 +192,11 @@ pub fn build(b: *std.Build) void {
     const painter = b.addExecutable(.{ .name = "zui-painter", .root_module = b.createModule(.{
         .root_source_file = b.path("tools/painter.zig"),
         .target = ctx.target,
-        .optimize = ctx.optimize,
+        .optimize = if (ctx.optimize == .debug) .debug else .safe,
         .link_libc = true,
         .imports = &.{.{ .name = "zui", .module = zui }},
     }) });
-    b.step("painter", "Build zui-painter into zig-out/bin (with -Doptimize=ReleaseSafe)").dependOn(&b.addInstallArtifact(painter, .{}).step);
+    b.step("painter", "Build zui-painter into zig-out/bin (with -Doptimize=ReleaseSafe; always with its checks on)").dependOn(&b.addInstallArtifact(painter, .{}).step);
 
     // `zig build test-card`: the painter on this computer's GPU, against the canvas. Skips itself without one.
     const card_options = b.addOptions();

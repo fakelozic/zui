@@ -49,16 +49,16 @@ pub fn main(init: std.process.Init.Minimal) u8 {
         say("no memory\n");
         return 2;
     };
-    const held = os.confine.lock(gpu.painter.rules());
+    const held = os.confine.lock(gpu.painter.rules(card.device));
     if (!held.all()) {
         say("not locked in: ");
         say(if (!held.calls) "no seccomp\n" else if (!held.files) "no Landlock\n" else "others can read its memory\n");
         return 3;
     }
-    painter.run(idle_ns) catch {
-        say("the card was reset\n");
+    painter.run(idle_ns) catch |err| {
+        say(if (err == error.Lost) "the card was reset\n" else "can't wait for anyone\n");
         painter.deinit();
-        return 5;
+        return if (err == error.Lost) 5 else 2;
     };
     return 0;
 }
@@ -68,6 +68,13 @@ fn doorFrom(env: os.Environ) ?sys.fd_t {
     const pid = std.fmt.parseInt(linux.pid_t, env.get("LISTEN_PID") orelse return null, 10) catch return null;
     if (pid != linux.getpid() or !std.mem.eql(u8, env.get("LISTEN_FDS") orelse "", "1")) return null;
     const door = 3;
+    // Anything else would ring for ever, with nobody there to let in.
+    for ([_]struct { u32, u32 }{ .{ linux.SO.DOMAIN, linux.AF.UNIX }, .{ linux.SO.TYPE, linux.SOCK.SEQPACKET }, .{ linux.SO.ACCEPTCONN, 1 } }) |need| {
+        var is: u32 = 0;
+        var len: linux.socklen_t = @sizeOf(u32);
+        _ = sys.check(linux.getsockopt(door, linux.SOL.SOCKET, need[0], std.mem.asBytes(&is), &len)) catch return null;
+        if (is != need[1]) return null;
+    }
     // Not for the driver's helpers, should it start any.
     _ = sys.check(linux.fcntl(door, linux.F.SETFD, linux.FD_CLOEXEC)) catch return null;
     return door;

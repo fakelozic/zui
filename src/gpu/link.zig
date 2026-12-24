@@ -174,7 +174,7 @@ pub const Link = struct {
         if (files.len != files_due) return null;
         switch (kind) {
             .welcome => {
-                if (l.desk != null or a.layout_count > a.layouts.len) return null;
+                if (l.desk != null or a.version != talk.version or a.layout_count > a.layouts.len) return null;
                 l.desk = talk.Desk.open(files[0]) catch return null;
                 sys.close(files[0]);
                 l.device = a.device;
