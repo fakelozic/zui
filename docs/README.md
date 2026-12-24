@@ -13,6 +13,7 @@ The [changelog](../CHANGELOG.md) lists API changes and migration steps.
 | Support keyboard layouts and Compose | [Text targets](concepts/ui.md#typing-into-a-text-target) and [typed input](concepts/input.md#typed-text-dead-keys-and-compose) |
 | Transfer files or text between apps | [Clipboard](concepts/input.md#the-clipboard), [drag out](concepts/input.md#dragging-files-and-text-into-other-apps) and [accept drops](concepts/input.md#files-and-text-dragged-in) |
 | Add a search box | [Search](concepts/find.md) |
+| Let people take back what they did | [Undo](concepts/undo.md) |
 | Test a view without a display | [Headless harness](concepts/ui.md#testing-a-view-without-a-window) and [motion replay](concepts/motion.md) |
 | Keep my event loop | [Porting an app](porting.md), [surfaces](concepts/surfaces.md) and [event loop](concepts/loop.md) |
 | Make an Android app | [zui-roid](https://github.com/fakelozic/zui-roid), a package of its own. zui is for Linux: see [Platforms](../README.md#platforms) |
@@ -28,6 +29,7 @@ The [changelog](../CHANGELOG.md) lists API changes and migration steps.
 | [Drawing](concepts/drawing.md) | The CPU canvas, colours, premultiplied alpha, damage |
 | [Text](concepts/text.md) | TrueType, variable fonts, the desktop's own fonts, the rasteriser, glyph cache, what the default text tier can't do |
 | [Search](concepts/find.md) | Finding things by name, and the line of text people type in |
+| [Undo](concepts/undo.md) | Steps back and on, with branches that are never thrown away |
 | [Surfaces](concepts/surfaces.md) | The display and its outputs, windows, buffers and buffer age, scale, frame pacing, blur, a window without a title bar, layer surfaces and the catcher, the session lock, the scripted compositor |
 | [The loop](concepts/loop.md) | `Loop` or your own `poll`, buffered messages first, bounded reads, deadlines, workers |
 | [Input](concepts/input.md) | The seat, pointer frames and drags, scrolling, keys by position or by layout (xkb), key repeat on the loop, cursor shapes, the clipboard |

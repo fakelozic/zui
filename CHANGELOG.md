@@ -5,6 +5,8 @@ Every change an app might notice, newest first. Breaking changes say how to migr
 
 ## 0.2.0-dev (unreleased)
 
+- `zui.UndoTree` keeps every step of an app's undo, also what was undone before something new was done: that stays as a
+  branch. It goes to any state (`aim`), or through them by time (`inTime`). See docs/concepts/undo.md.
 - **Migration** — `zui.android` is a package of its own, [zui-roid](https://github.com/fakelozic/zui-roid), so that zui
   can put Linux first. Depend on `zui_roid` and take three things from it: `module("zui_roid")` for what was
   `zui.android`, `module("zui")` for the zui it was built with, and `path("kotlin")` for what was

@@ -24,6 +24,9 @@ pub const gpu = @import("gpu");
 /// Search by name: does "wifi" find "Wi-Fi", and what comes first? `find.Question` compares names with what
 /// was typed, forgiving accents, signs, word order and, when asked, small mistakes.
 pub const find = text.find;
+/// Undo that forgets nothing: what was undone stays as a branch beside what came after. See
+/// docs/concepts/undo.md.
+pub const UndoTree = text.UndoTree;
 /// One line of text being typed, for a search box or a name: words, caret, selection, paste and undo.
 /// The app draws it; `runner.fieldKey` gives it keys.
 pub const Field = text.Field;

@@ -37,6 +37,8 @@ pub const name = @import("name.zig");
 pub const find = @import("find.zig");
 /// One line of text being typed.
 pub const field = @import("field.zig");
+/// Undo that forgets nothing: `undo.UndoTree`.
+pub const undo = @import("undo.zig");
 
 /// A parsed TrueType font.
 pub const Font = font.Font;
@@ -70,6 +72,8 @@ pub const Grid = grid.Grid;
 pub const Renderer = render.Renderer;
 /// One line of text being typed: words, caret, selection, undo.
 pub const Field = field.Field;
+/// A tree of undo steps.
+pub const UndoTree = undo.UndoTree;
 /// How wide a string is.
 pub const measure = layout.measure;
 /// See `layout.ink`.
@@ -108,6 +112,7 @@ test {
     _ = @import("memo.zig");
     std.testing.refAllDecls(name);
     _ = find;
+    _ = undo;
     std.testing.refAllDecls(Field);
     std.testing.refAllDecls(emoji.EmojiFont);
     std.testing.refAllDecls(colr.Colr);

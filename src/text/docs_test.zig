@@ -138,3 +138,64 @@ test "docs: a search box" {
     b.escape(gpa);
     try std.testing.expect(!b.open);
 }
+
+// snippet: undo
+/// Numbers a person can change, and every state they were ever in.
+const Sheet = struct {
+    cells: [3]i32 = @splat(0),
+    undo: text.UndoTree(Change) = .{ .limit = 1 << 20 },
+
+    /// One step: what a cell was before it, and after.
+    const Change = struct {
+        cell: usize,
+        was: i32,
+        now: i32,
+
+        pub fn deinit(_: *Change, _: std.mem.Allocator) void {}
+    };
+
+    fn set(s: *Sheet, gpa: std.mem.Allocator, cell: usize, to: i32, time: i64) !void {
+        // First the room, then the change: out of memory leaves both as they were.
+        try s.undo.reserve(gpa);
+        const step: Change = .{ .cell = cell, .was = s.cells[cell], .now = to };
+        s.cells[cell] = to;
+        _ = s.undo.add(gpa, step, @sizeOf(Change), time);
+    }
+
+    fn back(s: *Sheet) void {
+        const step = s.undo.undoStep() orelse return;
+        s.cells[step.cell] = step.was;
+        s.undo.wentBack();
+    }
+
+    fn on(s: *Sheet) void {
+        const step = s.undo.redoStep() orelse return;
+        s.cells[step.cell] = step.now;
+        s.undo.wentOn();
+    }
+
+    /// To any state, on whatever branch.
+    fn goTo(s: *Sheet, id: text.undo.Id) void {
+        const way = s.undo.aim(id) orelse return;
+        for (0..way.back) |_| s.back();
+        for (0..way.on) |_| s.on();
+    }
+};
+// end-snippet
+
+test "docs: a sheet of numbers with an undo tree" {
+    const gpa = std.testing.allocator;
+    var s: Sheet = .{};
+    defer s.undo.deinit(gpa);
+    try s.set(gpa, 0, 5, 100);
+    const five = s.undo.current();
+    s.back();
+    try std.testing.expectEqual(0, s.cells[0]);
+    try s.set(gpa, 1, 7, 160);
+    s.on(); // Nothing: this branch ends here.
+    try std.testing.expectEqual([3]i32{ 0, 7, 0 }, s.cells);
+    s.goTo(five);
+    try std.testing.expectEqual([3]i32{ 5, 0, 0 }, s.cells);
+    s.goTo(s.undo.inTime(1));
+    try std.testing.expectEqual([3]i32{ 0, 7, 0 }, s.cells);
+}
