@@ -25,7 +25,9 @@ Every change an app might notice, newest first. Breaking changes say how to migr
   - Curves in letters and emoji are cut finer: big ones no longer show corners.
 - `List.svg` draws an SVG's path data and `List.pen` a shape with curves from code, both cut for the size they are drawn
   at: no corners when an icon is big. `draw.Pen`, `draw.svgOk`. Paths of over 512 device pixels are drawn now.
-- Icons drawn with lines take a quarter less time at 100% and half at 200%, round boxes about a third less.
+- Drawing takes less time and gives the same pictures: a page of text a third less, one with icons and boxes that move
+  about half, round boxes 40 to 65%, new letters 20 to 50%. The corners kept from one frame to the next take 33 KB at
+  most, not 221, and are kept for any radius up to 32 device pixels.
 - **Migration** — `draw.canvas.coverage` is gone, and `Shape.solidSpan` counts from the edge, not from half a pixel in
   (pass 0 for 0.5). `Shape.near(x, y, 0).cover(0)` is a pixel's coverage.
 - Edges from faint to sharp: `Border.on(fill, strength)` and `Border.lit`, one device pixel wide, by their contrast with

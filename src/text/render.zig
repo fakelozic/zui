@@ -152,25 +152,28 @@ pub const Renderer = struct {
         const baseline: i32 = draw.geom.toInt(if (run.moving) @floor(exact) else canvas.scale.snap(run.baseline));
         const part: u8 = if (run.moving) @intFromFloat(std.math.clamp((exact - @floor(exact)) * 256, 0, 255)) else 0;
         const face = fonts.get(run.face);
+        const sized: cache_mod.GlyphCache.Sized = .of(run.face, face, px_size);
         var pen: layout.Pen = .init(fonts, style, words);
-        while (pen.next()) |p| {
+        while (pen.move()) |step| {
+            const p = &step.placed;
             if (p.emoji) {
-                if (!paintEmoji(pen.emoji.?.open().?, cache, face, canvas, run, &p, baseline, part)) return null;
+                if (!paintEmoji(pen.emoji.?.open().?, cache, face, canvas, run, p, baseline, part)) return null;
                 continue;
             }
-            const at = (run.x + p.x) * s;
-            const whole = @floor(at);
-            const quarter: u2 = @intFromFloat(std.math.clamp(@floor((at - whole) * 4), 0, 3));
+            // Where it goes, in quarters of a pixel: a whole pixel, and which of its quarters.
+            const at = draw.geom.toInt(@floor((run.x + p.x) * s * 4));
+            const whole = at >> 2;
+            const quarter: u2 = @truncate(@as(u32, @bitCast(at)));
             const g = if (@TypeOf(cache) == *const cache_mod.GlyphCache)
-                cache.find(run.face, face, px_size, p.glyph, quarter) orelse return null
+                cache.findIn(&sized, p.glyph, quarter) orelse return null
             else
-                cache.get(run.face, face, px_size, p.glyph, quarter) orelse continue;
+                cache.getIn(&sized, p.glyph, quarter) orelse continue;
             if (g.w == 0) continue;
             if (part != 0) {
-                drawBetween(canvas, draw.geom.toInt(whole) + g.left, baseline + g.top, &g, part, &ink);
+                drawBetween(canvas, whole + g.left, baseline + g.top, &g, part, &ink);
                 continue;
             }
-            canvas.letter(draw.geom.toInt(whole) + g.left, baseline + g.top, g.w, g.h, g.coverage, g.w, &ink);
+            canvas.letter(whole + g.left, baseline + g.top, g.w, g.h, g.coverage, g.w, &ink);
         }
         return pen.x;
     }

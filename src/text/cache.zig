@@ -200,14 +200,29 @@ pub const GlyphCache = struct {
         c.count = 0;
     }
 
+    /// A face at a size, as the cache knows its glyphs: worked out once for a run of them.
+    pub const Sized = struct {
+        id: layout.FaceId,
+        face: *const layout.Face,
+        /// Device pixels an em, in sixteenths. 0: nothing is drawn at this size.
+        size: u32,
+        variation: u32,
+
+        /// `face`, numbered `face_id`, at `px_size` device pixels an em.
+        pub fn of(face_id: layout.FaceId, face: *const layout.Face, px_size: f32) Sized {
+            const some = px_size > 0 and px_size <= 4096;
+            return .{ .id = face_id, .face = face, .size = if (some) @intFromFloat(@round(px_size * 16)) else 0, .variation = face.variationKey() };
+        }
+
+        fn key(s: *const Sized, id: u16, quarter: u2) u64 {
+            return (1 << 63) | (@as(u64, s.id) << 42) | (@as(u64, s.size) << 18) | (@as(u64, id) << 2) | quarter;
+        }
+    };
+
     fn slotOf(c: *const GlyphCache, key: u64, variation: u32) usize {
         const bits: u6 = @intCast(std.math.log2_int(usize, c.entries.len));
         const mixed = key ^ @as(u64, variation) *% 0xD6E8FEB86659FD93;
         return @intCast((mixed *% 0x9E3779B97F4A7C15) >> @intCast(@as(u7, 64) - bits));
-    }
-
-    fn keyOf(face_id: layout.FaceId, size_key: u64, id: u16, quarter: u2) u64 {
-        return (1 << 63) | (@as(u64, face_id) << 42) | (size_key << 18) | (@as(u64, id) << 2) | quarter;
     }
 
     /// The picture of an emoji (`pictures.Pictures.get`).
@@ -218,18 +233,17 @@ pub const GlyphCache = struct {
     /// Looks a glyph up and changes nothing: `get` for threads that share a cache nobody is adding
     /// to. Null when it isn't there; an empty one when it is known that it can't be drawn.
     pub fn find(c: *const GlyphCache, face_id: layout.FaceId, face: *const layout.Face, px_size: f32, id: u16, quarter: u2) ?Glyph {
-        if (!drawable(px_size)) return nothing;
-        const size_key: u64 = @intFromFloat(@round(px_size * 16));
-        const e = c.lookUp(keyOf(face_id, size_key, id, quarter), face.variationKey()) orelse return null;
+        return c.findIn(&.of(face_id, face, px_size), id, quarter);
+    }
+
+    /// `find` in a face at a size.
+    pub fn findIn(c: *const GlyphCache, in: *const Sized, id: u16, quarter: u2) ?Glyph {
+        if (in.size == 0) return nothing;
+        const e = c.lookUp(in.key(id, quarter), in.variation) orelse return null;
         return if (e.at == refused) nothing else c.glyphOf(e.*);
     }
 
-    /// Whether anything is drawn at this size.
-    fn drawable(px_size: f32) bool {
-        return px_size > 0 and px_size <= 4096;
-    }
-
-    fn lookUp(c: *const GlyphCache, key: u64, variation: u32) ?*const Entry {
+    inline fn lookUp(c: *const GlyphCache, key: u64, variation: u32) ?*const Entry {
         var slot = c.slotOf(key, variation);
         for (0..c.entries.len) |_| {
             const e = &c.entries[slot];
@@ -244,14 +258,23 @@ pub const GlyphCache = struct {
     /// `quarter` quarters of a pixel right of a whole pixel. Null if it can't be drawn (too big, or a
     /// broken outline).
     pub fn get(c: *GlyphCache, face_id: layout.FaceId, face: *const layout.Face, px_size: f32, id: u16, quarter: u2) ?Glyph {
-        if (!drawable(px_size)) return null;
-        const size_key: u64 = @intFromFloat(@round(px_size * 16));
-        const key = keyOf(face_id, size_key, id, quarter);
-        const variation = face.variationKey();
-        if (c.lookUp(key, variation)) |e| return if (e.at == refused) null else c.glyphOf(e.*);
+        return c.getIn(&.of(face_id, face, px_size), id, quarter);
+    }
+
+    /// `get` in a face at a size.
+    pub inline fn getIn(c: *GlyphCache, in: *const Sized, id: u16, quarter: u2) ?Glyph {
+        if (in.size == 0) return null;
+        if (c.lookUp(in.key(id, quarter), in.variation)) |e| return if (e.at == refused) null else c.glyphOf(e.*);
+        return c.make(in, id, quarter);
+    }
+
+    /// Rasterises a glyph that isn't there yet, and keeps it.
+    noinline fn make(c: *GlyphCache, in: *const Sized, id: u16, quarter: u2) ?Glyph {
+        const key = in.key(id, quarter);
+        const variation = in.variation;
         var slot = c.slotOf(key, variation);
         // Drawn at the key's size, so every size in the step looks the same (ZUI-19).
-        const e = c.raster(face_id, face, @as(f32, @floatFromInt(size_key)) / 16, id, quarter) catch |err| switch (err) {
+        const e = c.raster(in.id, in.face, @as(f32, @floatFromInt(in.size)) / 16, id, quarter) catch |err| switch (err) {
             // There may be some next time.
             error.OutOfMemory => return null,
             error.Refused => return c.refuse(key, variation),
@@ -278,10 +301,7 @@ pub const GlyphCache = struct {
         entry.variation = variation;
         entry.at = @intCast(c.arena_len);
         // Coverage as bytes, from the trimmed part of the mask.
-        const box_w = c.raster_w;
-        for (0..e.h) |y| for (0..e.w) |x| {
-            c.arena[c.arena_len + y * e.w + x] = draw.color.byte(c.mask[(c.trim_y + y) * box_w + c.trim_x + x]);
-        };
+        for (0..e.h) |y| _ = draw.canvas.coverBytes(c.arena[c.arena_len + y * e.w ..][0..e.w], c.mask[(c.trim_y + y) * c.raster_w + c.trim_x ..][0..e.w]);
         c.arena_len += @as(usize, e.w) * e.h;
         c.count += 1;
         c.entries[slot] = entry;

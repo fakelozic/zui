@@ -275,9 +275,11 @@ pub const Pen = struct {
     }
 
     /// A glyph, and the two steps the pen took for it, in logical pixels.
-    const Move = struct { placed: Placed, kerning: f32, advance: f32 };
+    pub const Move = struct { placed: Placed, kerning: f32, advance: f32 };
 
-    inline fn move(p: *Pen) ?Move {
+    /// `next`, with the steps, and made part of the loop it is called in: for the loops that walk every
+    /// character of a window.
+    pub inline fn move(p: *Pen) ?Move {
         var c = p.chars.next() orelse return null;
         if (builtin.is_test) placed_in_tests += 1;
         const at = p.chars.at;

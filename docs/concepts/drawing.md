@@ -355,13 +355,17 @@ Rounded boxes are drawn in spans. On each row, the part that is surely inside th
 distance to the edge. A box fills it in one go, a gradient takes a vector at a time, and a
 shadow skips what the box covers. A shadow pixel a whole pixel clear of its box skips the box's
 corner maths too. On a box's top and bottom edges, every pixel between the corners is the same
-distance from the edge, so it gets one colour, worked out once and blended as a span.
+distance from the edge, so it gets one colour, worked out once and blended as a span. A box between
+two pixels (one that moves) has no corner worth keeping, so its edges are worked out each time, a
+vector at a time. The fifth root in that formula is a guess from the bits of the number and two
+steps of Halley's; `pow` was most of what a corner took.
 
 Between two stops a gradient's colour is a start and a slope per channel, worked out once, and its
 pixels are made eight at a time. A row of a straight gradient repeats the same eight pixels.
 
-By default canvases share a `draw.canvas.PaintCache`. It stores the corners of whole-pixel G2
-radii up to 24 and up to 32 shadow masks; a new one takes the place of the one drawn longest ago.
+By default canvases share a `draw.canvas.PaintCache`. It stores up to 16 corners, of any radius
+up to 32 device pixels and any exponent, at most 2 KiB each, and up to 32 shadow masks; a new one
+takes the place of the one drawn longest ago.
 Only one copy of a repeated middle row or column is stored. The masks hold coverage, so a button
 can change colour without rebuilding the mask. The cache reserves about 4 MiB of address space in
 static storage and allocates nothing per frame. Only what is used costs memory: about 8 KiB for a

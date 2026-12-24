@@ -143,7 +143,7 @@ const Strips = struct {
     opts: Options,
     rows: u32,
     missed: std.atomic.Value(bool) = .init(false),
-    corners: std.atomic.Value(u32) = .init(0),
+    corners: canvas_mod.PaintCache.Wanted = .{},
 
     fn work(ctx: *anyopaque, who: usize, part: usize) void {
         const s: *Strips = @ptrCast(@alignCast(ctx));
@@ -179,7 +179,7 @@ fn paintSplit(c: *Canvas, l: *const List, area: DeviceRect, opts: Options, helpe
     const rows = std.math.divCeil(u32, area.height(), @intCast(parts)) catch unreachable;
     var strips: Strips = .{ .c = c, .l = l, .area = area, .opts = opts, .rows = rows };
     helpers.each(helpers.ctx, std.math.divCeil(u32, area.height(), rows) catch unreachable, &strips, Strips.work);
-    if (c.cache) |cache| cache.addCorners(strips.corners.load(.monotonic));
+    if (c.cache) |cache| cache.addCorners(&strips.corners);
     return !strips.missed.load(.monotonic);
 }
 

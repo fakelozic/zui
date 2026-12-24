@@ -157,75 +157,105 @@ pub const Raster = struct {
         return .{ a[0] + t * (b[0] - a[0]), a[1] + t * (b[1] - a[1]) };
     }
 
-    /// Adds `value` to cell `x` of `row`. Area left of the buffer goes to its first cell: the running
-    /// sum along the row then still counts it for every pixel to its right.
-    fn add(r: *Raster, row: usize, x: i64, value: f32) void {
-        if (x >= @as(i64, @intCast(r.width + 2))) return;
-        const at: usize = if (x < 0) 0 else @intCast(x);
-        r.acc[row * (r.width + 2) + at] += value;
+    /// An edge between two points, in pixels (font-rs `draw_line`).
+    pub fn line(r: *Raster, a: [2]f32, b: [2]f32) void {
+        const all: @Vector(4, f32) = .{ a[0], a[1], b[0], b[1] };
+        // Said so that a NaN is among the others.
+        if (@reduce(.And, @abs(all) <= @as(@Vector(4, f32), @splat(most_coord)))) return r.edge(a, b);
+        if (finite(a) and finite(b)) r.edge(clampPoint(a), clampPoint(b));
     }
 
-    /// An edge between two points, in pixels (font-rs `draw_line`).
-    pub fn line(r: *Raster, a_in: [2]f32, b_in: [2]f32) void {
-        if (!finite(a_in) or !finite(b_in)) return;
-        const a = clampPoint(a_in);
-        const b = clampPoint(b_in);
+    fn edge(r: *Raster, a: [2]f32, b: [2]f32) void {
         if (@abs(a[1] - b[1]) <= std.math.floatEps(f32)) return;
         const dir: f32, const p0, const p1 = if (a[1] < b[1]) .{ 1, a, b } else .{ -1, b, a };
         if (p1[1] <= 0) return;
+        const y0: usize = if (p0[1] < 0) 0 else @intFromFloat(p0[1]);
+        const y_end: usize = @min(r.height, @as(usize, @intFromFloat(@ceil(p1[1]))));
+        if (y0 >= y_end) return;
+        r.top = @min(r.top, y0);
+        r.bottom = @max(r.bottom, y_end);
+        const stride = r.width + 2;
+        // An edge that stays clear of both sides, half a pixel more than its steps' rounding, needs no look at each
+        // cell: nearly every one of a letter's.
+        const least = @min(p0[0], p1[0]);
+        const most = @max(p0[0], p1[0]);
+        const rows = r.acc[y0 * stride .. y_end * stride];
+        if (least >= 0.5 and most <= @as(f32, @floatFromInt(r.width)) + 0.5 and stride < 1 << 14)
+            walk(true, rows, stride, dir, p0, p1, y0, y_end)
+        else
+            walk(false, rows, stride, dir, p0, p1, y0, y_end);
+    }
+
+    /// The rows of an edge from `p0` down to `p1`. `clear` when every cell it adds to is inside its row.
+    fn walk(comptime clear: bool, cells: []f32, stride: usize, dir: f32, p0: [2]f32, p1: [2]f32, y0: usize, y_end: usize) void {
+        const Cell = if (clear) i32 else i64;
         const dxdy = (p1[0] - p0[0]) / (p1[1] - p0[1]);
         var x = p0[0];
         if (p0[1] < 0) x -= p0[1] * dxdy;
-        const y0: usize = if (p0[1] < 0) 0 else @intFromFloat(p0[1]);
-        const y_end: usize = @min(r.height, @as(usize, @intFromFloat(@ceil(p1[1]))));
-        const right: i64 = @intCast(r.width + 2);
-        if (y0 < y_end) {
-            r.top = @min(r.top, y0);
-            r.bottom = @max(r.bottom, y_end);
-        }
-        var y = y0;
-        while (y < y_end) : (y += 1) {
+        const right: i64 = @intCast(stride);
+        var row: Row(clear) = .{ .cells = cells.ptr, .n = stride };
+        for (y0..y_end) |y| {
+            defer row.cells += stride;
             const yf: f32 = @floatFromInt(y);
             const dy = @min(yf + 1, p1[1]) - @max(yf, p0[1]);
             const xnext = x + dxdy * dy;
             const d = dy * dir;
-            const x0, const x1 = if (x < xnext) .{ x, xnext } else .{ xnext, x };
+            const x0 = @min(x, xnext);
+            const x1 = @max(x, xnext);
             const x0floor = @floor(x0);
-            const x0i: i64 = @intFromFloat(x0floor);
+            const x0i: Cell = @intFromFloat(x0floor);
             const x1ceil = @ceil(x1);
-            const x1i: i64 = @intFromFloat(x1ceil);
+            const x1i: Cell = @intFromFloat(x1ceil);
             if (x1i <= x0i + 1) {
                 const xmf = 0.5 * (x + xnext) - x0floor;
-                r.add(y, x0i, d - d * xmf);
-                r.add(y, x0i + 1, d * xmf);
+                row.add(x0i, d - d * xmf);
+                row.add(x0i + 1, d * xmf);
             } else {
                 const s = 1 / (x1 - x0);
                 const x0f = x0 - x0floor;
                 const a0 = 0.5 * s * (1 - x0f) * (1 - x0f);
                 const x1f = x1 - x1ceil + 1;
                 const am = 0.5 * s * x1f * x1f;
-                r.add(y, x0i, d * a0);
+                row.add(x0i, d * a0);
                 if (x1i == x0i + 2) {
-                    r.add(y, x0i + 1, d * (1 - a0 - am));
+                    row.add(x0i + 1, d * (1 - a0 - am));
                 } else {
                     const a1 = s * (1.5 - x0f);
-                    r.add(y, x0i + 1, d * (a1 - a0));
+                    row.add(x0i + 1, d * (a1 - a0));
                     // The cells between: each gets `d * s`. Only those inside the row are walked; the
                     // ones left of it are added to the first cell at once.
                     const first = x0i + 2;
                     const last = x1i - 1; // exclusive
-                    const left_count = @max(0, @min(last, 0) - first);
-                    if (left_count > 0) r.add(y, 0, d * s * @as(f32, @floatFromInt(left_count)));
-                    var xi = @max(first, 0);
-                    const stop = @min(last, right);
-                    while (xi < stop) : (xi += 1) r.add(y, xi, d * s);
+                    if (!clear) {
+                        const left_count = @max(0, @min(last, 0) - first);
+                        if (left_count > 0) row.add(0, d * s * @as(f32, @floatFromInt(left_count)));
+                    }
+                    var xi = if (clear) first else @max(first, 0);
+                    const stop = if (clear) last else @min(last, right);
+                    while (xi < stop) : (xi += 1) row.add(xi, d * s);
                     const a2 = a1 + @as(f32, @floatFromInt(x1i - x0i - 3)) * s;
-                    r.add(y, x1i - 1, d * (1 - a2 - am));
+                    row.add(x1i - 1, d * (1 - a2 - am));
                 }
-                r.add(y, x1i, d * am);
+                row.add(x1i, d * am);
             }
             x = xnext;
         }
+    }
+
+    fn Row(comptime clear: bool) type {
+        return struct {
+            cells: [*]f32,
+            n: usize,
+
+            /// Adds `value` to cell `x`. Area left of the buffer goes to its first cell: the running
+            /// sum along the row then still counts it for every pixel to its right.
+            inline fn add(row: @This(), x: anytype, value: f32) void {
+                if (clear) {
+                    std.debug.assert(x >= 0 and x < row.n);
+                    row.cells[@intCast(x)] += value;
+                } else if (x < @as(i64, @intCast(row.n))) row.cells[if (x < 0) 0 else @intCast(x)] += value;
+            }
+        };
     }
 
     /// The coverage of each pixel, 0 to 1, raised into `mask` (`width * height`) where higher. Shapes
@@ -233,12 +263,10 @@ pub const Raster = struct {
     pub fn finish(r: *const Raster, mask: []f32) void {
         for (@min(r.top, r.bottom)..r.bottom) |y| {
             var sum: f32 = 0;
-            const row = r.acc[y * (r.width + 2) ..][0 .. r.width + 2];
-            for (0..r.width) |x| {
-                sum += row[x];
-                const covered = @min(@abs(sum), 1);
-                const out = &mask[y * r.width + x];
-                out.* = @max(out.*, covered);
+            const row = r.acc[y * (r.width + 2) ..][0..r.width];
+            for (row, mask[y * r.width ..][0..r.width]) |cell, *out| {
+                sum += cell;
+                out.* = @max(out.*, @min(@abs(sum), 1));
             }
         }
     }
