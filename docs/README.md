@@ -72,7 +72,6 @@ One short page per big decision: the context, what was decided, and what follows
 ## Background
 
 - [Motion and tooling plan](motion-plan.md) covers animation primitives, replay tools and performance targets.
-- [Working at scale](working-at-scale.md) proposes a shared core and a backend for each platform.
 - [Plan, 2026-12-09](../PLAN.md): goals, rules, design, phases, testing and risks.
 - [Research, 2026-12-08](research-2026-12-08.md): where the code comes from, and the survey of
   other toolkits.

@@ -127,7 +127,7 @@ pub fn build(b: *std.Build) void {
     const motion = ctx.layer("motion", &.{});
 
     // ── ui ───────────────────────────────────────────────────────────────────────────────────────
-    // Portable: only `draw`, `text` and `motion`, no platform (docs/working-at-scale.md §1). Its headless
+    // Portable: only `draw`, `text` and `motion`, no platform (docs/architecture.md). Its headless
     // harness draws with Inter; the faces are embedded only where the harness is used.
     const ui = ctx.layer("ui", &.{
         .{ .name = "draw", .module = draw },

@@ -22,7 +22,7 @@
 //!
 //! **Portable.** This layer imports only `draw`, `text` and `motion`: no Wayland, no system calls. A
 //! platform adapter feeds it events and shows its draw list: `zui.run` does that on Wayland,
-//! the harness in tests (docs/working-at-scale.md §1).
+//! the harness in tests (docs/architecture.md).
 //!
 //! See docs/concepts/ui.md.
 
