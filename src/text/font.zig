@@ -212,6 +212,7 @@ pub const Font = struct {
                 var from: ?u16 = null;
                 while (try parts.next()) |p| {
                     points += 1;
+                    if (points > most_points) return error.BadFont;
                     if (p.flags & 0x200 != 0) from = p.glyph;
                 }
                 if (from) |part| {
@@ -289,8 +290,10 @@ pub const Font = struct {
             // An instance moves the parts as if each were a point.
             var count: usize = 0;
             var it: Parts = .{ .g = g };
-            while (try it.next()) |_| count += 1;
-            if (count > most_parts) return error.BadFont;
+            while (try it.next()) |_| {
+                count += 1;
+                if (count > most_parts) return error.BadFont;
+            }
             try instance.deltas(font.data, glyph, null, dx[0 .. count + 4], dy[0 .. count + 4]);
         }
         var it: Parts = .{ .g = g };

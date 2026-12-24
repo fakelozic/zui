@@ -643,6 +643,24 @@ test "a picture that takes the text's colour is kept once for each, others once"
     try testing.expectEqual(1 + 3, cache.pictures.painted);
 }
 
+test "thousands of colours of one picture are found again, beside others" {
+    var font: EmojiFont = .init(paints);
+    const f = font.open().?;
+    var cache: cache_mod.GlyphCache = try .init(testing.allocator, .{});
+    defer cache.deinit();
+    const plain = f.font.glyphIndex(0x1f600);
+    const inked = f.font.glyphIndex(0x1f600 + 31);
+    const n = 3000;
+    for (0..2) |_| for (0..n) |i| {
+        const c: Color = .hex(@intCast(i * 4099 & 0xffffff));
+        _ = cache.picture(f, 8, inked, c).?;
+        _ = cache.picture(f, 8, plain, c).?;
+    };
+    try testing.expectEqual(n + 1, cache.pictures.painted);
+    // One more place says that it comes in colours.
+    try testing.expectEqual(n + 2, cache.pictures.count);
+}
+
 /// The offset of the only place in `data` that holds `what`.
 fn only(data: []const u8, what: []const u8) !usize {
     const at = std.mem.find(u8, data, what) orelse return error.TestUnexpectedResult;

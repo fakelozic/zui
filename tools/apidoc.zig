@@ -557,20 +557,25 @@ pub fn main(init: std.process.Init) !void {
             try w.print("{s}: written\n", .{o.file});
             continue;
         }
-        var a = std.mem.splitScalar(u8, want, '\n');
-        var b = std.mem.splitScalar(u8, have, '\n');
-        var line: usize = 1;
-        while (true) : (line += 1) {
-            const now = a.next() orelse "";
-            const then = b.next() orelse "";
-            if (std.mem.eql(u8, now, then)) continue;
-            try x.problem("{s}:{d}: is stale: run `zig build api`\n  now:  {s}\n  file: {s}", .{ o.file, line, prefix(now, 160), prefix(then, 160) });
-            break;
-        }
+        const line, const now, const then = apart(want, have);
+        try x.problem("{s}:{d}: is stale: run `zig build api`\n  now:  {s}\n  file: {s}", .{ o.file, line, prefix(now, 160), prefix(then, 160) });
     }
     for (x.problems.items) |p| try w.print("apidoc: {s}\n", .{p});
     try w.flush();
     if (x.problems.items.len > 0) std.process.exit(1);
+}
+
+/// The first line two different texts don't share, counted from 1, and what it is in each.
+fn apart(a: []const u8, b: []const u8) struct { usize, []const u8, []const u8 } {
+    var in_a = std.mem.splitScalar(u8, a, '\n');
+    var in_b = std.mem.splitScalar(u8, b, '\n');
+    var line: usize = 1;
+    while (true) : (line += 1) {
+        const x = in_a.next();
+        const y = in_b.next();
+        // One of them has ended: a line that is there, if only an empty one, isn't in it.
+        if (x == null or y == null or !std.mem.eql(u8, x.?, y.?)) return .{ line, x orelse "(nothing)", y orelse "(nothing)" };
+    }
 }
 
 // ── tests ────────────────────────────────────────────────────────────────────────────────────────
@@ -586,6 +591,12 @@ const MapReader = struct {
         return null;
     }
 };
+
+test "where two texts part, if only by a line's end" {
+    // zui review 2026-12-24, TB-1: a missing last line end was looked for without end.
+    for ([_]struct { []const u8, []const u8, usize }{ .{ "a\nb\n", "a\nb", 3 }, .{ "a\nb", "a\nb\n", 3 }, .{ "a\nb\n", "a\nc\n", 2 }, .{ "a", "", 1 }, .{ "a\n", "a\n\n", 3 } }) |t|
+        try testing.expectEqual(t[2], apart(t[0], t[1])[0]);
+}
 
 test "a signature names what a file is, not what another file calls it" {
     var arena: std.heap.ArenaAllocator = .init(testing.allocator);

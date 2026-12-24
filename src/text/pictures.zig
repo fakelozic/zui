@@ -36,10 +36,12 @@ pub const Pictures = struct {
         h: u16 = 0,
         left: i16 = 0,
         top: i16 = 0,
-        /// The text colour it was painted for, or `any` when none of it takes that.
+        /// The text colour it was painted for, or `any` when none of it takes that. `many`: it takes it, and
+        /// each colour's picture has a place of its own in the table.
         ink: u32 = any,
     };
     const any = 0xffffffff;
+    const many = 0xfffffffe;
     /// `Entry.at` of a picture that can't be painted.
     const refused = std.math.maxInt(u32);
     /// What `find` gives for one.
@@ -81,9 +83,12 @@ pub const Pictures = struct {
         return @as(u64, font.serial) << 32 | step << 16 | glyph;
     }
 
-    fn slotOf(p: *const Pictures, key: u64) usize {
+    fn slotOf(p: *const Pictures, key: u64, ink: u32) usize {
         const bits: u6 = @intCast(std.math.log2_int(usize, p.entries.len));
-        return @intCast((key *% 0x9E3779B97F4A7C15) >> @intCast(@as(u7, 64) - bits));
+        // Colours apart: text that changed colour all the time had thousands in a row to look through
+        // (zui review 2026-12-24, TX-3).
+        const own = if (ink == any or ink == many) key else key ^ (@as(u64, ink) + 1) *% 0xD6E8FEB86659FD93;
+        return @intCast((own *% 0x9E3779B97F4A7C15) >> @intCast(@as(u7, 64) - bits));
     }
 
     /// The picture of `glyph` at `size` device pixels an em, if it has been painted. Changes nothing, so
@@ -100,11 +105,17 @@ pub const Pictures = struct {
 
     fn lookUp(p: *const Pictures, key: u64, ink: u32) ?*const Entry {
         if (p.entries.len == 0) return null;
-        var slot = p.slotOf(key);
+        const e = p.entry(key, null) orelse return null;
+        return if (e.ink == many) p.entry(key, ink) else e;
+    }
+
+    /// The entry of `key` for one colour, or with null the one that says whether it has any.
+    fn entry(p: *const Pictures, key: u64, ink: ?u32) ?*const Entry {
+        var slot = p.slotOf(key, ink orelse any);
         for (0..p.entries.len) |_| {
             const e = &p.entries[slot];
             if (e.key == 0) return null;
-            if (e.key == key and (e.ink == any or e.ink == ink)) return e;
+            if (e.key == key and (if (ink) |i| e.ink == i else e.ink == any or e.ink == many)) return e;
             slot = (slot + 1) & (p.entries.len - 1);
         }
         return null;
@@ -152,7 +163,13 @@ pub const Pictures = struct {
         e.top += @intCast(job.top);
         e.key = key;
         e.at = @intCast(p.used);
-        if (job.inked) e.ink = rgb;
+        if (job.inked) {
+            e.ink = rgb;
+            if (p.entry(key, null) == null) {
+                p.insert(.{ .key = key, .ink = many });
+                p.count += 1;
+            }
+        }
         p.used += @as(usize, e.w) * e.h;
         p.insert(e);
         p.count += 1;
@@ -161,7 +178,7 @@ pub const Pictures = struct {
 
     /// Puts `e` in the first free slot from its own.
     fn insert(p: *Pictures, e: Entry) void {
-        var slot = p.slotOf(e.key);
+        var slot = p.slotOf(e.key, e.ink);
         while (p.entries[slot].key != 0) slot = (slot + 1) & (p.entries.len - 1);
         p.entries[slot] = e;
     }
