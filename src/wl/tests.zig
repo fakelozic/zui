@@ -515,6 +515,52 @@ test "a roundtrip runs out of time even while the server never stops sending" {
     try expect(pair.client.objects[sync_id].gone);
 }
 
+/// A handler that fails on the first message.
+const Failing = struct {
+    pub const HandleError = error{Broken};
+    pub fn handle(_: *Failing, _: wire.Message) HandleError!void {
+        return error.Broken;
+    }
+};
+
+test "a roundtrip that ends early forgets its sync" {
+    var pair: Pair = undefined;
+    try pair.init();
+    defer pair.deinit();
+    const registry = try p.wl_display.get_registry(&pair.client, 1);
+    try pair.server.adopt(registry, &p.wl_registry.interface, 1);
+    try pair.server.send(registry, 0, .{ .name = @as(u32, 7), .interface = @as([]const u8, "wl_output"), .version = @as(u32, 4) }); // global
+    try pair.server.flush();
+    var h: Failing = .{};
+    try std.testing.expectError(error.Broken, pair.client.roundtrip(&h));
+    // zui review 2026-12-24, OW-7: it stayed in use for as long as the connection lived.
+    try expect(pair.client.objects[registry + 1].gone);
+    // A limit of "for ever" is no overflow.
+    pair.client.roundtrip_limit_ns = std.math.maxInt(u64);
+    try pair.server.send(registry, 0, .{ .name = @as(u32, 8), .interface = @as([]const u8, "wl_output"), .version = @as(u32, 4) });
+    try pair.server.flush();
+    try std.testing.expectError(error.Broken, pair.client.roundtrip(&h));
+}
+
+test "an id in use can't be given to a second object" {
+    var pair: Pair = undefined;
+    try pair.init();
+    defer pair.deinit();
+    const c = &pair.client;
+    const offer = wire.server_start;
+    try c.adopt(offer, &p.wl_data_offer.interface, 3);
+    // As libwayland does (zui review 2026-12-24, OW-6).
+    try std.testing.expectError(error.BadMessage, c.adopt(offer, &p.wl_output.interface, 1));
+    try expect(c.interfaceOf(offer) == &p.wl_data_offer.interface);
+    c.forget(offer);
+    try c.adopt(offer, &p.wl_output.interface, 1);
+    // A server's: the client uses an id again once it was told of the delete.
+    try pair.server.adopt(9, &p.wl_callback.interface, 1);
+    try std.testing.expectError(error.BadMessage, pair.server.adopt(9, &p.wl_callback.interface, 1));
+    pair.server.forget(9);
+    try pair.server.adopt(9, &p.wl_callback.interface, 1);
+}
+
 test "events left in the buffer after a roundtrip come out before the next update" {
     const Trail = struct {
         fn afterSync(f: *fake.Fake) anyerror!void {

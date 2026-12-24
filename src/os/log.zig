@@ -252,13 +252,13 @@ pub fn flush() void {
 
 fn sayf(comptime fmt: []const u8, args: anytype) void {
     var line: [echo.width]u8 = undefined;
-    echo.say(std.fmt.bufPrint(&line, fmt, args) catch line[0..]);
+    echo.say(fit(&line, fmt, args));
 }
 
 /// `sayf` for `save`, which runs under `mutex`: it never writes stderr itself (see `echo.sayLocked`).
 fn sayfLocked(comptime fmt: []const u8, args: anytype) void {
     var line: [echo.width]u8 = undefined;
-    echo.sayLocked(std.fmt.bufPrint(&line, fmt, args) catch line[0..]);
+    echo.sayLocked(fit(&line, fmt, args));
 }
 
 /// stderr gets its own thread: a terminal paused with Ctrl+S, or a pipe nobody reads, blocks

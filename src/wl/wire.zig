@@ -323,6 +323,9 @@ pub const Conn = struct {
         const slot = self.slotPtr(id) orelse return error.TooManyObjects;
         // The other end creates ids in its own range only.
         if ((self.side == .client) != (id >= server_start)) return error.BadMessage;
+        // One in use can't be given away, as in libwayland. On a server the client has ids again
+        // that were deleted.
+        if (slot.interface != null and !slot.gone) return error.BadMessage;
         slot.* = .{ .interface = interface, .version = object_version };
     }
 
@@ -745,15 +748,13 @@ pub const Conn = struct {
     /// Sends everything and handles events until the server has answered all of it (a
     /// `wl_display.sync`), for up to `roundtrip_limit_ns` (five seconds). `handler.handle(m)`
     /// sees each event on the way. Events after the answer stay buffered: `dispatch` or `next`
-    /// them before the update. On `error.Timeout` the sync is forgotten, so a late answer is
-    /// dropped.
+    /// them before the update. On an error the sync is forgotten, so a late answer is dropped.
     pub fn roundtrip(self: *Conn, handler: anytype) (Error || HandleError(@TypeOf(handler)))!void {
         const callback = try protocol.wl_display.sync(self, 1);
-        self.flushBlocking() catch |err| {
-            self.forget(callback);
-            return err;
-        };
-        const deadline = sys.monoNs() + self.roundtrip_limit_ns;
+        // However it ends without the answer: a late one is dropped, and its delete_id frees the id.
+        errdefer self.forget(callback);
+        try self.flushBlocking();
+        const deadline = sys.monoNs() +| self.roundtrip_limit_ns;
         var handled: u32 = 0;
         while (true) {
             while (try self.next()) |message| {
@@ -764,18 +765,13 @@ pub const Conn = struct {
                 // once the socket was empty (zui review 2026-12-11, ZUI-16). The clock is read
                 // every 64 events, so a flood isn't slowed by it.
                 handled +%= 1;
-                if (handled % 64 == 0 and sys.monoNs() >= deadline) return self.gaveUp(callback);
+                if (handled % 64 == 0 and sys.monoNs() >= deadline) return error.Timeout;
             }
             const now = sys.monoNs();
-            if (now >= deadline) return self.gaveUp(callback);
+            if (now >= deadline) return error.Timeout;
             var fds = [_]linux.pollfd{.{ .fd = self.fd, .events = linux.POLL.IN, .revents = 0 }};
             try sys.poll(&fds, deadline - now);
         }
-    }
-
-    fn gaveUp(self: *Conn, callback: u32) Error {
-        self.forget(callback);
-        return error.Timeout;
     }
 };
 

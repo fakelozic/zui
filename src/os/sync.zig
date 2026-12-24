@@ -48,11 +48,15 @@ pub fn Queue(comptime T: type, comptime capacity: usize) type {
 
         /// Makes the wake descriptor (an eventfd, close-on-exec, nonblocking).
         pub fn openWake(self: *Self) sys.Error!void {
+            self.mutex.lock();
+            defer self.mutex.unlock();
             if (self.wake_fd < 0) self.wake_fd = try sys.eventFd();
         }
 
-        /// Closes the wake descriptor. No thread may push after this.
+        /// Closes the wake descriptor. A push from then on wakes nobody.
         pub fn closeWake(self: *Self) void {
+            self.mutex.lock();
+            defer self.mutex.unlock();
             if (self.wake_fd >= 0) sys.close(self.wake_fd);
             self.wake_fd = -1;
         }
@@ -67,14 +71,14 @@ pub fn Queue(comptime T: type, comptime capacity: usize) type {
         /// `limit` waiting it refuses. False if it didn't fit.
         pub fn pushBelow(self: *Self, item: T, limit: usize) bool {
             self.mutex.lock();
-            const fits = self.len < @min(limit, capacity);
-            if (fits) {
-                self.items[(self.head + self.len) % capacity] = item;
-                self.len += 1;
-            }
-            self.mutex.unlock();
-            if (fits and self.wake_fd >= 0) sys.wake(self.wake_fd);
-            return fits;
+            defer self.mutex.unlock();
+            if (self.len >= @min(limit, capacity)) return false;
+            self.items[(self.head + self.len) % capacity] = item;
+            self.len += 1;
+            // Under the lock: after it, `closeWake` may have closed this number and another thread
+            // opened something else as it (zui review 2026-12-24, OW-4). An eventfd never blocks here.
+            if (self.wake_fd >= 0) sys.wake(self.wake_fd);
+            return true;
         }
 
         /// Adds `item` at the back. False if the queue is full.
