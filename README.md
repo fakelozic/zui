@@ -101,13 +101,13 @@ There is no X11, Windows, macOS or iOS version. The [roadmap](NEXT_PLAN.md) says
 
 On Linux:
 
-- [RyOS](https://github.com/fakelozic/ryos/tree/main/apps) uses zui in seven standalone
+- [RyOS](https://github.com/fakelozic/ryos/tree/main/apps) uses zui in eight standalone
   desktop apps, including Buzz, a file manager with previews, drag and drop and a
   separate Details window. The desktop shell has its own rendering code.
-- [lull](https://github.com/fakelozic/lull) uses zui for its window, floating timer,
-  tray and media keys. The [porting guide](docs/porting.md) walks through the migration,
-  which removed about 5,000 lines from the app. Work on the port brought full-frame
-  rendering time down from 66 ms to 17.5 ms.
+- [Lull](https://github.com/fakelozic/ryos/tree/main/apps/lull), one of them, uses zui for
+  its window, floating timer, tray and media keys. The [porting guide](docs/porting.md) walks
+  through the migration, which removed about 5,000 lines from the app. Work on the port
+  brought full-frame rendering time down from 66 ms to 17.5 ms.
 - [tape](https://github.com/fakelozic/tape) uses the OS, keyboard and PNG modules.
   It keeps its own OpenGL window so libmpv can render video into it.
 
