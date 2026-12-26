@@ -5,6 +5,8 @@ Every change an app might notice, newest first. Breaking changes say how to migr
 
 ## 0.2.0-dev (unreleased)
 
+- Fonts in a collection (`.ttc`) are read: `Fonts.addFace`, `Font.initFace`. `text.desktop.load` uses them by itself: on
+  Arch, where Inter is one, apps had Noto Sans instead of the desktop's font.
 - `Ui.windowButtons`: minimize, maximize and close for an app with a title bar of its own, in the same place and of the same
   size in every app. Without a `Ui`: `ui.WindowButtons` and `ui.window_buttons.draw`.
 - `os.spawn.openMore` lets a program that serves many others have as many files open as the system allows. What it starts

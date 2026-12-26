@@ -31,7 +31,8 @@ file states.
 The fonts are borrowed bytes; zui never copies them. A font can be embedded with `@embedFile`
 or mapped from disk: `text.system.first(&text.system.sans)` maps the first of the usual sans
 fonts (Inter, Noto Sans, DejaVu Sans) that parses, read-only and private, and gives its path for
-the log. A font file must be a plain file of at most 16 MB. Keep the mapping as long as the
+the log. A file with several fonts in it (a collection, `.ttc`) works too: `fonts.addFace(bytes, 3)`
+takes its fourth. A font file must be a plain file of at most 16 MB. Keep the mapping as long as the
 fonts use it; an app that falls back to an embedded face when none is found never fails here.
 
 ### The desktop's own fonts

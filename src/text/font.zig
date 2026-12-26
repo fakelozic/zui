@@ -22,7 +22,7 @@ const std = @import("std");
 const read = @import("bytes.zig");
 const variable = @import("variable.zig");
 
-const table = read.table;
+const tableOf = read.tableOf;
 const byteAt = read.byteAt;
 const u16At = read.u16At;
 const i16At = read.i16At;
@@ -46,6 +46,8 @@ const most_depth = 8;
 /// bytes, which must outlive it.
 pub const Font = struct {
     data: []const u8,
+    /// Where this face's list of tables is in `data`: 0 unless it is one of a collection.
+    face: usize = 0,
     units_per_em: f32,
     long_loca: bool,
     glyph_count: u16,
@@ -67,14 +69,23 @@ pub const Font = struct {
     variation: ?variable.Variation = null,
 
     /// Reads the tables a font needs. Fails on anything that isn't a usable TrueType font.
+    /// Of a collection (`.ttc`), the first face.
     pub fn init(data: []const u8) Error!Font {
-        const head = try table(data, "head");
-        const maxp = try table(data, "maxp");
-        const hhea = try table(data, "hhea");
+        return initFace(data, 0);
+    }
+
+    /// Face `index` of a collection, a file with several fonts in it. A file with one font has only
+    /// face 0. A variable font in a collection is drawn at its defaults.
+    pub fn initFace(data: []const u8, index: u16) Error!Font {
+        const face = try read.faceAt(data, index);
+        const head = try tableOf(data, face, "head");
+        const maxp = try tableOf(data, face, "maxp");
+        const hhea = try tableOf(data, face, "hhea");
         const upem = try u16At(data, head + 18);
         if (upem < 16 or upem > 16384) return error.BadFont;
         var font: Font = .{
             .data = data,
+            .face = face,
             .units_per_em = @floatFromInt(upem),
             .long_loca = try i16At(data, head + 50) != 0,
             .glyph_count = try u16At(data, maxp + 4),
@@ -83,13 +94,13 @@ pub const Font = struct {
             .descender = @floatFromInt(try i16At(data, hhea + 6)),
             .weight = 400,
             .head = head,
-            .loca = try table(data, "loca"),
-            .glyf = try table(data, "glyf"),
-            .hmtx = try table(data, "hmtx"),
+            .loca = try tableOf(data, face, "loca"),
+            .glyf = try tableOf(data, face, "glyf"),
+            .hmtx = try tableOf(data, face, "hmtx"),
             .cmap = 0,
             .cmap_format = 0,
         };
-        if (table(data, "OS/2")) |os2| {
+        if (tableOf(data, face, "OS/2")) |os2| {
             font.weight = u16At(data, os2 + 4) catch 400;
             const selection = try u16At(data, os2 + 62);
             if (selection & (1 << 7) != 0) {
@@ -97,7 +108,7 @@ pub const Font = struct {
                 font.descender = @floatFromInt(try i16At(data, os2 + 70));
             }
         } else |_| {}
-        try font.findCmap(try table(data, "cmap"));
+        try font.findCmap(try tableOf(data, face, "cmap"));
         return font;
     }
 
@@ -639,11 +650,16 @@ pub const Kerning = struct {
 
     /// The kerning of a font's bytes, or null if it has none (or it can't be read).
     pub fn init(data: []const u8) ?Kerning {
-        return initGpos(data) catch null;
+        return initGpos(data, read.faceAt(data, 0) catch return null) catch null;
     }
 
-    fn initGpos(data: []const u8) Error!?Kerning {
-        const gpos = table(data, "GPOS") catch return null;
+    /// The kerning of a font that was read, also of one in a collection.
+    pub fn of(font: *const Font) ?Kerning {
+        return initGpos(font.data, font.face) catch null;
+    }
+
+    fn initGpos(data: []const u8, face: usize) Error!?Kerning {
+        const gpos = tableOf(data, face, "GPOS") catch return null;
         var k: Kerning = .{ .data = data };
         const features = gpos + try u16At(data, gpos + 6);
         const lookups = gpos + try u16At(data, gpos + 8);

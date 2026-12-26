@@ -2,7 +2,8 @@
 //! at every start (42 on a processor that was asleep), and the answer is nearly always the same.
 //!
 //! One small file, `zui/fonts` in the person's cache folder, is shared by all of a person's zui
-//! apps: a line for each question (a fontconfig pattern) with the file that was its answer. The
+//! apps: a line for each question (a fontconfig pattern) with the file that was its answer, and which
+//! face of it. The
 //! answers are used only while everything they came from is as it was:
 //!
 //! - fontconfig's settings, its own caches and the folders fonts are in. Whatever installs a font
@@ -24,13 +25,15 @@ const Hash = std.hash.Wyhash;
 const day_ns: u64 = std.time.ns_per_day;
 /// The most the file may be: some 40 answers.
 const max_bytes = 8192;
-const mark = "zui fonts 1";
+const mark = "zui fonts 2";
 
 /// One answer: a font file and its family's name.
 pub const Answer = struct {
     /// The question's number (`Kept.question`).
     question: u64,
     path: []const u8,
+    /// Which face of the file: above 0 in a collection.
+    index: u16 = 0,
     family: []const u8,
     /// The font file as it was when the answer came (`versionOf`).
     version: u64,
@@ -105,7 +108,7 @@ pub const Kept = struct {
         for (fresh) |a| {
             // A name that would break the line isn't kept.
             if (std.mem.findAny(u8, a.path, "\t\n") != null or std.mem.findAny(u8, a.family, "\t\n") != null) continue;
-            put(&w, "{x} {x} {s}\t{s}\n", .{ a.question, a.version, a.family, a.path });
+            put(&w, "{x} {x} {x} {s}\t{s}\n", .{ a.question, a.version, a.index, a.family, a.path });
         }
         var lines = std.mem.splitScalar(u8, k.buf[k.from..k.to], '\n');
         next: while (lines.next()) |line| {
@@ -140,12 +143,13 @@ fn number(text: []const u8) ?u64 {
     return std.fmt.parseInt(u64, text, 16) catch null;
 }
 
-/// A line: the question, the file's version, the family, a tab and the path.
+/// A line: the question, the file's version, the face in it, the family, a tab and the path.
 fn answerOf(line: []const u8) ?Answer {
     const asked, const a = std.mem.cutScalar(u8, line, ' ') orelse return null;
     const version, const b = std.mem.cutScalar(u8, a, ' ') orelse return null;
-    const family, const path = std.mem.cutScalar(u8, b, '\t') orelse return null;
-    return .{ .question = number(asked) orelse return null, .version = number(version) orelse return null, .family = family, .path = path };
+    const index, const c = std.mem.cutScalar(u8, b, ' ') orelse return null;
+    const family, const path = std.mem.cutScalar(u8, c, '\t') orelse return null;
+    return .{ .question = number(asked) orelse return null, .version = number(version) orelse return null, .index = std.math.cast(u16, number(index) orelse return null) orelse return null, .family = family, .path = path };
 }
 
 /// The versions of everything that decides which font is found, as one number.
@@ -210,7 +214,7 @@ test "answers are kept, added to and found again, and no others" {
     const one = k.question("Inter:weight=bold");
     const two = k.question("Hack:weight=bold");
     try testing.expect(one != two and k.find(one) == null);
-    k.add(&.{.{ .question = one, .path = "/a b/c.ttf", .family = "In ter", .version = 7 }});
+    k.add(&.{.{ .question = one, .path = "/a b/c.ttf", .index = 12, .family = "In ter", .version = 7 }});
     k.open(env, 200);
     try testing.expectEqual(100, k.since);
     k.add(&.{.{ .question = two, .path = "/d.ttf", .family = "", .version = 8 }});
@@ -219,6 +223,8 @@ test "answers are kept, added to and found again, and no others" {
     try testing.expectEqualStrings("/a b/c.ttf", a.path);
     try testing.expectEqualStrings("In ter", a.family);
     try testing.expectEqual(7, a.version);
+    try testing.expectEqual(12, a.index);
+    try testing.expectEqual(0, k.find(two).?.index);
     try testing.expectEqualStrings("/d.ttf", k.find(two).?.path);
     try testing.expect(k.find(one +% 1) == null);
     // A new answer takes the old one's place.

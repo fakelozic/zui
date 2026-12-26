@@ -7,11 +7,26 @@ const std = @import("std");
 /// The one way a font can be wrong.
 pub const Error = error{BadFont};
 
-/// Where the table `tag` starts.
+/// Where the table `tag` starts, in a file of one font.
 pub fn table(data: []const u8, tag: *const [4]u8) Error!usize {
-    const count = try u16At(data, 4);
+    return tableOf(data, 0, tag);
+}
+
+/// Where the list of tables is for face `index` of a file: a file of one font has it at the start, and a
+/// collection (`.ttc`) one for each of its faces. A face the file doesn't have is an error.
+pub fn faceAt(data: []const u8, index: u16) Error!usize {
+    if (data.len < 4 or !std.mem.eql(u8, data[0..4], "ttcf")) return if (index == 0) 0 else error.BadFont;
+    if (index >= try u32At(data, 8)) return error.BadFont;
+    const at = try u32At(data, 12 + @as(usize, index) * 4);
+    return if (at < data.len) at else error.BadFont;
+}
+
+/// Where the table `tag` starts, for the face whose list of tables is at `face` (`faceAt`). Tables are
+/// counted from the start of the file, in a collection too, where faces may share them.
+pub fn tableOf(data: []const u8, face: usize, tag: *const [4]u8) Error!usize {
+    const count = try u16At(data, face + 4);
     for (0..count) |i| {
-        const record = 12 + i * 16;
+        const record = face + 12 + i * 16;
         if (record + 16 > data.len) return error.BadFont;
         if (std.mem.eql(u8, data[record..][0..4], tag)) {
             const offset = try u32At(data, record + 8);

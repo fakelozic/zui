@@ -56,6 +56,11 @@ pub const Face = struct {
         return .of(try .init(data));
     }
 
+    /// Face `index` of a collection (`Font.initFace`), from bytes that must outlive the face.
+    pub fn initFace(data: []const u8, index: u16) font_mod.Error!Face {
+        return .of(try .initFace(data, index));
+    }
+
     /// One instance of a variable font (`Font.initVariable`), from bytes that must outlive the
     /// face. Any number of faces can share the same bytes.
     pub fn initVariable(data: []const u8, settings: []const variable.Coordinate) variable.Error!Face {
@@ -63,7 +68,7 @@ pub const Face = struct {
     }
 
     fn of(font: Font) Face {
-        return .{ .font = font, .kerning = Kerning.init(font.data), .digit_advance = widestDigit(&font), .serial = memo.serial() };
+        return .{ .font = font, .kerning = Kerning.of(&font), .digit_advance = widestDigit(&font), .serial = memo.serial() };
     }
 
     fn widestDigit(font: *const Font) f32 {
@@ -133,9 +138,16 @@ pub const Fonts = struct {
     emoji: ?*emoji_mod.EmojiFont = null,
 
     /// Adds a face from font bytes (which must outlive `Fonts`) and returns its id.
+    /// Of a collection (`.ttc`), the first face.
     pub fn add(f: *Fonts, data: []const u8) (font_mod.Error || error{TooManyFaces})!FaceId {
+        return f.addFace(data, 0);
+    }
+
+    /// Adds face `index` of a collection, a file with several fonts in it, such as a family with all
+    /// its weights. fontconfig's `%{index}` is this number.
+    pub fn addFace(f: *Fonts, data: []const u8, index: u16) (font_mod.Error || error{TooManyFaces})!FaceId {
         if (f.count == max_faces) return error.TooManyFaces;
-        f.faces[f.count] = try Face.init(data);
+        f.faces[f.count] = try Face.initFace(data, index);
         f.count += 1;
         return f.count - 1;
     }

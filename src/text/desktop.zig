@@ -170,7 +170,7 @@ fn loadWith(kept: *const kept_mod.Kept, fonts: *layout.Fonts, env: sys.Environ, 
         errdefer for (found[i + 1 .. roles.len]) |rest| if (rest) |g| g.mapped.unmap();
         const got = f orelse fallback(r.kind) orelse return error.NoFont;
         errdefer got.mapped.unmap();
-        try add(fonts, got.mapped.data, r.weight orelse settings.of(r.kind).weight);
+        try add(fonts, got.mapped.data, got.index, r.weight orelse settings.of(r.kind).weight);
         loaded.setName(i, got.family());
     }
     return loaded;
@@ -221,7 +221,7 @@ fn findEmojiWith(kept: *const kept_mod.Kept, env: sys.Environ, limit: u64, commo
         remember(kept, &.{question}, &.{null}, &.{found});
     }
     if (found) |f| {
-        if (layout.EmojiFont.usable(f.mapped.data)) return f.mapped.data;
+        if (f.index == 0 and layout.EmojiFont.usable(f.mapped.data)) return f.mapped.data;
         f.mapped.unmap();
     }
     for (common) |path| {
@@ -237,7 +237,9 @@ fn recall(kept: *const kept_mod.Kept, question: u64) ?Found {
     const a = kept.find(question) orelse return null;
     const path = sys.Path.from(a.path) catch return null;
     if (kept_mod.versionOf(path.z()) != a.version) return null;
-    return .of(mapFont(path.z()) orelse return null, a.family);
+    var found: Found = .of(mapFont(path.z(), a.index) orelse return null, a.family);
+    found.index = a.index;
+    return found;
 }
 
 /// Keeps the answers that were asked for and came.
@@ -251,14 +253,19 @@ fn remember(kept: *const kept_mod.Kept, questions: []const u64, known: []const ?
         const got = &f.*.?;
         const path = got.path orelse continue;
         const version = kept_mod.versionOf(path) orelse continue;
-        fresh[n] = .{ .question = q, .path = path, .family = got.family(), .version = version };
+        fresh[n] = .{ .question = q, .path = path, .index = got.index, .family = got.family(), .version = version };
         n += 1;
     }
     if (n > 0) kept.add(fresh[0..n]);
 }
 
-/// A face from a mapped file: a variable font at the asked weight, a static one as it is.
-fn add(fonts: *layout.Fonts, data: []const u8, weight: u16) !void {
+/// A face from a mapped file: a variable font at the asked weight, a static one as it is. A collection
+/// has a face for each weight, and fontconfig named the one.
+fn add(fonts: *layout.Fonts, data: []const u8, index: u16, weight: u16) !void {
+    if (index > 0) {
+        _ = try fonts.addFace(data, index);
+        return;
+    }
     if (fonts.addVariable(data, &.{.wght(@floatFromInt(weight))})) |_| return else |_| {}
     _ = try fonts.add(data);
 }
@@ -447,6 +454,8 @@ fn writeName(w: *std.Io.Writer, family: []const u8) std.Io.Writer.Error!void {
 /// A font file, mapped, and its family's name.
 const Found = struct {
     mapped: system.Mapped,
+    /// Which face of the file: above 0 in a collection.
+    index: u16 = 0,
     /// Where it is, for one that was asked for and is to be kept.
     path: ?[:0]const u8 = null,
     name_buf: [max_name]u8 = undefined,
@@ -477,8 +486,7 @@ const Ask = struct {
         var fds: [2]sys.fd_t = undefined;
         _ = sys.check(linux.pipe2(&fds, .{ .CLOEXEC = true })) catch return .{};
         defer sys.close(fds[1]);
-        // The face's index and its file: an index above 0 is a face of a collection, which
-        // `Font` doesn't read.
+        // The face's index and its file: an index above 0 is a face of a collection.
         const pid = spawn.spawn(program.z(), &.{ "fc-match", "-f", "%{index}:%{family[0]}:%{file}", pat }, .{ .environ = env, .stdout = fds[1] }) catch {
             sys.close(fds[0]);
             return .{};
@@ -532,15 +540,16 @@ const Ask = struct {
         if (exit) |e| if (!e.success()) return null;
         const line = std.mem.trim(u8, buf[0..len], " \n");
         const index, const rest = std.mem.cutScalar(u8, line, ':') orelse return null;
-        // The low half is the face in a collection, and only the first is read. The high half names a variable font's
-        // instance (its Bold, say); the font is set to the role's weight in any case.
-        if ((std.fmt.parseInt(u32, index, 10) catch return null) & 0xffff != 0) return null;
+        // The low half is the face in a collection. The high half names a variable font's instance (its Bold,
+        // say); the font is set to the role's weight in any case.
+        const face: u16 = @truncate(std.fmt.parseInt(u32, index, 10) catch return null);
         // A family may hold a colon; the path starts at the root.
         const end = std.mem.find(u8, rest, ":/") orelse return null;
         const got = rest[0..end];
         const file = rest[end + 1 ..];
         const path = sys.Path.from(file) catch return null;
-        var found: Found = .of(mapFont(path.z()) orelse return null, got);
+        var found: Found = .of(mapFont(path.z(), face) orelse return null, got);
+        found.index = face;
         const at = paths.end;
         if (paths.print("{s}\x00", .{file})) found.path = paths.buffer[at .. paths.end - 1 :0] else |_| paths.end = at;
         return found;
@@ -553,10 +562,10 @@ const Ask = struct {
     }
 };
 
-/// The file mapped, if it is a font `Font` reads.
-fn mapFont(path: [*:0]const u8) ?system.Mapped {
+/// The file mapped, if its face `index` is a font `Font` reads.
+fn mapFont(path: [*:0]const u8, index: u16) ?system.Mapped {
     const mapped = system.map(path) orelse return null;
-    _ = font_mod.Font.init(mapped.data) catch {
+    _ = font_mod.Font.initFace(mapped.data, index) catch {
         mapped.unmap();
         return null;
     };
@@ -942,7 +951,28 @@ test "a family's name may hold a colon" {
     try testing.expectEqualStrings("Some: Sans", loaded.family(0));
 }
 
-test "answers that can't be used: a failure, a collection's second face, a file that isn't a font, no file" {
+test "a family in one file: each role gets its own face of the collection, also from a kept answer" {
+    const both = try @import("collection_tests.zig").make(testing.allocator, &.{ inter_medium, inter_bold });
+    defer testing.allocator.free(both);
+    var f: Fake = undefined;
+    try f.init("echo x >> \"$D/asked\"; case \"$3\" in *bold) i=1;; *) i=0;; esac; printf \"$i:Inter:%s\" \"$D/I.ttc\"");
+    defer f.deinit();
+    try f.setVar("XDG_CACHE_HOME", "/cache");
+    try f.tmp.dir.writeFile(testing.io, .{ .sub_path = "I.ttc", .data = both });
+    for (0..2) |_| {
+        var fonts: layout.Fonts = .{};
+        var loaded = try load(&fonts, f.env(), &.{ .{ .weight = 700 }, .{ .weight = 500 } }, limit_ns);
+        defer stopAll(&loaded.late);
+        try testing.expectEqualStrings("Inter", loaded.family(0));
+        try testing.expectEqual(700, fonts.get(0).font.weight);
+        try testing.expectEqual(500, fonts.get(1).font.weight);
+    }
+    // Asked for once each.
+    var buf: [64]u8 = undefined;
+    try testing.expectEqual(4, (try f.tmp.dir.readFile(testing.io, "asked", &buf)).len);
+}
+
+test "answers that can't be used: a failure, a face the file doesn't have, a file that isn't a font, no file" {
     for ([_][]const u8{
         "exit 1",
         "printf '1:Some:%s' \"$D/R.ttf\"",

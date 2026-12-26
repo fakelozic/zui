@@ -121,5 +121,6 @@ test {
     _ = @import("tests.zig");
     _ = @import("emoji_tests.zig");
     _ = @import("variable_tests.zig");
+    _ = @import("collection_tests.zig");
     _ = @import("docs_test.zig");
 }
