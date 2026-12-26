@@ -27,7 +27,7 @@ integration and GPU rendering.
 
 | Module | Root | Imports | What is in it |
 |---|---|---|---|
-| `os` | `src/os/root.zig` | (none; `build_options` for the fuzz rounds) | `sys` (system calls, `Path`, `Environ`, file versions, clocks, `poll`), `signals`, `spawn`, `private_file`, `sync` (`Mutex`, `Queue`), `crew` (`Crew`: helper threads for a large piece of work), `why` (`Why`), `load` (`Library`), `confine` (locking a process in), `log`, `fuzz` |
+| `os` | `src/os/root.zig` | (none; `build_options` for the fuzz rounds) | `sys` (system calls, `Path`, `Environ`, file versions, clocks, `poll`), `signals`, `spawn`, `private_file`, `zon` (`readable`: ZON from a file, before `std` parses it), `sync` (`Mutex`, `Queue`), `crew` (`Crew`: helper threads for a large piece of work), `why` (`Why`), `load` (`Library`), `confine` (locking a process in), `log`, `fuzz` |
 | `dbus` | `src/dbus/root.zig` | `os` | the D-Bus wire format and connection, the bus helpers, the portal's theme, the tray item with its menu, a fake bus for tests |
 | `wl` | `src/wl/root.zig` | `os` | the Wayland wire client, interface descriptors, zui's generated protocols, `Globals`, a fake compositor for tests |
 | `draw` | `src/draw/root.zig` | `draw_options` (generated) | colours, geometry, the draw list, damage, the CPU canvas, PNG and goldens |

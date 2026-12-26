@@ -19,6 +19,8 @@ pub const spawn = @import("spawn.zig");
 pub const confine = @import("confine.zig");
 /// Small files of the app's own: safe reads, atomic replaces, lock files.
 pub const private_file = @import("private_file.zig");
+/// `readable`: whether ZON from a file may go to the parser of `std`, which has no limit of its own.
+pub const zon = @import("zon.zig");
 /// A futex `Mutex`, a fixed-size `Queue` that wakes `poll`, a `Bell` and a `Counter`.
 pub const sync = @import("sync.zig");
 /// A few helper threads for one large piece of work now and then.
@@ -66,6 +68,7 @@ test {
     std.testing.refAllDecls(signals);
     std.testing.refAllDecls(spawn);
     std.testing.refAllDecls(private_file);
+    std.testing.refAllDecls(zon);
     std.testing.refAllDecls(sync);
     std.testing.refAllDecls(crew);
     std.testing.refAllDecls(why);
