@@ -105,3 +105,10 @@ One short page per big decision: the context, what was decided, and what follows
   against one shared painter and today's canvas, in memory, time and pixels.
 - [Is a shared GPU painter safe? 2026-12-24](research-2026-12-24-gpu-security.md) has the attacks on the first trial, what
   closed them, what stays, and what an app on the internet needs first.
+- [Blur, 2026-12-24](research-2026-12-24-blur.md) says who blurs what lies behind a window, and when glass can be read.
+- [Contrast, 2026-12-24](research-2026-12-24-contrast.md) measures the controls of both palettes in every state.
+- [Colour in zui, 2026-12-24](research-2026-12-24-zui-color.md) follows a colour from the theme to the screen.
+- [Colour across displays, 2026-12-24](research-2026-12-24-digital-color.md) explains why two screens differ, and how to check a palette on both.
+- [Shadows, 2026-12-24](research-2026-12-24-shadows.md) reviews how shadows are drawn, with the faults found then.
+- [Small icons, 2026-12-24](research-2026-12-24-icon-rendering.md) is about keeping them sharp at every size.
+- [Dialogs, permissions and errors, 2026-12-24](research-2026-12-24-dialog-copy.md) has the rules for the words in RyOS and its apps.
