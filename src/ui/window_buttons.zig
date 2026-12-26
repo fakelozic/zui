@@ -180,7 +180,7 @@ const Shown = struct {
     hits: [3]u32 = @splat(0),
 
     fn view(ui: *Ui, v: *Shown) void {
-        if (ui.windowButtons(v.window, .{ .ink = .white, .lit = .white, .plate = .hex(0x808080), .active = v.active })) |which| v.hits[@intFromEnum(which)] += 1;
+        if (ui.windowButtons(v.window, .{ .ink = .white, .lit = .white, .plate = .hex(0x808080), .active = v.active })) |which| v.hits[@backingInt(which)] += 1;
     }
 };
 

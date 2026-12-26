@@ -125,14 +125,19 @@ fn chunk(gpa: std.mem.Allocator, out: *std.ArrayList(u8), kind: *const [4]u8, da
     try out.appendSlice(gpa, &sum);
 }
 
-/// Decodes an 8-bit RGBA or RGB PNG, not interlaced (what `encode` writes). RGB comes back opaque. It takes at
-/// most about 4000 times the memory the file has, however big the picture says it is.
+/// Decodes a PNG that isn't interlaced: 8-bit RGBA (what `encode` writes) or RGB, or one with a palette of up to
+/// 256 colours. What has no alpha comes back opaque. It takes at most about 4000 times the memory the file has for
+/// those of 8 bits, and 32,000 times for a palette of two colours, however big the picture says it is.
 pub fn decode(gpa: std.mem.Allocator, data: []const u8) DecodeError!Picture {
     if (data.len < 8 or !std.mem.eql(u8, data[0..8], signature)) return error.NotPng;
     var at: usize = 8;
     var w: u32 = 0;
     var h: u32 = 0;
     var channels: usize = 0;
+    // A palette's bits for a pixel. 0: there is none.
+    var bits: u4 = 0;
+    var palette: [256][4]u8 = @splat(.{ 0, 0, 0, 255 });
+    var colors: usize = 0;
     var idat: std.ArrayList(u8) = .empty;
     defer idat.deinit(gpa);
     while (true) {
@@ -150,23 +155,38 @@ pub fn decode(gpa: std.mem.Allocator, data: []const u8) DecodeError!Picture {
             if (len != 13) return error.Corrupt;
             w = std.mem.readInt(u32, body[0..4], .big);
             h = std.mem.readInt(u32, body[4..8], .big);
-            if (body[8] != 8 or body[10] != 0 or body[11] != 0 or body[12] != 0) return error.Unsupported;
+            if (body[10] != 0 or body[11] != 0 or body[12] != 0) return error.Unsupported;
+            if (body[8] != 8 and body[9] != 3) return error.Unsupported;
             channels = switch (body[9]) {
                 6 => 4,
                 2 => 3,
+                3 => 1,
                 else => return error.Unsupported,
+            };
+            if (body[9] == 3) bits = switch (body[8]) {
+                1, 2, 4, 8 => |b| @intCast(b),
+                else => return error.Corrupt,
             };
             if (w == 0 or h == 0 or @as(u64, w) * h > 1 << 26) return error.Unsupported;
         } else if (std.mem.eql(u8, kind, "IDAT")) {
             try idat.appendSlice(gpa, body);
         } else if (std.mem.eql(u8, kind, "IEND")) {
             break;
+        } else if (bits > 0 and std.mem.eql(u8, kind, "PLTE")) {
+            if (len % 3 != 0 or len == 0 or len > 3 * 256 or colors > 0) return error.Corrupt;
+            colors = len / 3;
+            for (palette[0..colors], 0..) |*c, i| c[0..3].* = body[i * 3 ..][0..3].*;
+        } else if (bits > 0 and std.mem.eql(u8, kind, "tRNS")) {
+            // How much each of the first colours is seen.
+            if (len > colors) return error.Corrupt;
+            for (palette[0..len], body) |*c, a| c[3] = a;
         } else if (kind[0] & 0x20 == 0 and !std.mem.eql(u8, kind, "PLTE")) {
             // Its name says that the picture can't be read without it. A palette is only a hint here.
             return error.Unsupported;
         }
     }
-    const stride = @as(usize, w) * channels;
+    if (bits > 0 and colors == 0) return error.Corrupt;
+    const stride = if (bits > 0) (@as(usize, w) * bits + 7) / 8 else @as(usize, w) * channels;
     // Deflate packs 1032 bytes into one at best: less than that can't be the whole picture, and is seen
     // before room is made for it.
     if ((stride + 1) * h / 1032 > idat.items.len) return error.Corrupt;
@@ -196,6 +216,13 @@ pub fn decode(gpa: std.mem.Allocator, data: []const u8) DecodeError!Picture {
         }
         for (0..w) |x| {
             const out = rgba[(y * w + x) * 4 ..][0..4];
+            if (bits > 0) {
+                const bit = x * bits;
+                const i = cur[bit / 8] >> @intCast(8 - bits - bit % 8) & @as(u8, @intCast((@as(u16, 1) << bits) - 1));
+                if (i >= colors) return error.Corrupt;
+                out.* = palette[i];
+                continue;
+            }
             @memcpy(out[0..channels], cur[x * channels ..][0..channels]);
             if (channels == 3) out[3] = 255;
         }
@@ -216,6 +243,57 @@ test "a picture survives encoding and decoding" {
     defer pic.deinit(gpa);
     try std.testing.expectEqual(@as(u32, 7), pic.width);
     try std.testing.expectEqualSlices(u8, &px, pic.rgba);
+}
+
+test "a picture with a palette, of every depth" {
+    const gpa = std.testing.allocator;
+    for ([_]u4{ 1, 2, 4, 8 }) |bits| {
+        const w = 11;
+        const h = 3;
+        const n: usize = @min(@as(usize, 1) << bits, 200);
+        var out: std.ArrayList(u8) = .empty;
+        defer out.deinit(gpa);
+        try out.appendSlice(gpa, signature);
+        try chunk(gpa, &out, "IHDR", &.{ 0, 0, 0, w, 0, 0, 0, h, bits, 3, 0, 0, 0 });
+        var colors: [600]u8 = undefined;
+        for (&colors, 0..) |*c, i| c.* = @truncate(i * 7 + 3);
+        try chunk(gpa, &out, "PLTE", colors[0 .. n * 3]);
+        try chunk(gpa, &out, "tRNS", &.{ 0, 90 });
+        // Rows as they are, stored without packing them.
+        const stride = (w * @as(usize, bits) + 7) / 8;
+        var raw: [(w + 1) * h]u8 = @splat(0);
+        for (0..h) |y| for (0..w) |x| {
+            const bit = x * bits;
+            const v: u8 = @intCast((x * 5 + y) % n);
+            raw[y * (stride + 1) + 1 + bit / 8] |= v << @intCast(8 - bits - bit % 8);
+        };
+        const len: u16 = @intCast((stride + 1) * h);
+        var z: [7 + raw.len + 4]u8 = undefined;
+        z[0..3].* = .{ 0x78, 0x01, 1 };
+        std.mem.writeInt(u16, z[3..5], len, .little);
+        std.mem.writeInt(u16, z[5..7], ~len, .little);
+        @memcpy(z[7..][0..len], raw[0..len]);
+        std.mem.writeInt(u32, z[7 + len ..][0..4], std.hash.Adler32.hash(raw[0..len]), .big);
+        const before = out.items.len;
+        try chunk(gpa, &out, "IDAT", z[0 .. 11 + len]);
+        try chunk(gpa, &out, "IEND", "");
+        var p = try decode(gpa, out.items);
+        defer p.deinit(gpa);
+        for (0..h) |y| for (0..w) |x| {
+            const v = (x * 5 + y) % n;
+            const a: u8 = if (v == 0) 0 else if (v == 1) 90 else 255;
+            try std.testing.expectEqualSlices(u8, &.{ colors[v * 3], colors[v * 3 + 1], colors[v * 3 + 2], a }, p.rgba[(y * w + x) * 4 ..][0..4]);
+        };
+        // A colour the palette doesn't have.
+        if (bits > 1) {
+            var few: std.ArrayList(u8) = .empty;
+            defer few.deinit(gpa);
+            try few.appendSlice(gpa, out.items[0 .. 8 + 25]);
+            try chunk(gpa, &few, "PLTE", colors[0..3]);
+            try few.appendSlice(gpa, out.items[before..]);
+            try std.testing.expectError(error.Corrupt, decode(gpa, few.items));
+        }
+    }
 }
 
 test "a damaged picture, one out of order, and one too big for its bytes are refused" {

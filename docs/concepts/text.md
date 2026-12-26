@@ -9,7 +9,7 @@ plainly, what it can't do.
 - **No complex scripts.** Arabic, Hebrew, Devanagari, Thai and others need shaping: letters
   change form and order. zui places one glyph per character, left to right. Text in these
   scripts will look wrong.
-- **No emoji until you ask for them**, and then only from a font with `COLR` pictures: see
+- **No emoji until you ask for them**, and then only from a font with colour pictures: see
   [Emoji](#emoji).
 - **No font fallback**, apart from emoji. A character missing from the font draws as the font's
   "missing" glyph. Nothing looks in other fonts.
@@ -246,12 +246,12 @@ monospace font an emoji is exactly two cells wide. Emoji fade with the text's al
 doesn't touch them, except the few parts a font leaves to it. They sit on whole pixels, so one looks the same wherever it stands.
 
 **What can be drawn:** fonts with `COLR` pictures over TrueType outlines, version 1 (every paint and
-blend mode) and version 0 (flat layers). Noto Color Emoji is one in the form Fedora installs, as
-`Noto-COLRv1.ttf`. What can't:
+blend mode) and version 0 (flat layers), and fonts that keep each picture as a small PNG file (`CBLC`
+and `CBDT`). Noto Color Emoji comes in both forms: Fedora installs the first as `Noto-COLRv1.ttf`; Arch,
+Debian and Ubuntu the second as `NotoColorEmoji.ttf`. The first is sharp at every size. The pictures of the
+second are 136 pixels wide, so emoji larger than that get soft. What can't:
 
-- **Bitmap and SVG fonts** (`CBDT`, `sbix`, `SVG`). Several distributions install Noto in its `CBDT`
-  form, `NotoColorEmoji.ttf`. If there is no other, emoji stay boxes there; an app that must have them
-  ships a font.
+- **Other kinds of pictures** (`sbix`, `SVG`). With only such a font, emoji stay boxes.
 - **Variable colour fonts** are drawn at their defaults, and with their first palette.
 - **Contextual rules** of the font's `GSUB` table: only its ligatures are used, which hold all of
   Unicode's sequences. A pair of flag letters that is no flag is two letters, where Noto would like a

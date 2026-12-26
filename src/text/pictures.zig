@@ -152,7 +152,7 @@ pub const Pictures = struct {
         if (need > limits.bytes / @sizeOf(u32)) return p.refuse(limits, key);
         if (!p.room(limits, need)) return null;
         const px = p.block[p.used..][0..need];
-        font.pictures.paint(limits.gpa, &font.font, glyph, &job, px) catch |err| switch (err) {
+        font.paint(limits.gpa, glyph, &job, px) catch |err| switch (err) {
             // There may be some next time.
             error.OutOfMemory => return null,
             error.BadFont => return p.refuse(limits, key),

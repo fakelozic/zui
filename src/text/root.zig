@@ -29,6 +29,8 @@ pub const desktop = @import("desktop.zig");
 pub const emoji = @import("emoji.zig");
 /// The colour glyphs of a font: reading and painting them.
 pub const colr = @import("colr.zig");
+/// Colour glyphs that a font keeps as small PNG files.
+pub const strikes = @import("strikes.zig");
 /// The cache of painted emoji, part of the glyph cache.
 pub const pictures = @import("pictures.zig");
 /// A font's family name from its own file.

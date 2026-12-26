@@ -1,8 +1,8 @@
 //! Tests of emoji: which characters are one, their widths, drawing them through a replay, the cache of
 //! painted pictures, the goldens, and the fuzz test for damaged colour fonts.
 //!
-//! The fonts are made by `testing/emoji_fonts.py`: some 30 of Noto's emoji, and squares painted with
-//! every kind of paint and blend mode the format has.
+//! The fonts are made by `testing/emoji_fonts.py`: some 30 of Noto's emoji, a few of them as small PNG files, and
+//! squares painted with every kind of paint and blend mode the format has.
 
 const std = @import("std");
 const testing = std.testing;
@@ -19,6 +19,7 @@ const Color = draw.Color;
 const EmojiFont = emoji.EmojiFont;
 const inter_medium = @embedFile("inter_medium");
 const noto = @embedFile("testing/NotoEmoji-subset.ttf");
+const strikes = @embedFile("testing/NotoStrikes-subset.ttf");
 const paints = @embedFile("testing/ColorPaints.ttf");
 
 const family = "👨\u{200d}👩\u{200d}👧";
@@ -302,7 +303,43 @@ test "emoji: with no font to use, all is as if none was asked for" {
         try testing.expectEqual(layout.measure(&none, .{ .size = 13 }, words), layout.measure(&fonts, .{ .size = 13 }, words));
     }
     try testing.expectEqual(1, asked.load(.monotonic));
-    try testing.expect(EmojiFont.usable(noto) and !EmojiFont.usable(inter_medium));
+    try testing.expect(EmojiFont.usable(noto) and EmojiFont.usable(strikes) and !EmojiFont.usable(inter_medium));
+}
+
+test "emoji: a font of small pictures has the same ones, in the same places" {
+    var fonts: [2]layout.Fonts = @splat(.{});
+    var font = [_]EmojiFont{ .init(noto), .init(strikes) };
+    for (&fonts, &font) |*f, *e| {
+        _ = try f.add(inter_medium);
+        f.emoji = e;
+    }
+    // It has no outlines, so it is no font for letters.
+    try testing.expectError(error.BadFont, font_mod.Font.init(strikes));
+    var buf: [2][256]u8 = undefined;
+    const words = "Hey 😀 ❤ ❤\u{fe0f} 👍🏽 👩\u{200d}👧 🇫🇷 1\u{fe0f}\u{20e3} 1";
+    try testing.expectEqualStrings(try pieces(&fonts[0], words, &buf[0]), try pieces(&fonts[1], words, &buf[1]));
+    var cache: cache_mod.GlyphCache = try .init(testing.allocator, .{});
+    defer cache.deinit();
+    for ([_]f32{ 11, 14, 28, 109, 160 }) |px| for ([_]u21{ '😀', '🔥', '🍕' }) |c| {
+        var at: [2][4]f32 = undefined;
+        var color: [2][4]f32 = undefined;
+        for (&font, &at, &color) |*e, *a, *mean| {
+            const f = e.open().?;
+            const p = cache.picture(f, px, f.font.glyphIndex(c), .black).?;
+            a.* = .{ @floatFromInt(p.left), @floatFromInt(p.top), @floatFromInt(p.left + @as(i32, @intCast(p.w))), @floatFromInt(p.top + @as(i32, @intCast(p.h))) };
+            var sum: @Vector(4, f32) = @splat(0);
+            for (p.pixels) |v| {
+                const b: @Vector(4, u8) = @bitCast(v);
+                // Premultiplied: no colour is brighter than it is solid.
+                try testing.expect(@reduce(.Max, b) == b[3]);
+                sum += @floatFromInt(b);
+            }
+            mean.* = sum / @as(@Vector(4, f32), @splat(px * px));
+        }
+        // Drawn by the same people twice, not to the pixel.
+        for (at[0], at[1]) |a, b| try testing.expectApproxEqAbs(a, b, 1.5 + px * 0.04);
+        for (color[0], color[1]) |a, b| try testing.expectApproxEqAbs(a, b, 14);
+    };
 }
 
 // ── Drawing ─────────────────────────────────────────────────────────────────────────────────
@@ -610,6 +647,28 @@ test "golden: emoji among letters at 1×, 1.5× and 2×" {
     }
 }
 
+test "golden: emoji from a font of small pictures, smaller, as large as they are, and larger" {
+    var font: EmojiFont = .init(strikes);
+    var fonts: layout.Fonts = .{};
+    _ = try fonts.add(inter_medium);
+    fonts.emoji = &font;
+    var cache: cache_mod.GlyphCache = try .init(testing.allocator, .{});
+    defer cache.deinit();
+    var r: render.Renderer = .{ .fonts = &fonts, .cache = &cache };
+    var l: draw.List = .init(testing.allocator);
+    defer l.deinit();
+    try l.element(1);
+    const words = "Hey 😀 ❤\u{fe0f} 👍🏽 🔥 🍕 🇫🇷 1\u{fe0f}\u{20e3}";
+    var y: f32 = 6;
+    for ([_]f32{ 13, 20, 32 }) |size| {
+        _ = try render.addText(&l, &fonts, .{ .size = size }, 10, y, Color.hex(0xf2f2f5), words, null);
+        y += size * 1.6;
+    }
+    _ = try render.addText(&l, &fonts, .{ .size = 109 }, 10, 116, .white, "😀", null);
+    _ = try render.addText(&l, &fonts, .{ .size = 170 }, 160, 100, .white, "🔥", null);
+    try golden("text-emoji-strikes", &l, &r, 400, 310, .one);
+}
+
 test "golden: every kind of paint and every blend mode" {
     var font: EmojiFont = .init(paints);
     var fonts: layout.Fonts = .{};
@@ -748,7 +807,7 @@ const Guard = struct {
     }
 };
 
-var fuzz_font: [@max(noto.len, paints.len)]u8 = undefined;
+var fuzz_font: [@max(noto.len, strikes.len, paints.len)]u8 = undefined;
 
 /// Everything emoji do with a font: read it, find the sequences, measure, and paint some of it.
 fn exercise(data: []const u8, glyphs: []const u16) !void {
@@ -775,7 +834,7 @@ fn exercise(data: []const u8, glyphs: []const u16) !void {
 
 fn mutate(rnd: std.Random, data: []u8) void {
     // Mostly in the tables that say what to paint, and near the start of them.
-    const tags = [_]*const [4]u8{ "COLR", "COLR", "COLR", "CPAL", "GSUB", "cmap", "glyf", "loca" };
+    const tags = [_]*const [4]u8{ "COLR", "COLR", "COLR", "CPAL", "GSUB", "cmap", "glyf", "loca", "CBLC", "CBLC", "CBDT" };
     for (0..1 + rnd.uintLessThan(usize, 12)) |_| {
         const table = @import("bytes.zig").table(data, tags[rnd.uintLessThan(usize, tags.len)]) catch 0;
         const reach: usize = switch (rnd.uintLessThan(u8, 3)) {
@@ -801,7 +860,7 @@ test "fuzz: damaged emoji fonts never crash, hang or fill the memory (determinis
     const rnd = prng.random();
     for (0..@import("build_options").fuzz_rounds) |i| {
         // The small one is the one where a hit counts.
-        const from: []const u8 = if (i % 4 == 0) noto else paints;
+        const from: []const u8 = if (i % 4 == 0) noto else if (i % 4 == 1) strikes else paints;
         const data = fuzz_font[0..from.len];
         @memcpy(data, from);
         mutate(rnd, data);

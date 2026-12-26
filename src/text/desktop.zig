@@ -155,7 +155,7 @@ fn loadWith(kept: *const kept_mod.Kept, fonts: *layout.Fonts, env: sys.Environ, 
         var buf: [1024]u8 = undefined;
         const pat = pattern(r, &settings, &buf) orelse continue;
         q.* = kept.question(pat);
-        k.* = recall(kept, q.*);
+        k.* = recall(kept, q.*, .letters);
         if (k.* == null) a.* = .start(env, pat);
     }
     var loaded: Loaded = .{};
@@ -164,7 +164,7 @@ fn loadWith(kept: *const kept_mod.Kept, fonts: *layout.Fonts, env: sys.Environ, 
     var found: [most]?Found = undefined;
     var room: [2 * linux.PATH_MAX]u8 = undefined;
     var paths: std.Io.Writer = .fixed(&room);
-    for (asks[0..roles.len], known[0..roles.len], found[0..roles.len]) |a, k, *f| f.* = k orelse a.finish(deadline, &loaded, &paths);
+    for (asks[0..roles.len], known[0..roles.len], found[0..roles.len]) |a, k, *f| f.* = k orelse a.finish(.letters, deadline, &loaded, &paths);
     remember(kept, questions[0..roles.len], known[0..roles.len], found[0..roles.len]);
     for (roles, found[0..roles.len], 0..) |r, f, i| {
         errdefer for (found[i + 1 .. roles.len]) |rest| if (rest) |g| g.mapped.unmap();
@@ -210,14 +210,13 @@ fn findEmojiWith(kept: *const kept_mod.Kept, env: sys.Environ, limit: u64, commo
     // The generic family alone: the desktop's settings name no emoji font.
     const pat = "emoji";
     const question = kept.question(pat);
-    var found: ?Found = recall(kept, question);
+    var found: ?Found = recall(kept, question, .pictures);
     if (found == null) {
         var loaded: Loaded = .{};
         var room: [linux.PATH_MAX + 1]u8 = undefined;
         var paths: std.Io.Writer = .fixed(&room);
-        found = Ask.start(env, pat).finish(sys.monoNs() + limit, &loaded, &paths);
-        // Kept also when its pictures are of a kind this can't draw, so that it isn't asked for each
-        // time. (A file with no TrueType outlines at all is no answer, here as in `load`.)
+        found = Ask.start(env, pat).finish(.pictures, sys.monoNs() + limit, &loaded, &paths);
+        // Kept also when its pictures are of a kind this can't draw, so that it isn't asked for each time.
         remember(kept, &.{question}, &.{null}, &.{found});
     }
     if (found) |f| {
@@ -233,11 +232,11 @@ fn findEmojiWith(kept: *const kept_mod.Kept, env: sys.Environ, limit: u64, commo
 }
 
 /// The font a kept answer names, if its file is still the one it was.
-fn recall(kept: *const kept_mod.Kept, question: u64) ?Found {
+fn recall(kept: *const kept_mod.Kept, question: u64, wanted: Wanted) ?Found {
     const a = kept.find(question) orelse return null;
     const path = sys.Path.from(a.path) catch return null;
     if (kept_mod.versionOf(path.z()) != a.version) return null;
-    var found: Found = .of(mapFont(path.z(), a.index) orelse return null, a.family);
+    var found: Found = .of(mapFont(path.z(), a.index, wanted) orelse return null, a.family);
     found.index = a.index;
     return found;
 }
@@ -497,7 +496,7 @@ const Ask = struct {
     /// The file, mapped and parsed, or null. One not done by `deadline` (its answer read and its
     /// exit seen) is left running and put in `loaded.late`. Its path goes to `paths`; without room
     /// there it isn't kept.
-    fn finish(a: Ask, deadline: u64, loaded: *Loaded, paths: *std.Io.Writer) ?Found {
+    fn finish(a: Ask, wanted: Wanted, deadline: u64, loaded: *Loaded, paths: *std.Io.Writer) ?Found {
         const pid = a.pid orelse return null;
         // The reading end, until there is nothing more to read.
         var out = a.out;
@@ -548,7 +547,7 @@ const Ask = struct {
         const got = rest[0..end];
         const file = rest[end + 1 ..];
         const path = sys.Path.from(file) catch return null;
-        var found: Found = .of(mapFont(path.z(), face) orelse return null, got);
+        var found: Found = .of(mapFont(path.z(), face, wanted) orelse return null, got);
         found.index = face;
         const at = paths.end;
         if (paths.print("{s}\x00", .{file})) found.path = paths.buffer[at .. paths.end - 1 :0] else |_| paths.end = at;
@@ -562,14 +561,16 @@ const Ask = struct {
     }
 };
 
-/// The file mapped, if its face `index` is a font `Font` reads.
-fn mapFont(path: [*:0]const u8, index: u16) ?system.Mapped {
+/// What a font is looked for: letters need outlines, and pictures may do without.
+const Wanted = enum { letters, pictures };
+
+/// The file mapped, if its face `index` is a font that can be read for that.
+fn mapFont(path: [*:0]const u8, index: u16, wanted: Wanted) ?system.Mapped {
     const mapped = system.map(path) orelse return null;
-    _ = font_mod.Font.initFace(mapped.data, index) catch {
-        mapped.unmap();
-        return null;
-    };
-    return mapped;
+    if (font_mod.Font.initFace(mapped.data, index)) |_| return mapped else |_| {}
+    if (wanted == .pictures and index == 0 and layout.EmojiFont.usable(mapped.data)) return mapped;
+    mapped.unmap();
+    return null;
 }
 
 /// Without fontconfig: a common file, and for monospace the text font rather than nothing.
@@ -919,11 +920,11 @@ test "without a pidfd, the exit is still seen, and a hung one is still late" {
     defer stopAll(&loaded.late);
     const deadline = sys.monoNs() + 300 * ms;
     var paths: std.Io.Writer = .fixed(&.{});
-    const found = quick.finish(deadline, &loaded, &paths) orelse return error.TestExpectedFound;
+    const found = quick.finish(.letters, deadline, &loaded, &paths) orelse return error.TestExpectedFound;
     defer found.mapped.unmap();
     try testing.expect(sys.monoNs() < deadline);
     try testing.expectEqual(0, loaded.late.count);
-    try testing.expect(hung.finish(deadline, &loaded, &paths) == null);
+    try testing.expect(hung.finish(.letters, deadline, &loaded, &paths) == null);
     try testing.expect(sys.monoNs() >= deadline);
     try testing.expectEqual(1, loaded.late.count);
 }
@@ -1034,6 +1035,10 @@ test "the emoji font: fontconfig's answer, kept, or else a common file with pict
         try testing.expectEqual(4, (try f.tmp.dir.readFile(testing.io, "asked", &buf)).len);
     }
     try testing.expectEqual(2, try f.mappings("E.ttf"));
+    // One without outlines, as Arch has it, is an answer too, asked for and remembered.
+    const strikes = @embedFile("testing/NotoStrikes-subset.ttf");
+    try f.tmp.dir.writeFile(testing.io, .{ .sub_path = "E.ttf", .data = strikes });
+    for (0..2) |_| try testing.expectEqualSlices(u8, strikes, find(&f, &.{}).?);
     try testing.expectEqual(fds, try openFds());
 }
 

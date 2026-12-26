@@ -51,8 +51,8 @@ pub const mono = [_][*:0]const u8{
     "/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf",
 };
 
-/// Where fonts of colour pictures that zui can draw (`COLR`) are found, best first. Many systems have
-/// Noto's emoji in another form at a path like these, which is then passed over.
+/// Where fonts of colour pictures are found, best first: those of shapes (`COLR`) are sharp at every size, those
+/// of small pictures (`CBDT`) are what many systems have.
 pub const color = [_][*:0]const u8{
     "/usr/share/fonts/google-noto-color-emoji-fonts/Noto-COLRv1.ttf",
     "/usr/share/fonts/noto/Noto-COLRv1.ttf",

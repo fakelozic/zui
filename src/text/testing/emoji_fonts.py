@@ -1,12 +1,15 @@
 #!/usr/bin/env python3
-"""Writes the two colour fonts the emoji tests draw from.
+"""Writes the three colour fonts the emoji tests draw from.
 
 Nothing in the build runs this; it is kept so the fonts can be made again. It needs fontTools (4.69):
 
-    python3 emoji_fonts.py Noto-COLRv1.ttf NotoEmoji-subset.ttf ColorPaints.ttf
+    python3 emoji_fonts.py Noto-COLRv1.ttf NotoEmoji-subset.ttf ColorPaints.ttf NotoColorEmoji.ttf NotoStrikes-subset.ttf
 
 NotoEmoji-subset.ttf holds some 60 of Noto Color Emoji's pictures (version 2.057), under the same
 licence: OFL-NotoEmoji.txt beside it.
+
+NotoStrikes-subset.ttf holds a few of them as small PNG files, from the form of the same font that Arch,
+Debian and Ubuntu install.
 
 ColorPaints.ttf is zui's own: squares and triangles painted with every kind of paint, every blend mode
 and the flat layers of version 0, one on each character from U+1F600. Noto uses less than half of them.
@@ -20,26 +23,33 @@ from fontTools.fontBuilder import FontBuilder
 from fontTools.pens.ttGlyphPen import TTGlyphPen
 from fontTools.ttLib import TTFont
 
-noto, small, paints = sys.argv[1:4]
+noto, small, paints, strikes, few = sys.argv[1:6]
 
 # ── Some of Noto ─────────────────────────────────────────────────────────────────────────────
 
 words = "😀😂🥹❤☀⚠✌👍🏽🏿🔥🎉🍕🌈🏳🌊👓☠👩👨👧🔬🚀♂🏃🇫🇷🇩🇪1#⃣🏴\u200d" + "".join(chr(0xE0000 + ord(c)) for c in "gbsct") + "\U000e007f"
-options = subset.Options()
-options.layout_features = ["*"]
-options.name_IDs = [0, 1, 2, 7, 13, 14]
-options.notdef_outline = True
-options.drop_tables += ["vhea", "vmtx"]
-font = subset.load_font(noto, options)
-s = subset.Subsetter(options)
-s.populate(text=words)
-s.subset(font)
-for record in font["name"].names:
-    if record.nameID == 1:
-        record.string = "zui test emoji (from Noto Color Emoji)"
-# A date from the clock would change the file each time.
-font["head"].modified = font["head"].created
-subset.save_font(font, small, options)
+
+
+def some(of, text, to, name):
+    options = subset.Options()
+    options.layout_features = ["*"]
+    options.name_IDs = [0, 1, 2, 7, 13, 14]
+    options.notdef_outline = True
+    options.drop_tables += ["vhea", "vmtx"]
+    font = subset.load_font(of, options)
+    s = subset.Subsetter(options)
+    s.populate(text=text)
+    s.subset(font)
+    for record in font["name"].names:
+        if record.nameID == 1:
+            record.string = name
+    # A date from the clock would change the file each time.
+    font["head"].modified = font["head"].created
+    subset.save_font(font, to, options)
+
+
+some(noto, words, small, "zui test emoji (from Noto Color Emoji)")
+some(strikes, "😀❤👍🏽🔥🍕👩👧\u200d🇫🇷1#⃣", few, "zui test strikes (from Noto Color Emoji)")
 
 # ── Every paint there is ─────────────────────────────────────────────────────────────────────
 

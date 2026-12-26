@@ -23,6 +23,7 @@ const os = @import("os");
 const read = @import("bytes.zig");
 const font_mod = @import("font.zig");
 const colr = @import("colr.zig");
+const Strikes = @import("strikes.zig").Strikes;
 const layout = @import("layout.zig");
 const unicode = @import("unicode.zig");
 const memo = @import("memo.zig");
@@ -58,13 +59,28 @@ pub const EmojiFont = struct {
     state: std.atomic.Value(enum(u8) { unread, useless, ready }) = .init(.unread),
     // The rest is there once it is ready.
     font: font_mod.Font = undefined,
-    pictures: colr.Colr = undefined,
+    pictures: Kind = undefined,
     /// What its answers are remembered under (memo.zig).
     serial: memo.Serial = undefined,
     tables: [most_tables]usize = undefined,
     table_count: usize = 0,
 
-    /// A font from bytes that must outlive it: a TrueType file with `COLR` pictures. They are read when
+    /// How a font keeps its pictures: as shapes with colours, or as small PNG files.
+    const Kind = union(enum) {
+        shapes: colr.Colr,
+        strikes: Strikes,
+
+        /// Shapes when it has both: they are sharp at every size.
+        fn of(data: []const u8) Error!struct { font_mod.Font, Kind } {
+            if (shapesOf(data)) |f| return f else |_| {}
+            return .{ try .initPictures(data), .{ .strikes = try .init(data) } };
+        }
+        fn shapesOf(data: []const u8) Error!struct { font_mod.Font, Kind } {
+            return .{ try .init(data), .{ .shapes = try .init(data) } };
+        }
+    };
+
+    /// A font from bytes that must outlive it: a file with `COLR` pictures over TrueType outlines, or with `CBDT` ones. They are read when
     /// the first emoji is met; a font that can't be used is then as good as none.
     pub fn init(data: []const u8) EmojiFont {
         return .{ .data = data };
@@ -90,8 +106,7 @@ pub const EmojiFont = struct {
     fn readFont(f: *EmojiFont) Error!void {
         const data = f.data orelse (if (f.ask) |ask| ask() else null) orelse return error.BadFont;
         f.data = data;
-        f.font = try .init(data);
-        f.pictures = try .init(data);
+        f.font, f.pictures = try Kind.of(data);
         f.serial = memo.serial();
         f.table_count = 0;
         // Without ligatures there are still the plain ones.
@@ -100,8 +115,7 @@ pub const EmojiFont = struct {
 
     /// Whether `data` is a font this can draw emoji from.
     pub fn usable(data: []const u8) bool {
-        _ = font_mod.Font.init(data) catch return false;
-        _ = colr.Colr.init(data) catch return false;
+        _ = Kind.of(data) catch return false;
         return true;
     }
 
@@ -172,7 +186,9 @@ pub const EmojiFont = struct {
             const m = f.ligature(table, codes, glyphs[0..codes.len]) catch null orelse continue;
             if (m.count > best.count) best = m;
         }
-        if (!f.pictures.has(best.glyph)) return null;
+        if (!switch (f.pictures) {
+            inline else => |*p| p.has(best.glyph),
+        }) return null;
         // A selector the font has no use for is part of what it follows.
         while (best.count < codes.len and codes[best.count] == as_picture) best.count += 1;
         return best;
@@ -281,9 +297,20 @@ pub const EmojiFont = struct {
     /// Where a glyph's picture may be, in font units: the box the font gives for it, or one that holds
     /// any real one.
     pub fn box(f: *const EmojiFont, glyph: u16) colr.Box {
-        if (f.pictures.clipBox(glyph)) |b| return b;
+        if (switch (f.pictures) {
+            .shapes => |*p| p.clipBox(glyph),
+            .strikes => |*p| p.box(glyph, f.font.units_per_em),
+        }) |b| return b;
         const more = f.font.units_per_em / 4;
         return .{ .x0 = -more, .y0 = f.font.descender - more, .x1 = f.font.advance(glyph) + more, .y1 = f.font.ascender + more };
+    }
+
+    /// Paints `glyph` into `out`, `job.w` × `job.h` premultiplied pixels: `colr.Colr.paint`.
+    pub fn paint(f: *const EmojiFont, gpa: std.mem.Allocator, glyph: u16, job: *colr.Colr.Job, out: []u32) (Error || error{OutOfMemory})!void {
+        return switch (f.pictures) {
+            .shapes => |*p| p.paint(gpa, &f.font, glyph, job, out),
+            .strikes => |*p| p.paint(gpa, glyph, f.font.units_per_em, job, out),
+        };
     }
 };
 

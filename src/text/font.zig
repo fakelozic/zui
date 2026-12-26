@@ -77,6 +77,15 @@ pub const Font = struct {
     /// Face `index` of a collection, a file with several fonts in it. A file with one font has only
     /// face 0. A variable font in a collection is drawn at its defaults.
     pub fn initFace(data: []const u8, index: u16) Error!Font {
+        return initWith(data, index, true);
+    }
+
+    /// A font that has pictures and no outlines (strikes.zig). Asked for one, it fails.
+    pub fn initPictures(data: []const u8) Error!Font {
+        return initWith(data, 0, false);
+    }
+
+    fn initWith(data: []const u8, index: u16, outlines: bool) Error!Font {
         const face = try read.faceAt(data, index);
         const head = try tableOf(data, face, "head");
         const maxp = try tableOf(data, face, "maxp");
@@ -94,8 +103,9 @@ pub const Font = struct {
             .descender = @floatFromInt(try i16At(data, hhea + 6)),
             .weight = 400,
             .head = head,
-            .loca = try tableOf(data, face, "loca"),
-            .glyf = try tableOf(data, face, "glyf"),
+            // Past the end, where every read is an error.
+            .loca = if (outlines) try tableOf(data, face, "loca") else data.len,
+            .glyf = if (outlines) try tableOf(data, face, "glyf") else data.len,
             .hmtx = try tableOf(data, face, "hmtx"),
             .cmap = 0,
             .cmap_format = 0,
