@@ -19,6 +19,7 @@ const Rgba = @Vector(4, f32);
 /// The most pixels a side of a font's picture may have. Noto's have 136.
 const most_side = 512;
 
+/// The small pictures of a font, by glyph.
 pub const Strikes = struct {
     data: []const u8,
     cblc: usize,

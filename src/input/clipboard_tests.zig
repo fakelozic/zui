@@ -104,7 +104,9 @@ test "every MIME type leads to its kind" {
     try testing.expectEqual(Kind.files, Kind.of("x-special/gnome-copied-files").?);
     try testing.expectEqual(Kind.transfer, Kind.of("application/vnd.portal.filetransfer").?);
     for ([_][]const u8{ "text/plain;charset=utf-8", "text/plain", "TEXT", "STRING" }) |mime| try testing.expectEqual(Kind.text, Kind.of(mime).?);
-    try testing.expectEqual(null, Kind.of("image/png"));
+    try testing.expectEqual(Kind.png, Kind.of("image/png").?);
+    try testing.expectEqual(Kind.jpeg, Kind.of("image/jpeg").?);
+    try testing.expectEqual(null, Kind.of("image/webp"));
 }
 
 test "a paste is taken as it arrives, in the best form offered, and is whole at the end" {
@@ -193,6 +195,39 @@ test "copied text: what is offered, its serial, and any reader gets all of it" {
     }
     try testing.expectEqual(0, b.clip.sending());
     try testing.expect(!try b.ready());
+}
+
+test "a picture is copied and pasted as the file it is, beside its address" {
+    var b: Bench = undefined;
+    try b.init(.{});
+    defer b.deinit();
+    // Zeros, and more than a pipe holds at once.
+    const picture = try gpa.alloc(u8, 300_000);
+    defer gpa.free(picture);
+    for (picture, 0..) |*v, i| v.* = @truncate(i *% 31 >> 3);
+    try b.clip.copy(.{ .png = picture, .uris = "file:///a.png\r\n" }, 7);
+    try b.pump();
+    try testing.expectStringStartsWith(b.h.comp.sourceMimes(), "text/uri-list\napplication/x-kde-cutselection\nimage/png\n");
+    try testing.expect(b.clip.has(.png) and !b.clip.has(.jpeg) and !b.clip.has(.text));
+    const own = (try b.clip.paste(.png, 1)).now;
+    defer gpa.free(own);
+    try testing.expectEqualSlices(u8, picture, own);
+    // A browser offers what it makes of any picture.
+    try b.send(Compositor.offerSelection, .{&[_][]const u8{ "text/html", "image/png" }});
+    try testing.expect(b.clip.has(.png) and !b.clip.has(.text));
+    var r, const other = try b.begin(.png, 1 << 20);
+    defer r.deinit();
+    try testing.expectEqualStrings("image/png", b.h.comp.askedMime());
+    var sent: usize = 0;
+    while (sent < picture.len) {
+        const part = @min(30_000, picture.len - sent);
+        try sys.writeAll(other, picture[sent..][0..part]);
+        sent += part;
+        try testing.expect(!try r.step(sent));
+    }
+    sys.close(other);
+    try testing.expect(try r.step(sent));
+    try testing.expectEqualSlices(u8, picture, r.got.items);
 }
 
 test "our own comes back at once, without asking anyone" {

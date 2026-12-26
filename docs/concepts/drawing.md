@@ -313,7 +313,7 @@ It costs nothing. Over a whole 2560 × 1440 window (one core of an i5-12400F, Re
 `zui.draw.glow` holds the colours our own apps share, so that they look like one family. Use it if yours
 should look like them; nothing in zui depends on it.
 
-`glow.colors(is_dark)` gives the dark or the light set: greys with a little blue, one blue, and one orange
+`glow.colors(is_dark)` gives the dark or the light set: cool greys, one blue, and one orange
 (`hot`) for what is chosen. A chosen row has `sel` behind it and a 2 px line of `hot` in front.
 
 All its colours for letters read at 4.5:1 or better on all four surfaces (`bg`, `flat`, `elev`, `pop`), and there under

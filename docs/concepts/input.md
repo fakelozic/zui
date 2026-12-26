@@ -376,7 +376,7 @@ crossed. Cursor images from an xcursor theme for such compositors are not drawn 
 
 ## The clipboard
 
-`input.Clipboard` copies and pastes text and files. On Wayland the bytes go straight from one
+`input.Clipboard` copies and pastes text, files and pictures (as PNG or JPEG files). On Wayland the bytes go straight from one
 app to the other through a pipe, when they are pasted, so each app can keep the other waiting:
 one that hangs would freeze yours. zui never waits, in either direction.
 

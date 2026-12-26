@@ -1,4 +1,4 @@
-//! The clipboard: Wayland's data device, for text and files. What the app copies stays here until
+//! The clipboard: Wayland's data device, for text, files and pictures. What the app copies stays here until
 //! another app copies something; what another app copied is asked for when it is pasted.
 //!
 //! **Nothing waits.** On Wayland the bytes go from one app to the other through a pipe, so either
@@ -22,7 +22,10 @@
 //! the window comes through `takeIncoming`. It is turned down until `acceptIncoming` says
 //! otherwise, so an app that doesn't ask need not do anything.
 //!
-//! **Not here:** images, and the primary selection (middle-click paste).
+//! **Pictures** come and go as whole files, a PNG or a JPEG: what is in them is the app's business
+//! (`draw.png` reads the one kind). A screenshot has a few megabytes, so give `paste` room for them.
+//!
+//! **Not here:** the primary selection (middle-click paste).
 //!
 //! From ryos's tally (the paste that doesn't wait) and buzz (files). New here: sending without
 //! waiting, KDE's cut, and a pipe closed early by the other app, which used to end the program
@@ -54,6 +57,10 @@ pub const Kind = enum(u3) {
     /// A key of the desktop's file transfer (org.freedesktop.portal.FileTransfer): the only way an
     /// app in a sandbox (Flatpak) gets to open files it was given.
     transfer,
+    /// A picture, as a PNG file: what screenshots are, and what browsers make of any picture.
+    png,
+    /// A picture, as a JPEG file.
+    jpeg,
 
     /// The kind a MIME type is, or null for one not known here.
     pub fn of(mime: []const u8) ?Kind {
@@ -69,6 +76,8 @@ const names = [_][]const []const u8{
     &.{ "text/plain;charset=utf-8", "UTF8_STRING", "text/plain", "TEXT", "STRING" },
     &.{"application/x-kde-cutselection"},
     &.{ "application/vnd.portal.filetransfer", "application/vnd.portal.files" },
+    &.{"image/png"},
+    &.{"image/jpeg"},
 };
 const kinds = names.len;
 /// Our own, with a random number after it. No app asks for it.
@@ -88,9 +97,12 @@ pub const Content = struct {
     cut: bool = false,
     /// The same files for an app in a sandbox, as `Kind.transfer` says.
     transfer: ?[]const u8 = null,
+    /// A picture, as `Kind.png` and `Kind.jpeg` say. Give the PNG too: some apps take nothing else.
+    png: ?[]const u8 = null,
+    jpeg: ?[]const u8 = null,
 
     fn all(c: Content) [kinds]?[]const u8 {
-        return .{ c.files, c.uris, c.text, if (c.uris == null) null else if (c.cut) "1" else "0", c.transfer };
+        return .{ c.files, c.uris, c.text, if (c.uris == null) null else if (c.cut) "1" else "0", c.transfer, c.png, c.jpeg };
     }
 };
 

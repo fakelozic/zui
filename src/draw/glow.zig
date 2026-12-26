@@ -9,7 +9,7 @@ const color = @import("color.zig");
 const Color = color.Color;
 const Image = @import("canvas.zig").Image;
 
-/// Blue, and one orange for what is chosen or matters most now.
+/// Greys that take nothing from a picture beside them, blue, and one orange for what is chosen or matters most now.
 pub const Colors = struct {
     /// The window.
     bg: Color,
@@ -45,44 +45,44 @@ pub const Colors = struct {
 
 /// For a dark desktop.
 pub const dark: Colors = .{
-    .bg = .hex(0x101116),
-    .ink = .hex(0xf4f5fb),
-    .txt = .hex(0xc9cbd7),
-    .sub = .hex(0xa1a5b6),
-    .dim = .hex(0x8f94a8),
-    .hair = .hex(0x272931),
-    .flat = .hex(0x1a1c24),
-    .elev = .hex(0x20222c),
-    .pop = .hex(0x1a1c25),
+    .bg = .hex(0x181b1d),
+    .ink = .hex(0xf3f5f6),
+    .txt = .hex(0xcdd2d5),
+    .sub = .hex(0xaab1b6),
+    .dim = .hex(0x979fa5),
+    .hair = .hex(0x2b3033),
+    .flat = .hex(0x202427),
+    .elev = .hex(0x272b2e),
+    .pop = .hex(0x202427),
     .fade = .hexAlpha(0xffffff, 0.043),
     .sel = .hexAlpha(0xff6b25, 0.10),
     .hot = .hex(0xff8045),
     .hot_ink = .hex(0x1f0a02),
-    .cool = .hex(0x8697ff),
+    .cool = .hex(0x8f9fff),
     .bad = .hex(0xff8888),
     .good = .hex(0x62d5ac),
-    .track = .hex(0x323541),
+    .track = .hex(0x3a4044),
 };
 
 /// For a light desktop.
 pub const light: Colors = .{
-    .bg = .hex(0xf1f3f8),
-    .ink = .hex(0x151720),
-    .txt = .hex(0x353945),
-    .sub = .hex(0x535a6b),
-    .dim = .hex(0x5a6273),
-    .hair = .hex(0xd9dde6),
-    .flat = .hex(0xe5e8f0),
+    .bg = .hex(0xf2f4f5),
+    .ink = .hex(0x1a1e20),
+    .txt = .hex(0x353b3f),
+    .sub = .hex(0x50575d),
+    .dim = .hex(0x5b6369),
+    .hair = .hex(0xd9dde0),
+    .flat = .hex(0xe6e9eb),
     .elev = .hex(0xffffff),
-    .pop = .hex(0xfcfdff),
-    .fade = .hexAlpha(0x101632, 0.04),
+    .pop = .hex(0xfbfcfd),
+    .fade = .hexAlpha(0x14181a, 0.04),
     .sel = .hexAlpha(0xff6b25, 0.10),
     .hot = .hex(0xb33500),
     .hot_ink = .hex(0xffffff),
     .cool = .hex(0x364ddc),
     .bad = .hex(0xb82236),
     .good = .hex(0x007053),
-    .track = .hex(0xd0d6e2),
+    .track = .hex(0xcdd3d7),
 };
 
 /// The set for a dark desktop, or for a light one.

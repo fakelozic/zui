@@ -5,6 +5,10 @@ Every change an app might notice, newest first. Breaking changes say how to migr
 
 ## 0.2.0-dev (unreleased)
 
+- The Glow look (`draw.glow`) is a plain cool grey now, without the violet in it. Blue and orange are as before; the blue on
+  dark is a trace lighter.
+- `input.Clipboard` copies and pastes pictures: `Content.png` and `.jpeg`, and the same two in `clipboard.Kind`.
+  **Migration** — a `switch` over all kinds needs them.
 - Emoji from fonts of small pictures (`CBDT`) are drawn: `NotoColorEmoji.ttf`, which Arch, Debian and Ubuntu install. There
   every emoji was a box before. `draw.png.decode` reads pictures with a palette.
 - Fonts in a collection (`.ttc`) are read: `Fonts.addFace`, `Font.initFace`. `text.desktop.load` uses them by itself: on
