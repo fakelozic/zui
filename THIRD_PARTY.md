@@ -71,6 +71,8 @@ licences. Each is listed here with where it lives in this repository and what wa
 
 ## Ideas used, no code copied
 
+Whoever takes an idea from another project adds a line here, in the same change.
+
 - **Whole characters in text layout** (`src/text/unicode.zig`, `src/text/layout.zig`): cutting text
   only between grapheme clusters and never drawing default ignorable characters follow Ghostty,
   <https://github.com/ghostty-org/ghostty> (MIT). zui's code is its own, written from UAX #29.
@@ -88,6 +90,12 @@ licences. Each is listed here with where it lives in this repository and what wa
   superellipse corners.
 - **The error function** (`src/draw/canvas.zig`, `erf`): formula 7.1.26 from Abramowitz and
   Stegun, *Handbook of Mathematical Functions* (1964), a public-domain US government work.
+- **Letters on the pixel grid** (`src/text/grid.zig`): the heights are those of FreeType's light hinting. How bold text
+  is by default (`src/draw/canvas.zig`) was measured beside Chromium on Linux.
+- **Shortcuts follow the letter on the key** (`src/input/event.zig`, `src/input/keys.zig`), as in GTK, Qt and Chromium.
+- **Accents typed in two steps** (`src/input/compose.zig`) go as in GTK and Ghostty.
+- **A hidden window gives its buffers back** (`src/surface/shm.zig`), after Ghostty.
+- **An undo tree instead of a line** (`docs/concepts/undo.md`): what was undone stays, as in Vim.
 
 ---
 
