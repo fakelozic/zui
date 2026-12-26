@@ -143,6 +143,8 @@ pub fn spawn(path: [*:0]const u8, argv: []const [*:0]const u8, options: Options)
             const rc = linux.fcntl(fd, linux.F.SETFD, 0);
             if (linux.errno(rc) != .SUCCESS) childFailed(report[1], rc);
         }
+        // After the fallback above, which goes up to the limit. Not worth a failed start.
+        if (usual) |*limit| _ = linux.setrlimit(.NOFILE, limit);
         childFailed(report[1], linux.execve(path, &args, &env));
     }
     sys.close(report[1]);
@@ -161,6 +163,19 @@ pub fn spawn(path: [*:0]const u8, argv: []const [*:0]const u8, options: Options)
         return error.NotStarted;
     }
     return pid;
+}
+
+/// What a program started by us gets back: how many files this one could have open before `openMore`.
+var usual: ?linux.rlimit = null;
+
+/// Lets this program have as many files open as the system allows, mostly half a million instead of 1024. For one that
+/// serves many others, such as a compositor; most apps don't need it. Programs started with `spawn` get the usual number
+/// back: some still use `select`, which breaks above 1024. Call it once, at the start, before there are threads.
+pub fn openMore() void {
+    var limit: linux.rlimit = undefined;
+    if (linux.errno(linux.getrlimit(.NOFILE, &limit)) != .SUCCESS or limit.cur >= limit.max) return;
+    const more: linux.rlimit = .{ .cur = limit.max, .max = limit.max };
+    if (linux.errno(linux.setrlimit(.NOFILE, &more)) == .SUCCESS and usual == null) usual = limit;
 }
 
 /// `fd` itself if it is above 2; otherwise a close-on-exec copy above 2, with `fd` closed.
@@ -434,6 +449,34 @@ test "a kept descriptor that isn't open is refused before spawn's own descriptor
     if (started) |pid| _ = try wait(pid) else |_| {}
     try std.testing.expectError(error.NotStarted, started);
     try std.testing.expectEqual(linux.E.BADF, sys.last);
+}
+
+test "a program that may open more files starts others with the usual number" {
+    var was: linux.rlimit = undefined;
+    _ = linux.getrlimit(.NOFILE, &was);
+    defer {
+        _ = linux.setrlimit(.NOFILE, &was);
+        usual = null;
+    }
+    const low: linux.rlimit = .{ .cur = @min(was.max, 777), .max = was.max };
+    try std.testing.expectEqual(.SUCCESS, linux.errno(linux.setrlimit(.NOFILE, &low)));
+    openMore();
+    openMore();
+    var now: linux.rlimit = undefined;
+    _ = linux.getrlimit(.NOFILE, &now);
+    try std.testing.expectEqual(was.max, now.cur);
+    var pipe: [2]sys.fd_t = undefined;
+    _ = try sys.check(linux.pipe2(&pipe, .{ .CLOEXEC = true }));
+    defer sys.close(pipe[0]);
+    const block = [_:null]?[*:0]const u8{};
+    const pid = try spawn("/bin/sh", &.{ "sh", "-c", "ulimit -Sn; ulimit -Hn" }, .{ .stdout = pipe[1], .environ = .{ .block = &block } });
+    sys.close(pipe[1]);
+    _ = try wait(pid);
+    var buf: [64]u8 = undefined;
+    const got = buf[0..try sys.read(pipe[0], &buf)];
+    var want: [64]u8 = undefined;
+    const hard = if (was.max == linux.RLIM.INFINITY) "unlimited" else try std.fmt.bufPrint(want[32..], "{d}", .{was.max});
+    try std.testing.expectEqualStrings(try std.fmt.bufPrint(want[0..32], "{d}\n{s}\n", .{ low.cur, hard }), got);
 }
 
 test "without close_range, the fallback marks every descriptor above 2 close-on-exec" {

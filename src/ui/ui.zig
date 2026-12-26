@@ -53,6 +53,7 @@ const feel_mod = @import("feel.zig");
 const button_mod = @import("button.zig");
 const toggle_mod = @import("toggle.zig");
 const segmented_mod = @import("segmented.zig");
+const window_buttons_mod = @import("window_buttons.zig");
 const anim_mod = @import("anim.zig");
 const drag_mod = @import("drag.zig");
 const typing_mod = @import("typing.zig");
@@ -1748,6 +1749,12 @@ pub const Ui = struct {
     /// ```
     pub fn segmented(ui: *Ui, words: []const u8, index: *usize, choices: []const segmented_mod.Choice, options: segmented_mod.Options) bool {
         return segmented_mod.segmented(ui, words, index, choices, options);
+    }
+
+    /// Minimize, maximize and close at the right end of the app's own title bar, over whatever is there. Returns the one
+    /// that was clicked, once. See window_buttons.zig.
+    pub fn windowButtons(ui: *Ui, where: window_buttons_mod.WindowButtons, style: window_buttons_mod.Style) ?window_buttons_mod.Button {
+        return window_buttons_mod.show(ui, where, style);
     }
 
     fn line(ui: *Ui, style: theme_mod.TextStyle, face: text.FaceId, color: draw.Color, words: []const u8) void {

@@ -50,6 +50,8 @@ pub const button = @import("button.zig");
 pub const toggle = @import("toggle.zig");
 /// The segmented control.
 pub const segmented = @import("segmented.zig");
+/// Minimize, maximize and close, for an app that draws its own title bar without a `Ui`.
+pub const window_buttons = @import("window_buttons.zig");
 /// The faces zui ships (Inter).
 pub const fonts = @import("fonts.zig");
 /// The headless harness.
@@ -103,6 +105,8 @@ pub const ButtonKind = button.Kind;
 pub const ToggleOptions = toggle.Options;
 /// One choice of a segmented control.
 pub const Choice = segmented.Choice;
+/// Minimize, maximize and close in an app's own title bar: where they are.
+pub const WindowButtons = window_buttons.WindowButtons;
 /// How a segmented control is made.
 pub const SegmentedOptions = segmented.Options;
 
@@ -120,4 +124,5 @@ test {
     _ = @import("controls_test.zig");
     _ = @import("contrast_test.zig");
     _ = @import("slider.zig");
+    _ = window_buttons;
 }

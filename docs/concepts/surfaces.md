@@ -542,6 +542,10 @@ const Frameless = struct {
 - **Its own shape inside.** `draw.corner.band` measures the band between the window's corner and a
   round box in it, and `clearance` how near a point comes to the edge: for a test that nothing
   the app draws is cut.
+- **The three buttons.** `Ui.windowButtons` puts minimize, maximize and close into a title bar of your own and says which
+  one was clicked. Without a `Ui`, `ui.WindowButtons` says where they are and `ui.window_buttons.draw` paints one. They are
+  the same in every app that uses them, and paler while the window isn't in use (`states.activated`). Keep `room()` free
+  at the bar's right end.
 - It has no shadow and doesn't work with a `margin`. Moving the window is the app's: call
   `window.move` for a press on whatever should drag it.
 

@@ -5,6 +5,10 @@ Every change an app might notice, newest first. Breaking changes say how to migr
 
 ## 0.2.0-dev (unreleased)
 
+- `Ui.windowButtons`: minimize, maximize and close for an app with a title bar of its own, in the same place and of the same
+  size in every app. Without a `Ui`: `ui.WindowButtons` and `ui.window_buttons.draw`.
+- `os.spawn.openMore` lets a program that serves many others have as many files open as the system allows. What it starts
+  gets the usual number back.
 - `Theme.of(.{ .glass = chrome.glassy(&window) })` has the themes for a window that shows what is behind it, and the plain ones
   where that can't be: without blur, in an opaque window, or with more contrast. `Chrome.glassy` is false for an `xrgb8888`
   window now. `Canvas.clear` paints a see-through background solid there; before, a pale one came out grey.
