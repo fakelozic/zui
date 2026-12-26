@@ -11,6 +11,8 @@
 //! old portal's late answer can't undo the new one's. A key the portal answers with an error
 //! (`NotFound`) goes back to its default (zui review 2026-12-11, ZUI-10).
 //!
+//! RyOS has a setting of its own beside these, for its own apps: `Colors`, all it is drawn with.
+//!
 //! New in zui: ryos's Settings app was to have read the portal (its PLAN.md), but no app has
 //! this code yet. Written from the portal's documentation (`org.freedesktop.portal.Settings`,
 //! version 2) and tested against the fake bus.
@@ -28,6 +30,8 @@ pub const portal_path = "/org/freedesktop/portal/desktop";
 pub const settings_interface = "org.freedesktop.portal.Settings";
 /// The namespace the appearance settings live in.
 pub const appearance_namespace = "org.freedesktop.appearance";
+/// The namespace RyOS tells its own apps the colours it is drawn with in (`Colors`). No other desktop has it.
+pub const ryokenstein_namespace = "org.ryokenstein.appearance";
 /// The portal's error for a setting it doesn't have.
 pub const not_found = "org.freedesktop.portal.Error.NotFound";
 
@@ -61,6 +65,28 @@ pub const Rgb = struct {
     b: f64,
 };
 
+/// The colours RyOS is drawn with, each 0xRRGGBB, already the right ones for its dark or light. The accent
+/// colour everybody is told is only `hot`. For `draw.glow.Accent`, which has the same names.
+pub const Colors = struct {
+    /// What is chosen or switched on, and letters on it.
+    hot: u24,
+    hot_ink: u24,
+    /// Links, signs, and what is ready to be typed into.
+    cool: u24,
+    /// The light: its body, its depth, and the colour low in it.
+    blue: u24,
+    deep: u24,
+    warm: u24,
+
+    /// As the portal is told them: `au`, in the order above.
+    pub fn write(c: Colors, w: *wire.Writer) void {
+        w.variant("au");
+        const all = w.beginArray(4);
+        inline for (@typeInfo(Colors).@"struct".field_names) |name| w.uint32(@field(c, name));
+        w.endArray(all);
+    }
+};
+
 /// Which settings an update changed.
 pub const Changed = struct {
     /// `color_scheme` changed.
@@ -69,10 +95,12 @@ pub const Changed = struct {
     accent: bool = false,
     /// `contrast` changed.
     contrast: bool = false,
+    /// `colors` changed.
+    colors: bool = false,
 
     /// True if anything changed: the app redraws with its new theme.
     pub fn any(c: Changed) bool {
-        return c.color_scheme or c.accent or c.contrast;
+        return c.color_scheme or c.accent or c.contrast or c.colors;
     }
 };
 
@@ -84,6 +112,8 @@ pub const Key = enum {
     accent,
     /// `contrast`.
     contrast,
+    /// `colors`, RyOS's own.
+    colors,
 
     /// The key's name in the portal.
     pub fn name(k: Key) []const u8 {
@@ -91,12 +121,18 @@ pub const Key = enum {
             .color_scheme => "color-scheme",
             .accent => "accent-color",
             .contrast => "contrast",
+            .colors => "colors",
         };
     }
 
-    fn of(text: []const u8) ?Key {
-        inline for (.{ Key.color_scheme, Key.accent, Key.contrast }) |k| {
-            if (std.mem.eql(u8, text, k.name())) return k;
+    /// The namespace it lives in.
+    pub fn namespace(k: Key) []const u8 {
+        return if (k == .colors) ryokenstein_namespace else appearance_namespace;
+    }
+
+    fn of(space: []const u8, text: []const u8) ?Key {
+        for (std.enums.values(Key)) |k| {
+            if (std.mem.eql(u8, text, k.name()) and std.mem.eql(u8, space, k.namespace())) return k;
         }
         return null;
     }
@@ -117,6 +153,10 @@ pub const Appearance = struct {
     accent: ?Rgb = null,
     /// The contrast preference.
     contrast: Contrast = .normal,
+    /// RyOS's own colours; null on any other desktop. Asked for only with `with_colors`.
+    colors: ?Colors = null,
+    /// Set it before `start` to ask for `colors` too.
+    with_colors: bool = false,
     /// The portal answered at least one read: the values above are the desktop's, not defaults.
     known: bool = false,
     owner_buf: [255]u8 = undefined,
@@ -126,9 +166,15 @@ pub const Appearance = struct {
     /// Subscribes to changes and asks for the current values. False if a message didn't fit.
     pub fn start(a: *Appearance, c: *Conn) bool {
         var ok = bus.addMatch(c, .{ .sender = portal_name, .path = portal_path, .interface = settings_interface, .member = "SettingChanged", .arg0 = appearance_namespace }) != null;
+        if (a.with_colors) ok = bus.addMatch(c, .{ .sender = portal_name, .path = portal_path, .interface = settings_interface, .member = "SettingChanged", .arg0 = ryokenstein_namespace }) != null and ok;
         ok = bus.addMatch(c, .{ .sender = bus.bus_name, .interface = bus.bus_name, .member = "NameOwnerChanged", .arg0 = portal_name }) != null and ok;
         ok = a.pending.expectFromBus(bus.getNameOwner(c, portal_name), .owner) and ok;
         return a.readAll(c) and ok;
+    }
+
+    /// Whether every question that was asked is answered (or can't be any more).
+    pub fn settled(a: *const Appearance) bool {
+        return a.pending.count == 0;
     }
 
     /// The portal's current unique name, once known.
@@ -143,12 +189,14 @@ pub const Appearance = struct {
 
     fn readAll(a: *Appearance, c: *Conn) bool {
         var ok = true;
-        inline for (.{ Key.color_scheme, Key.accent, Key.contrast }) |k| ok = a.ask(c, k, true) and ok;
+        for (std.enums.values(Key)) |k| if (k != .colors or a.with_colors) {
+            ok = a.ask(c, k, true) and ok;
+        };
         return ok;
     }
 
     fn ask(a: *Appearance, c: *Conn, k: Key, one: bool) bool {
-        const serial = c.call(portal_name, portal_path, settings_interface, if (one) "ReadOne" else "Read", "ss", .{ appearance_namespace, k.name() });
+        const serial = c.call(portal_name, portal_path, settings_interface, if (one) "ReadOne" else "Read", "ss", .{ k.namespace(), k.name() });
         return a.pending.expect(serial, if (one) .{ .read_one = k } else .{ .read = k });
     }
 
@@ -176,8 +224,7 @@ pub const Appearance = struct {
             if (!std.mem.eql(u8, m.sender, from)) return .{};
             var r = m.body();
             const namespace = r.string() catch return .{};
-            if (!std.mem.eql(u8, namespace, appearance_namespace)) return .{};
-            const k = Key.of(r.string() catch return .{}) orelse return .{};
+            const k = Key.of(namespace, r.string() catch return .{}) orelse return .{};
             return a.take(k, &r, false);
         }
         return .{};
@@ -232,6 +279,10 @@ pub const Appearance = struct {
                 changed.accent = a.accent != null;
                 a.accent = null;
             },
+            .colors => {
+                changed.colors = a.colors != null;
+                a.colors = null;
+            },
         }
         return changed;
     }
@@ -271,10 +322,28 @@ pub const Appearance = struct {
                 changed.accent = !std.meta.eql(next, a.accent);
                 a.accent = next;
             },
+            .colors => {
+                if (!std.mem.eql(u8, sig, "au")) return .{};
+                const next = readColors(r) orelse return .{};
+                a.known = true;
+                changed.colors = !std.meta.eql(@as(?Colors, next), a.colors);
+                a.colors = next;
+            },
         }
         return changed;
     }
 };
+
+/// The colours in their order. A later RyOS may have more behind them.
+fn readColors(r: *wire.Reader) ?Colors {
+    const end = r.arrayEnd(4) catch return null;
+    var out: Colors = undefined;
+    inline for (@typeInfo(Colors).@"struct".field_names) |name| {
+        if (r.pos >= end) return null;
+        @field(out, name) = std.math.cast(u24, r.uint32() catch return null) orelse return null;
+    }
+    return out;
+}
 
 /// A `u` (or an `i`, which some portals send) as a count; null for anything else.
 fn readCount(r: *wire.Reader, sig: []const u8) ?u32 {

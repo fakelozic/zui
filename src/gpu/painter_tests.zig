@@ -30,6 +30,8 @@ const Paper = struct {
     mark_ns: u64 = 0,
     /// Pixels it has room for.
     room: u64 = std.math.maxInt(u64),
+    /// No room for another app.
+    full: bool = false,
 
     const list = [_]u64{ 11, 22, 33 };
 
@@ -61,6 +63,7 @@ const Paper = struct {
     }
 
     pub fn makeGuest(p: *Paper) gpu.card.Error!Guest {
+        if (p.full) return error.NoMemory;
         p.guests += 1;
         return .{ .number = p.guests };
     }
@@ -529,5 +532,18 @@ test "fuzz: the painter, with an app that writes and says anything" {
         }
     }
     try testing.expect(painted > 0 and hung_up > 0);
+    try h.close();
+}
+
+test "an app that comes when the card is full is sent away, and nothing else happens" {
+    const h = try House.open();
+    h.paper.full = true;
+    var l: gpu.Link = try .connect(h.path.slice());
+    defer l.close();
+    for (0..5) |_| {
+        _ = l.next();
+        try h.painter.turn(5 * std.time.ns_per_ms);
+    }
+    try testing.expectEqual(0, h.painter.count());
     try h.close();
 }

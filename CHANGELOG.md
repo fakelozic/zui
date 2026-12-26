@@ -5,6 +5,11 @@ Every change an app might notice, newest first. Breaking changes say how to migr
 
 ## 0.2.0-dev (unreleased)
 
+- `dbus.look.Follow`: whether the desktop is dark or light and whether things may move, now and whenever it changes, on RyOS
+  and on KDE. On RyOS also its colours: `draw.glow.with` and `Picture.accent` dress the Glow look in them. See
+  docs/concepts/dbus.md.
+- `dbus.portal` reads RyOS's colours: `Appearance.colors`. **Migration** — a `switch` over `Key`, or a `Changed` written out
+  in full, has one more.
 - The Glow look (`draw.glow`) is a plain cool grey now, without the violet in it. Blue and orange are as before; the blue on
   dark is a trace lighter.
 - `input.Clipboard` copies and pastes pictures: `Content.png` and `.jpeg`, and the same two in `clipboard.Kind`.

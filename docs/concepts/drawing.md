@@ -327,6 +327,11 @@ Colour alone doesn't say everything here:
   tick, a cross or a word with them.
 - **A menu (`pop`) over a card (`flat`)** has the same colour as the card. It needs an edge or a shadow.
 
+`glow.with(is_dark, accent)` gives the same set in a desktop's own colours: `hot`, the letters on it, `cool`
+and `sel` change, the greys never do. RyOS tells our apps its colours
+([`dbus.look`](dbus.md#looking-like-the-desktop-whichever-it-is)); `glow.Accent.from` takes them as they come, and
+`Picture.accent` paints the light in them.
+
 `glow.Painter` paints the light: blue with orange low in it, breaking into fine grain.
 
 <!-- snippet: src/draw/tests.zig#glow -->

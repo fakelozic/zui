@@ -90,6 +90,38 @@ pub fn colors(is_dark: bool) *const Colors {
     return if (is_dark) &dark else &light;
 }
 
+/// A desktop's own colours in place of the blue and the orange, each 0xRRGGBB. RyOS tells our apps its own,
+/// the right ones for its dark or light: `dbus.look` hears them from it.
+pub const Accent = struct {
+    /// What is chosen, and the letters on it.
+    hot: u24,
+    hot_ink: u24,
+    /// In place of the blue.
+    cool: u24,
+    /// The light: its body, its depth, and the colour low in it.
+    blue: u24,
+    deep: u24,
+    warm: u24,
+
+    /// From anything with the same names, as `dbus.portal.Colors`.
+    pub fn from(other: anytype) Accent {
+        var a: Accent = undefined;
+        inline for (@typeInfo(Accent).@"struct".field_names) |name| @field(a, name) = @field(other, name);
+        return a;
+    }
+};
+
+/// `colors` with `accent` in it, or as they are without one. The greys are always the same.
+pub fn with(is_dark: bool, accent: ?Accent) Colors {
+    var c = colors(is_dark).*;
+    const a = accent orelse return c;
+    c.hot = .hex(a.hot);
+    c.hot_ink = .hex(a.hot_ink);
+    c.cool = .hex(a.cool);
+    c.sel = Color.hex(a.hot).withAlpha(c.sel.a);
+    return c;
+}
+
 const n = 8;
 const V = @Vector(n, f32);
 const U = @Vector(n, u32);
@@ -102,6 +134,8 @@ pub const Picture = struct {
     /// Device pixels for a logical one.
     scale: f32,
     dark: bool,
+    /// A desktop's own colours, or the blue and the orange.
+    accent: ?Accent = null,
     /// How big the shape is. At 1 the blue is about 140 logical pixels high at the right.
     size: f32 = 1,
 
@@ -112,6 +146,13 @@ pub const Picture = struct {
 const Ink = struct { blue: [3]f32, deep: [3]f32, warm: [3]f32, dark: f32, low: f32 };
 const light_ink: Ink = .{ .blue = .{ 38, 57, 215 }, .deep = .{ 13, 15, 62 }, .warm = .{ 255, 84, 30 }, .dark = 0.0, .low = 0.56 };
 const dark_ink: Ink = .{ .blue = .{ 56, 75, 255 }, .deep = .{ 18, 13, 70 }, .warm = .{ 255, 84, 30 }, .dark = 0.64, .low = 0.22 };
+
+/// No colour is this.
+const none: u32 = 1 << 24;
+
+fn channels(c: u24) [3]f32 {
+    return .{ @floatFromInt(c >> 16), @floatFromInt(c >> 8 & 0xff), @floatFromInt(c & 0xff) };
+}
 
 /// How high the blue and the orange reach at `u` from the right edge, logical pixels at size 1.
 fn heights(u: f32) [2]f32 {
@@ -171,11 +212,16 @@ pub const Painter = struct {
             p.pixels = try p.gpa.alloc(u32, w * h);
         }
         p.now = pic;
-        p.id = std.hash.Wyhash.hash(0, std.mem.asBytes(&[_]u32{ pic.width, pic.height, @bitCast(pic.scale), @intFromBool(pic.dark), @bitCast(pic.size) }));
+        p.id = std.hash.Wyhash.hash(0, std.mem.asBytes(&[_]u32{ pic.width, pic.height, @bitCast(pic.scale), @intFromBool(pic.dark), @bitCast(pic.size), if (pic.accent) |a| a.blue else none, if (pic.accent) |a| a.deep else none, if (pic.accent) |a| a.warm else none }));
 
         // From here on in the shape's own units.
         const unit = 1 / (pic.scale * pic.size);
-        const ink: *const Ink = if (pic.dark) &dark_ink else &light_ink;
+        var ink: Ink = if (pic.dark) dark_ink else light_ink;
+        if (pic.accent) |a| {
+            ink.blue = channels(a.blue);
+            ink.deep = channels(a.deep);
+            ink.warm = channels(a.warm);
+        }
         const one: V = @splat(1);
         const nil: V = @splat(0);
         var done: usize = 0;

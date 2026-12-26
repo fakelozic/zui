@@ -317,10 +317,12 @@ pub fn Painter(comptime Hand: type) type {
             if (a.version != talk.version) return error.OtherVersion;
             var desk, const file = talk.Desk.make() catch return error.NoMemory;
             defer sys.close(file);
-            {
-                errdefer desk.close();
-                g.room = .{ .desk = desk, .paints = try p.hand.makeGuest() };
-            }
+            // Made first: Zig writes a value in place, and a room that fails halfway would count as there.
+            const paints = p.hand.makeGuest() catch |err| {
+                desk.close();
+                return err;
+            };
+            g.room = .{ .desk = desk, .paints = paints };
             const list = p.hand.layouts();
             var out: Answer = .{ .kind = @backingInt(Answer.Kind.welcome), .serial = a.serial, .device = p.hand.device, .version = talk.version, .layout_count = @intCast(list.len) };
             @memcpy(out.layouts[0..list.len], list);

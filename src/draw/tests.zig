@@ -981,3 +981,29 @@ test "a shadow that isn't seen is not painted, and a wide one keeps square corne
         try testing.expectApproxEqAbs(t[2], Cast.of(.{ .spread = t[1] }, .one).shape(one).r, 1e-3);
     }
 }
+
+test "the Glow look in a desktop's own colours keeps its greys, and the light is painted in them" {
+    const glow = @import("glow.zig");
+    const green: glow.Accent = .{ .hot = 0x7fcf9a, .hot_ink = 0x101112, .cool = 0x7fcf9a, .blue = 0x30a060, .deep = 0x0a2a16, .warm = 0xe0ffe8 };
+    for ([_]bool{ true, false }) |is_dark| {
+        const own = glow.colors(is_dark);
+        try testing.expectEqual(own.*, glow.with(is_dark, null));
+        const c = glow.with(is_dark, green);
+        try testing.expectEqual(Color.hex(0x7fcf9a), c.hot);
+        try testing.expectEqual(own.sel.a, c.sel.a);
+        inline for (.{ "bg", "ink", "txt", "sub", "dim", "hair", "flat", "elev", "pop", "fade", "bad", "good", "track" }) |name| try testing.expectEqual(@field(own, name), @field(c, name));
+    }
+    var painter: glow.Painter = .{ .gpa = testing.allocator };
+    defer painter.deinit();
+    var pic: glow.Picture = .{ .width = 320, .height = 232, .scale = 1, .dark = true };
+    try painter.want(pic);
+    const first = painter.id;
+    pic.accent = green;
+    try painter.want(pic);
+    try testing.expect(painter.id != first);
+    var sum: [3]u64 = @splat(0);
+    for (painter.pixels) |p| for (&sum, [_]u5{ 16, 8, 0 }) |*s, by| {
+        s.* += p >> by & 0xff;
+    };
+    try testing.expect(sum[1] > sum[0] and sum[1] > sum[2]);
+}

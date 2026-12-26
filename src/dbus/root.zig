@@ -7,6 +7,7 @@
 //! - `bus`: the bus's own methods (names, match rules), replies matched to their calls, and a
 //!   `Server` that dispatches calls to the app's objects, with Properties and Introspectable.
 //! - `portal`: the desktop's colour scheme, accent colour and contrast, followed as they change.
+//! - `look`: dark or light on KDE and RyOS, and RyOS's own colours, with one descriptor for the app's loop.
 //! - `tray`: a tray icon with a menu (StatusNotifierItem and dbusmenu), with clicks, scrolls and
 //!   menu choices coming back as events.
 //! - `testing`: a fake bus on a socket pair, for tests that must never touch the real bus.
@@ -23,6 +24,8 @@ pub const conn = @import("conn.zig");
 pub const bus = @import("bus.zig");
 /// The desktop's colour scheme, accent colour and contrast, from the freedesktop portal.
 pub const portal = @import("portal.zig");
+/// What the desktop looks like: dark or light, and RyOS's own colours, followed as they change.
+pub const look = @import("look.zig");
 /// A tray icon with a menu: StatusNotifierItem and com.canonical.dbusmenu, from lull.
 pub const tray = @import("tray.zig");
 /// A fake bus for tests, on a socket pair.
@@ -49,6 +52,7 @@ test {
     std.testing.refAllDecls(conn);
     std.testing.refAllDecls(bus);
     std.testing.refAllDecls(portal);
+    std.testing.refAllDecls(look);
     std.testing.refAllDecls(tray);
     std.testing.refAllDecls(testing);
     _ = @import("tests/wire_test.zig");
