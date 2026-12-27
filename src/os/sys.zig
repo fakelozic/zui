@@ -475,6 +475,18 @@ pub const Environ = struct {
         const value = env.get(name) orelse return null;
         return if (value.len > 0 and value[0] == '/') value else null;
     }
+
+    /// Whether the app runs on this desktop: `$XDG_CURRENT_DESKTOP` has its name, between colons.
+    pub fn onDesktop(env: Environ, name: []const u8) bool {
+        var names = std.mem.tokenizeScalar(u8, env.get("XDG_CURRENT_DESKTOP") orelse return false, ':');
+        while (names.next()) |one| if (std.ascii.eqlIgnoreCase(one, name)) return true;
+        return false;
+    }
+
+    /// Whether it runs on RyOS's desktop, which calls itself Ryokenstein.
+    pub fn onRyos(env: Environ) bool {
+        return env.onDesktop("Ryokenstein");
+    }
 };
 
 /// An app's own folder under an XDG base: `$<xdg_var>/<app>`, or `$HOME/<fallback>/<app>` when
@@ -492,6 +504,14 @@ test "a name that is empty or holds = is never set" {
     try std.testing.expect(env.get("A=B") == null);
     try std.testing.expect(env.get("") == null);
     try std.testing.expectEqualStrings("B=C", env.get("A").?);
+}
+
+test "the desktop is one of the names between the colons" {
+    const block = [_:null]?[*:0]const u8{"XDG_CURRENT_DESKTOP=GNOME:ryokenstein"};
+    const env: Environ = .{ .block = &block };
+    try std.testing.expect(env.onDesktop("gnome") and env.onRyos());
+    try std.testing.expect(!env.onDesktop("KDE") and !env.onDesktop("ryo"));
+    try std.testing.expect(!Environ.empty.onRyos());
 }
 
 test "the environment is read from the block it was given" {

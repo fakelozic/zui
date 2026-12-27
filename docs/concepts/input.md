@@ -499,9 +499,8 @@ fn dragSays(clipboard: *input.Clipboard, last: *[2]f64) !?[2]f64 {
   itself, and you never delete them.
 - **A picture beside the pointer:** a `surface.Surface` with no role, given as `icon`. After `drag`,
   give it a size with `configure` and draw it once (`frame_callbacks = false`).
-- **Apps in a sandbox** (Flatpak) can't open the paths in `uris`. Ask
-  `org.freedesktop.portal.FileTransfer` for a key and give it as `transfer`; the files go to it with
-  `dbus.Conn.sendFiles`. Buzz, ryos's file manager, does it in `share.zig`.
+- **Apps in a sandbox** (Flatpak) can't open the paths in `uris`. `dbus.files.Share` asks the desktop
+  for a key for them; give that as `transfer`.
 - It needs `wl_data_device_manager` 3 (every current desktop); `drag` fails with `Unsupported`
   below that.
 

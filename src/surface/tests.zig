@@ -5,6 +5,7 @@
 
 const std = @import("std");
 const os = @import("os");
+const draw = @import("draw");
 const wl = @import("wl");
 const root = @import("root.zig");
 
@@ -2218,6 +2219,40 @@ test "the frame asks for blur again when it was cleared, failed, moved to a new 
     try testing.expectEqual(@as(i32, 1), s.opaque_rects);
     up = false;
     t.deinit();
+    try h.finish();
+}
+
+test "on a desktop that rounds every window itself, the window fills its corners and draws no edge" {
+    var h: Harness = .{};
+    try h.start();
+    defer h.finish() catch {};
+    var t: Toplevel = undefined;
+    try t.init(&h.display, .{ .decorations = .client, .surface = .{ .format = .argb8888 }, .size = .{ 60, 40 } });
+    defer t.deinit();
+    _ = try h.pump(&t);
+    var chrome: root.Chrome = .{};
+    var pixels: [60 * 40]u32 = @splat(0xff203040);
+    const all = [_]draw.DeviceRect{.whole(60, 40)};
+
+    // Elsewhere it cuts its corner and draws its line.
+    try testing.expect(root.Chrome.rounded(&t));
+    chrome.finish(&t, &pixels, 60, 40, .whole(1), &all);
+    try testing.expectEqual(@as(u32, 0), pixels[0]);
+    try testing.expect(pixels[30] != 0xff203040);
+
+    h.display.frames = true;
+    pixels = @splat(0xff203040);
+    try testing.expect(!root.Chrome.rounded(&t));
+    chrome.finish(&t, &pixels, 60, 40, .whole(1), &all);
+    for (pixels) |one| try testing.expectEqual(@as(u32, 0xff203040), one);
+    // So its glass reaches into the corners too, and nothing of a scrolled list has to be drawn again for them.
+    try testing.expect(try chrome.blur(&t));
+    try t.surface.commit(false);
+    try h.sync();
+    try testing.expectEqual(@as(i32, 1), h.comp.surface(t.surface.id).?.blur_rects);
+    try testing.expectEqual(draw.Edges{}, chrome.edges(&t));
+    // Its sides still resize it.
+    try testing.expectEqual(p.xdg_toplevel.ResizeEdge.top_left, chrome.edgeAt(&t, 1, 1));
     try h.finish();
 }
 

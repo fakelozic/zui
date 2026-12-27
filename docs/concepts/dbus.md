@@ -20,6 +20,10 @@ the desktop's dark or light theme, and how tests stay off the real bus. The code
   them as they change.
 - **`dbus.tray`** is a tray icon with a menu: a StatusNotifierItem and its dbusmenu, as lull
   has them.
+- **`dbus.files`** hands files to apps in a sandbox (Flatpak), which can't open their paths:
+  `Share.key` asks the FileTransfer portal for a key, which goes along when they are copied or
+  dragged (`input.clipboard.Content.transfer`). It waits for the answer, a few milliseconds and
+  never more than a quarter of a second.
 - **`dbus.testing`** is a fake bus on a socket pair, for tests.
 
 ## Memory

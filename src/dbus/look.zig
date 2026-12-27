@@ -160,11 +160,9 @@ pub fn sample(dark: bool) Look {
         .{ .hot = 0x2a679f, .hot_ink = 0xffffff, .cool = 0x2a679f, .blue = 0x79b0dc, .deep = 0xb4d8f3, .warm = 0xffcb47 } };
 }
 
-/// Whether `$XDG_CURRENT_DESKTOP` (names between colons) has RyOS's desktop.
+/// Whether the app runs on RyOS's desktop (`os.Environ.onRyos`).
 pub fn isOurs(env: sys.Environ) bool {
-    var names = std.mem.tokenizeScalar(u8, env.get("XDG_CURRENT_DESKTOP") orelse return false, ':');
-    while (names.next()) |name| if (std.ascii.eqlIgnoreCase(name, "Ryokenstein")) return true;
-    return false;
+    return env.onRyos();
 }
 
 /// The connection to the bus, and what was heard over it. It stays where it is: `conn` works in the buffers.

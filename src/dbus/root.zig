@@ -10,6 +10,7 @@
 //! - `look`: dark or light on KDE and RyOS, and RyOS's own colours, with one descriptor for the app's loop.
 //! - `tray`: a tray icon with a menu (StatusNotifierItem and dbusmenu), with clicks, scrolls and
 //!   menu choices coming back as events.
+//! - `files`: files for apps in a sandbox, which can't open their paths (the FileTransfer portal).
 //! - `testing`: a fake bus on a socket pair, for tests that must never touch the real bus.
 //!
 //! See docs/concepts/dbus.md.
@@ -28,6 +29,8 @@ pub const portal = @import("portal.zig");
 pub const look = @import("look.zig");
 /// A tray icon with a menu: StatusNotifierItem and com.canonical.dbusmenu, from lull.
 pub const tray = @import("tray.zig");
+/// Files for apps in a sandbox: a key in place of their paths.
+pub const files = @import("files.zig");
 /// A fake bus for tests, on a socket pair.
 pub const testing = @import("testing.zig");
 
@@ -54,6 +57,7 @@ test {
     std.testing.refAllDecls(portal);
     std.testing.refAllDecls(look);
     std.testing.refAllDecls(tray);
+    std.testing.refAllDecls(files);
     std.testing.refAllDecls(testing);
     _ = @import("tests/wire_test.zig");
     _ = @import("tests/conn_test.zig");

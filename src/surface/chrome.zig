@@ -13,6 +13,9 @@
 //! chrome.finish(&window, frame.pixels, frame.width, frame.height, frame.scale, frame.redraw.items());
 //! ```
 //!
+//! RyOS rounds every window and draws its edge itself. There `Chrome` cuts and draws nothing; the edges
+//! still resize.
+//!
 //! The cursor for an edge is `input.Shape.forEdge`.
 //!
 //! From ryos's buzz, glance and tally, which had this file each, with tally's corner table (the
@@ -25,6 +28,7 @@ const wl = @import("wl");
 const toplevel_mod = @import("toplevel.zig");
 
 const Toplevel = toplevel_mod.Toplevel;
+const Display = @import("display.zig").Display;
 const Edge = wl.protocol.xdg_toplevel.ResizeEdge;
 const Shape = draw.canvas.Shape;
 
@@ -70,10 +74,11 @@ pub const Chrome = struct {
     opaque_stamp: u64 = 0,
     table: CornerTable = .{},
 
-    /// Whether the corners are cut: only while the window floats. Maximized, tiled or full screen
-    /// it meets the screen's edges, and square corners belong there.
+    /// Whether the window cuts its corners and draws its outline: only while it floats. Maximized, tiled or
+    /// full screen it meets the screen's edges, and square corners belong there. On a desktop that does both
+    /// for every window (`Display.frames`) it never does, and fills its corners.
     pub fn rounded(t: *const Toplevel) bool {
-        return t.states.floating();
+        return t.states.floating() and !t.surface.display.frames;
     }
 
     /// The `xdg_toplevel.ResizeEdge` a press at (`x`, `y`), in logical window pixels, would resize
@@ -683,7 +688,10 @@ test "what `finish` paints lies within `edges`, and is alike down the sides" {
 }
 
 test "maximized, tiled and full screen, both regions are the whole window" {
+    var display: Display = undefined;
+    display.frames = false;
     var t: Toplevel = undefined;
+    t.surface.display = &display;
     t.min_size = null;
     t.max_size = null;
     for ([_]toplevel_mod.States{ .{ .maximized = true }, .{ .tiled = true }, .{ .fullscreen = true }, .{} }) |states| {

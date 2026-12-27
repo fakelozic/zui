@@ -52,6 +52,13 @@ surface grows around the window, see [Surfaces](concepts/surfaces.md)), `move`, 
 `showMenu` after a press. `Chrome` puts them together for a window without a title bar: rounded
 corners, resize grips and moving. Seen in lull and tape.
 
+### RyOS draws every window's corners and edge
+
+RyOS rounds every window and draws a line around it. A window that did the same would show two
+curves that never quite meet. So on RyOS (`os.Environ.onRyos`) `Display.frames` is set, and `Chrome`
+cuts no corners and draws no outline; the edges still resize. Seen in Ghost Kitty and Glance
+(2026-12-27).
+
 ### Frame callbacks stop for hidden windows
 
 A compositor may stop sending frame callbacks to a window nobody can see. zui's unseen rule

@@ -5,6 +5,11 @@ Every change an app might notice, newest first. Breaking changes say how to migr
 
 ## 0.2.0-dev (unreleased)
 
+- On RyOS, which rounds every window and draws its edge itself, `surface.Chrome` cuts no corners and draws no outline: the
+  two curves never quite met. **Migration** — none for apps that use `Chrome`. One that cuts its own corners asks
+  `Display.frames`.
+- `os.Environ.onDesktop` and `onRyos`: which desktop the app runs on.
+- `dbus.files.Share`: a key for files, so that an app in a sandbox can take them when they are copied or dragged.
 - `dbus.look.Follow`: whether the desktop is dark or light and whether things may move, now and whenever it changes, on RyOS
   and on KDE. On RyOS also its colours: `draw.glow.with` and `Picture.accent` dress the Glow look in them. See
   docs/concepts/dbus.md.

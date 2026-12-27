@@ -289,7 +289,7 @@ pub const Settings = struct {
     /// KDE's choices from every `kdeglobals`, as the top of this file says.
     pub fn read(env: sys.Environ) Settings {
         var s: Settings = .{};
-        if (onKde(env)) {
+        if (env.onDesktop("KDE")) {
             s.set(.sans, .{ .family = "Noto Sans" });
             s.set(.mono, .{ .family = "Hack" });
         }
@@ -347,13 +347,6 @@ pub const Settings = struct {
         }
     }
 };
-
-/// Whether `$XDG_CURRENT_DESKTOP` (names between colons) has KDE.
-fn onKde(env: sys.Environ) bool {
-    var it = std.mem.splitScalar(u8, env.get("XDG_CURRENT_DESKTOP") orelse return false, ':');
-    while (it.next()) |d| if (std.ascii.eqlIgnoreCase(d, "KDE")) return true;
-    return false;
-}
 
 /// As much of the file as `buf` holds; empty when it can't be read.
 fn readWhole(path: [*:0]const u8, buf: []u8) []const u8 {
