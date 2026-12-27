@@ -330,7 +330,8 @@ Colour alone doesn't say everything here:
 `glow.with(is_dark, accent)` gives the same set in a desktop's own colours: `hot`, the letters on it, `cool`
 and `sel` change, the greys never do. RyOS tells our apps its colours
 ([`dbus.look`](dbus.md#looking-like-the-desktop-whichever-it-is)); `glow.Accent.from` takes them as they come, and
-`Picture.accent` paints the light in them.
+`Picture.accent` paints the light in them. A desktop that has none gives null: then `orelse glow.softBlue(is_dark)` is RyOS's own
+soft blue, and an app looks the same on both.
 
 `glow.Painter` paints the light: blue with orange low in it, breaking into fine grain.
 

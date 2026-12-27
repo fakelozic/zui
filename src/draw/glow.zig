@@ -111,6 +111,15 @@ pub const Accent = struct {
     }
 };
 
+/// The set in one soft blue instead of the blue and the orange, the one RyOS begins with: for an app that wants to look
+/// the same there and on a desktop without colours of its own. The light is blue as well, and pale low in it.
+pub fn softBlue(is_dark: bool) Accent {
+    return if (is_dark)
+        .{ .hot = 0x7db3e0, .hot_ink = 0x101112, .cool = 0x7db3e0, .blue = 0x6d9fca, .deep = 0x33618a, .warm = 0xc9d6de }
+    else
+        .{ .hot = 0x28639a, .hot_ink = 0xffffff, .cool = 0x28639a, .blue = 0x79b0dc, .deep = 0xb4d8f3, .warm = 0xfff0c9 };
+}
+
 /// `colors` with `accent` in it, or as they are without one. The greys are always the same.
 pub fn with(is_dark: bool, accent: ?Accent) Colors {
     var c = colors(is_dark).*;
@@ -118,7 +127,8 @@ pub fn with(is_dark: bool, accent: ?Accent) Colors {
     c.hot = .hex(a.hot);
     c.hot_ink = .hex(a.hot_ink);
     c.cool = .hex(a.cool);
-    c.sel = Color.hex(a.hot).withAlpha(c.sel.a);
+    // Fainter than the orange's: a blue is brighter at the same strength, and quiet letters on it would be hard to read.
+    c.sel = Color.hex(a.hot).withAlpha(0.08);
     return c;
 }
 
@@ -354,7 +364,7 @@ test "every column has the height of its own middle, so nothing breaks between o
 }
 
 test "every colour of letters reads at 4.5:1 or better on every surface, under the pointer and chosen" {
-    for ([_]*const Colors{ &dark, &light }) |c| {
+    for ([_]*const Colors{ &dark, &light, &with(true, softBlue(true)), &with(false, softBlue(false)) }) |c| {
         for ([_]Color{ c.bg, c.flat, c.elev, c.pop }) |surface| {
             for ([_]Color{ .transparent, c.fade, c.sel }) |over| {
                 const under = over.premultiplied().on(surface.premultiplied()).straight();

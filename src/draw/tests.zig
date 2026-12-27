@@ -990,7 +990,7 @@ test "the Glow look in a desktop's own colours keeps its greys, and the light is
         try testing.expectEqual(own.*, glow.with(is_dark, null));
         const c = glow.with(is_dark, green);
         try testing.expectEqual(Color.hex(0x7fcf9a), c.hot);
-        try testing.expectEqual(own.sel.a, c.sel.a);
+        try testing.expectEqual(c.hot, c.sel.withAlpha(1));
         inline for (.{ "bg", "ink", "txt", "sub", "dim", "hair", "flat", "elev", "pop", "fade", "bad", "good", "track" }) |name| try testing.expectEqual(@field(own, name), @field(c, name));
     }
     var painter: glow.Painter = .{ .gpa = testing.allocator };

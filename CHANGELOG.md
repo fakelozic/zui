@@ -13,6 +13,9 @@ Every change an app might notice, newest first. Breaking changes say how to migr
 - `dbus.look.Follow`: whether the desktop is dark or light and whether things may move, now and whenever it changes, on RyOS
   and on KDE. On RyOS also its colours: `draw.glow.with` and `Picture.accent` dress the Glow look in them. See
   docs/concepts/dbus.md.
+- `draw.glow.softBlue`: the Glow look in one soft blue, for an app on a desktop that has no colours of its own to give.
+  In a desktop's colours, or in these, what is chosen has a fainter wash behind it (`sel`, 8 % for 10 %), so that the
+  quietest letters on it still read at 4.5:1.
 - `dbus.portal` reads RyOS's colours: `Appearance.colors`. **Migration** — a `switch` over `Key`, or a `Changed` written out
   in full, has one more.
 - The Glow look (`draw.glow`) is a plain cool grey now, without the violet in it. Blue and orange are as before; the blue on
