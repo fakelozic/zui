@@ -111,8 +111,8 @@ pub const Accent = struct {
     }
 };
 
-/// The set in one soft blue instead of the blue and the orange, the one RyOS begins with: for an app that wants to look
-/// the same there and on a desktop without colours of its own. The light is blue as well, and pale low in it.
+/// The set in one soft blue instead of the blue and the orange: for an app on a desktop without colours of its own. It is
+/// the blue RyOS begins with, without the yellow that RyOS has beside it. The light is blue as well, and pale low in it.
 pub fn softBlue(is_dark: bool) Accent {
     return if (is_dark)
         .{ .hot = 0x7db3e0, .hot_ink = 0x101112, .cool = 0x7db3e0, .blue = 0x6d9fca, .deep = 0x33618a, .warm = 0xc9d6de }
