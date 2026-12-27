@@ -6,6 +6,9 @@
 //! `Glide.mark` compares a frame's list with the last one's and marks what moved by a part of a
 //! pixel (`Text.moving`, `Box.moving`). `zui.ui` calls it while something animates; the frame that
 //! ends the movement isn't one of those, so it is drawn sharp.
+//!
+//! A box that glides one way only stays on whole pixels the other way. Otherwise one that lies between two pixel
+//! rows and slides sideways would go up a pixel as it starts, and down again as it stops.
 
 const std = @import("std");
 const geom = @import("geom.zig");
@@ -80,7 +83,18 @@ pub const Glide = struct {
             for (from[0..n], g.now.places.items[e.first..][0..n], l.commands.items[e.first..][0..n]) |a, b, *cmd| {
                 if (!glides(a, b)) continue;
                 switch (cmd.*) {
-                    .box => |*x| x.moving = true,
+                    .box => |*x| {
+                        x.moving = true;
+                        const sharp = x.rect.snapped(scale);
+                        if (stands(a, b, 0)) {
+                            x.rect.x = sharp.x;
+                            x.rect.w = sharp.w;
+                        }
+                        if (stands(a, b, 1)) {
+                            x.rect.y = sharp.y;
+                            x.rect.h = sharp.h;
+                        }
+                    },
                     .text => |*t| t.moving = true,
                     else => {},
                 }
@@ -116,6 +130,11 @@ pub const Glide = struct {
         const back = from -| near;
         for (old[back..@min(from, old.len)], back..) |e, i| if (e.key == key) return i;
         return null;
+    }
+
+    /// Both edges of a box are where they were: the left and the right one (0), or the upper and the lower one (1).
+    fn stands(a: Place, b: Place, way: usize) bool {
+        return @max(@abs(a.edges[way] - b.edges[way]), @abs(a.edges[way + 2] - b.edges[way + 2])) <= 1.0 / 64.0;
     }
 
     /// An edge moved by a part of a pixel, and none jumped.
@@ -171,4 +190,35 @@ test "what moves by a part of a pixel glides; whole steps, jumps, and rest are s
     try card(&l, 9, 144.2);
     g.mark(&l, .{ .per120 = 150 }, true);
     try testing.expect(!l.commands.items[0].box.moving);
+}
+
+test "a box that slides one way stays on whole pixels the other way" {
+    var l: List = .init(testing.allocator);
+    defer l.deinit();
+    for ([_]u32{ 120, 150, 180, 240 }) |per| for ([_]bool{ false, true }) |down| {
+        const scale: Scale = .{ .per120 = per };
+        var g: Glide = .init(testing.allocator);
+        defer g.deinit();
+        // It lies between two pixels, and slides, and grows a little.
+        for (0..30) |i| {
+            const on = 40.3 + 1.37 * @as(f32, @floatFromInt(i));
+            const long = 60 + 0.21 * @as(f32, @floatFromInt(i));
+            const rect: Rect = if (down) .{ .x = 20.92, .y = on, .w = 28, .h = long } else .{ .x = on, .y = 20.92, .w = long, .h = 28 };
+            l.reset();
+            try l.element(1);
+            try l.box(rect, .{ .fill = .white, .radius = 8 }, .{ .dy = 1, .blur = 3, .color = .black });
+            g.mark(&l, scale, true);
+            const got = l.commands.items[0].box;
+            try testing.expectEqual(i > 0, got.moving);
+            if (i == 0) continue;
+            const sharp = rect.snapped(scale);
+            if (down) {
+                try testing.expectEqual([2]f32{ sharp.x, sharp.w }, [2]f32{ got.rect.x, got.rect.w });
+                try testing.expectEqual([2]f32{ rect.y, rect.h }, [2]f32{ got.rect.y, got.rect.h });
+            } else {
+                try testing.expectEqual([2]f32{ sharp.y, sharp.h }, [2]f32{ got.rect.y, got.rect.h });
+                try testing.expectEqual([2]f32{ rect.x, rect.w }, [2]f32{ got.rect.x, got.rect.w });
+            }
+        }
+    };
 }
