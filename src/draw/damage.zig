@@ -104,20 +104,7 @@ pub const Region = struct {
         if (r.len <= capacity) return;
         // Full: merge the pair whose join adds least area, newcomer included, then let the join
         // absorb any others it now overlaps.
-        var best_a: usize = 0;
-        var best_b: usize = 1;
-        var best_waste: u64 = std.math.maxInt(u64);
-        for (0..r.len) |a| for (a + 1..r.len) |b| {
-            const ra = r.rects[a];
-            const rb = r.rects[b];
-            // The pair doesn't overlap, so their join holds at least both areas.
-            const waste = ra.join(rb).area() - ra.area() - rb.area();
-            if (waste < best_waste) {
-                best_a = a;
-                best_b = b;
-                best_waste = waste;
-            }
-        };
+        const best_a, const best_b = r.closest();
         const joined = r.rects[best_a].join(r.rects[best_b]);
         // best_b > best_a: take b out first, so a's index still holds.
         r.len -= 1;
@@ -125,6 +112,30 @@ pub const Region = struct {
         r.len -= 1;
         r.rects[best_a] = r.rects[r.len];
         r.add(joined);
+    }
+
+    // Only a full region needs this scratch space. Each area is used in 64 pairs.
+    noinline fn closest(r: *const Region) struct { usize, usize } {
+        var best_a: usize = 0;
+        var best_b: usize = 1;
+        var best_waste: u64 = std.math.maxInt(u64);
+        var areas: [capacity + 1]u64 = undefined;
+        for (r.items(), 0..) |item, j| areas[j] = item.area();
+        for (0..r.len) |a| for (a + 1..r.len) |b| {
+            const ra = r.rects[a];
+            const rb = r.rects[b];
+            // The pair doesn't overlap, so their join holds at least both areas.
+            const width: u32 = @intCast(@max(ra.x1, rb.x1) - @min(ra.x0, rb.x0));
+            const height: u32 = @intCast(@max(ra.y1, rb.y1) - @min(ra.y0, rb.y0));
+            const waste = @as(u64, width) * height - areas[a] - areas[b];
+            if (waste < best_waste) {
+                best_a = a;
+                best_b = b;
+                best_waste = waste;
+                if (waste == 0) return .{ a, b };
+            }
+        };
+        return .{ best_a, best_b };
     }
 
     /// Adds every rectangle of another region.
@@ -251,10 +262,14 @@ pub const Damage = struct {
         var out: Change = .of(try d.differs(whole, .{}));
         if (!may_move or out.region.area() < d.least_move) return out;
         if (try d.shift.find()) |todo| {
-            // Inside the area that moved it is known what to draw; outside it is as always.
-            const outside = try d.differs(whole, todo.move.?.area);
+            // The shift accounts for everything inside its clip. Compare again only if
+            // the first pass found damage outside it, such as a change in a sidebar.
             out.todo = todo;
-            out.todo.redraw.addRegion(&outside);
+            const area = todo.move.?.area;
+            if (!area.holds(out.region.bounds())) {
+                const outside = try d.differs(whole, area);
+                out.todo.redraw.addRegion(&outside);
+            }
         }
         return out;
     }
@@ -319,11 +334,32 @@ pub const Damage = struct {
         var at: u32 = d.tails.items[d.tails.items.len - 1];
         while (at != Kept.none) : (at = kept[at].before) kept[at].still = true;
 
+        // Nearby rows tend to be painted together. Skip a whole run when its bounds
+        // miss, without changing the order of the intersections added to the region.
+        // At most 1 KiB of bounds, even for a long list. The final run can be short.
+        var boxes: [64]DeviceRect = undefined;
+        const span = @max(16, 1 + (kept.len - 1) / boxes.len);
+        var n: usize = 0;
+        var groups = std.mem.window(Kept, kept, span, span);
+        while (groups.next()) |group| {
+            var bounds: DeviceRect = .{};
+            for (group) |k| bounds = bounds.join(k.bounds);
+            boxes[n] = bounds;
+            n += 1;
+        }
         for (kept) |m| {
             if (m.still) continue;
-            for (kept) |k| {
-                if ((m.old < k.old) == (m.new < k.new)) continue; // same order (or itself)
-                out.addOutside(m.bounds.meet(k.bounds), hole);
+            // A stack of overlapping layers may already be damaged in full. Every
+            // intersection below lies inside m, including after cutting out the hole.
+            if (out.len == 1 and out.rects[0].holds(m.bounds)) continue;
+            for (boxes[0..n], 0..) |bounds, i| {
+                if (!bounds.overlaps(m.bounds)) continue;
+                for (kept[i * span .. @min(kept.len, (i + 1) * span)]) |k| {
+                    // For a shuffled run, disjoint boxes are more predictable than paint order.
+                    if (!m.bounds.overlaps(k.bounds)) continue;
+                    if ((m.old < k.old) == (m.new < k.new)) continue;
+                    out.addOutside(m.bounds.meet(k.bounds), hole);
+                }
             }
         }
     }

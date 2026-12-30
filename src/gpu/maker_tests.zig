@@ -25,7 +25,11 @@ const Desk = struct {
     checked: [2048]Shape = undefined,
 
     fn init(d: *Desk) !void {
-        d.* = .{ .fonts = .{}, .cache = try .init(testing.allocator, .{}), .words = undefined, .maker = .init(testing.allocator), .list = .init(testing.allocator) };
+        try d.initWith(testing.allocator);
+    }
+
+    fn initWith(d: *Desk, gpa: std.mem.Allocator) !void {
+        d.* = .{ .fonts = .{}, .cache = try .init(gpa, .{}), .words = undefined, .maker = .init(gpa), .list = .init(gpa) };
         _ = try d.fonts.add(@embedFile("inter_medium"));
         d.words = .{ .fonts = &d.fonts, .cache = &d.cache };
     }
@@ -88,6 +92,28 @@ test "a page passes the gate at every scale, and its marks cross once" {
         try testing.expect(d.maker.marks.items.len > 0);
         try d.cross(scale);
         try testing.expectEqual(0, d.maker.marks.items.len);
+    }
+}
+
+test "a warm scrolling page neither grows its buffers nor sends its marks again" {
+    var failing = testing.FailingAllocator.init(testing.allocator, .{});
+    const d = try testing.allocator.create(Desk);
+    defer testing.allocator.destroy(d);
+    try d.initWith(failing.allocator());
+    defer d.deinit();
+    for ([_]u32{ 120, 150, 240 }) |per120| {
+        const scale: draw.Scale = .{ .per120 = per120 };
+        try d.page(0);
+        try d.cross(scale);
+        const allocations = failing.alloc_index;
+        const resizes = failing.resize_index;
+        for (0..60) |i| {
+            try d.page(-@as(f32, @floatFromInt(@min(i, 59 - i))));
+            try d.cross(scale);
+            try testing.expectEqual(0, d.maker.bytes.items.len);
+        }
+        try testing.expectEqual(allocations, failing.alloc_index);
+        try testing.expectEqual(resizes, failing.resize_index);
     }
 }
 

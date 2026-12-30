@@ -1007,3 +1007,25 @@ test "the Glow look in a desktop's own colours keeps its greys, and the light is
     };
     try testing.expect(sum[1] > sum[0] and sum[1] > sum[2]);
 }
+
+test "damage: reordering long lists finds overlaps across runs and in the short last run" {
+    // The first and last items overlap each other only. The items between are disjoint,
+    // including one whose bounds are empty after clipping.
+    var l: List = .init(testing.allocator);
+    defer l.deinit();
+    for ([_]usize{ 17, 63, 65, 1025, 2049 }) |count| {
+        var d: damage_mod.Damage = .init(testing.allocator);
+        defer d.deinit();
+        for ([_]bool{ false, true, false }, 0..) |reverse, frame| {
+            l.reset();
+            for (0..count) |i| {
+                const key = if (reverse) count - i else i + 1;
+                const x: f32 = if (key == count) 1 else if (key == 2) -12 else @floatFromInt((key - 1) * 4);
+                try l.element(key);
+                try l.box(.{ .x = x, .w = 3, .h = 4 }, .{ .fill = if (key == count) Color.black else Color.white }, null);
+            }
+            const dirty = try d.compute(&l, .one, count * 4, 4);
+            if (frame > 0) try testing.expectEqualSlices(DeviceRect, &.{.sized(1, 0, 2, 4)}, dirty.items());
+        }
+    }
+}
