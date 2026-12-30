@@ -54,8 +54,9 @@ pub const GlyphCache = struct {
         /// The most slots the table grows to; rounded up to a power of two, and never below
         /// `slots`. Three quarters of them hold glyphs. The default, 16,384, is 384 KiB.
         max_slots: u32 = 16384,
-        /// The most bytes of coverage kept. The arena grows to it as glyphs are drawn.
-        bytes: usize = 1 << 20,
+        /// The most bytes of coverage kept. The arena grows to it as glyphs are drawn. At 1 MB a page with 8 sizes
+        /// of text at 300 % didn't fit, and each picture made all of its 1,431 letters again: 20 ms instead of 1.3.
+        bytes: usize = 4 << 20,
         /// The biggest glyph box rasterised, in device pixels a side. Bigger glyphs aren't drawn.
         /// The scratch grows to the biggest box drawn so far (8 bytes a pixel), so a high limit
         /// costs nothing until big text is drawn. The box is the glyph's own, so 1024 takes Inter's
