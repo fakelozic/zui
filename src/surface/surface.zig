@@ -531,6 +531,7 @@ pub const Surface = struct {
         if (scale.per120 != s.scale.per120) s.damage_all = true;
         s.scale = scale;
         const index = s.pool.acquire() orelse return null;
+        try s.pool.make(&s.display.conn, index);
         // The pool keeps it until the buffer is shown, so a frame given up on loses nothing (zui
         // review 2026-12-11, ZUI-06).
         s.pool.record(&s.changed(size[0], size[1]));

@@ -3340,3 +3340,74 @@ test "a lock is refused without the manager, and deinit while locked keeps the s
     try testing.expect(h.comp.lock_destroyed);
     try h.finish();
 }
+
+/// Whether everything on surface `id`'s screen is `color`. Null when the compositor has no buffer there (its memory
+/// was replaced while it was shown; a real one keeps the picture).
+fn screenIs(h: *Harness, id: u32, color: u32) ?bool {
+    const size = h.comp.bufferSize(id) orelse return null;
+    for (0..@intCast(size[1])) |y| for (0..@intCast(size[0])) |x| {
+        if (h.comp.pixel(id, x, y).? != color) return false;
+    };
+    return true;
+}
+
+test "resizing keeps its memory and never draws on what is still on the screen" {
+    var random: std.Random.DefaultPrng = .init(20261230);
+    const r = random.random();
+    for ([_]@FieldType(Compositor, "releases"){ .on_replace, .at_once, .held }) |releases| for ([_]u8{ 2, 3 }) |buffers| {
+        var h: Harness = .{};
+        h.comp.releases = releases;
+        try h.start();
+        defer h.finish() catch {};
+        var t: Toplevel = undefined;
+        try t.init(&h.display, .{ .surface = .{ .buffers = buffers } });
+        defer t.deinit();
+        const id = t.surface.id;
+        var color: u32 = 0xff000000;
+        var kept: u32 = 0;
+        var seen: u32 = 0;
+        var held: [8]u32 = @splat(0);
+        for (0..400) |step| {
+            if (r.uintLessThan(u8, 3) == 0) {
+                const wild = r.uintLessThan(u8, 3) == 0;
+                const w = if (wild) r.intRangeAtMost(i32, 1, 90) else 40 + @as(i32, @intCast(step % 30));
+                try h.send(Compositor.configureToplevel, .{ id, w, if (wild) r.intRangeAtMost(i32, 10, 100) else r.intRangeAtMost(i32, 40, 44) });
+            } else t.surface.damageAll();
+            // Late releases, in any order.
+            if (releases == .held) for (&held) |*b| if (b.* != 0 and r.boolean()) {
+                if (h.comp.surface(id).?.buffer == b.*) continue;
+                try h.send(Compositor.release, .{b.*});
+                b.* = 0;
+            };
+            _ = try h.pump(&t);
+            const was = t.surface.pool.memory.ptr;
+            const f = (try t.begin()) orelse continue;
+            // New memory can come to lie where the old was: what tells is a buffer the compositor still has.
+            const same_memory = t.surface.pool.memory.ptr == was and for (t.surface.pool.buffers) |b| {
+                if (b.busy) break true;
+            } else releases == .at_once;
+            kept += @intFromBool(same_memory);
+            const last = color;
+            color = color +% 0x010203 | 0xff000000;
+            // Drawn, not yet shown: the screen has the picture before it, whole.
+            @memset(f.pixels, color);
+            try h.sync();
+            // A compositor that released it at once has its own copy: then its buffer may be drawn on.
+            if (step > 0 and releases != .at_once) {
+                const same = screenIs(&h, id, last);
+                try testing.expect(same orelse !same_memory);
+                seen += @intFromBool(same != null);
+            }
+            try t.present(&f);
+            try h.sync();
+            try testing.expectEqual([2]i32{ @intCast(f.width), @intCast(f.height) }, h.comp.bufferSize(id).?);
+            try testing.expectEqual(true, screenIs(&h, id, color));
+            if (releases == .held) for (&held) |*b| if (b.* == 0) {
+                b.* = h.comp.surface(id).?.buffer;
+                break;
+            };
+        }
+        try testing.expect(kept > 200 and (seen > 200 or releases == .at_once));
+        try h.expectNoProblems();
+    };
+}

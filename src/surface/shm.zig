@@ -36,6 +36,9 @@ pub const Buffer = struct {
     id: u32 = 0,
     /// Attached and not yet released by the compositor: don't draw into it.
     busy: bool = false,
+    /// It is of the size before the last `resize` and still on the screen: it goes when the compositor
+    /// releases it.
+    old: bool = false,
 };
 
 /// The `wl_shm` format code for a canvas format.
@@ -50,6 +53,14 @@ pub fn formatCode(format: draw.Format) u32 {
 pub const Pool = struct {
     /// All the buffers' pixels, one after another.
     memory: []align(std.heap.page_size_min) u8 = &.{},
+    /// The `wl_shm_pool`, to cut buffers of another size from the same memory; 0 when there is none.
+    id: u32 = 0,
+    /// How far apart the buffers lie, in bytes: at least one's size.
+    slot: usize = 0,
+    /// How much of each slot has been drawn on, in bytes: more than one's size after the window shrank.
+    drawn: [max_buffers]usize = @splat(0),
+    /// How many pictures in a row were shown at this size.
+    steady: u8 = 0,
     /// The buffers; the first `count` are in use.
     buffers: [max_buffers]Buffer = @splat(.{}),
     /// How many buffers there are (0 until `resize`).
@@ -69,42 +80,107 @@ pub const Pool = struct {
     /// up on, so where the compositor releases at once (Mutter) the next frame stays a small one.
     last_shown: ?u8 = null,
 
-    /// Makes `count` buffers of `width` × `height` pixels in `format` (destroying any it had).
+    /// Makes `count` buffers of `width` × `height` pixels in `format` (in place of any it had).
     /// Every buffer starts "fresh": the first frame drawn into each is drawn whole. On failure the
     /// pool holds none, and nothing it made is left on the connection.
+    ///
+    /// The memory is kept where it can be: while a window is being resized, every page of new memory is
+    /// one the kernel has to find and clear, which took longer than drawing the window (3.1 ms a picture
+    /// instead of 1.3 at 1800 × 1000, KWin 6.8.4, 2026-12-30).
     pub fn resize(pool: *Pool, c: *wl.Conn, shm: u32, width: u32, height: u32, format: draw.Format, count: u8) Error!void {
         if (width == 0 or height == 0 or count == 0 or count > max_buffers) return error.BadSize;
         const stride = std.math.mul(u32, width, 4) catch return error.BadSize;
         const one = std.math.mul(u32, stride, height) catch return error.BadSize;
         const total = std.math.mul(u32, one, count) catch return error.BadSize;
         if (total > std.math.maxInt(i32)) return error.BadSize;
+        if (pool.recut(c, width, height, format, count, one)) |done| {
+            if (done) return;
+        } else |err| {
+            pool.deinit(c);
+            return err;
+        }
+        // It grew before and grows again: room for more of that. Pages nobody draws on cost nothing.
+        const roomy = std.mem.alignForward(usize, one + one / 2, std.heap.pageSize());
+        const slot = if (pool.count > 0 and one > pool.slot and roomy * count <= std.math.maxInt(i32)) roomy else one;
         pool.deinit(c);
 
-        const fd = try os.sys.sharedMemory("zui-shm", total);
-        const memory = os.sys.mapShared(fd, total) catch |err| {
+        const all = slot * count;
+        const fd = try os.sys.sharedMemory("zui-shm", all);
+        const memory = os.sys.mapShared(fd, all) catch |err| {
             os.sys.close(fd);
             return err;
         };
         errdefer os.sys.unmap(memory);
         // The connection closes the descriptor once it is sent; the mapping stays.
-        const id = try p.wl_shm.create_pool(c, shm, @fromBackingInt(fd), @intCast(total));
+        const id = try p.wl_shm.create_pool(c, shm, @fromBackingInt(fd), @intCast(all));
         // The pool request may be queued already, so the compositor would keep the pool and its
         // memory until disconnect if a buffer below fails (zui review 2026-12-11, ZUI-04).
         errdefer p.wl_shm_pool.destroy(c, id) catch {};
         var made: [max_buffers]Buffer = @splat(.{});
         errdefer for (made[0..count]) |b| if (b.id != 0) p.wl_buffer.destroy(c, b.id) catch {};
         for (made[0..count], 0..) |*b, i| {
-            b.id = try p.wl_shm_pool.create_buffer(c, id, @intCast(i * one), @intCast(width), @intCast(height), @intCast(stride), formatCode(format));
+            b.id = try p.wl_shm_pool.create_buffer(c, id, @intCast(i * slot), @intCast(width), @intCast(height), @intCast(stride), formatCode(format));
         }
-        // The buffers keep the memory alive; the pool object itself isn't needed any more.
-        try p.wl_shm_pool.destroy(c, id);
-        pool.* = .{ .memory = memory, .buffers = made, .count = count, .width = width, .height = height, .format = format };
+        pool.* = .{ .memory = memory, .id = id, .slot = slot, .buffers = made, .count = count, .width = width, .height = height, .format = format };
+    }
+
+    /// `resize` in the memory there is. False: it doesn't fit, would keep more than twice what is needed, or the
+    /// compositor still has every buffer.
+    fn recut(pool: *Pool, c: *wl.Conn, width: u32, height: u32, format: draw.Format, count: u8, one: usize) Error!bool {
+        if (pool.count != count or pool.id == 0 or one > pool.slot) return false;
+        if (one < @as(usize, pool.width) * pool.height * 4 / 2) return false;
+        const free = for (pool.buffers[0..count]) |b| {
+            if (!b.busy) break true;
+        } else false;
+        if (!free) return false;
+        pool.width = width;
+        pool.height = height;
+        pool.format = format;
+        pool.age = .{};
+        pool.drawing = null;
+        pool.last_shown = null;
+        pool.steady = 0;
+        for (pool.buffers[0..count], 0..) |*b, i| {
+            // What is on the screen stays there, untouched, until something else is.
+            if (b.busy) {
+                b.old = true;
+                continue;
+            }
+            const was = b.id;
+            b.* = .{};
+            if (was != 0) try p.wl_buffer.destroy(c, was);
+            try pool.make(c, @intCast(i));
+        }
+        return true;
+    }
+
+    /// Makes sure slot `index` has a buffer of the pool's size: one that was `old` has none once it is released.
+    pub fn make(pool: *Pool, c: *wl.Conn, index: u8) Error!void {
+        const b = &pool.buffers[index];
+        if (b.id != 0) return;
+        b.* = .{ .id = try p.wl_shm_pool.create_buffer(c, pool.id, @intCast(index * pool.slot), @intCast(pool.width), @intCast(pool.height), @intCast(pool.width * 4), formatCode(pool.format)) };
+    }
+
+    /// Gives back what the buffers drew on when they were larger. `shown` does it once the size stays: again each
+    /// time, as one that was still on the screen comes back later.
+    pub fn trim(pool: *Pool) void {
+        const page = std.heap.pageSize();
+        const one = @as(usize, pool.width) * pool.height * 4;
+        for (pool.buffers[0..pool.count], pool.drawn[0..pool.count], 0..) |b, *drawn, i| {
+            if (b.old or drawn.* <= one) continue;
+            const start = std.mem.alignForward(usize, i * pool.slot + one, page);
+            // The next slot may begin inside this one's last page.
+            const end = std.mem.alignBackward(usize, i * pool.slot + drawn.*, page);
+            drawn.* = one;
+            if (start < end) _ = linux.madvise(pool.memory[start..].ptr, end - start, linux.MADV.REMOVE);
+        }
     }
 
     /// Destroys the buffers and unmaps the memory. A buffer still on screen stays on screen until
     /// the next commit: the compositor keeps what it needs.
     pub fn deinit(pool: *Pool, c: *wl.Conn) void {
-        for (pool.buffers[0..pool.count]) |b| p.wl_buffer.destroy(c, b.id) catch {};
+        for (pool.buffers[0..pool.count]) |b| if (b.id != 0) p.wl_buffer.destroy(c, b.id) catch {};
+        if (pool.id != 0) p.wl_shm_pool.destroy(c, pool.id) catch {};
         os.sys.unmap(pool.memory);
         pool.* = .{};
     }
@@ -139,6 +215,7 @@ pub const Pool = struct {
     /// shown, and returns what must be redrawn, the whole buffer the first time. Until `shown` it
     /// goes on asking for that, so a frame given up on loses nothing.
     pub fn ready(pool: *Pool, index: u8) draw.Region {
+        pool.drawn[index] = @max(pool.drawn[index], @as(usize, pool.width) * pool.height * 4);
         if (pool.age.fresh[index]) return .of(.whole(pool.width, pool.height));
         const todo = &pool.age.pending[index];
         if (todo.move) |m| draw.movePixels(pool.pixels(index), pool.width, m);
@@ -153,6 +230,8 @@ pub const Pool = struct {
         _ = pool.age.take(index, pool.width, pool.height);
         pool.last_shown = index;
         pool.drawing = null;
+        pool.steady +|= 1;
+        if (pool.steady >= 2) pool.trim();
     }
 
     /// `record`, `ready` and `shown` at once, for a frame that is sure to be shown.
@@ -167,7 +246,7 @@ pub const Pool = struct {
     pub fn pixels(pool: *const Pool, index: u8) []u32 {
         const n = @as(usize, pool.width) * pool.height;
         const all: [*]u32 = @ptrCast(pool.memory.ptr);
-        return all[index * n ..][0..n];
+        return all[index * (pool.slot / 4) ..][0..n];
     }
 
     /// Whether `reclaim` has something to give back.
@@ -199,8 +278,8 @@ pub const Pool = struct {
         // The kernel's page size, which can be larger than the target's smallest (arm64: 4 to 64 KiB).
         const page = std.heap.pageSize();
         const one = @as(usize, pool.width) * pool.height * 4;
-        const start = std.mem.alignForward(usize, i * one, page);
-        const end = std.mem.alignBackward(usize, (i + 1) * one, page);
+        const start = std.mem.alignForward(usize, i * pool.slot, page);
+        const end = std.mem.alignBackward(usize, i * pool.slot + one, page);
         return if (start < end) @alignCast(pool.memory[start..end]) else null;
     }
 
@@ -215,6 +294,11 @@ pub const Pool = struct {
         for (pool.buffers[0..pool.count]) |*b| {
             if (b.id != m.id) continue;
             b.busy = false;
+            if (b.old) {
+                // Of a size gone by. `make` cuts the new one when it is needed.
+                p.wl_buffer.destroy(m.conn, b.id) catch {};
+                b.* = .{};
+            }
             return true;
         }
         return false;
@@ -378,4 +462,23 @@ test "a pool refuses sizes the protocol can't carry" {
     try std.testing.expectEqual(@as(u8, 0), pool.count);
     try std.testing.expectEqual(@as(u32, p.wl_shm.Format.xrgb8888), formatCode(.xrgb8888));
     try std.testing.expectEqual(@as(u32, p.wl_shm.Format.argb8888), formatCode(.argb8888));
+}
+
+test "trim gives back what a larger size drew on, and nothing that is in use" {
+    const slot = 200 * 200 * 4;
+    const fd = try os.sys.sharedMemory("trim", slot * 2);
+    defer os.sys.close(fd);
+    const memory = try os.sys.mapShared(fd, slot * 2);
+    defer os.sys.unmap(memory);
+    @memset(memory, 7);
+    var pool: Pool = .{ .memory = memory, .slot = slot, .count = 2, .width = 100, .height = 100, .drawn = @splat(slot) };
+    pool.buffers[1].old = true; // still on the screen, at the larger size
+    pool.trim();
+    for (pool.pixels(0)) |v| try std.testing.expectEqual(@as(u32, 0x07070707), v);
+    try std.testing.expectEqual(@as(u8, 0), memory[slot - 2 * std.heap.pageSize()]);
+    for (memory[slot..]) |v| try std.testing.expectEqual(@as(u8, 7), v);
+    pool.buffers[1].old = false;
+    pool.trim();
+    for (pool.pixels(1)) |v| try std.testing.expectEqual(@as(u32, 0x07070707), v);
+    try std.testing.expectEqual(@as(u8, 0), memory[slot * 2 - 2 * std.heap.pageSize()]);
 }

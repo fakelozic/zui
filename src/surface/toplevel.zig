@@ -348,6 +348,8 @@ pub const Toplevel = struct {
                     // Nothing visible changed (KWin's configure when the window gains focus): a
                     // bare commit answers it, and no frame is drawn into a second buffer.
                     try t.surface.answer();
+                    // The resize is over: what a larger window drew on isn't needed any more.
+                    if (!t.states.resizing) t.surface.pool.trim();
                     return .configure;
                 },
             }
