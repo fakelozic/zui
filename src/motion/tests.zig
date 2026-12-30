@@ -831,3 +831,24 @@ test "random edits never jump, never overflow, and always end" {
         try testing.expectEqual(m.Next.rest, t.sample(now + s_ns * 60).next);
     }
 }
+
+test "a held tween waits for its deadline and can be interrupted" {
+    var t = try m.Track.init(12, .{});
+    try t.tween(50, ms(300), .hold, ms(10));
+    try testing.expectEqual(m.Next{ .at = ms(10) }, t.sample(0).next);
+    for ([_]u64{ ms(10), ms(309), ms(310) - 1 }) |now| {
+        try testing.expectEqual(m.Sample{ .value = 12, .next = .{ .at = ms(310) } }, t.sample(now));
+    }
+    try testing.expectEqual(m.Sample{ .value = 50 }, t.sample(ms(310)));
+    try t.tween(20, ms(100), .linear, ms(110));
+    try testing.expectEqual(@as(f32, 16), t.sample(ms(160)).value);
+    try testing.expect(t.sample(ms(160)).moving());
+
+    // A floating-point fraction can round up to 1 before a very long wait ends.
+    t = .{};
+    try t.tween(1, max_time, .hold, 0);
+    try testing.expectEqual(@as(f64, 0), t.state(max_time - 1).value);
+    try testing.expectEqual(m.Sample{ .value = 1 }, t.sample(max_time));
+    try t.tween(2, ms(10), .hold, max_time);
+    try testing.expectEqual(m.Next{ .at = max_time }, t.sample(max_time).next);
+}

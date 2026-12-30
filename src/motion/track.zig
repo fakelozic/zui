@@ -85,6 +85,8 @@ pub const Track = struct {
         if (t.segment == .still) return .{ .value = time.narrow(t.target) };
         if (now < t.start) return .{ .value = time.narrow(t.from), .next = .{ .at = t.start } };
         if (now - t.start >= t.length) return .{ .value = time.narrow(t.target) };
+        if (t.segment == .tween and t.segment.tween == .hold)
+            return .{ .value = time.narrow(t.from), .next = .{ .at = t.start +| t.length } };
         const s = t.state(now);
         return .{ .value = time.narrow(s.value), .velocity = time.narrow(s.velocity), .next = .frame };
     }
@@ -109,6 +111,8 @@ pub const Track = struct {
                 return .{ .value = t.target + x.value, .velocity = x.velocity };
             },
             .tween => |curve| {
+                // Only the integer end check above may release a hold, even if s / whole rounds to 1.
+                if (curve == .hold) return .{ .value = t.from };
                 const whole = time.seconds(0, t.length);
                 const way = t.target - t.from;
                 return .{ .value = t.from + way * curve.at(s / whole), .velocity = way * curve.slope(s / whole) / whole };

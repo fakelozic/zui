@@ -795,3 +795,25 @@ test "a card that eases to its place glides in every frame, and is sharp in the 
         try testing.expectEqualSlices(u32, still.pixels, h.pixels);
     }
 }
+
+test "a held tween builds once at its deadline instead of polling for frames" {
+    const View = struct {
+        fn show(ui: *Ui, t: *motion.Track) void {
+            const x = ui.follow(t).value;
+            box(ui, .{ .x = 8 + x, .y = 2, .w = 10, .h = 10 }, ui.theme.focus, false);
+        }
+    };
+    var h: Harness = undefined;
+    try h.init(testing.allocator, .{ .size = .{ 64, 32 } });
+    defer h.deinit();
+    var t: motion.Track = .{};
+    const due = h.now + ms(2000);
+    try t.tween(30, ms(2000), .hold, h.now);
+    const first = try h.frame(View.show, &t);
+    try testing.expectEqual(motion.Next{ .at = due }, first.next);
+    try testing.expect(!h.ui.needsFrameAt(due - 1) and h.ui.needsFrameAt(due));
+    try testing.expectEqual(@as(usize, 1), try h.settle(View.show, &t));
+    try testing.expectEqual(due, h.now);
+    try testing.expectEqual(@as(f32, 30), t.value(h.now));
+    try testing.expect(!h.ui.needsFrame() and h.ui.deadline() == null);
+}
