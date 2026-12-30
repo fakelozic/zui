@@ -9,9 +9,10 @@ const now = zui.os.sys.monoNs;
 
 const warmup = 12;
 const samples = 120;
-const Scene = enum { clear, cards, partial };
+const Scene = enum { clear, cards, partial, grown };
 
-/// Measures an opaque clear, a whole panel of cards and a dirty rectangle on that panel.
+/// Measures an opaque clear, a whole panel of cards, a dirty rectangle on that panel, and a large
+/// box with its soft shadow that has another size each time.
 pub fn main(init: std.process.Init) !void {
     var buf: [2048]u8 = undefined;
     var file: std.Io.File.Writer = .init(.stdout(), init.io, &buf);
@@ -41,6 +42,12 @@ pub fn main(init: std.process.Init) !void {
             }, null);
         }
         inline for (.{ Scene.clear, Scene.cards, Scene.partial }) |scene| try measure(out, &canvas, &list, scene);
+        // As a window has it: with what it painted before kept.
+        const cache = try init.gpa.create(draw.canvas.PaintCache);
+        defer init.gpa.destroy(cache);
+        cache.* = .{};
+        canvas.cache = cache;
+        try measure(out, &canvas, &list, .grown);
     }
     try out.flush();
 }
@@ -54,6 +61,11 @@ fn measure(out: *std.Io.Writer, c: *draw.Canvas, list: *const draw.List, comptim
             .clear => c.clear(c.whole(), .hex(0x1b1e24)),
             .cards => draw.replayAll(c, list, .{}),
             .partial => draw.replay(c, list, &.{dirty}, .{}),
+            .grown => c.shadowOf(
+                .{ .x = 100, .y = 100, .w = @floatFromInt(500 + i * 3), .h = @floatFromInt(400 + i * 2) },
+                .{ .fill = .white, .radius = 14 },
+                .{ .dy = 8, .blur = 32, .color = .hexAlpha(0, 0.3) },
+            ),
         }
         std.mem.doNotOptimizeAway(c.pixels.ptr);
         const elapsed = now() - before;

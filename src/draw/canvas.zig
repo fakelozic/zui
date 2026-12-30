@@ -943,8 +943,8 @@ pub const Canvas = struct {
         const cache = c.tryCache() orelse return false;
         defer c.doneWith(cache);
         const owner = c.shapeOf(rect, style.radius, style.exponent);
-        const key = ShadowTiles.keyOf(c.shadowBounds(rect, sh), owner, .of(.of(sh, c.scale), owner, style.solid())) orelse return false;
-        return cache.shadows.find(key) != null;
+        const short = ShadowTiles.keyOf(c.shadowBounds(rect, sh), owner, .of(.of(sh, c.scale), owner, style.solid())) orelse return false;
+        return cache.shadows.find(short.key) != null;
     }
 
     /// A soft shadow outside the box `rect` (with corners `radius`, `exponent`), as CSS `box-shadow`
@@ -972,27 +972,47 @@ pub const Canvas = struct {
         if (area.isEmpty()) return;
         const blurred: Blurred = .of(cast, owner, solid);
         if (blurred.hw <= 0 or blurred.hh <= 0) return;
-        if (c.tryCache()) |cache| {
+        const kept = ShadowTiles.keyOf(bounds_rect, owner, blurred);
+        if (kept) |*short| if (c.tryCache()) |cache| {
             defer c.doneWith(cache);
-            if (cache.shadows.paint(c, bounds_rect, area, owner, blurred, p)) return;
-        }
+            if (cache.shadows.paint(c, bounds_rect, area, short, p)) return;
+        };
         // This strip will be painted again.
         if (c.split) |split| if (split.missed.load(.monotonic)) return;
-        const x0: usize = @intCast(area.x0);
-        const x1: usize = @intCast(area.x1);
-        for (@intCast(area.y0)..@intCast(area.y1)) |y| {
-            const py = @as(f32, @floatFromInt(y)) + 0.5;
-            const shade = blurred.row(py);
+        // Worked out as a mask is, from the short box: then a pixel is the same whether there was a mask or not.
+        const short: ShadowTiles.Short = kept orelse .{ .key = .{ .owner = owner, .blur = blurred, .w = 0, .h = 0 }, .columns = 0, .rows = 0 };
+        const from: [2]i32 = if (kept != null) .{ bounds_rect.x0, bounds_rect.y0 } else .{ 0, 0 };
+        const key = &short.key;
+        const fold_x = if (kept != null) key.across().first else 0;
+        const fold_y = if (kept != null) key.down().first else 0;
+        const x0: usize = @intCast(area.x0 - from[0]);
+        const x1: usize = @intCast(area.x1 - from[0]);
+        const y0: usize = @intCast(area.y0 - from[1]);
+        const pixels: usize = @intCast(area.x0);
+        for (y0..@as(usize, @intCast(area.y1 - from[1]))) |y| {
+            const row_y = if (y <= fold_y) y else @max(fold_y, y - @min(y, short.rows));
+            const py = @as(f32, @floatFromInt(row_y)) + 0.5;
+            const shade = key.blur.row(py);
             if (shade.kind == .none) continue;
+            const dst = c.row(@intCast(@as(i32, @intCast(y)) + from[1]))[pixels..][0 .. x1 - x0];
             // Under the box nothing is drawn: skip its solid middle, most of a window's shadow area.
-            const under0, const under1 = owner.solidSpan(py, 0, x0, x1);
-            for ([2][2]usize{ .{ x0, under0 }, .{ under1, x1 } }) |part| {
+            var under = key.owner.solidSpan(py, 0, 0, @max(key.w, x1));
+            if (kept != null and under[0] < under[1]) {
+                // It goes over the fold where the box has a middle.
+                if (under[0] > fold_x) under[0] += short.columns;
+                if (under[1] > fold_x) under[1] += short.columns;
+            }
+            for ([2][2]usize{ .{ x0, std.math.clamp(under[0], x0, x1) }, .{ std.math.clamp(under[1], x0, x1), x1 } }) |part| {
                 var x = part[0];
                 while (x < part[1]) {
+                    const middle = x >= fold_x and x < fold_x + short.columns;
+                    const end = if (middle) @min(part[1], fold_x + short.columns) else if (x < fold_x) @min(part[1], fold_x) else part[1];
+                    const column = if (x < fold_x) x else if (middle) fold_x else x - short.columns;
                     var values: [256]f32 = undefined;
-                    const n = @min(values.len, part[1] - x);
-                    blurred.beside(&owner, &shade, x, py, values[0..n]);
-                    coverRow(c.format, c.row(y)[x..][0..n], values[0..n], p);
+                    const n = @min(values.len, end - x);
+                    key.blur.beside(&key.owner, &shade, column, py, values[0..if (middle) 1 else n]);
+                    if (middle) @memset(values[1..n], values[0]);
+                    coverRow(c.format, dst[x - x0 ..][0..n], values[0..n], p);
                     x += n;
                 }
             }
@@ -2681,8 +2701,31 @@ const Corners = struct {
 /// The coverage of a blurred box, independent of its colour and background.
 /// In the straight middle the same column (or row) repeats, so a large panel
 /// needs only the four corners and one sample along each straight edge.
+/// Boxes that differ only in how long that middle is have the same mask: a window
+/// that is resized keeps its own, and cards of many sizes share one.
 const ShadowTiles = struct {
-    const Key = struct { owner: Shape, blur: Blurred, w: u32, h: u32 };
+    const Key = struct {
+        owner: Shape,
+        blur: Blurred,
+        w: u32,
+        h: u32,
+
+        fn across(key: *const Key) Axis {
+            const o = key.owner;
+            const b = key.blur;
+            // `erf` has saturated at both edges for every step.
+            return .init(key.w, o.cx, o.hw - @max(o.r, 1), b.cx, b.hw - b.r - 4.01 * b.sigma / std.math.sqrt1_2);
+        }
+
+        fn down(key: *const Key) Axis {
+            const o = key.owner;
+            const b = key.blur;
+            // The whole six-sigma interval lies on the straight sides.
+            return .init(key.h, o.cy, o.hh - @max(o.r, 1), b.cy, b.hh - b.r - 3 * b.sigma);
+        }
+    };
+    /// A box as its mask has it, and how many columns and rows were taken out of its straight middle for that.
+    const Short = struct { key: Key, columns: u32, rows: u32 };
     const Tile = struct {
         key: ?Key = null,
         /// When it was last drawn, counted in draws. The one longest ago makes room for a new one.
@@ -2727,9 +2770,19 @@ const ShadowTiles = struct {
             const pos = if (i <= axis.first) i else axis.last + (i - axis.first - 1);
             return @as(f32, @floatFromInt(pos)) + 0.5;
         }
+
+        /// How much of the middle a mask can do without: all but a few pixels, so that there still is one after rounding.
+        fn spare(axis: Axis) u32 {
+            return @intCast(axis.last - axis.first -| 4);
+        }
+
+        /// The axis of the same box with `n` more in its middle.
+        fn longer(axis: Axis, n: u32) Axis {
+            return .{ .first = axis.first, .last = axis.last + n, .stride = axis.stride };
+        }
     };
 
-    fn keyOf(bounds: DeviceRect, owner: Shape, blur: Blurred) ?Key {
+    fn keyOf(bounds: DeviceRect, owner: Shape, blur: Blurred) ?Short {
         if (blur.sigma == 0 or bounds.width() > 16384 or bounds.height() > 16384 or
             bounds.x1 > 1 << 22 or bounds.y1 > 1 << 22) return null;
         var key: Key = .{ .owner = owner, .blur = blur, .w = bounds.width(), .h = bounds.height() };
@@ -2737,26 +2790,40 @@ const ShadowTiles = struct {
         // no precision. A fractional shift changes the coverage.
         if (!relative(&key.owner.cx, bounds.x0) or !relative(&key.owner.cy, bounds.y0) or
             !relative(&key.blur.cx, bounds.x0) or !relative(&key.blur.cy, bounds.y0)) return null;
-        return key;
+        const columns = key.across().spare();
+        const rows = key.down().spare();
+        // Halves, taken from what is larger: nothing is rounded.
+        const half_w = @as(f32, @floatFromInt(columns)) / 2;
+        const half_h = @as(f32, @floatFromInt(rows)) / 2;
+        inline for (.{ &key.owner, &key.blur }) |shape| {
+            shape.cx -= half_w;
+            shape.hw -= half_w;
+            shape.cy -= half_h;
+            shape.hh -= half_h;
+        }
+        key.w -= columns;
+        key.h -= rows;
+        return .{ .key = key, .columns = columns, .rows = rows };
     }
 
-    fn paint(cache: *ShadowTiles, c: *Canvas, bounds: DeviceRect, area: DeviceRect, owner: Shape, blur: Blurred, p: Premul) bool {
-        const key = keyOf(bounds, owner, blur) orelse return false;
+    fn paint(cache: *ShadowTiles, c: *Canvas, bounds: DeviceRect, area: DeviceRect, short: *const Short, p: Premul) bool {
         // Reuse the mask on partial redraws too, but don't build one for a small clip.
         const seen = if (c.split) |strip| strip.clip.meet(bounds).meet(c.whole()) else area;
-        const tile = cache.get(key, seen.area() * 2 >= bounds.area(), c.split) orelse return false;
+        const tile = cache.get(short.key, seen.area() * 2 >= bounds.area(), c.split) orelse return false;
         const mask = cache.maskOf(tile);
+        const xs = tile.x.longer(short.columns);
+        const ys = tile.y.longer(short.rows);
         const left: usize = @intCast(area.x0 - bounds.x0);
         const right: usize = @intCast(area.x1 - bounds.x0);
-        const mid0 = std.math.clamp(tile.x.first, left, right);
-        const mid1 = std.math.clamp(tile.x.last, mid0, right);
+        const mid0 = std.math.clamp(xs.first, left, right);
+        const mid1 = std.math.clamp(xs.last, mid0, right);
         for (@intCast(area.y0)..@intCast(area.y1)) |y| {
-            const row = tile.y.source(@intCast(@as(i32, @intCast(y)) - bounds.y0));
-            const cov = mask[row * tile.x.stride ..][0..tile.x.stride];
+            const row = ys.source(@intCast(@as(i32, @intCast(y)) - bounds.y0));
+            const cov = mask[row * xs.stride ..][0..xs.stride];
             const dst = c.row(y)[@intCast(area.x0)..@intCast(area.x1)];
             if (left < mid0) maskRow(c.format, dst[0 .. mid0 - left], cov[left..mid0], p);
-            if (mid0 < mid1 and cov[tile.x.first] > 0) overSpan(c.format, dst[mid0 - left .. mid1 - left], p.scale(cov[tile.x.first]));
-            if (mid1 < right) maskRow(c.format, dst[mid1 - left ..], cov[tile.x.source(mid1)..][0 .. right - mid1], p);
+            if (mid0 < mid1 and cov[xs.first] > 0) overSpan(c.format, dst[mid0 - left .. mid1 - left], p.scale(cov[xs.first]));
+            if (mid1 < right) maskRow(c.format, dst[mid1 - left ..], cov[xs.source(mid1)..][0 .. right - mid1], p);
         }
         return true;
     }
@@ -2789,11 +2856,8 @@ const ShadowTiles = struct {
         if (!build) return null;
         const o = key.owner;
         const b = key.blur;
-        const r = @max(o.r, 1);
-        // Across, `erf` has saturated at both edges for every step.
-        // Down, the whole six-sigma interval lies on the straight sides.
-        const xs = Axis.init(key.w, o.cx, o.hw - r, b.cx, b.hw - b.r - 4.01 * b.sigma / std.math.sqrt1_2);
-        const ys = Axis.init(key.h, o.cy, o.hh - r, b.cy, b.hh - b.r - 3 * b.sigma);
+        const xs = key.across();
+        const ys = key.down();
         const need = xs.stride * ys.stride;
         if (need > large) return null;
         const room = if (need > small) cache.tiles[few..] else cache.tiles[0..few];
@@ -5367,12 +5431,12 @@ test "a screen of cards keeps all its shadows, and the one drawn longest ago mak
     c.cache = cache;
     const draw = struct {
         fn f(canvas: *Canvas, i: usize) void {
-            canvas.shadowOf(.{ .x = 20, .y = 20, .w = 40 + @as(f32, @floatFromInt(i)), .h = 30 }, .{ .radius = 6, .exponent = 5, .fill = .white }, .{ .blur = 8, .color = .black });
+            canvas.shadowOf(.{ .x = 20, .y = 20, .w = 40, .h = 30 }, .{ .radius = 6, .exponent = 5, .fill = .white }, .{ .dx = @floatFromInt(i), .blur = 8, .color = .black });
         }
     }.f;
     const has = struct {
         fn f(canvas: *const Canvas, i: usize) bool {
-            return canvas.shadowCached(.{ .x = 20, .y = 20, .w = 40 + @as(f32, @floatFromInt(i)), .h = 30 }, .{ .radius = 6, .exponent = 5, .fill = .white }, .{ .blur = 8, .color = .black });
+            return canvas.shadowCached(.{ .x = 20, .y = 20, .w = 40, .h = 30 }, .{ .radius = 6, .exponent = 5, .fill = .white }, .{ .dx = @floatFromInt(i), .blur = 8, .color = .black });
         }
     }.f;
     const n = ShadowTiles.few;
@@ -5394,14 +5458,21 @@ test "a panel's big shadow at 200% is kept, and takes no card's place" {
     const style: BoxStyle = .{ .radius = 14, .fill = .white };
     const card: Rect = .{ .x = 20, .y = 20, .w = 40, .h = 30 };
     c.shadowOf(card, style, .{ .blur = 8, .color = .black });
-    // Three panels: the last two are kept.
+    // Three panels' shadows, each further to the side: the last two are kept.
+    const panel: Rect = .{ .x = 50, .y = 40, .w = 330, .h = 240 };
+    const cast = struct {
+        fn f(i: usize) Shadow {
+            return .{ .dx = @floatFromInt(i), .dy = 8, .blur = 32, .color = .black };
+        }
+    }.f;
     for (0..3) |i| {
-        const panel: Rect = .{ .x = 50, .y = 40, .w = 330 + @as(f32, @floatFromInt(i)), .h = 240 };
-        c.shadowOf(panel, style, .{ .dy = 8, .blur = 32, .color = .black });
-        try testing.expect(c.shadowCached(panel, style, .{ .dy = 8, .blur = 32, .color = .black }));
+        c.shadowOf(panel, style, cast(i));
+        try testing.expect(c.shadowCached(panel, style, cast(i)));
     }
     try testing.expect(c.shadowCached(card, style, .{ .blur = 8, .color = .black }));
-    try testing.expect(!c.shadowCached(.{ .x = 50, .y = 40, .w = 330, .h = 240 }, style, .{ .dy = 8, .blur = 32, .color = .black }));
+    try testing.expect(!c.shadowCached(panel, style, cast(0)));
+    // One of another size is the same but for its middle.
+    try testing.expect(c.shadowCached(.{ .x = 9, .y = 30, .w = 371, .h = 215 }, style, cast(2)));
 }
 
 test "a picture's thin line stays when it is drawn small" {
@@ -5741,4 +5812,39 @@ test "a sharp circle's four sides are as clear as a square's, however finely it 
             try testing.expectEqual(@as(usize, 2), clear);
         }
     };
+}
+
+test "a shadow of any size, from the mask of another, is the one worked out in full" {
+    const width = 720;
+    const height = 560;
+    const cache = try testing.allocator.create(PaintCache);
+    defer testing.allocator.destroy(cache);
+    cache.* = .{};
+    const with = try testing.allocator.alloc(u32, width * height);
+    defer testing.allocator.free(with);
+    const without = try testing.allocator.alloc(u32, width * height);
+    defer testing.allocator.free(without);
+    var reused: usize = 0;
+    for ([_]u32{ 120, 150, 240 }) |per| for ([_]f32{ 2, 3.3 }) |e| for ([_]f32{ 0, 1 }) |fill| for ([_]f32{ 0, 8, 20 }) |blur| {
+        var c = Canvas.init(with, width, height, .argb8888, .{ .per120 = per });
+        c.cache = cache;
+        cache.shadows.tiles = @splat(.{});
+        const style: BoxStyle = .{ .fill = .hexAlpha(0xffffff, fill), .radius = 14, .exponent = e };
+        const sh: Shadow = .{ .dx = -0.5, .dy = 8, .blur = blur, .spread = if (e == 2) 0 else 0.5, .color = .black };
+        for ([_][2]f32{ .{ 270, 170 }, .{ 271, 171 }, .{ 255, 190 }, .{ 236, 163 }, .{ 200, 140 }, .{ 60, 61 }, .{ 30, 200 } }, 0..) |size, i| {
+            const rect: Rect = .{ .x = 30, .y = 30, .w = size[0], .h = size[1] };
+            @memset(with, 0);
+            @memset(without, 0);
+            // Some only in part, across the middle.
+            c.clip = if (i % 3 == 2) .{ .x0 = 40, .y0 = 20, .x1 = 330, .y1 = 420 } else c.whole();
+            var plain = c;
+            plain.cache = null;
+            plain.pixels = without;
+            if (c.shadowCached(rect, style, sh)) reused += 1;
+            c.shadowOf(rect, style, sh);
+            plain.shadowOf(rect, style, sh);
+            try testing.expectEqualSlices(u32, without, with);
+        }
+    };
+    try testing.expect(reused > 60);
 }
