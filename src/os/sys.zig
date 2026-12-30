@@ -5,6 +5,7 @@
 //! for a path that is too long). The environment is passed in as an `Environ`, never global.
 
 const std = @import("std");
+const builtin = @import("builtin");
 /// `std.os.linux`, for callers that need a raw call this file doesn't wrap.
 pub const linux = std.os.linux;
 
@@ -280,7 +281,7 @@ pub fn makePath(path: []const u8, mode: linux.mode_t) Error!void {
 /// Wall-clock time, in nanoseconds since 1970. Before 1970 counts as 1970.
 pub fn wallNs() u64 {
     var ts: linux.timespec = undefined;
-    _ = linux.clock_gettime(.REALTIME, &ts);
+    clock(.REALTIME, &ts);
     if (ts.sec < 0) return 0;
     return @as(u64, @intCast(ts.sec)) * std.time.ns_per_s + @as(u64, @intCast(ts.nsec));
 }
@@ -288,8 +289,15 @@ pub fn wallNs() u64 {
 /// Monotonic time, in nanoseconds. Only for measuring waits.
 pub fn monoNs() u64 {
     var ts: linux.timespec = undefined;
-    _ = linux.clock_gettime(.MONOTONIC, &ts);
+    clock(.MONOTONIC, &ts);
     return @as(u64, @intCast(ts.sec)) * std.time.ns_per_s + @as(u64, @intCast(ts.nsec));
+}
+
+/// Through libc, which reads the clock without entering the kernel. Zig 0.17.1's own way does so only in a program
+/// without libc: with it, `linux.getauxval` finds nothing and each look is a system call (92 ns instead of 13; a
+/// picture takes some twenty).
+fn clock(which: linux.clockid_t, ts: *linux.timespec) void {
+    if (builtin.link_libc) _ = std.c.clock_gettime(which, ts) else _ = linux.clock_gettime(which, ts);
 }
 
 /// Sleeps for `ns` nanoseconds, even across signals.
