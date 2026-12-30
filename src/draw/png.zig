@@ -90,6 +90,27 @@ fn bestFilter(cur: []const u8, prev: []const u8, scratch: []u8, stride: usize) [
     return scratch[best * stride ..][0..stride];
 }
 
+/// Undoes a row's filter where it is. False when there is no such filter.
+fn unfilter(kind: u8, cur: []u8, above: []const u8, channels: usize) bool {
+    switch (kind) {
+        0 => {},
+        // The only one that needs nothing from its own row: many bytes at a time.
+        2 => {
+            const Bytes = @Vector(16, u8);
+            var i: usize = 0;
+            while (i + 16 <= cur.len) : (i += 16) cur[i..][0..16].* = @as(Bytes, cur[i..][0..16].*) +% @as(Bytes, above[i..][0..16].*);
+            for (cur[i..], above[i..]) |*v, b| v.* +%= b;
+        },
+        inline 1, 3, 4 => |one| for (cur, above, 0..) |*v, b, i| {
+            const a: u8 = if (i >= channels) cur[i - channels] else 0;
+            const c: u8 = if (i >= channels) above[i - channels] else 0;
+            v.* +%= predict(one, a, b, c);
+        },
+        else => return false,
+    }
+    return true;
+}
+
 fn predict(kind: u8, a: u8, b: u8, c: u8) u8 {
     return switch (kind) {
         0 => 0,
@@ -198,29 +219,27 @@ pub fn decodeUpTo(gpa: std.mem.Allocator, data: []const u8, most_side: u32) Deco
     // Deflate packs 1032 bytes into one at best: less than that can't be the whole picture, and is seen
     // before room is made for it.
     if ((stride + 1) * h / 1032 > idat.items.len) return error.Corrupt;
-    const raw = try gpa.alloc(u8, (stride + 1) * h);
-    defer gpa.free(raw);
     const window = try gpa.alloc(u8, flate.max_window_len);
     defer gpa.free(window);
     var in: std.Io.Reader = .fixed(idat.items);
     var d: flate.Decompress = .init(&in, .zlib, window);
-    d.reader.readSliceAll(raw) catch return error.Corrupt;
 
     const rgba = try gpa.alloc(u8, @as(usize, w) * h * 4);
     errdefer gpa.free(rgba);
-    const row = try gpa.alloc(u8, stride * 2);
-    defer gpa.free(row);
-    var prev = row[0..stride];
-    var cur = row[stride..];
-    @memset(prev, 0);
+    // This row and the one above it, each with its filter first.
+    const rows = try gpa.alloc(u8, (stride + 1) * 2);
+    defer gpa.free(rows);
+    var above = rows[0 .. stride + 1];
+    var line = rows[stride + 1 ..];
+    @memset(above, 0);
     for (0..h) |y| {
-        const line = raw[y * (stride + 1) ..][0 .. stride + 1];
-        const kind = line[0];
-        if (kind > 4) return error.Corrupt;
-        for (line[1..], 0..) |v, i| {
-            const a: u8 = if (i >= channels) cur[i - channels] else 0;
-            const c: u8 = if (i >= channels) prev[i - channels] else 0;
-            cur[i] = v +% predict(kind, a, prev[i], c);
+        d.reader.readSliceAll(line) catch return error.Corrupt;
+        const cur = line[1..];
+        if (!unfilter(line[0], cur, above[1..], channels)) return error.Corrupt;
+        std.mem.swap([]u8, &above, &line);
+        if (channels == 4) {
+            @memcpy(rgba[y * stride ..][0..stride], cur);
+            continue;
         }
         for (0..w) |x| {
             const out = rgba[(y * w + x) * 4 ..][0..4];
@@ -234,7 +253,6 @@ pub fn decodeUpTo(gpa: std.mem.Allocator, data: []const u8, most_side: u32) Deco
             @memcpy(out[0..channels], cur[x * channels ..][0..channels]);
             if (channels == 3) out[3] = 255;
         }
-        std.mem.swap([]u8, &prev, &cur);
     }
     return .{ .width = w, .height = h, .rgba = rgba };
 }
@@ -302,6 +320,58 @@ test "a picture with a palette, of every depth" {
             try std.testing.expectError(error.Corrupt, decode(gpa, few.items));
         }
     }
+}
+
+test "rows of every filter, with and without alpha" {
+    const gpa = std.testing.allocator;
+    var random: std.Random.DefaultPrng = .init(5);
+    // Rows shorter and longer than the bytes that are undone at once.
+    for ([_]usize{ 3, 4 }) |channels| for ([_]u8{ 1, 5, 23 }) |w| {
+        const h = 11;
+        const stride = w * channels;
+        var px: [23 * 4 * h]u8 = undefined;
+        random.random().bytes(&px);
+        var raw: [(23 * 4 + 1) * h]u8 = undefined;
+        for (0..h) |y| {
+            const kind: u8 = @intCast(y % 5);
+            const cur = px[y * stride ..][0..stride];
+            raw[y * (stride + 1)] = kind;
+            for (cur, 0..) |v, i| {
+                const a = if (i >= channels) cur[i - channels] else 0;
+                const b = if (y > 0) px[(y - 1) * stride + i] else 0;
+                const c = if (y > 0 and i >= channels) px[(y - 1) * stride + i - channels] else 0;
+                raw[y * (stride + 1) + 1 + i] = v -% predict(kind, a, b, c);
+            }
+        }
+        var out: std.ArrayList(u8) = .empty;
+        defer out.deinit(gpa);
+        var z: [7 + raw.len + 4]u8 = undefined;
+        for ([_]u8{ 0, 5 }) |bad| {
+            raw[5 * (stride + 1)] = bad;
+            const len: u16 = @intCast((stride + 1) * h);
+            z[0..3].* = .{ 0x78, 0x01, 1 };
+            std.mem.writeInt(u16, z[3..5], len, .little);
+            std.mem.writeInt(u16, z[5..7], ~len, .little);
+            @memcpy(z[7..][0..len], raw[0..len]);
+            std.mem.writeInt(u32, z[7 + len ..][0..4], std.hash.Adler32.hash(raw[0..len]), .big);
+            out.clearRetainingCapacity();
+            try out.appendSlice(gpa, signature);
+            try chunk(gpa, &out, "IHDR", &.{ 0, 0, 0, w, 0, 0, 0, h, 8, if (channels == 4) 6 else 2, 0, 0, 0 });
+            try chunk(gpa, &out, "IDAT", z[0 .. 11 + len]);
+            try chunk(gpa, &out, "IEND", "");
+            // There is no sixth filter.
+            if (bad == 5) {
+                try std.testing.expectError(error.Corrupt, decode(gpa, out.items));
+                continue;
+            }
+            var p = try decode(gpa, out.items);
+            defer p.deinit(gpa);
+            for (0..w * h) |i| {
+                try std.testing.expectEqualSlices(u8, px[i * channels ..][0..channels], p.rgba[i * 4 ..][0..channels]);
+                if (channels == 3) try std.testing.expectEqual(255, p.rgba[i * 4 + 3]);
+            }
+        }
+    };
 }
 
 test "a damaged picture, one out of order, and one too big for its bytes are refused" {
