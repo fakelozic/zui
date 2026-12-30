@@ -24,7 +24,17 @@ Every change an app might notice, newest first. Breaking changes say how to migr
   a million is a 255th lighter or darker than before.
 - PNG pictures are read a row at a time: about half the memory while one opens, and a fifth to a third less time for icons
   and pictures, up to four times as fast where the rows only repeat what is above them.
-- `zig build measure`: how long zui's own work takes, frame by frame, with a report to compare two versions. An app carries
+- A window keeps its memory while it is resized: a step of a large one (1800 × 1000) takes about 1 ms instead of 4 to 7. What
+  it no longer needs goes back once the size stays.
+- The first change after a window opened is as quick as the later ones, also where the desktop keeps the picture it shows
+  (KDE: 11 ms before for a large window). For that the window takes its second buffer right after its first picture, not
+  at the first change.
+- `os.spawn` starts a program as fast from a large app as from a small one (100 MB: 0.06 ms, before 1.7), and the app
+  isn't slowed down afterwards.
+- Text in many sizes at 300% and more isn't made anew for every picture (`GlyphCache` keeps up to 4 MB, before 1).
+- `os.sys.monoNs` and `wallNs` no longer enter the kernel.
+- `zig build measure`: how long zui's own work takes, frame by frame, with a report to compare two versions. Also in a
+  private Mutter, KWin and ryo-cage, RyOS's own window program; `examples/sandbox.sh` has ryo-cage too. An app carries
   nothing of it. See tools/measure/README.md.
 - `dbus.look.Follow`: whether the desktop is dark or light and whether things may move, now and whenever it changes, on RyOS
   and on KDE. On RyOS also its colours: `draw.glow.with` and `Picture.accent` dress the Glow look in them. See
