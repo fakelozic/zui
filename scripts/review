@@ -73,7 +73,7 @@ def tests_in(text, file=""):
             i += 1
         if i >= len(words) or words[i][0] != "{":
             continue
-        depth = 0
+        body, depth = words[i].start(), 0
         while i < len(words):
             depth += {"{": 1, "}": -1}.get(words[i][0], 0)
             i += 1
@@ -83,7 +83,7 @@ def tests_in(text, file=""):
             raise Untested(f"the braces of a test in {file} don't close")
         name = spelled(name[1:-1]) if name.startswith('"') else name
         start, end = words[at].start(), words[i - 1].end()
-        found.append(Test(file, name, text[text.index("{", words[at].start() if not name else words[at].end()):end], start, end))
+        found.append(Test(file, name, text[body:end], start, end))
     return found
 
 
@@ -103,6 +103,7 @@ def compare(was, now):
     pair(lambda a, b: (a.file, a.name, a.body) == (b.file, b.name, b.body), None)
     pair(lambda a, b: a.name and (a.file, a.name) == (b.file, b.name), changed)
     pair(lambda a, b: a.body == b.body and bool(a.name) == bool(b.name), moved)
+    pair(lambda a, b: not a.name and not b.name and a.file == b.file, changed)
     pair(lambda a, b: a.name and a.name == b.name, changed)
     return was, now, changed, moved
 
@@ -112,31 +113,39 @@ def checks(test):
 
 
 def with_tests(old, new, wanted):
-    """The old file with those of the new file's tests: in the place of the one with that name, or at the end."""
-    had = {t.name: t for t in tests_in(old) if t.name}
-    ends = []
-    for t in sorted(wanted, key=lambda t: had[t.name].start if t.name in had else -1, reverse=True):
-        source = new[t.start:t.end]
-        if t.name in had:
-            old = old[:had[t.name].start] + source + old[had[t.name].end:]
+    """The old file with those of the new file's tests: in the place of the one with that name, or at the
+    end. None when it can't be told which of several with one name is which."""
+    had, has, places, ends = tests_in(old), tests_in(new), [], []
+    for t in wanted:
+        theirs, ours = [[x for x in side if x.name == t.name] for side in (had, has)]
+        if theirs and len(theirs) != len(ours):
+            return None
+        if theirs:
+            places.append((theirs[[x.start for x in ours].index(t.start)], new[t.start:t.end]))
         else:
-            ends.insert(0, f"\n{source}\n")
+            ends.append(f"\n{new[t.start:t.end]}\n")
+    for place, source in sorted(places, key=lambda x: -x[0].start):
+        old = old[:place.start] + source + old[place.end:]
     return old + "".join(ends)
 
 
-def tests_part(text):
-    """Where the tests of a file begin, with the helpers only they use: by our habit, below all code."""
-    m = re.search(r'^(?:const testing = |test\b)', text, re.M)
-    return m.start() if m else len(text)
+def home(file):
+    """The layer whose test program has a file's tests, and what their names begin with there."""
+    parts = Path(file).with_suffix("").parts
+    if parts == ("src", "zui"):
+        return "zui", "zui"
+    return (parts[1], ".".join(parts[2:])) if parts[0] == "src" and len(parts) > 2 else (None, None)
 
 
-def said(test, output):
-    """Whether Zig's output says that this test failed. A name can be there twice, so the file counts too."""
-    stem = Path(test.file).stem
-    for where in re.findall(r"error: '([^\n]*?)(?:\.|^)test\." + re.escape(test.name) + r"' (?:failed|logged|leaked|terminated|timed)", output):
-        if not where or stem in where.split("."):
-            return True
-    return False
+def results(output, module, name):
+    """What a test program says of the tests with that name in that file: a line for each one it runs."""
+    found = set()
+    for part in re.split(r"^\d+/\d+ (?=\S)", output, flags=re.M)[1:]:
+        m = re.match(re.escape(module) + r"(?:\.[^. ]+)*?\.(?:decl)?test\." + re.escape(name) + r"\.\.\.", part)
+        if m:
+            end = re.findall(r"(OK|SKIP|FAIL) ?(?:\(\w+\))?$", part[m.end():], re.M)
+            found.add({"OK": "passes", "SKIP": "is skipped", "FAIL": "fails"}[end[0]] if end else "crashes")
+    return " or ".join(sorted(found)) or "didn't run"
 
 
 def show(folder, file):
@@ -169,13 +178,13 @@ def lines_of(diff, ending):
 
 
 def private(lines):
-    """What mustn't be public. Says only the beginning of it: the report may be."""
+    """What mustn't be public. Doesn't repeat it: the report may be public too."""
     found = []
     for what, find in (("a folder of someone's", re.compile(r"/home/[a-z][\w-]+/")), ("a mail address", MAIL),
                        ("a key", re.compile(r"BEGIN [A-Z ]*PRIVATE KEY|\bgh[opsu]_\w{20}|\bsk-[\w-]{20}"))):
-        hit = [m[0] for l in lines for m in find.finditer(l) if not NOREPLY.search(m[0])]
+        hit = [n for n, l in enumerate(lines, 1) for m in find.finditer(l) if not NOREPLY.search(m[0])]
         if hit:
-            found.append(f"A new line has {what} in it: `{hit[0][:9]}…`")
+            found.append(f"New line {hit[0]} of the diff has {what} in it")
     return found
 
 
@@ -198,6 +207,13 @@ def reading(r, old, new, base, head):
     for a, b in moved:
         r.looks.append(f"The test “{a.name}” ({a.file}) is now “{b.name}” ({b.file})")
     for a, b in changed:
+        if not a.name:
+            # These bring other files' tests in. What they lose is lost, what they gain is seen by itself.
+            had, has = [[re.sub(r"//.*", "", l).strip() for l in t.body.splitlines()] for t in (a, b)]
+            for line in had:
+                if line not in has:
+                    r.stops.append(f"The test without a name in {b.file} lost `{line[:80]}`")
+            continue
         x, y = checks(a), checks(b)
         (r.stops if y < x else r.looks).append(
             f"The test “{b.name}” was changed" + (f" and checks less: {x} → {y} places" if y < x else ": read what it checked before"))
@@ -238,76 +254,62 @@ def reading(r, old, new, base, head):
     return [t for t in added + [b for _, b in changed] if t.name], dict((after, before) for before, after in zig)
 
 
-def verdicts(tests, output, built, ran):
-    """What each test did on the old code. Zig names only those that failed, and counts the rest."""
-    failed = [t for t in tests if said(t, output)]
-    rest = "passes" if ran >= len(tests) else "passes or didn't run"
-    return {t: "fails" if t in failed else rest if built else "didn't build" for t in tests}
+def outcome(folder, tests, files):
+    """What each test does there, and what else to know. `files` says where they are in that folder."""
+    p = run(["zig", "build", "device-tests", *JOBS, *sorted({f"-Dtest-filter={t.name}" for t in tests})], folder, ok=None, timeout=1500)
+    if p.returncode:
+        errors = [l for l in p.stdout.splitlines() if "error: " in l]
+        return {t: "didn't build" for t in tests}, errors[:5]
+    said, notes = {}, []
+    for t in tests:
+        layer, module = home(files[t.file])
+        if not layer:
+            said[t] = "isn't in a layer and wasn't tried"
+            continue
+        if layer not in said:
+            q = run([f"zig-out/test/test-{layer}"], folder, ok=None, timeout=900)
+            said[layer] = q.stdout
+            if q.returncode and not re.search(r"\.\.\..*FAIL|^FAIL", q.stdout, re.M):
+                notes.append(f"the {layer} tests leaked memory, logged an error or crashed")
+        said[t] = results(said[layer], module, t.name)
+    return {t: said[t] for t in tests}, notes
 
 
 def proof(r, old, new, tests, before):
     if not tests:
         r.looks.append("No new or changed test. A fix for a fault needs one, or pictures if it can only be seen")
         return r.part("Proof", "No new or changed test.")
+    now, notes = outcome(new, tests, {t.file: t.file for t in tests})
+    for t, what in now.items():
+        if what == "is skipped" or "tried" in what:
+            r.looks.append(f"“{t.name}” ({t.file}) {what} on the new code")
+        elif what != "passes":
+            r.stops.append(f"“{t.name}” ({t.file}) {what} on the new code" + (". Is the file part of the build?" if "run" in what else ""))
+    r.stops += [f"On the new code {n}" for n in notes]
 
-    def outcome(folder, names):
-        """The output, how many ran, and whether it built."""
-        p = run(["zig", "build", "test", "--summary", "all", *JOBS, *[f"-Dtest-filter={n}" for n in names]], folder, ok=None, timeout=1500)
-        count = re.findall(r"(\d+)/(\d+) tests passed", p.stdout)
-        crash = re.search(r"terminated with signal", p.stdout)
-        # A test that doesn't compile leaves no count for its layer, and the compiler's own words.
-        built = not re.search(r"^\S+\.zig:\d+:\d+: error: |^error: the following command failed with \d+ compilation", p.stdout, re.M)
-        return p, int(count[-1][1]) if count else 0, built, crash
-
-    names = sorted({t.name for t in tests})
-    # Tests without a name run whatever the filter says. They aren't the ones asked for.
-    nobody = ["no test is called this"]
-    p, ran, _, _ = outcome(new, names)
-    ran -= outcome(new, nobody)[1]
-    lines = [f"On the new code: {ran} of {len(tests)} ran" + (", **not all passed**." if p.returncode else ", all passed." if ran else ".")]
-    if p.returncode:
-        r.stops.append("The new tests don't pass on the new code")
-        # What went wrong, without the tree of everything that was built.
-        errors = [l for l in p.stdout.splitlines() if not re.match(r"[|+ ]*\+- |failed command|Build Summary", l) and l.strip()]
-        lines += ["", "```", "\n".join(errors[:30]), "```"]
-    elif ran < len(tests):
-        r.stops.append(f"Of {len(tests)} new or changed tests only {ran} ran. Is the file part of the build?")
-
-    put, fresh = [], []
-    for t in tests:
-        (put if (Path(old) / before[t.file]).is_file() else fresh).append(t)
-    nameless = outcome(old, nobody)[1] if put else 0
-    for file in {t.file for t in put}:
-        there = Path(old) / before[file]
-        there.write_text(with_tests(there.read_text(), show(new, file), [t for t in put if t.file == file]))
-    result = {}
+    was, put = {}, []
+    for file in dict.fromkeys(t.file for t in tests):
+        mine, there = [t for t in tests if t.file == file], Path(old) / before[file]
+        text = with_tests(there.read_text(), show(new, file), mine) if there.is_file() else None
+        if text is None:
+            was |= {t: "has a twin in its file and wasn't tried" if there.is_file() else "has a new file and wasn't tried" for t in mine}
+        else:
+            there.write_text(text)
+            put += mine
+    notes = []
     if put:
-        p, ran, built, crash = outcome(old, sorted({t.name for t in put}))
-        if not built:
-            # A helper of the tests may have changed with them: the old code, and all that is below it new.
-            for file in {t.file for t in put}:
-                was, now = git(old, "show", f"HEAD:{before[file]}"), show(new, file)
-                (Path(old) / before[file]).write_text(was[:tests_part(was)] + now[tests_part(now):])
-            p, ran, built, crash = outcome(old, sorted({t.name for t in put}))
-        # The old file may have had another name.
-        result = verdicts([t._replace(file=before[t.file]) for t in put], p.stdout, built, ran - nameless)
+        tried, notes = outcome(old, put, before)
+        was |= tried
         git(old, "checkout", "--quiet", ".")
-        if crash:
-            r.looks.append("The tests crash the old code. That can be the proof: find out which one")
-        if not built:
-            error = re.search(r"^.*error: .*$", p.stdout, re.M)
-            r.looks.append(f"The new tests don't build on the old code, so the proof has to be found by hand: `{error[0][-160:] if error else '?'}`")
-        lines += ["", "On the old code, with only the tests put in:", "", *[f"- “{t.name}” ({t.file}): {what}" for t, what in result.items()]]
-    for t in fresh:
-        lines.append(f"- “{t.name}” ({t.file}): didn't run, its file is new")
-        r.looks.append(f"“{t.name}” is in a new file, so it wasn't tried on the old code. Say what it proves")
-    passes = [t for t, what in result.items() if what.startswith("passes")]
-    if result and len(passes) == len(result) and not fresh and not crash:
-        r.stops.append("No new or changed test fails on the old code. They prove nothing about a fault")
-    else:
-        for t in passes:
-            r.looks.append(f"“{t.name}” passes on the old code too, or didn't run there. Say what it is for")
-    r.part("Proof", *lines)
+        r.looks += [f"On the old code {n}" for n in notes]
+    for t in tests:
+        if was[t] not in ("fails", "crashes"):
+            r.looks.append(f"“{t.name}” ({t.file}) {was[t]} on the old code. Say what it proves")
+    if all(what == "passes" for what in was.values()) and not notes:
+        r.stops.append("Every new or changed test passes on the old code too. They prove nothing about a fault")
+    r.part("Proof", "The new and changed tests, and what they do on the old code when only they are put in:", "",
+           "| Test | New code | Old code |", "|---|---|---|",
+           *[f"| {t.name.replace('|', '/')} (`{t.file}`) | {now[t]} | {was[t]} |" for t in tests])
 
 
 def check(r, new):

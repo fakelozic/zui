@@ -39,6 +39,7 @@ test "a \\"quoted\\" \\u{e9}" { const b = "}"; }
         self.assertTrue(found[0].body.endswith("}") and "try y();" in found[0].body)
         self.assertEqual("{}", found[1].body)
         self.assertEqual('test "a \\"quoted\\" \\u{e9}" { const b = "}"; }', source[found[3].start:found[3].end])
+        self.assertEqual('{ const b = "}"; }', found[3].body)
 
     def test_braces_that_do_not_close_are_said(self):
         self.assertRaises(review.Untested, read, a='test "x" { if (y) {')
@@ -63,6 +64,11 @@ test "a \\"quoted\\" \\u{e9}" { const b = "}"; }
         self.assertEqual([(2, 1)], [(review.checks(a), review.checks(b)) for a, b in changed])
         self.assertFalse(gone or added or moved)
 
+    def test_a_file_brought_in_is_no_loss(self):
+        gone, added, changed, moved = review.compare(read(a='test {\n_ = A;\n}'), read(a='test {\n_ = A;\n_ = @import("b.zig");\n}'))
+        self.assertFalse(gone or added or moved)
+        self.assertEqual(1, len(changed))
+
     def test_new_lines_know_their_file(self):
         diff = "+++ b/a.zig\n+one\n-two\n+++ b/b.md\n+three\n"
         self.assertEqual(["one"], review.lines_of(diff.replace("b/", ""), ".zig"))
@@ -71,8 +77,10 @@ test "a \\"quoted\\" \\u{e9}" { const b = "}"; }
         ok = ["121754073+fakelozic@users.noreply.github.com", "noreply@anthropic.com", "src/home/x", "`/home/...`"]
         self.assertEqual([], review.private(ok))
         for bad in ("ann" + "@mail.example.co.uk", "/home/" + "somebody/x", "-----BEGIN OPENSSH " + "PRIVATE KEY-----"):
-            self.assertEqual(1, len(review.private([bad])), bad)
-            self.assertNotIn(bad, review.private([bad])[0])
+            said = review.private(["fine", bad])
+            self.assertEqual(1, len(said), bad)
+            self.assertIn("line 2", said[0])
+            self.assertNotIn(bad[:4], said[0])
 
 
 class Proof(unittest.TestCase):
@@ -82,17 +90,33 @@ class Proof(unittest.TestCase):
         wanted = [t for t in review.tests_in(new, "f") if t.name in "ac"]
         self.assertEqual('code\ntest "a" { new(); }\nmore\ntest "b" { same(); }\n\ntest "c" { new(); }\n', review.with_tests(old, new, wanted))
 
-    def test_each_test_gets_its_own_word(self):
-        a, b, c = read(**{"src/text/undo.zig": 'test "one" {}\ntest "say \\"two\\"" {}', "src/ui/other.zig": 'test "one" {}'})
-        output = "error: 'undo.test.one' failed:\nerror: 'undo.test.say \"two\"' leaked 1 allocation"
-        said = review.verdicts([a, b, c], output, True, 3)
-        self.assertEqual(["fails", "fails", "passes"], [said[t] for t in (a, b, c)])
-        self.assertEqual("passes or didn't run", review.verdicts([a, b, c], output, True, 2)[c])
-        self.assertEqual({"didn't build"}, set(review.verdicts([a, b, c], "", False, 0).values()))
+    def test_two_with_one_name_keep_their_places(self):
+        two = 'const A = struct { test "x" { a(); } };\nconst B = struct { test "x" { b(); } };\n'
+        new = two.replace("b()", "better()")
+        self.assertEqual(new, review.with_tests(two, new, review.tests_in(new, "f")[1:]))
+        self.assertIsNone(review.with_tests(two, 'test "x" { b(); }', review.tests_in('test "x" { b(); }', "f")))
 
-    def test_where_the_tests_begin(self):
-        self.assertEqual("code\n", "code\nconst testing = std.testing;\ntest {}"[:review.tests_part("code\nconst testing = std.testing;\ntest {}")])
-        self.assertEqual(4, review.tests_part("code"))
+    def test_where_a_file_is_tested(self):
+        self.assertEqual(("draw", "tests"), review.home("src/draw/tests.zig"))
+        self.assertEqual(("os", "log.record"), review.home("src/os/log/record.zig"))
+        self.assertEqual(("zui", "zui"), review.home("src/zui.zig"))
+        self.assertEqual((None, None), review.home("tools/doccheck.zig"))
+
+    def test_each_test_gets_its_own_word(self):
+        output = """1/7 root.test_0...OK
+2/7 undo.test.redo...OK
+3/7 undo.test.redo and more...FAIL (TestUnexpectedResult)
+/x/undo.zig:1:1: 0x1 in test.redo and more (root.zig)
+4/7 undo.Tree.test.say "two"...it talks
+OK
+5/7 undo.Other.test.say "two"...FAIL (Leak)
+6/7 log.record.test.dots... in it...SKIP
+7/7 record.test.dies...thread 1 panic: no
+"""
+        for module, name, want in (("undo", "redo", "passes"), ("undo", "redo and more", "fails"), ("undo", 'say "two"', "fails or passes"),
+                                   ("log.record", "dots... in it", "is skipped"), ("record", "dots... in it", "didn't run"),
+                                   ("record", "dies", "crashes"), ("tests", "redo", "didn't run")):
+            self.assertEqual(want, review.results(output, module, name), name)
 
 
 class Speed(unittest.TestCase):
