@@ -96,6 +96,8 @@ Whoever takes an idea from another project adds a line here, in the same change.
 - **Shortcuts follow the letter on the key** (`src/input/event.zig`, `src/input/keys.zig`), as in GTK, Qt and Chromium.
 - **Accents typed in two steps** (`src/input/compose.zig`) go as in GTK and Ghostty.
 - **A hidden window gives its buffers back** (`src/surface/shm.zig`), after Ghostty.
+- **Leaving out whole groups that can't touch** when things change their order (`src/draw/damage.zig`), and sleeping through
+  an animation that only waits (`src/motion/track.zig`), after BamboUI, <https://github.com/Scrakk-Team/bamboui>.
 - **An undo tree instead of a line** (`docs/concepts/undo.md`): what was undone stays, as in Vim.
 
 ---

@@ -9,7 +9,23 @@ Every change an app might notice, newest first. Breaking changes say how to migr
   two curves never quite met. **Migration** — none for apps that use `Chrome`. One that cuts its own corners asks
   `Display.frames`.
 - `os.Environ.onDesktop` and `onRyos`: which desktop the app runs on.
-- `dbus.files.Share`: a key for files, so that an app in a sandbox can take them when they are copied or dragged.
+- `dbus.files.Share`: a key for files, so that an app in a sandbox can take them when they are copied or dragged. It may
+  only read them, unless `Share.key` is told `.change`.
+- A list or a knob held still past its end and then let go comes back (`Track.keepWithin`, `Ui.followWithin`). It stayed out
+  there before.
+- A tween that holds its value (`.hold`) lets the app sleep until its time is up, instead of building a frame every time the
+  screen is ready.
+- `draw.png.decodeUpTo` reads pictures up to a size and refuses larger ones before there is room for them. The small pictures
+  in an emoji font go through it: a broken font could ask for half a gigabyte.
+- `dbus.look.Follow` finishes its questions when the bus was busy at first, so that dark or light isn't late.
+- Redrawing finds what changed with less work where many things change their order or scroll. The pictures are the same.
+- A box's soft shadow is kept without its straight middle, so a window that is resized, by any side or corner, uses the
+  same one all along (0.27 ms instead of 1.3 for a large one at 200%), and cards of many sizes share one. At most a pixel in
+  a million is a 255th lighter or darker than before.
+- PNG pictures are read a row at a time: about half the memory while one opens, and a fifth to a third less time for icons
+  and pictures, up to four times as fast where the rows only repeat what is above them.
+- `zig build measure`: how long zui's own work takes, frame by frame, with a report to compare two versions. An app carries
+  nothing of it. See tools/measure/README.md.
 - `dbus.look.Follow`: whether the desktop is dark or light and whether things may move, now and whenever it changes, on RyOS
   and on KDE. On RyOS also its colours: `draw.glow.with` and `Picture.accent` dress the Glow look in them. See
   docs/concepts/dbus.md.
