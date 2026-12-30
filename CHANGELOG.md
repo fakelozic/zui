@@ -68,6 +68,8 @@ Every change an app might notice, newest first. Breaking changes say how to migr
   `zui.android`, `module("zui")` for the zui it was built with, and `path("kotlin")` for what was
   `src/android/kotlin`. In the code, `zui.android.X` is now `@import("zui_roid").X`. Names, JNI symbols and
   `ZuiActivity` are the same.
+- Fixed: in a `zui.UndoTree` over its limit, redo stopped short when `aim` had pointed it at a branch that was then
+  forgotten. It leads along the branch the app was in last.
 - `os.confine.lock` locks a process in for good: no files, no network, no new programs, and only the kernel calls it named
   (Landlock and seccomp). See docs/concepts/gpu.md.
 - Experimental: `zui.gpu` paints a draw list on the graphics card, and `zig build painter` builds the locked process that does
