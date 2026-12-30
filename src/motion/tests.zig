@@ -852,3 +852,24 @@ test "a held tween waits for its deadline and can be interrupted" {
     try t.tween(2, ms(10), .hold, max_time);
     try testing.expectEqual(m.Next{ .at = max_time }, t.sample(max_time).next);
 }
+
+test "let go at rest past an end, it springs back; within them it stays" {
+    for ([_]f64{ -40, 0, 40, 300, 340 }) |place| for ([_]u64{ 0, ms(450) }) |tau| for ([_]f64{ 0, 0.1, -0.1 }) |speed| {
+        var t = try m.Track.init(place, .{ .tolerance = .pixels });
+        // Still in the hand: it may be anywhere.
+        try testing.expect(!try t.keepWithin(0, 300, 0));
+        try t.fling(speed, .{ .tau = tau }, ms(30));
+        const out = place < 0 or place > 300;
+        try testing.expect(!try t.keepWithin(0, 300, ms(29)));
+        // However late the frame that asks, it left from where and when it was let go.
+        const asked = try t.keepWithin(0, 300, ms(540));
+        if (out) {
+            try testing.expect(asked and t.segment == .spring and t.start == ms(30));
+            try testing.expectApproxEqAbs(place, t.state(ms(30)).value, 0.1);
+        }
+        try testing.expect(!try t.keepWithin(0, 300, ms(541)));
+        try testing.expectApproxEqAbs(std.math.clamp(place, 0, 300), t.value(ms(5000)), 0.1);
+        try testing.expect(t.target >= 0 and t.target <= 300);
+        try testing.expectEqual(m.Next.rest, t.sample(ms(5000)).next);
+    };
+}

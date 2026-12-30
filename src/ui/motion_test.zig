@@ -817,3 +817,29 @@ test "a held tween builds once at its deadline instead of polling for frames" {
     try testing.expectEqual(@as(f32, 30), t.value(h.now));
     try testing.expect(!h.ui.needsFrame() and h.ui.deadline() == null);
 }
+
+test "a list held still past its end comes back when let go, at once with reduced motion" {
+    const View = struct {
+        fn show(ui: *Ui, t: *motion.Track) void {
+            _ = ui.followWithin(t, 0, 300);
+        }
+    };
+    for ([_]bool{ true, false }) |moves| for ([_]f64{ -40, 340 }) |place| {
+        var h: Harness = undefined;
+        try h.init(testing.allocator, .{ .size = .{ 64, 32 } });
+        defer h.deinit();
+        h.ui.setMotion(moves);
+        var t = try motion.Track.init(place, .{ .tolerance = .pixels });
+        var grip: motion.Grip = .{};
+        grip.add(0, 50);
+        grip.add(ms(20), @floatCast(place));
+        // The hand stood still for 180 ms.
+        const speed = grip.velocity(ms(200));
+        try testing.expectEqual(0, speed);
+        try t.fling(speed, .{}, h.now);
+        _ = try h.frame(View.show, &t);
+        const builds = try h.settle(View.show, &t);
+        try testing.expectEqual(@as(f32, if (place < 0) 0 else 300), t.value(h.now));
+        try testing.expectEqual(moves, builds > 0);
+    };
+}

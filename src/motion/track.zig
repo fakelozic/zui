@@ -163,7 +163,9 @@ pub const Track = struct {
         // only fall, with e^(−t/τ).
         const over = @max(@abs(velocity) * tau / t.tolerance.value, @abs(velocity) / t.tolerance.speed);
         const length = if (tau > 0 and over > 1) time.nanoseconds(tau * @log(over)) else 0;
-        t.begin(if (length == 0) .still else .{ .decay = tau }, .{ .value = here.value, .velocity = velocity }, rest, start, length);
+        // A fling also when it is there already: the hand stood still, or the smallest push. It may have let go past
+        // an end, and only a fling is brought back from there (`keepWithin`).
+        t.begin(.{ .decay = tau }, .{ .value = here.value, .velocity = velocity }, rest, start, length);
     }
 
     /// Eases to `target` in `duration` ns along `curve`, from where it is at `at`. A curve starts at
@@ -197,10 +199,16 @@ pub const Track = struct {
 
     /// Keeps a fling between `min` and `max`: once it passes an end, it springs back to that end from
     /// the exact moment and speed it passed it, however late the frame that asks. Call it every frame
-    /// before `sample`; it does nothing unless a fling has left. True when it turned one round.
+    /// before `sample`; it does nothing unless a fling has left, or was let go out there. True when it turned one round.
     pub fn keepWithin(t: *Track, min: f64, max: f64, now: u64) Error!bool {
         if (!(time.usable(min) and time.usable(max) and min <= max)) return error.BadValue;
         if (t.segment != .decay) return false;
+        if (t.length == 0) {
+            const end = std.math.clamp(t.target, min, max);
+            if (end == t.target or now < t.start) return false;
+            try t.aim(end, null, t.start);
+            return true;
+        }
         const out = t.velocity > 0;
         const end: f64, const at: ?u64 = if (t.from > max or (t.from == max and out))
             .{ max, t.start }
