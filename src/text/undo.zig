@@ -245,6 +245,14 @@ pub fn UndoTree(comptime Step: type) type {
             for (nodes) |*n| if (n.sort.head != line and nodes[n.sort.head - 1].sort.gone) {
                 n.sort.gone = true;
             };
+            // Where `aim` pointed redo at one of them and the app went another way, redo leads that way now.
+            p = t.here;
+            while (p != 0) {
+                const up = nodes[p - 1].parent;
+                const next = t.nextOf(up);
+                if (nodes[next.* - 1].sort.gone) next.* = p;
+                p = up;
+            }
             // Then the start moves on.
             for (nodes, 1..) |*n, at| {
                 if (t.bytes <= goal or at >= t.here) break;
@@ -449,6 +457,53 @@ test "undo tree: over its limit branches go before the way back, the longest unu
     try x.is("adefghi");
 }
 
+test "undo tree: aimed at a branch that is forgotten, redo leads where the app was last" {
+    var x: Text = .{};
+    defer x.deinit();
+    x.tree.limit = 8;
+    _ = try x.put('a', 1);
+    const b = try x.put('b', 5);
+    _ = try x.undo();
+    const c = try x.put('c', 1);
+    _ = try x.undo();
+    // Newer than c, and it stays: redo must not take it for the branch used last.
+    const e = try x.put('e', 1);
+    _ = try x.go(c);
+    // Nobody goes there, and there is no room for b after d.
+    _ = x.tree.aim(b).?;
+    const d = try x.put('d', 2);
+    try testing.expect(x.tree.aim(b) == null);
+    _ = try x.undo() and try x.undo();
+    try x.is("a");
+    try testing.expect(try x.redo());
+    try x.is("ac");
+    try testing.expect(try x.redo());
+    try x.is("acd");
+    try testing.expectEqual(d, x.tree.current());
+    try testing.expect(try x.go(e));
+}
+
+test "undo tree: the same when the app went a part of the way" {
+    var x: Text = .{};
+    defer x.deinit();
+    x.tree.limit = 8;
+    _ = try x.put('a', 1);
+    const b = try x.put('b', 5);
+    _ = try x.undo();
+    _ = try x.type_("cx");
+    // Two back and one on, but it stops after one.
+    _ = x.tree.aim(b).?;
+    _ = try x.undo();
+    _ = try x.put('d', 1);
+    try testing.expect(x.tree.aim(b) == null);
+    _ = try x.undo() and try x.undo();
+    try x.is("a");
+    try testing.expect(try x.redo());
+    try x.is("ac");
+    try testing.expect(try x.redo());
+    try x.is("acd");
+}
+
 test "undo tree: forgetting everything keeps the state one is in" {
     var x: Text = .{};
     defer x.deinit();
@@ -463,7 +518,8 @@ test "undo tree: forgetting everything keeps the state one is in" {
 }
 
 /// Every state ever made is written down; whatever is done, the tree's states must be those.
-fn random(seed: u64, ops: usize, limit: usize) !void {
+/// With `stray` it also aims at states and doesn't go there.
+fn random(seed: u64, ops: usize, limit: usize, stray: bool) !void {
     const gpa = testing.allocator;
     var prng: std.Random.DefaultPrng = .init(seed);
     const rnd = prng.random();
@@ -475,7 +531,7 @@ fn random(seed: u64, ops: usize, limit: usize) !void {
     defer x.deinit();
     x.tree.limit = limit;
     for (0..ops) |_| {
-        switch (rnd.uintLessThan(u8, 10)) {
+        switch (rnd.uintLessThan(u8, if (stray) 12 else 10)) {
             0...3 => {
                 const id = try x.put(rnd.intRangeAtMost(u8, 'a', 'z'), rnd.uintLessThan(usize, 20));
                 try states.put(arena.allocator(), id, try arena.allocator().dupe(u8, x.words.items));
@@ -483,11 +539,12 @@ fn random(seed: u64, ops: usize, limit: usize) !void {
             4, 5 => _ = try x.undo(),
             6 => _ = try x.redo(),
             7 => _ = try x.go(x.tree.inTime(rnd.intRangeAtMost(i64, -3, 3))),
-            else => {
+            8, 9 => {
                 const to = states.keys()[rnd.uintLessThan(usize, states.count())];
                 const known = x.tree.find(to) != null;
                 try testing.expectEqual(known, try x.go(to));
             },
+            else => _ = x.tree.aim(states.keys()[rnd.uintLessThan(usize, states.count())]),
         }
         const t = &x.tree;
         try x.is(states.get(t.current()).?);
@@ -495,11 +552,14 @@ fn random(seed: u64, ops: usize, limit: usize) !void {
         for (t.nodes.items, 1..) |n, p| {
             sum += n.cost;
             try testing.expect(n.parent < p and (n.next == 0 or t.nodes.items[n.next - 1].parent == p));
+            // Where a step was made, redo leads on.
+            try testing.expect(t.nextOf(n.parent).* != 0);
             if (p > 1) try testing.expect(@backingInt(n.id) > @backingInt(t.nodes.items[p - 2].id));
         }
         try testing.expectEqual(sum, t.bytes);
         try testing.expect(t.start_next == 0 or t.nodes.items[t.start_next - 1].parent == 0);
-        // Redo from the start leads through where one is.
+        // Redo from the start leads through where one is, unless it was aimed elsewhere.
+        if (stray) continue;
         var p: u32 = 0;
         while (p != t.here) p = t.nextOf(p).*;
     }
@@ -512,7 +572,8 @@ fn random(seed: u64, ops: usize, limit: usize) !void {
 }
 
 test "undo tree: random work against every state written down" {
-    for (0..200) |seed| try random(seed, 150, std.math.maxInt(usize));
-    for (0..200) |seed| try random(seed, 300, 200);
-    try random(1, 6000, 5000);
+    for (0..200) |seed| try random(seed, 150, std.math.maxInt(usize), false);
+    for (0..200) |seed| try random(seed, 300, 200, false);
+    try random(1, 6000, 5000, false);
+    for (0..200) |seed| try random(seed, 300, 200, true);
 }
