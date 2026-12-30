@@ -6,6 +6,7 @@
 //! as drawing the whole frame, and drawing the same rectangle twice gives the same pixels as once (no
 //! alpha build-up).
 
+const meter = @import("metrics");
 const std = @import("std");
 const color_mod = @import("color.zig");
 const geom = @import("geom.zig");
@@ -117,6 +118,8 @@ pub fn covers(cmd: *const list_mod.Command, area: DeviceRect, scale: geom.Scale)
 /// Redraws `dirty` (device rectangles) from `l`. The canvas's own clip still applies and is left as
 /// it was.
 pub fn replay(c: *Canvas, l: *const List, dirty: []const DeviceRect, opts: Options) void {
+    const timer = meter.start();
+    defer meter.finish(.replay, timer);
     const saved = c.clip;
     defer c.clip = saved;
     if (dirty.len > 0) if (opts.smaller) |s| s.prepare(l, saved.meet(c.whole()), c.scale, dirty);
@@ -244,7 +247,12 @@ fn paintArea(c: *Canvas, l: *const List, area: DeviceRect, opts: Options, lands:
     // For a strip, the area it is part of.
     const split_whole = if (c.split) |split| split.clip else area;
     const cover = lastCover(l, area, c.scale, c.whole());
-    if (cover == null) c.clear(area, opts.background);
+    if (cover == null) {
+        const clear_timer = meter.start();
+        c.clear(area, opts.background);
+        meter.painted();
+        meter.finish(.clear, clear_timer);
+    }
     var clips: list_mod.ClipStack = .init(c.whole());
     for (l.commands.items, 0..) |*cmd, i| {
         switch (cmd.*) {
@@ -263,7 +271,10 @@ fn paintArea(c: *Canvas, l: *const List, area: DeviceRect, opts: Options, lands:
             if (split.missed.load(.monotonic)) return;
             split.clip = seen.meet(split_whole);
         }
+        const command_timer = meter.start();
         draw(c, l, cmd, opts);
+        meter.painted();
+        meter.command(std.meta.activeTag(cmd.*), command_timer);
     }
 }
 

@@ -10,6 +10,7 @@
 //! Bytes that aren't valid UTF-8 are read as U+FFFD one byte at a time (tape's lesson), so bad
 //! text still lays out instead of vanishing.
 
+const meter = @import("metrics");
 const std = @import("std");
 const builtin = @import("builtin");
 const font_mod = @import("font.zig");
@@ -441,6 +442,8 @@ fn takesNext(words: []const u8) bool {
 
 /// How wide `words` is, in logical pixels.
 pub fn measure(fonts: *const Fonts, style: Style, words: []const u8) f32 {
+    const timer = meter.start();
+    defer meter.finish(.text_measure, timer);
     var pen: Pen = .init(fonts, style, words);
     // Inline the pen step so the compiler can discard the unused glyph positions.
     while (pen.move()) |_| {}

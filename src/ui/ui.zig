@@ -42,6 +42,7 @@
 //! the first error of a frame (out of memory, a duplicate id, an unclosed container) is kept and
 //! returned by `endFrame`.
 
+const meter = @import("metrics");
 const std = @import("std");
 const draw = @import("draw");
 const text = @import("text");
@@ -643,6 +644,8 @@ pub const Ui = struct {
     }
 
     fn take(ui: *Ui, ev: Event, at: ?u64) bool {
+        const timer = meter.start();
+        defer meter.finish(.input, timer);
         const before = ui.needs;
         const before_holds = ui.holds();
         ui.needs = false;
@@ -965,6 +968,8 @@ pub const Ui = struct {
 
     /// Starts a frame. Every widget call until `endFrame` adds to it.
     pub fn beginFrame(ui: *Ui, info: FrameInfo) void {
+        const timer = meter.start();
+        defer meter.finish(.begin, timer);
         ui.frame_no += 1;
         ui.building = true;
         ui.info = info;
@@ -1003,6 +1008,8 @@ pub const Ui = struct {
     /// succeeded showed: its widgets where they were, with their clips. Nothing it left out counts
     /// as gone, and nothing is given back: an action the view already took stays taken.
     pub fn endFrame(ui: *Ui) Error!Output {
+        const timer = meter.start();
+        defer meter.finish(.end, timer);
         if (!ui.building) return error.NoFrame;
         if (ui.depth != 1 or ui.overflow != 0) ui.fail(error.Unbalanced);
         ui.building = false;
@@ -1017,10 +1024,12 @@ pub const Ui = struct {
         var change: draw.Change = .{ .region = .{}, .todo = .{} };
         // A frame that failed is never shown, so nothing glides from it.
         if (ui.glides and ui.err == null) ui.glide.mark(&ui.list, ui.info.scale, fading or ui.asked == .frame);
+        const damage_timer = meter.start();
         if (ui.err == null) change = ui.damage.changes(&ui.list, ui.info.scale, buffer[0], buffer[1]) catch |e| blk: {
             ui.fail(e);
             break :blk change;
         };
+        meter.finish(.damage, damage_timer);
         if (ui.err) |e| {
             ui.damage.invalidate();
             ui.needs = true;

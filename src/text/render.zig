@@ -5,6 +5,7 @@
 //! snaps the baseline to a whole device pixel, places each glyph at a quarter-pixel position, and
 //! copies its coverage from the glyph cache.
 
+const meter = @import("metrics");
 const std = @import("std");
 const draw = @import("draw");
 const layout = @import("layout.zig");
@@ -141,6 +142,8 @@ pub const Renderer = struct {
     /// Draws a run and returns how far the pen moved. From a `*const GlyphCache` it only looks
     /// glyphs up, and gives null at the first one that isn't there.
     fn paint(fonts: *const layout.Fonts, cache: anytype, canvas: *draw.Canvas, run: *const draw.list.Text, words: []const u8) ?f32 {
+        const timer = meter.start();
+        defer meter.finish(.text_paint, timer);
         const style: layout.Style = .{ .face = run.face, .size = run.size, .spacing = run.spacing, .tabular = run.tabular };
         const ink: draw.canvas.Ink = .init(run.color.premultiplied(), canvas.tone);
         if (ink.color.a == 0) return layout.measure(fonts, style, words);

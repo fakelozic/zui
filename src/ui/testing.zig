@@ -15,6 +15,7 @@
 //! _ = try h.settle(view, &state);
 //! ```
 
+const meter = @import("metrics");
 const std = @import("std");
 const draw = @import("draw");
 const text = @import("text");
@@ -157,7 +158,9 @@ pub const Harness = struct {
     /// redraws the rest.
     pub fn frame(h: *Harness, view: anytype, state: anytype) !ui_mod.Output {
         h.ui.beginFrame(.{ .size = h.size, .scale = h.scale, .now = h.now });
+        const view_timer = meter.start();
         view(&h.ui, state);
+        meter.finish(.view, view_timer);
         const out = try h.ui.endFrame();
         h.frames += 1;
         h.damage = out.damage;

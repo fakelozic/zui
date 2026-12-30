@@ -11,6 +11,7 @@
 //! Everything is kept between frames and only grows to the largest region seen: a steady frame
 //! allocates nothing. Not part of zui's public API: `Ui.flex`, `Ui.custom` and `Ui.paragraph` are.
 
+const meter = @import("metrics");
 const std = @import("std");
 const draw = @import("draw");
 const text = @import("text");
@@ -229,6 +230,8 @@ pub const Region = struct {
     /// Sizes and places the recorded tree in `area`: widths, then each paragraph wrapped once at
     /// the width it got, then heights and places. Read `solver.boxes()` after.
     pub fn solve(r: *Region, gpa: std.mem.Allocator, fonts: *const text.Fonts) layout.Error!void {
+        const timer = meter.start();
+        defer meter.finish(.flex, timer);
         try r.solver.widths(gpa, r.tree.nodes.items, r.area);
         r.lines.clearRetainingCapacity();
         for (r.items.items, 0..) |*item, iu| switch (item.what) {

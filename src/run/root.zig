@@ -29,6 +29,7 @@
 //! An app with its own loop does the same with the pieces: `ui.Ui.input`, `beginFrame`,
 //! `endFrame`, `Surface.damageChange`, `draw.replay`.
 
+const meter = @import("metrics");
 const std = @import("std");
 const os = @import("os");
 const wl = @import("wl");
@@ -230,6 +231,8 @@ pub fn Runner(comptime State: type) type {
         /// After the messages: key repeats, then a build if one is needed and the compositor is
         /// ready, then a frame if the surface wants one, then the next wake.
         pub fn update(r: *Self, loop: *surface.Loop) !void {
+            const timer = meter.start();
+            defer meter.finish(.update, timer);
             if (r.closing) return loop.stop();
             const now = os.sys.monoNs();
             while (r.seat.repeat(now)) |ev| r.feed(ev);
@@ -244,7 +247,13 @@ pub fn Runner(comptime State: type) type {
             const ready = s.configured and size[0] > 0 and size[1] > 0 and !hidden and !s.waiting();
             if (ready and (fresh or r.ui.needsFrameAt(now))) try r.build(size, scale, now);
             s.animate(r.ui.animating);
+            const buffer_timer = meter.start();
             if (r.window.wantsFrame()) if (try r.window.begin()) |frame| {
+                meter.finish(.acquire, buffer_timer);
+                if (meter.enabled) {
+                    meter.count(.redraw_pixels, frame.redraw.area());
+                    meter.count(.redraw_rects, frame.redraw.items().len);
+                }
                 var canvas = frame.canvas();
                 canvas.tone = r.tone;
                 draw.replay(&canvas, &r.ui.list, frame.redraw.items(), .{
@@ -252,7 +261,9 @@ pub fn Runner(comptime State: type) type {
                     .text = r.renderer.textRenderer(),
                     .smaller = &r.smaller,
                 });
+                const commit_timer = meter.start();
                 try r.window.present(&frame);
+                meter.finish(.commit, commit_timer);
                 r.presents += 1;
             };
             loop.wakeAt(s.deadline());
@@ -265,11 +276,14 @@ pub fn Runner(comptime State: type) type {
         fn build(r: *Self, size: [2]u32, scale: draw.Scale, now: u64) !void {
             for (0..r.ui.buildLimit()) |_| {
                 r.ui.beginFrame(.{ .size = size, .scale = scale, .now = now });
+                const view_timer = meter.start();
                 r.view(&r.ui, r.state);
+                meter.finish(.view, view_timer);
                 const out = r.ui.endFrame() catch |err| {
                     if (err == error.DuplicateId) std.log.err("zui: two widgets have the id of \"{s}\"; give one a .key, or put each in a ui.scope", .{r.ui.duplicate()});
                     return err;
                 };
+                if (meter.enabled) meter.count(.damage_pixels, out.damage.area());
                 r.window.surface.damageChange(&out.change, .{});
                 r.builds += 1;
                 // A click changed the app's state: show a frame that agrees with it.

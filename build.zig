@@ -185,7 +185,36 @@ pub fn build(b: *std.Build) void {
             .{ .name = "run", .module = run_layer },
         },
     });
+    const metrics = b.createModule(.{ .root_source_file = b.path("src/metrics.zig"), .target = ctx.target, .optimize = ctx.optimize });
+    inline for (.{ draw, text, ui, run_layer }) |layer| layer.addImport("metrics", metrics);
     ctx.addTests("zui", zui);
+
+    // Only the measurement executable binds presentation feedback or includes a recorder.
+    const self_dep = b.graph.arena.create(std.Build.Dependency) catch @panic("OOM");
+    self_dep.* = .{ .builder = b };
+    const feedback = protocols(b, self_dep, &.{b.path("tools/measure/presentation-time.xml")});
+    const probe = b.addExecutable(.{ .name = "zui-measure", .root_module = b.createModule(.{
+        .root_source_file = b.path("tools/measure/main.zig"),
+        .target = ctx.target,
+        .optimize = ctx.optimize,
+        .imports = &.{ .{ .name = "zui", .module = zui }, .{ .name = "presentation", .module = feedback } },
+    }) });
+    const probe_options = b.addOptions();
+    probe_options.addOption(bool, "detail", b.option(bool, "measure-detail", "Include per-stage clocks in the measurement probe") orelse true);
+    probe.root_module.addOptions("probe_options", probe_options);
+    b.step("measure-bin", "Install the ZUI measurement probe").dependOn(&b.addInstallArtifact(probe, .{}).step);
+    const measure = b.addSystemCommand(&.{ "python3", "tools/measure/report.py" });
+    measure.setCwd(b.path("."));
+    measure.addArtifactArg(probe);
+    measure.addPassthruArgs();
+    measure.has_side_effects = true;
+    b.step("measure", "Measure ZUI and save raw frames and percentiles (-Doptimize=ReleaseSafe -- --help)").dependOn(&measure.step);
+
+    const test_measure = b.addSystemCommand(&.{ "python3", "-B", "tools/measure/test_report.py" });
+    test_measure.setCwd(b.path("."));
+    test_measure.addArtifactArg(probe);
+    test_measure.has_side_effects = true;
+    b.step("test-measure", "Check measurement accuracy and report comparisons headlessly").dependOn(&test_measure.step);
 
     // `zig build painter`: the program that has the card and paints for every app (docs/concepts/gpu.md). Always with its
     // checks on, whatever the rest is built with: `tools/painter.zig` refuses to compile without them.

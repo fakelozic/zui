@@ -25,6 +25,7 @@
 //! A glyph is rasterised at its key's size, the size rounded to 1/16 px, so it looks the same
 //! whichever size in that step drew it first (zui review 2026-12-11, ZUI-19).
 
+const meter = @import("metrics");
 const std = @import("std");
 const draw = @import("draw");
 const layout = @import("layout.zig");
@@ -265,6 +266,7 @@ pub const GlyphCache = struct {
 
     /// `get` in a face at a size.
     pub inline fn getIn(c: *GlyphCache, in: *const Sized, id: u16, quarter: u2) ?Glyph {
+        meter.count(.glyph_requests, 1);
         if (in.size == 0) return null;
         if (c.lookUp(in.key(id, quarter), in.variation)) |e| return if (e.at == refused) null else c.glyphOf(e.*);
         return c.make(in, id, quarter);
@@ -272,6 +274,8 @@ pub const GlyphCache = struct {
 
     /// Rasterises a glyph that isn't there yet, and keeps it.
     noinline fn make(c: *GlyphCache, in: *const Sized, id: u16, quarter: u2) ?Glyph {
+        const timer = meter.start();
+        defer meter.finish(.glyph_make, timer);
         const key = in.key(id, quarter);
         const variation = in.variation;
         var slot = c.slotOf(key, variation);

@@ -17,6 +17,7 @@
 //! Every pixel's value depends only on the drawing call and the pixel, never on the clip, so a
 //! redraw clipped to a dirty rectangle gives exactly the pixels of a full redraw.
 
+const meter = @import("metrics");
 const std = @import("std");
 const builtin = @import("builtin");
 const color_mod = @import("color.zig");
@@ -508,6 +509,7 @@ pub const Canvas = struct {
         for (@intCast(area.y0)..@intCast(area.y1)) |y| {
             const line = c.row(y)[@intCast(area.x0)..@intCast(area.x1)];
             if (large) @memset(line, value) else fillWords(line, value);
+            if (comptime meter.enabled) if (y == area.y0) meter.firstRow();
         }
     }
 
@@ -950,6 +952,8 @@ pub const Canvas = struct {
     /// pass), and left out under the box itself so see-through glass doesn't show it. For a box that is painted over
     /// it, `shadowOf` meets its edge without a seam.
     pub fn shadow(c: *Canvas, rect: Rect, radius: f32, exponent: f32, sh: Shadow) void {
+        const timer = meter.start();
+        defer meter.finish(.shadow, timer);
         c.shadowAround(rect, c.shapeOf(rect, radius, exponent), 0, sh);
     }
 

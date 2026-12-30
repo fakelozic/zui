@@ -145,6 +145,11 @@ that no app uses yet; the [design](PLAN.md) describes where it leads, for video 
 - [Original design](PLAN.md) and [current roadmap](NEXT_PLAN.md) cover the project goals,
   planned features and milestones.
 
+For a [repeatable measurement report](tools/measure/README.md), run
+`zig build measure -Doptimize=ReleaseSafe -- --all --trace`. The default without
+`--all` is headless CPU only. Use `-Dmeasure-detail=false` for low-overhead comparisons.
+Run `zig build test-measure -Doptimize=ReleaseSafe` to check the measurement tool.
+
 To measure [frame pacing](docs/concepts/ui.md#measuring-frame-pacing), run
 `zig build bench-counter -Doptimize=ReleaseSafe`. It uses a private 144 Hz virtual display.
 For CPU [drawing times](docs/concepts/drawing.md#frame-times), run
