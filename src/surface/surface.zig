@@ -331,6 +331,7 @@ pub const Surface = struct {
         }
         if (m.id == s.frame_callback and s.frame_callback != 0 and m.is(p.wl_callback)) {
             s.frame_callback = 0;
+            if (!s.wantsFrame()) s.pool.prepare();
             if (!s.seen) {
                 s.seen = true;
                 if (!s.suspended) s.hidden_since = null;

@@ -1872,8 +1872,8 @@ test "buffers come back in any order, and each catches up on what it missed" {
     t.surface.damageRect(.{ .x0 = 0, .y0 = 0, .x1 = 10, .y1 = 10 });
     const b = try drawFrame(&t, 0xff000002);
     try testing.expect(a.index != b.index);
-    // A fresh buffer is drawn whole.
-    try testing.expectEqual(@as(u64, 100 * 100), b.redraw.area());
+    // It never had a picture, but was given the first one while nothing happened (`Pool.prepare`).
+    try testing.expectEqual(@as(u64, 10 * 10), b.redraw.area());
     _ = try h.pump(&t);
     t.surface.damageRect(.{ .x0 = 50, .y0 = 50, .x1 = 60, .y1 = 60 });
     const c = try drawFrame(&t, 0xff000003);
@@ -3408,6 +3408,40 @@ test "resizing keeps its memory and never draws on what is still on the screen" 
             };
         }
         try testing.expect(kept > 200 and (seen > 200 or releases == .at_once));
+        try h.expectNoProblems();
+    };
+}
+
+test "a buffer prepared in a quiet moment shows the right picture, and the change after it is small" {
+    for ([_]@FieldType(Compositor, "releases"){ .on_replace, .at_once, .held }) |releases| for ([_]u8{ 2, 3 }) |buffers| {
+        var h: Harness = .{};
+        h.comp.releases = releases;
+        try h.start();
+        defer h.finish() catch {};
+        var pic: Picture = undefined;
+        // Its first pictures are painted here, the second one into the prepared buffer.
+        try pic.init(&h, .{ 101, 67 }, .{ .buffers = buffers });
+        defer pic.deinit();
+        try pic.expectShown(&h);
+        var held: [4]u32 = @splat(0);
+        for (0..30) |i| {
+            if (releases == .held) {
+                for (pic.t.surface.pool.buffers, &held) |b, *id| id.* = if (b.busy and b.id != h.comp.surface(pic.t.surface.id).?.buffer) b.id else 0;
+                for (held) |id| if (id != 0) try h.send(Compositor.release, .{id});
+                _ = try h.pump(&pic.t);
+            }
+            const f = try pic.begin();
+            try testing.expect(f.redraw.area() <= @as(u64, 64) * buffers);
+            for (f.redraw.items()) |d| for (@intCast(d.y0)..@intCast(d.y1)) |y| for (@intCast(d.x0)..@intCast(d.x1)) |x| {
+                f.pixels[y * f.width + x] = pic.want[y * f.width + x];
+            };
+            try pic.t.present(&f);
+            _ = try h.pump(&pic.t);
+            pic.expectShown(&h) catch |err| {
+                std.debug.print("{t}, {d} buffers, picture {d}\n", .{ releases, buffers, i });
+                return err;
+            };
+        }
         try h.expectNoProblems();
     };
 }
