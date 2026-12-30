@@ -6,9 +6,12 @@
 # index check, the motion evaluations, the same replay twice, a fresh app and the API docs build.
 #
 # Usage: scripts/check.sh            (from anywhere inside the repo)
+#        JOBS=3 scripts/check.sh     (as many compilers at once; a computer short of memory needs few)
 # Build caches stay in the repo's .zig-cache and ~/.cache/zig; nothing is written to /tmp.
 set -u
 cd "$(dirname "$0")/.."
+
+jobs=(${JOBS:+-j"$JOBS"})
 
 failed=()
 step() {
@@ -30,7 +33,7 @@ tests() {
     local log min passed total
     log=".zig-cache/check-tests.log"
     mkdir -p .zig-cache
-    zig build test eval-motion --summary all -Dcheck-run="$run_id" >"$log" 2>&1
+    zig build "${jobs[@]}" test eval-motion --summary all -Dcheck-run="$run_id" >"$log" 2>&1
     local status=$?
     grep -E '^Build Summary|run test .* (pass|fail)' "$log" | sed 's/^/   /'
     if [ $status -ne 0 ]; then
@@ -57,13 +60,13 @@ tests() {
 }
 
 release() {
-    zig build test -Doptimize=ReleaseSafe -Dcheck-run="$run_id-safe" --summary line
+    zig build "${jobs[@]}" test -Doptimize=ReleaseSafe -Dcheck-run="$run_id-safe" --summary line
 }
 
 # The fake compositor's thread and the test's share state, ordered by sockets; `wl/sys.zig`'s
 # `order` tells ThreadSanitizer about that order (2026-12-11).
 races() {
-    zig build test -Dsanitize-thread=true -Dcheck-run="$run_id-tsan" --summary line
+    zig build "${jobs[@]}" test -Dsanitize-thread=true -Dcheck-run="$run_id-tsan" --summary line
 }
 
 # The motion guide's own command, in two processes: the picture and the trace must be the same bytes.
