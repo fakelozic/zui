@@ -127,8 +127,15 @@ fn chunk(gpa: std.mem.Allocator, out: *std.ArrayList(u8), kind: *const [4]u8, da
 
 /// Decodes a PNG that isn't interlaced: 8-bit RGBA (what `encode` writes) or RGB, or one with a palette of up to
 /// 256 colours. What has no alpha comes back opaque. It takes at most about 4000 times the memory the file has for
-/// those of 8 bits, and 32,000 times for a palette of two colours, however big the picture says it is.
+/// those of 8 bits, and 32,000 times for a palette of two colours, however big the picture says it is. Where only
+/// small ones make sense, `decodeUpTo` holds it to less.
 pub fn decode(gpa: std.mem.Allocator, data: []const u8) DecodeError!Picture {
+    return decodeUpTo(gpa, data, std.math.maxInt(u32));
+}
+
+/// `decode` for pictures of at most `most_side` pixels each way. A larger one is `Unsupported`, and nothing is
+/// allocated for it.
+pub fn decodeUpTo(gpa: std.mem.Allocator, data: []const u8, most_side: u32) DecodeError!Picture {
     if (data.len < 8 or !std.mem.eql(u8, data[0..8], signature)) return error.NotPng;
     var at: usize = 8;
     var w: u32 = 0;
@@ -168,6 +175,7 @@ pub fn decode(gpa: std.mem.Allocator, data: []const u8) DecodeError!Picture {
                 else => return error.Corrupt,
             };
             if (w == 0 or h == 0 or @as(u64, w) * h > 1 << 26) return error.Unsupported;
+            if (w > most_side or h > most_side) return error.Unsupported;
         } else if (std.mem.eql(u8, kind, "IDAT")) {
             try idat.appendSlice(gpa, body);
         } else if (std.mem.eql(u8, kind, "IEND")) {
@@ -336,6 +344,19 @@ test "a damaged picture, one out of order, and one too big for its bytes are ref
     var few: [64 * 1024]u8 = undefined;
     var fixed: std.heap.FixedBufferAllocator = .init(&few);
     try std.testing.expectError(error.Corrupt, decode(fixed.allocator(), out.items));
+}
+
+test "a picture larger than there is use for is refused before there is room for it" {
+    const gpa = std.testing.allocator;
+    const px: [40 * 3 * 4]u8 = @splat(7);
+    for ([_][2]u32{ .{ 40, 3 }, .{ 3, 40 } }) |size| {
+        const bytes = try encode(gpa, size[0], size[1], &px);
+        defer gpa.free(bytes);
+        var p = try decodeUpTo(gpa, bytes, 40);
+        defer p.deinit(gpa);
+        try std.testing.expectEqualSlices(u8, &px, p.rgba);
+        try std.testing.expectError(error.Unsupported, decodeUpTo(std.testing.failing_allocator, bytes, 39));
+    }
 }
 
 test "a flat picture compresses to a few hundred bytes" {

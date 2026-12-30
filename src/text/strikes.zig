@@ -149,14 +149,13 @@ pub const Strikes = struct {
         const o = try s.find(glyph);
         std.debug.assert(out.len == @as(usize, job.w) * job.h);
         if (out.len == 0) return;
-        var picture = draw.png.decode(gpa, o.png) catch |err| return switch (err) {
+        var picture = draw.png.decodeUpTo(gpa, o.png, most_side) catch |err| return switch (err) {
             error.OutOfMemory => error.OutOfMemory,
             else => error.BadFont,
         };
         defer picture.deinit(gpa);
         const w: usize = picture.width;
         const h: usize = picture.height;
-        if (w > most_side or h > most_side) return error.BadFont;
         // How many of its pixels one of ours covers.
         const per = s.ppem / (units * job.scale);
         const across: Axis = .{ .from = @as(f32, @floatFromInt(job.left)) * per - @as(f32, @floatFromInt(o.left)), .per = per, .len = w };
@@ -244,4 +243,27 @@ test "made smaller or larger, all of a picture counts, and each of its pixels al
         }
         for (got[8..128]) |g| try std.testing.expectApproxEqAbs(1 / per, g, 0.26);
     }
+}
+
+test "a glyph with a picture far too large is refused before there is room for it" {
+    const gpa = std.testing.allocator;
+    const side = most_side * 4;
+    const px = try gpa.alloc(u8, side * 4);
+    defer gpa.free(px);
+    @memset(px, 0);
+    const png = try draw.png.encode(gpa, side, 1, px);
+    defer gpa.free(png);
+    // Glyph 0 alone: the list, its table (format 1, pictures of format 17), and the picture behind its measures.
+    var data: std.ArrayList(u8) = .empty;
+    defer data.deinit(gpa);
+    try data.appendSlice(gpa, &.{ 0, 0, 0, 0, 0, 0, 0, 8, 0, 1, 0, 17, 0, 0, 0, 24, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 0, 0, 0 });
+    var len: [4]u8 = undefined;
+    std.mem.writeInt(u32, &len, @intCast(png.len), .big);
+    try data.appendSlice(gpa, &len);
+    try data.appendSlice(gpa, png);
+    const s: Strikes = .{ .data = data.items, .cblc = 0, .cbdt = 0, .list = 0, .count = 1, .ppem = 136 };
+    var out: [4]u32 = undefined;
+    var job: colr.Colr.Job = .{ .scale = 1, .left = 0, .top = 0, .w = 2, .h = 2 };
+    try std.testing.expect(s.has(0));
+    try std.testing.expectError(error.BadFont, s.paint(std.testing.failing_allocator, 0, 1, &job, &out));
 }
