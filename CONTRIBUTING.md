@@ -48,6 +48,10 @@ It runs each step even when an earlier one fails, and exits non-zero if any fail
    the same bytes.
 9. `scripts/check-consumer.sh` builds the guide's counter in a fresh app from a local archive, offline.
 10. `zig build docs`: the API reference builds (into `zig-out/docs`).
+11. `scripts/test_review.py`: the tests of `scripts/review`, in Python 3.
+
+Keep the checkout in a folder with a short path: a socket's name has room for 108 bytes, and in a deep
+folder two `dbus` tests fail for that alone.
 
 Other useful steps: `zig build test-<layer>` (one layer: `os`, `dbus`, `wl`, `draw`, `text`, `surface`,
 `input`, `gpu`, `motion`, `ui`, `run`, `zui`), `zig build test-examples`,
@@ -147,7 +151,8 @@ JOBS=3 scripts/review 12      # pull request 12, or a branch: on the newest main
 ```
 
 It reads the diff for tests that are gone or check less, checks that were switched off, changed
-pictures and private things. It puts the new tests into the old code, where they must fail. It runs
+pictures and private things. It puts the new tests into the old code and says of each one whether it
+fails there. It must, or the review says what the test is for. It runs
 the whole check, and measures speed, memory and size, old and new in turn. What it writes down under
 "Stops the merge" does stop it. Everything under "Look at it" needs an answer in the review.
 

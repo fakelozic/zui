@@ -19,16 +19,19 @@ has read the change (see CONTRIBUTING.md, "The review").
 
 The copies and the build cache are in ~/.cache/zui-review. JOBS=3 for a computer short of memory.
 """
-import argparse, json, os, re, shutil, statistics, subprocess, sys, time
+import argparse, fcntl, json, os, re, shutil, signal, statistics, subprocess, sys, tempfile, time
+from collections import namedtuple
 from pathlib import Path
 
 ROOT = Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache") / "zui-review"
 JOBS = [f"-j{os.environ['JOBS']}"] if os.environ.get("JOBS") else []
 ENV = {**os.environ, "ZIG_LOCAL_CACHE_DIR": str(ROOT / "cache")}
 NOREPLY = re.compile(r"@users\.noreply\.github\.com$|^noreply@")
-# A column-0 test up to its column-0 brace; text inside a multi-line string starts with `\\`.
-TEST = re.compile(r'^test (?:"((?:[^"\\\n]|\\.)*)"|([\w.@]+) )?.*?^\}\n', re.M | re.S)
+MAIL = re.compile(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)*\.[a-z]{2,}")
+# What braces and the word `test` can hide in, then words and braces.
+TOKEN = re.compile(r'''//[^\n]*|\\\\[^\n]*|@?"(?:[^"\\\n]|\\.)*"|'(?:[^'\\\n]|\\.)*'|\.?\w+|[{}]''')
 ROUNDS = 8
+CACHE_GB = 8  # one review leaves about 2; past this the build cache starts anew
 PROBE = "zig-out/bin/zui-measure"
 
 
@@ -44,19 +47,96 @@ def git(repo, *args, **kw):
     return run(["git", *args], repo, **kw).stdout
 
 
-def tests_in(text):
-    """Name -> body of every test of a file. Tests without a name can't be told apart, so not those."""
-    return {m[1]: m[0] for m in TEST.finditer(text) if m[1] is not None}
+Test = namedtuple("Test", "file name body start end")
 
 
-def with_tests(old, new):
-    """The old file with the tests of the new one that it doesn't have like that."""
-    had, has = tests_in(old), tests_in(new)
-    for name, body in has.items():
-        if name in had and had[name] != body:
-            old = old.replace(had[name], body)
-    fresh = [body for name, body in has.items() if name not in had]
-    return old + "".join("\n" + body for body in fresh)
+def spelled(name):
+    """A name as Zig prints it, from how the source writes it."""
+    one = {"n": "\n", "r": "\r", "t": "\t"}
+    return re.sub(r"\\(?:x([0-9a-fA-F]{2})|u\{([0-9a-fA-F]+)\}|(.))",
+                  lambda m: chr(int(m[1] or m[2], 16)) if m[1] or m[2] else one.get(m[3], m[3]), name)
+
+
+def tests_in(text, file=""):
+    """Every test of a file, inside other declarations too, but not one in a comment or a string. One
+    without a name is called ""."""
+    words = [m for m in TOKEN.finditer(text) if not m[0].startswith(("//", "\\\\"))]
+    found, i = [], 0
+    while i < len(words):
+        at = i
+        i += 1
+        if words[at][0] != "test" or i >= len(words):
+            continue
+        name = ""
+        if words[i][0] != "{":
+            name = words[i][0]
+            i += 1
+        if i >= len(words) or words[i][0] != "{":
+            continue
+        depth = 0
+        while i < len(words):
+            depth += {"{": 1, "}": -1}.get(words[i][0], 0)
+            i += 1
+            if depth == 0:
+                break
+        if depth:
+            raise Untested(f"the braces of a test in {file} don't close")
+        name = spelled(name[1:-1]) if name.startswith('"') else name
+        start, end = words[at].start(), words[i - 1].end()
+        found.append(Test(file, name, text[text.index("{", words[at].start() if not name else words[at].end()):end], start, end))
+    return found
+
+
+def compare(was, now):
+    """What became of each test: gone, new, changed (pairs), moved (pairs with the same body)."""
+    was, now, changed, moved = list(was), list(now), [], []
+
+    def pair(same, into):
+        for a in list(was):
+            b = next((b for b in now if same(a, b)), None)
+            if b:
+                was.remove(a)
+                now.remove(b)
+                if into is not None:
+                    into.append((a, b))
+
+    pair(lambda a, b: (a.file, a.name, a.body) == (b.file, b.name, b.body), None)
+    pair(lambda a, b: a.name and (a.file, a.name) == (b.file, b.name), changed)
+    pair(lambda a, b: a.body == b.body and bool(a.name) == bool(b.name), moved)
+    pair(lambda a, b: a.name and a.name == b.name, changed)
+    return was, now, changed, moved
+
+
+def checks(test):
+    return len(re.findall(r"\btry\b|\bexpect\w*\(", re.sub(r"//[^\n]*", "", test.body)))
+
+
+def with_tests(old, new, wanted):
+    """The old file with those of the new file's tests: in the place of the one with that name, or at the end."""
+    had = {t.name: t for t in tests_in(old) if t.name}
+    ends = []
+    for t in sorted(wanted, key=lambda t: had[t.name].start if t.name in had else -1, reverse=True):
+        source = new[t.start:t.end]
+        if t.name in had:
+            old = old[:had[t.name].start] + source + old[had[t.name].end:]
+        else:
+            ends.insert(0, f"\n{source}\n")
+    return old + "".join(ends)
+
+
+def tests_part(text):
+    """Where the tests of a file begin, with the helpers only they use: by our habit, below all code."""
+    m = re.search(r'^(?:const testing = |test\b)', text, re.M)
+    return m.start() if m else len(text)
+
+
+def said(test, output):
+    """Whether Zig's output says that this test failed. A name can be there twice, so the file counts too."""
+    stem = Path(test.file).stem
+    for where in re.findall(r"error: '([^\n]*?)(?:\.|^)test\." + re.escape(test.name) + r"' (?:failed|logged|leaked|terminated|timed)", output):
+        if not where or stem in where.split("."):
+            return True
+    return False
 
 
 def show(folder, file):
@@ -77,6 +157,28 @@ class Report:
         print(f"-- {title}: " + (lines[0] if lines else ""), flush=True)
 
 
+def lines_of(diff, ending):
+    """The new lines of a diff, in files that end so."""
+    found, file = [], ""
+    for line in diff.splitlines():
+        if line.startswith("+++ "):
+            file = line[4:].split("\t")[0]
+        elif line.startswith("+") and file.endswith(ending):
+            found.append(line[1:])
+    return found
+
+
+def private(lines):
+    """What mustn't be public. Says only the beginning of it: the report may be."""
+    found = []
+    for what, find in (("a folder of someone's", re.compile(r"/home/[a-z][\w-]+/")), ("a mail address", MAIL),
+                       ("a key", re.compile(r"BEGIN [A-Z ]*PRIVATE KEY|\bgh[opsu]_\w{20}|\bsk-[\w-]{20}"))):
+        hit = [m[0] for l in lines for m in find.finditer(l) if not NOREPLY.search(m[0])]
+        if hit:
+            found.append(f"A new line has {what} in it: `{hit[0][:9]}…`")
+    return found
+
+
 def reading(r, old, new, base, head):
     names = git(new, "diff", "--cached", "--name-status", "-M", base).splitlines()
     rows = [n.split("\t") for n in names]
@@ -86,52 +188,45 @@ def reading(r, old, new, base, head):
     plus = [l[1:] for l in diff.splitlines() if l.startswith("+") and not l.startswith("+++")]
     stat = git(new, "diff", "--cached", "--shortstat", base).strip()
 
-    was, now = {}, {}
-    for before, after in zig:
-        for side, text in ((was, show(old, before)), (now, show(new, after))):
-            for name, body in tests_in(text).items():
-                side[name] = (after, body)
-    gone = [n for n in was if n not in now]
-    added = [n for n in now if n not in was]
-    changed = [n for n in now if n in was and now[n][1] != was[n][1]]
-    bodies = {re.sub(r'^test "(?:[^"\\]|\\.)*"', "", now[n][1]): n for n in added}
-    for n in list(gone):
-        twin = bodies.get(re.sub(r'^test "(?:[^"\\]|\\.)*"', "", was[n][1]))
-        if twin:
-            gone.remove(n)
-            added.remove(twin)
-            r.looks.append(f"The test “{n}” is now called “{twin}”")
-    for n in gone:
-        r.stops.append(f"The test “{n}” is gone ({was[n][0]})")
-    for n in changed:
-        a, b = (len(re.findall(r"\btry\b|\bexpect\w*\(", x[n][1])) for x in (was, now))
-        (r.stops if b < a else r.looks).append(
-            f"The test “{n}” was changed" + (f" and checks less: {a} → {b} places" if b < a else ""))
+    was = [t for before, _ in zig for t in tests_in(show(old, before), before)]
+    renamed = dict(zig)
+    was = [t._replace(file=renamed[t.file]) for t in was]
+    now = [t for _, after in zig for t in tests_in(show(new, after), after)]
+    gone, added, changed, moved = compare(was, now)
+    for t in gone:
+        r.stops.append(f"The test “{t.name or 'without a name'}” is gone ({t.file})")
+    for a, b in moved:
+        r.looks.append(f"The test “{a.name}” ({a.file}) is now “{b.name}” ({b.file})")
+    for a, b in changed:
+        x, y = checks(a), checks(b)
+        (r.stops if y < x else r.looks).append(
+            f"The test “{b.name}” was changed" + (f" and checks less: {x} → {y} places" if y < x else ": read what it checked before"))
 
-    for what, find in (
-        ("skips a test", r"\bSkipZigTest\b"),
-        ("switches a safety check off", r"@setRuntimeSafety\(false\)"),
-        ("switches the formatter off", r"zig fmt: off"),
-        ("says something can't happen", r"\bunreachable\b"),
-        ("switches ThreadSanitizer or a check off in the build", r"sanitize_thread *= *false"),
-        ("sleeps", r"\b(nano)?sleep\("),
+    code = lines_of(diff, ".zig")
+    for stop, what, find in (
+        (True, "checks nothing", r"\bexpect\(true\)"),
+        (False, "skips a test", r"\bSkipZigTest\b"),
+        (False, "switches a safety check off", r"@setRuntimeSafety\(false\)"),
+        (False, "says something can't happen", r"\bunreachable\b"),
+        (False, "switches ThreadSanitizer off", r"sanitize_thread *= *false"),
+        (False, "sleeps", r"\b(nano)?sleep\("),
+        (False, "switches the formatter off", r"^\s*// zig fmt: off"),
     ):
-        hit = [l.strip() for l in plus if re.search(find, l) and not l.strip().startswith("//")]
+        hit = [l.strip() for l in code if re.search(find, l if "fmt" in find else re.sub(r"//.*", "", l))]
         if hit:
-            r.looks.append(f"A new line {what}: `{hit[0][:100]}`" + (f" and {len(hit) - 1} more" if hit[1:] else ""))
-    for what, find in (("a folder of someone's", r"/home/[a-z][\w-]+/"), ("a mail address", r"[\w.+-]+@[\w-]+\.[a-z]{2,}"),
-                       ("a key", r"BEGIN [A-Z ]*PRIVATE KEY|\bgh[opsu]_\w{20}|\bsk-[\w-]{20}")):
-        hit = [m[0] for l in plus for m in re.finditer(find, l) if not NOREPLY.search(m[0])]
-        if hit:
-            r.stops.append(f"A new line has {what} in it: `{hit[0][:12]}…`")
+            (r.stops if stop else r.looks).append(f"A new line {what}: `{hit[0][:100]}`" + (f" and {len(hit) - 1} more" if hit[1:] else ""))
+    for what in private(plus):
+        r.stops.append(what)
     for line in git(new, "log", "--format=%h %ae %ce", f"{base}..{head}").splitlines():
         commit, *mails = line.split()
         if any(not NOREPLY.search(m) for m in mails):
             r.stops.append(f"Commit {commit} carries a mail address that isn't GitHub's no-reply one")
 
-    minimum = [int(re.search(r"^\d+", show(x, "scripts/min-tests"), re.M)[0]) for x in (old, new)]
-    if minimum[1] < minimum[0]:
-        r.stops.append(f"`scripts/min-tests` went down: {minimum[0]} → {minimum[1]}")
+    minimum = [re.search(r"^\d+", show(x, "scripts/min-tests"), re.M) for x in (old, new)]
+    if not minimum[1]:
+        r.stops.append("`scripts/min-tests` has no number in it")
+    elif minimum[0] and int(minimum[1][0]) < int(minimum[0][0]):
+        r.stops.append(f"`scripts/min-tests` went down: {minimum[0][0]} → {minimum[1][0]}")
     for what, find in (("Expected pictures", r"^tests/golden/|golden.*\.png$"),
                        ("The checks themselves", r"^scripts/|^build\.zig|^evals/|^tools/(measure|doccheck|docsnip|apidoc)"),
                        ("What apps can see", r"^docs/api/"), ("The rules", r"^(AGENTS|CONTRIBUTING)\.md$|^\.github/")):
@@ -140,55 +235,78 @@ def reading(r, old, new, base, head):
             r.looks.append(f"{what} changed: " + ", ".join(f"`{f}`" for f in hit[:6]) + (" …" if hit[6:] else ""))
     r.part("Reading", f"{stat}. Tests: {len(added)} new, {len(changed)} changed, {len(gone)} gone.", "",
            *[f"- {'gone' if row[0] == 'D' else 'new' if row[0] == 'A' else 'changed'}: `{row[-1]}`" for row in rows])
-    return zig, added + changed
+    return [t for t in added + [b for _, b in changed] if t.name], dict((after, before) for before, after in zig)
 
 
-def proof(r, old, new, zig, names):
-    if not names:
+def verdicts(tests, output, built, ran):
+    """What each test did on the old code. Zig names only those that failed, and counts the rest."""
+    failed = [t for t in tests if said(t, output)]
+    rest = "passes" if ran >= len(tests) else "passes or didn't run"
+    return {t: "fails" if t in failed else rest if built else "didn't build" for t in tests}
+
+
+def proof(r, old, new, tests, before):
+    if not tests:
         r.looks.append("No new or changed test. A fix for a fault needs one, or pictures if it can only be seen")
         return r.part("Proof", "No new or changed test.")
 
-    def outcome(folder, names=names):
-        """What failed, how many ran, and whether it built at all."""
-        filters = [f"-Dtest-filter={bytes(n, 'utf-8').decode('unicode_escape', 'replace') if chr(92) in n else n}" for n in names]
-        p = run(["zig", "build", "test", "--summary", "all", *JOBS, *filters], folder, ok=None, timeout=1500)
+    def outcome(folder, names):
+        """The output, how many ran, and whether it built."""
+        p = run(["zig", "build", "test", "--summary", "all", *JOBS, *[f"-Dtest-filter={n}" for n in names]], folder, ok=None, timeout=1500)
         count = re.findall(r"(\d+)/(\d+) tests passed", p.stdout)
-        failed = [n for n in names if re.search(r"error: '[^\n]*" + re.escape(n) + r"' (failed|logged|leaked|terminated|timed)", p.stdout)]
-        crashed = not failed and re.search(r"terminated with signal|crash", p.stdout)
-        return p, failed, int(count[-1][0]) if count else 0, crashed
+        crash = re.search(r"terminated with signal", p.stdout)
+        # A test that doesn't compile leaves no count for its layer, and the compiler's own words.
+        built = not re.search(r"^\S+\.zig:\d+:\d+: error: |^error: the following command failed with \d+ compilation", p.stdout, re.M)
+        return p, int(count[-1][1]) if count else 0, built, crash
 
+    names = sorted({t.name for t in tests})
     # Tests without a name run whatever the filter says. They aren't the ones asked for.
-    nameless = outcome(new, ["no test is called this"])[2]
-    p, failed, passed, _ = outcome(new)
-    passed -= nameless
-    lines = [f"On the new code: {passed} passed" + (f", {len(failed)} failed" if failed else "") + "."]
+    nobody = ["no test is called this"]
+    p, ran, _, _ = outcome(new, names)
+    ran -= outcome(new, nobody)[1]
+    lines = [f"On the new code: {ran} of {len(tests)} ran" + (", **not all passed**." if p.returncode else ", all passed." if ran else ".")]
     if p.returncode:
         r.stops.append("The new tests don't pass on the new code")
-        lines += ["", "```", p.stdout[-1500:], "```"]
-    elif passed < len(names):
-        r.stops.append(f"Of {len(names)} new or changed tests only {passed} ran. Is the file part of the build?")
+        # What went wrong, without the tree of everything that was built.
+        errors = [l for l in p.stdout.splitlines() if not re.match(r"[|+ ]*\+- |failed command|Build Summary", l) and l.strip()]
+        lines += ["", "```", "\n".join(errors[:30]), "```"]
+    elif ran < len(tests):
+        r.stops.append(f"Of {len(tests)} new or changed tests only {ran} ran. Is the file part of the build?")
 
-    fresh = [after for before, after in zig if not (Path(old) / before).is_file()]
-    for before, after in zig:
-        if (Path(old) / before).is_file():
-            text = show(old, before)
-            (Path(old) / before).write_text(with_tests(text, show(new, after)))
-    p, failed, passed, crashed = outcome(old)
-    git(old, "checkout", "--quiet", ".")
-    lines += ["", "On the old code, with only the tests put in:", ""]
-    if p.returncode == 0 or failed or crashed:
-        for n in names:
-            lines.append(f"- “{n}”: " + ("fails, as it should" if n in failed else "**passes too**" if not crashed else "the run crashed"))
-        if not failed and not crashed:
-            r.stops.append("Every new or changed test passes on the old code too, or didn't run there. They prove nothing about a fault")
-        elif crashed:
-            r.looks.append("The tests crash the old code. That can be the proof: read which one")
+    put, fresh = [], []
+    for t in tests:
+        (put if (Path(old) / before[t.file]).is_file() else fresh).append(t)
+    nameless = outcome(old, nobody)[1] if put else 0
+    for file in {t.file for t in put}:
+        there = Path(old) / before[file]
+        there.write_text(with_tests(there.read_text(), show(new, file), [t for t in put if t.file == file]))
+    result = {}
+    if put:
+        p, ran, built, crash = outcome(old, sorted({t.name for t in put}))
+        if not built:
+            # A helper of the tests may have changed with them: the old code, and all that is below it new.
+            for file in {t.file for t in put}:
+                was, now = git(old, "show", f"HEAD:{before[file]}"), show(new, file)
+                (Path(old) / before[file]).write_text(was[:tests_part(was)] + now[tests_part(now):])
+            p, ran, built, crash = outcome(old, sorted({t.name for t in put}))
+        # The old file may have had another name.
+        result = verdicts([t._replace(file=before[t.file]) for t in put], p.stdout, built, ran - nameless)
+        git(old, "checkout", "--quiet", ".")
+        if crash:
+            r.looks.append("The tests crash the old code. That can be the proof: find out which one")
+        if not built:
+            error = re.search(r"^.*error: .*$", p.stdout, re.M)
+            r.looks.append(f"The new tests don't build on the old code, so the proof has to be found by hand: `{error[0][-160:] if error else '?'}`")
+        lines += ["", "On the old code, with only the tests put in:", "", *[f"- “{t.name}” ({t.file}): {what}" for t, what in result.items()]]
+    for t in fresh:
+        lines.append(f"- “{t.name}” ({t.file}): didn't run, its file is new")
+        r.looks.append(f"“{t.name}” is in a new file, so it wasn't tried on the old code. Say what it proves")
+    passes = [t for t, what in result.items() if what.startswith("passes")]
+    if result and len(passes) == len(result) and not fresh and not crash:
+        r.stops.append("No new or changed test fails on the old code. They prove nothing about a fault")
     else:
-        error = re.search(r"^.*error: .*$", p.stdout, re.M)
-        lines.append(f"They don't build there: `{error[0][-200:] if error else 'see by hand'}`")
-        r.looks.append("The new tests don't build on the old code, so the proof has to be found by hand")
-    if fresh:
-        lines.append("- new files have no old code to test: " + ", ".join(f"`{f}`" for f in fresh))
+        for t in passes:
+            r.looks.append(f"“{t.name}” passes on the old code too, or didn't run there. Say what it is for")
     r.part("Proof", *lines)
 
 
@@ -263,22 +381,35 @@ def main():
     if skip - {"check", "proof", "speed", "size"}:
         parser.error("--skip knows check, proof, speed and size")
     repo = Path(__file__).resolve().parent.parent
+    # One at a time: two would share the build cache and spoil each other's measurements.
+    ROOT.mkdir(parents=True, exist_ok=True)
+    lock = open(ROOT / "lock", "w")
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        print("waiting for another review to end", flush=True)
+        fcntl.flock(lock, fcntl.LOCK_EX)
+    cache = ROOT / "cache"
+    if sum(f.lstat().st_blocks * 512 for f in cache.rglob("*") if f.is_file()) > CACHE_GB << 30:
+        shutil.rmtree(cache)
     git(repo, "fetch", "--quiet", "origin", "+refs/heads/main:refs/remotes/origin/main")
+    ref = f"refs/review/{a.target}"
     if a.target.isdigit():
-        git(repo, "fetch", "--quiet", "origin", f"+refs/pull/{a.target}/head:refs/review/{a.target}")
-    head = git(repo, "rev-parse", "--verify", f"refs/review/{a.target}" if a.target.isdigit() else a.target + "^{commit}").strip()
+        git(repo, "fetch", "--quiet", "origin", f"+refs/pull/{a.target}/head:{ref}")
+    head = git(repo, "rev-parse", "--verify", (ref if a.target.isdigit() else a.target) + "^{commit}").strip()
     base = git(repo, "rev-parse", "--verify", a.base + "^{commit}").strip()
-    here = ROOT / f"{re.sub(r'[^A-Za-z0-9]+', '-', a.target)}-{head[:7]}"
+    # A folder of its own for each run, and a short name: a socket's path in the tests has room for 108 bytes.
+    (ROOT / "w").mkdir(exist_ok=True)
+    here = Path(tempfile.mkdtemp(prefix="", dir=ROOT / "w"))
     old, new = here / "old", here / "new"
-    here.mkdir(parents=True, exist_ok=True)
     r = Report()
 
     def clear():
         for x in (old, new):
             if x.exists():
                 git(repo, "worktree", "remove", "--force", str(x), ok=None)
+        shutil.rmtree(here, ignore_errors=True)
 
-    clear()
     try:
         for x in (old, new):
             git(repo, "worktree", "add", "--quiet", "--detach", str(x), base)
@@ -290,9 +421,9 @@ def main():
         elif not git(new, "diff", "--cached", "--name-only", base).strip():
             raise Untested("nothing in it that main doesn't have")
         else:
-            zig, names = reading(r, old, new, base, head)
+            tests, before = reading(r, old, new, base, head)
             if "proof" not in skip:
-                proof(r, old, new, zig, names)
+                proof(r, old, new, tests, before)
             code = [f for f in git(new, "diff", "--cached", "--name-only", base).split() if re.search(r"\.(zig|zon|xml|glsl|spv)$", f)]
             if code and not {"speed", "size"} <= skip:
                 for x in (old, new):
@@ -304,20 +435,26 @@ def main():
             if "check" not in skip:
                 check(r, new)
     finally:
-        if not a.keep:
+        if a.keep:
+            print(f"kept: {old} and {new}")
+        else:
             clear()
+        if a.target.isdigit():
+            git(repo, "update-ref", "-d", ref, ok=None)
     text = "\n".join([
         f"# {'Pull request ' if a.target.isdigit() else ''}{a.target}, tested by scripts/review", "",
         f"The change `{head[:12]}` on main `{base[:12]}`, Zig {run(['zig', 'version'], repo).stdout.strip()}."
         + (f" **Left out: {', '.join(sorted(skip))}.**" if skip else ""), "",
         "**Stops the merge:** " + ("nothing" if not r.stops else ""), *[f"- {s}" for s in r.stops], "",
         "**Look at it and say why it is right:** " + ("nothing" if not r.looks else ""), *[f"- {s}" for s in r.looks], "", *r.parts])
-    (here / "report.md").write_text(text)
-    print(f"\n{text.split('## ')[0]}\n{here / 'report.md'}")
+    report = ROOT / f"{re.sub(r'[^A-Za-z0-9]+', '-', a.target)[:24]}-{head[:7]}-{time.strftime('%d-%H%M%S')}.md"
+    report.write_text(text)
+    print(f"\n{text.split('## ')[0]}\n{report}")
     return 1 if r.stops else 0
 
 
 if __name__ == "__main__":
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit("stopped"))  # so that the copies are taken away
     try:
         sys.exit(main())
     except (Untested, subprocess.TimeoutExpired) as e:
