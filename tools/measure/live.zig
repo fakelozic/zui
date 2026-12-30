@@ -8,13 +8,43 @@ const now = m.now;
 pub fn run(init: std.process.Init, rows: []m.Sample, origin: u64, comptime State: type, comptime view: fn (*z.Ui, *State) void) !void {
     const Runner = z.runner.Runner(State);
     const Handler = struct {
-        const Pending = struct { id: u32, sample: *m.Sample };
+        /// `spare`: for a commit without a picture, which may follow or not. `went`: it did.
+        const Pending = struct { id: u32, sample: *m.Sample, spare: bool = false, went: bool = false, stale: bool = false };
         runner: *Runner,
-        queue: [32]Pending = undefined,
+        display: *z.surface.Display,
+        presentation: ?u32,
+        /// Whose picture was committed last.
+        last: ?*m.Sample = null,
+        queue: [64]Pending = undefined,
         len: usize = 0,
         clock: ?u32 = null,
 
         callback: ?u64 = null,
+
+        /// Asks for a receipt of the next commit. KWin keeps one for each window, and any commit replaces it: also
+        /// zui's empty one, which answers "you are active now" a millisecond after the first picture. That picture
+        /// was then reported as discarded, though it was shown (KWin 6.8.4, `SurfaceState::mergeInto`).
+        fn ask(h: *@This(), sample: *m.Sample, spare: bool) !void {
+            const id = h.presentation orelse return;
+            if (h.len == h.queue.len) {
+                if (!spare) m.count(.feedback_skipped, 1);
+                return;
+            }
+            h.queue[h.len] = .{ .sample = sample, .spare = spare, .id = try p.wp_presentation.feedback(&h.display.conn, id, h.runner.window.surface.id) };
+            h.len += 1;
+        }
+        /// Receipts still to come. A spare one counts only once its commit went out.
+        fn owed(h: *const @This()) usize {
+            var n: usize = 0;
+            for (h.queue[0..h.len]) |q| n += @intFromBool(!q.spare or q.went);
+            return n;
+        }
+        /// The next commit has a picture of its own: a spare receipt that no empty commit took is that one's.
+        fn picture(h: *@This()) void {
+            for (h.queue[0..h.len]) |*q| if (q.spare and !q.went) {
+                q.stale = true;
+            };
+        }
         pub fn handle(h: *@This(), msg: z.wl.Message) !void {
             m.count(.messages, 1);
             if (msg.is(p.wp_presentation)) {
@@ -27,12 +57,15 @@ pub fn run(init: std.process.Init, rows: []m.Sample, origin: u64, comptime State
                 } else return error.UnknownFeedback;
                 const current = m.active;
                 defer m.active = current;
-                m.active = h.queue[index].sample;
+                const it = h.queue[index];
+                m.active = it.sample;
+                const known = it.sample.stamps[@backingInt(@as(m.Stamp, .presented))] != null;
                 switch (try msg.decode(p.wp_presentation_feedback)) {
                     .sync_output => return,
-                    .discarded => m.count(.discarded, 1),
-                    .presented => |info| {
-                        m.count(.discarded, 0);
+                    .discarded => if (!it.spare) m.count(.discarded, 1),
+                    .presented => |info| if (!it.stale and !(it.spare and known)) {
+                        // Perhaps said of the commit with the picture, before this one's receipt came.
+                        m.active.?.counts[@backingInt(@as(m.Count, .discarded))] = 0;
                         m.count(.presentation_flags, info.flags);
                         if (info.refresh > 0) m.active.?.put(.refresh_period, info.refresh);
                         // CLOCK_MONOTONIC is the only clock comparable with our local stamps.
@@ -43,7 +76,7 @@ pub fn run(init: std.process.Init, rows: []m.Sample, origin: u64, comptime State
                         }
                     },
                 }
-                m.active.?.stamp(.feedback, now());
+                if (!it.spare) m.active.?.stamp(.feedback, now());
                 h.len -= 1;
                 h.queue[index] = h.queue[h.len];
                 return;
@@ -59,6 +92,12 @@ pub fn run(init: std.process.Init, rows: []m.Sample, origin: u64, comptime State
                 if (!s.must_commit) {
                     m.count(.bare_commits, 1);
                     if (m.active) |row| row.stamp(.last_bare_commit, now());
+                    if (h.last) |row| {
+                        for (h.queue[0..h.len]) |*q| if (q.spare) {
+                            q.went = true;
+                        };
+                        try h.ask(row, true);
+                    }
                 }
             }
         }
@@ -76,7 +115,7 @@ pub fn run(init: std.process.Init, rows: []m.Sample, origin: u64, comptime State
     try runner.init(init.gpa, &display, &state, .{ .size = .{ 480, 460 }, .view = view, .title = "ZUI measurement", .motion = false }, &z.ui.Theme.dark);
     defer runner.deinit();
     m.finish(.runner, setup);
-    var handler: Handler = .{ .runner = &runner };
+    var handler: Handler = .{ .runner = &runner, .display = &display, .presentation = presentation };
     var loop = z.surface.Loop.init(&display.conn);
     const s = &runner.window.surface;
     var previous_callback: ?u64 = null;
@@ -106,14 +145,8 @@ pub fn run(init: std.process.Init, rows: []m.Sample, origin: u64, comptime State
                     _ = runner.ui.input(.{ .pointer_press = pt });
                     _ = runner.ui.input(.{ .pointer_release = pt });
                 }
-                if (presentation) |id| {
-                    if (handler.len == handler.queue.len) {
-                        m.count(.feedback_skipped, 1);
-                    } else {
-                        handler.queue[handler.len] = .{ .sample = row, .id = try p.wp_presentation.feedback(&display.conn, id, s.id) };
-                        handler.len += 1;
-                    }
-                }
+                handler.picture();
+                try handler.ask(row, false);
                 const builds = runner.builds;
                 try runner.update(&loop);
                 committed = if (row.stamps[@backingInt(m.Stamp.committed)]) |elapsed| row.origin + elapsed else now();
@@ -121,6 +154,8 @@ pub fn run(init: std.process.Init, rows: []m.Sample, origin: u64, comptime State
                 row.input_at = input;
                 m.finish(.work, work);
                 if (runner.presents != i + 1 or state.clicks != i) return error.MissingCommit;
+                handler.last = row;
+                try handler.ask(row, true);
                 const size = try s.bufferSize();
                 m.describe(&runner.ui, size[0], size[1], runner.builds - builds);
                 m.count(.click_count, state.clicks);
@@ -147,15 +182,15 @@ pub fn run(init: std.process.Init, rows: []m.Sample, origin: u64, comptime State
     // Only the trailing reports may need an extra wait. Keep it out of the frame timings.
     m.active = null;
     const until = now() + 250 * std.time.ns_per_ms;
-    while (handler.len > 0 and now() < until) {
+    while (handler.owed() > 0 and now() < until) {
         loop.wakeAt(until);
         try loop.wait();
         try loop.dispatch(&handler);
     }
-    for (handler.queue[0..handler.len]) |pending| {
+    for (handler.queue[0..handler.len]) |pending| if (!pending.spare) {
         m.active = pending.sample;
         m.count(.feedback_timeout, 1);
-    }
+    };
     var previous_present: ?u64 = null;
     var first = true;
     for (rows, 0..) |*row, i| {

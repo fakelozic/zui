@@ -262,7 +262,7 @@ try loop.run(&app);
 `zig build examples` builds it, and `examples/probe`, into `zig-out/bin`. The probe is a smoke
 test for a real compositor: it prints what the compositor offers, then opens a window, a bar on
 every output and a catcher, and says whether each one was configured, drawn and shown.
-`examples/sandbox.sh mutter|kwin OUT_DIR COMMAND` runs either one next to a private headless
+`examples/sandbox.sh mutter|kwin|ryo-cage OUT_DIR COMMAND` runs one of them next to a private headless
 compositor, away from the desktop you are using.
 
 ## Buffers and buffer age

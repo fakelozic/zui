@@ -43,7 +43,7 @@ const Phase = enum {
     teardown,
     flush,
 };
-const Count = enum {
+pub const Count = enum {
     commands,
     elements,
     text_bytes,

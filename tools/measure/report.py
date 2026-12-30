@@ -16,7 +16,9 @@ import tempfile
 import time
 
 CPU = "unchanged partial click motion full resize text icons pictures shadows blur".split()
-LIVE = ("mutter", "desktop")
+# Compositors nobody sees, in examples/sandbox.sh.
+PRIVATE = ("mutter", "kwin", "ryo-cage")
+LIVE = (*PRIVATE, "desktop")
 PROCESS = "user_cpu_us system_cpu_us peak_rss_kib rss_kib private_anon_kib minor_faults major_faults voluntary_switches involuntary_switches".split()
 SCHEMA = 1
 
@@ -45,13 +47,15 @@ def invoke(exe, scene, scale, count, hz):
     args = [str(exe), "live" if scene in LIVE else scene, str(count), str(scale)]
     with tempfile.TemporaryDirectory(dir=".zig-cache") as tmp:
         env = os.environ.copy()
-        if scene == "mutter":
+        if scene in PRIVATE:
             shutil.copy2(exe, Path(tmp) / "probe")
             # Start the timer inside the sandbox, after the compositor has started.
             env["ZUI_MUTTER_MONITOR"] = f"1280x800@{hz}"
+            # As they draw on a real desktop. KWin says when a picture was shown only with the card.
+            env["CARD"] = "0" if scene == "mutter" else "1"
             launcher = ("import subprocess,sys,time; sys.exit(subprocess.call("
                         "sys.argv[1:]+[str(time.monotonic_ns()//1000)]))")
-            args = ["sh", "examples/sandbox.sh", "mutter", tmp, "python3", "-c",
+            args = ["sh", "examples/sandbox.sh", scene, tmp, "python3", "-c",
                     launcher, "/out/probe", *args[1:]]
         else:
             args.append(str(time.monotonic_ns() // 1000))
@@ -180,7 +184,7 @@ def trace(out):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("exe", type=Path)
-    parser.add_argument("--cases", default=",".join(CPU), help="Comma-separated scenes, including gpu, mutter or desktop")
+    parser.add_argument("--cases", default=",".join(CPU), help="Comma-separated scenes, including gpu, mutter, kwin, ryo-cage or desktop")
     parser.add_argument("--all", action="store_true", help="All CPU scenes, GPU and private Mutter")
     parser.add_argument("--scales", default="120", help="Units per 120, e.g. 120,150,240")
     parser.add_argument("--frames", type=int, default=120)
