@@ -109,44 +109,18 @@ pub fn spawn(path: [*:0]const u8, argv: []const [*:0]const u8, options: Options)
     };
     defer sys.close(report[0]);
 
-    const forked = sys.check(linux.fork()) catch |err| {
+    var child: Child = .{
+        .path = path,
+        .args = &args,
+        .env = &env,
+        .options = &options,
+        .sources = .{ options.stdin orelse devnull, options.stdout orelse devnull, options.stderr orelse devnull },
+        .report = report[1],
+    };
+    const forked = sys.check(child.start()) catch |err| {
         sys.close(report[1]);
         return err;
     };
-    if (forked == 0) {
-        const in = options.stdin orelse devnull;
-        // Group or session first, so a Ctrl-C can't reach it in between, then the signals.
-        if (options.own_session) _ = linux.setsid() else if (options.own_group) {
-            const rc = linux.setpgid(0, 0);
-            if (linux.errno(rc) != .SUCCESS) childFailed(report[1], rc);
-        }
-        signals.unblockForChild();
-        // Every source is copied above 2 first (close-on-exec), then onto 0, 1, 2. Done straight,
-        // a source that is itself 0, 1 or 2 (the parent started with those closed, so `pipe2`
-        // handed them out) could be overwritten by an earlier dup2, and dup2 onto itself would
-        // keep close-on-exec. Lesson from rite, 2026-12-06.
-        const sources = [3]sys.fd_t{ in, options.stdout orelse devnull, options.stderr orelse devnull };
-        var copies: [3]sys.fd_t = undefined;
-        for (sources, &copies) |from, *copy| {
-            const rc = linux.fcntl(from, linux.F.DUPFD_CLOEXEC, 3);
-            if (linux.errno(rc) != .SUCCESS) childFailed(report[1], rc);
-            copy.* = @intCast(rc);
-        }
-        for (copies, 0..) |copy, target| {
-            const rc = linux.dup2(copy, @intCast(target));
-            if (linux.errno(rc) != .SUCCESS) childFailed(report[1], rc);
-        }
-        // Everything above 2 closes at exec, then `keep` is let through. Marked, not closed, so
-        // `report` still works if exec fails (Qt's way; zui decision 2026-12-09).
-        if (!closeRangeOnExec()) eachOnExec();
-        for (options.keep) |fd| {
-            const rc = linux.fcntl(fd, linux.F.SETFD, 0);
-            if (linux.errno(rc) != .SUCCESS) childFailed(report[1], rc);
-        }
-        // After the fallback above, which goes up to the limit. Not worth a failed start.
-        if (usual) |*limit| _ = linux.setrlimit(.NOFILE, limit);
-        childFailed(report[1], linux.execve(path, &args, &env));
-    }
     sys.close(report[1]);
     const pid: pid_t = @intCast(forked);
     // Waits for the exec itself, as posix_spawn does: the child makes only system calls before it,
@@ -164,6 +138,86 @@ pub fn spawn(path: [*:0]const u8, argv: []const [*:0]const u8, options: Options)
     }
     return pid;
 }
+
+/// What the child needs until exec, on the parent's stack.
+const Child = struct {
+    path: [*:0]const u8,
+    args: [*:null]const ?[*:0]const u8,
+    env: [*:null]const ?[*:0]const u8,
+    options: *const Options,
+    sources: [3]sys.fd_t,
+    report: sys.fd_t,
+
+    /// Starts it as posix_spawn does: it works in the parent's memory, on a stack of its own, and the calling
+    /// thread waits until exec. `fork` copies the page tables instead, and leaves every page the parent holds
+    /// write-protected: in an app of 100 MB that is 2 ms for the start, and 12 ms more spread over the next
+    /// writes to its own memory (measured 2026-12-30).
+    fn start(c: *const Child) usize {
+        const size = 64 << 10;
+        const page = std.heap.pageSize();
+        const mapped = linux.mmap(null, size + page, .{ .READ = true, .WRITE = true }, .{ .TYPE = .PRIVATE, .ANONYMOUS = true }, -1, 0);
+        if (linux.errno(mapped) != .SUCCESS) return mapped;
+        defer _ = linux.munmap(@ptrFromInt(mapped), size + page);
+        // Past its end it stops, instead of writing into what lies below.
+        _ = linux.mprotect(@ptrFromInt(mapped), page, .{});
+        // No handler of the app's may run in the child, whose memory is the app's: none can come until `run` has
+        // taken them away.
+        const all: linux.sigset_t = linux.sigfillset();
+        var old: linux.sigset_t = undefined;
+        _ = linux.sigprocmask(linux.SIG.SETMASK, &all, &old);
+        defer _ = linux.sigprocmask(linux.SIG.SETMASK, &old, null);
+        return linux.clone(enter, mapped + page + size, linux.CLONE.VM | linux.CLONE.VFORK | @backingInt(linux.SIG.CHLD), @intFromPtr(c), null, 0, null);
+    }
+
+    fn enter(arg: usize) callconv(.c) u8 {
+        @as(*const Child, @ptrFromInt(arg)).run();
+    }
+
+    fn run(c: *const Child) noreturn {
+        const options = c.options;
+        for (1..linux.NSIG) |n| {
+            const sig: linux.SIG = @fromBackingInt(@intCast(n));
+            // Nobody can have one for these two.
+            if (sig == .KILL or sig == .STOP) continue;
+            var action: linux.Sigaction = undefined;
+            if (linux.errno(linux.sigaction(sig, null, &action)) != .SUCCESS) continue;
+            const at = action.handler.handler;
+            if (at == linux.SIG.DFL or at == linux.SIG.IGN) continue;
+            const default: linux.Sigaction = .{ .handler = .{ .handler = linux.SIG.DFL }, .mask = linux.sigemptyset(), .flags = 0 };
+            _ = linux.sigaction(sig, &default, null);
+        }
+        // Group or session first, so a Ctrl-C can't reach it in between, then the signals.
+        if (options.own_session) _ = linux.setsid() else if (options.own_group) {
+            const rc = linux.setpgid(0, 0);
+            if (linux.errno(rc) != .SUCCESS) childFailed(c.report, rc);
+        }
+        signals.unblockForChild();
+        // Every source is copied above 2 first (close-on-exec), then onto 0, 1, 2. Done straight,
+        // a source that is itself 0, 1 or 2 (the parent started with those closed, so `pipe2`
+        // handed them out) could be overwritten by an earlier dup2, and dup2 onto itself would
+        // keep close-on-exec. Lesson from rite, 2026-12-06.
+        var copies: [3]sys.fd_t = undefined;
+        for (c.sources, &copies) |from, *copy| {
+            const rc = linux.fcntl(from, linux.F.DUPFD_CLOEXEC, 3);
+            if (linux.errno(rc) != .SUCCESS) childFailed(c.report, rc);
+            copy.* = @intCast(rc);
+        }
+        for (copies, 0..) |copy, target| {
+            const rc = linux.dup2(copy, @intCast(target));
+            if (linux.errno(rc) != .SUCCESS) childFailed(c.report, rc);
+        }
+        // Everything above 2 closes at exec, then `keep` is let through. Marked, not closed, so
+        // `report` still works if exec fails (Qt's way; zui decision 2026-12-09).
+        if (!closeRangeOnExec()) eachOnExec();
+        for (options.keep) |fd| {
+            const rc = linux.fcntl(fd, linux.F.SETFD, 0);
+            if (linux.errno(rc) != .SUCCESS) childFailed(c.report, rc);
+        }
+        // After the fallback above, which goes up to the limit. Not worth a failed start.
+        if (usual) |*limit| _ = linux.setrlimit(.NOFILE, limit);
+        childFailed(c.report, linux.execve(c.path, c.args, c.env));
+    }
+};
 
 /// What a program started by us gets back: how many files this one could have open before `openMore`.
 var usual: ?linux.rlimit = null;
