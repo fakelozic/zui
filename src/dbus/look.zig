@@ -99,6 +99,17 @@ pub const Follow = struct {
         line.appearance.with_colors = true;
         _ = line.appearance.start(&line.conn);
         line.conn.flush() catch line.conn.close();
+        f.listen();
+    }
+
+    /// Has `fd` wake the app for room on the socket too, while something waits to be written, and no longer than that.
+    fn listen(f: *Follow) void {
+        const l = f.line.?;
+        const waits = l.conn.wantsWrite();
+        if (l.conn.fd < 0 or l.waits == waits) return;
+        var event: linux.epoll_event = .{ .events = linux.EPOLL.IN | (if (waits) @as(u32, linux.EPOLL.OUT) else 0), .data = .{ .fd = l.conn.fd } };
+        _ = sys.check(linux.epoll_ctl(f.fd, linux.EPOLL.CTL_MOD, l.conn.fd, &event)) catch return l.conn.close();
+        l.waits = waits;
     }
 
     /// Closes everything.
@@ -127,6 +138,7 @@ pub const Follow = struct {
         const was = f.now;
         if (f.line) |l| {
             l.hear() catch l.conn.close();
+            f.listen();
             f.now = .{ .dark = l.appearance.color_scheme != .prefer_light, .colors = l.appearance.colors };
         } else if (f.folder != null) {
             var buf: [4096]u8 align(8) = undefined;
@@ -170,6 +182,8 @@ const Line = struct {
     gpa: std.mem.Allocator,
     conn: Conn,
     appearance: portal.Appearance = .{},
+    /// Something waits for room on the socket (`Follow.listen`).
+    waits: bool = false,
     in: [4 << 10]u8 = undefined,
     out: [4 << 10]u8 = undefined,
     scratch: [1 << 10]u8 = undefined,
@@ -375,4 +389,29 @@ test "without a bus RyOS counts as dark, and nothing waits" {
     defer f.deinit();
     f.settle(std.time.ns_per_s);
     try std.testing.expect(f.ours and f.fd == -1 and f.now.dark and f.now.colors == null);
+}
+
+test "questions that had to wait for a full socket go out as soon as there is room" {
+    fake = .{};
+    const line: *Line = try .open(std.testing.allocator);
+    try fake.start(&line.conn, line.buffers());
+    defer sys.close(fake.fd);
+    var buf: [4096]u8 = @splat(0);
+    while (sys.write(line.conn.fd, &buf)) |_| {} else |err| try std.testing.expectEqual(error.WouldBlock, err);
+    var f: Follow = .{ .ours = true };
+    defer f.deinit();
+    f.take(line);
+    try std.testing.expect(line.conn.wantsWrite());
+    // The bus reads on. It says nothing itself: only the room wakes the app.
+    try sys.setNonblocking(fake.fd, true);
+    while (sys.read(fake.fd, &buf)) |n| try std.testing.expect(n > 0) else |err| try std.testing.expectEqual(error.WouldBlock, err);
+    var fds = [_]linux.pollfd{.{ .fd = f.fd, .events = linux.POLL.IN, .revents = 0 }};
+    try sys.poll(&fds, 10 * std.time.ns_per_ms);
+    try std.testing.expect(fds[0].revents & linux.POLL.IN != 0);
+    _ = f.again();
+    try std.testing.expect(!line.conn.wantsWrite());
+    // Room alone is no news after that: the app sleeps.
+    fds[0].revents = 0;
+    try sys.poll(&fds, 0);
+    try std.testing.expectEqual(0, fds[0].revents);
 }
