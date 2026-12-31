@@ -8,6 +8,7 @@
 const std = @import("std");
 const motion = @import("motion");
 const id_mod = @import("id.zig");
+const event = @import("event.zig");
 
 const Id = id_mod.Id;
 
@@ -40,6 +41,8 @@ pub const Drag = struct {
     /// For `.release`: how fast it was going, logical pixels per second, across and down. 0 when it
     /// was held still first, or when the events came without times.
     velocity: [2]f32 = .{ 0, 0 },
+    /// The modifiers held when it was grabbed.
+    mods: event.Mods = .{},
 
     /// What can happen to a drag.
     pub const Phase = enum {
@@ -74,6 +77,8 @@ pub const Drags = struct {
     owed_len: usize = 0,
     /// Incremented by Ui for each queued click, even if its time is shared or unknown.
     last_click: u64 = 0,
+    /// The modifiers held at the last grab.
+    mods: event.Mods = .{},
 
     /// How many things can wait. Five whole drags between two frames; after that the oldest go.
     pub const capacity = 16;
@@ -210,6 +215,7 @@ pub const Drags = struct {
             .dx = x - d.start[0],
             .dy = y - d.start[1],
             .velocity = velocity,
+            .mods = d.mods,
         } };
         if (phase == .move and d.len > 0) {
             const last = &d.queue[d.len - 1];

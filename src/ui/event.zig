@@ -41,6 +41,19 @@ pub const Key = enum {
     home,
     /// See `left`.
     end,
+    /// Ctrl+A, whatever the layout: a text target selects everything. This and the ones below are what the
+    /// person means and not a key of the keyboard; the platform knows which keys say it.
+    select_all,
+    /// Ctrl+C or Ctrl+Insert.
+    copy,
+    /// Ctrl+X or Shift+Delete.
+    cut,
+    /// Ctrl+V or Shift+Insert.
+    paste,
+    /// Ctrl+Z.
+    undo,
+    /// Ctrl+Shift+Z or Ctrl+Y.
+    redo,
     /// Any other key.
     other,
 };
@@ -117,6 +130,8 @@ pub const Event = union(enum) {
     scroll: Scroll,
     /// A key went down or up while the window had keyboard focus.
     key: KeyEvent,
+    /// These modifiers are held from now on: for a click with Shift. Keys have their own.
+    modifiers: Mods,
     /// The window gained (true) or lost keyboard focus. Losing it cancels a held Space and hides
     /// the focus ring until the window has focus again.
     window_focus: bool,

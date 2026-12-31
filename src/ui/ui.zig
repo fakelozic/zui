@@ -55,6 +55,7 @@ const button_mod = @import("button.zig");
 const toggle_mod = @import("toggle.zig");
 const segmented_mod = @import("segmented.zig");
 const slider_mod = @import("slider.zig");
+const text_field_mod = @import("text_field.zig");
 const slider_model = @import("slider_model.zig");
 const scroll_mod = @import("scroll.zig");
 const window_buttons_mod = @import("window_buttons.zig");
@@ -123,7 +124,7 @@ pub const Role = enum {
     button,
     /// Something that can be dragged (`Ui.handle`).
     handle,
-    /// Something typed into (`Ui.textTarget`).
+    /// Something typed into (`Ui.textField`, `Ui.textTarget`).
     text,
     /// A switch that is on or off (`Ui.toggle`): `Node.checked` says which.
     toggle,
@@ -322,6 +323,7 @@ pub const Hit = struct {
     checked: bool = false,
     group: ?Id = null,
     tab_stop: bool = true,
+    drags: bool = false,
     value: f32 = 0,
     fraction: f32 = 0,
 };
@@ -353,6 +355,8 @@ pub const WidgetState = struct {
     group: ?Id = null,
     /// Tab stops here (false: a segmented control's choice other than its one stop). Set each build.
     tab_stop: bool = true,
+    /// A text target that asks for its drags too (`Ui.textField`). Set each build.
+    drags: bool = false,
     /// A slider's value, and where its thumb is, 0 to 1. Set each build.
     value: f32 = 0,
     fraction: f32 = 0,
@@ -541,6 +545,10 @@ pub const Ui = struct {
     /// What the wheel and the touchpad did and no area has taken yet.
     turns: [8]Turn = undefined,
     turn_len: usize = 0,
+    /// The modifiers held now.
+    mods: event_mod.Mods = .{},
+    /// What a text field wants of the clipboard, and what came from there.
+    clip: text_field_mod.Clip = .{},
     /// When the event happened that this build (or the one it follows up) took.
     cause: ?u64 = null,
     /// Give each click its own build. Consecutive drag updates can be taken together.
@@ -590,6 +598,7 @@ pub const Ui = struct {
         ui.places.deinit(ui.gpa);
         ui.marks.deinit(ui.gpa);
         ui.region.deinit(ui.gpa);
+        ui.clip.deinit(ui.gpa);
         ui.* = undefined;
     }
 
@@ -707,7 +716,9 @@ pub const Ui = struct {
             },
             .scroll => |w| if (ui.pointer) |pt| ui.addTurn(pt.x, pt.y, w, at),
             .key => |k| ui.onKey(k, at),
+            .modifiers => |m| ui.mods = m,
             .window_focus => |in| {
+                if (!in) ui.mods = .{};
                 if (ui.window_focused != in) ui.needs = true;
                 ui.window_focused = in;
                 if (!in and ui.armed != null) {
@@ -757,7 +768,12 @@ pub const Ui = struct {
         if (!st.enabled) return;
         ui.active = hit;
         ui.armed = null;
-        if (st.role == .handle or st.role == .slider) ui.drags.grab(hit, x, y, at);
+        if (st.role == .handle or st.role == .slider or st.drags) {
+            // What was typed into a field before the press is told from what is typed after it.
+            if (st.drags) ui.drags.last_click += 1;
+            ui.drags.mods = ui.mods;
+            ui.drags.grab(hit, x, y, at);
+        }
         if (st.focusable) ui.focus = hit;
         ui.focus_visible = false;
         ui.needs = true;
@@ -767,7 +783,7 @@ pub const Ui = struct {
         const plain = !k.mods.ctrl and !k.mods.alt and !k.mods.super;
         // A text target with focus takes its editing keys, and Space is its text, not a press.
         if (ui.focusedText()) |t| switch (k.key) {
-            .enter, .escape, .backspace, .delete, .left, .right, .up, .down, .home, .end => {
+            .enter, .escape, .backspace, .delete, .left, .right, .up, .down, .home, .end, .select_all, .copy, .cut, .paste, .undo, .redo => {
                 if (k.down and ui.typing.addKey(t, k, ui.drags.last_click, at)) ui.needs = true;
                 // Escape still lets go of a press.
                 if (k.key != .escape) return;
@@ -820,7 +836,7 @@ pub const Ui = struct {
             // A segmented control's choice takes the arrows along its row, Home and End. Up and
             // Down are left alone: they will move between rows and scroll.
             .left, .right, .home, .end => if (k.down and plain and !k.mods.shift) ui.moveChoice(k.key, at),
-            .backspace, .delete, .up, .down, .other => {},
+            .backspace, .delete, .up, .down, .select_all, .copy, .cut, .paste, .undo, .redo, .other => {},
         }
     }
 
@@ -906,6 +922,42 @@ pub const Ui = struct {
             .text => {},
         };
         return .{ .drag = ui.dragged(.{ .id = id, .held = false, .hovered = false }) orelse return null };
+    }
+
+    /// The next thing done to the text field `id`, oldest first (text_field.zig).
+    pub fn fieldInput(ui: *Ui, id: Id) ?union(enum) { typed: typing_mod.Typed, drag: drag_mod.Drag } {
+        const typed_first = ui.typing.first() == id and
+            (!ui.drags.waiting() or ui.typing.firstAfterClick() < ui.drags.queue[0].after_click);
+        if (typed_first) if (ui.typed(.{ .id = id, .focused = true, .ring = false, .hovered = false })) |t| return .{ .typed = t };
+        // Null too while something else that was dragged first waits: then the next build has it.
+        return .{ .drag = ui.dragged(.{ .id = id, .held = false, .hovered = false }) orelse return null };
+    }
+
+    /// What was pasted into the text field `id`. Good until the next `beginFrame`.
+    pub fn takePasted(ui: *Ui, id: Id) ?[]const u8 {
+        if (ui.took == .click) return null;
+        const words = ui.clip.pastedInto(id) orelse return null;
+        ui.caused(.typing, null);
+        return words;
+    }
+
+    /// What a text field wants of the clipboard, once: for the platform, after `endFrame` (`zui.run` does it).
+    /// The words to copy are good until the next `beginFrame`. Nobody asking, it is forgotten there.
+    pub fn takeClip(ui: *Ui) ?text_field_mod.Clip.Wish {
+        return ui.clip.take();
+    }
+
+    /// What was on the clipboard, for the field that asked for it (`takeClip` gave `.paste`), however late it
+    /// comes. It goes in where the caret is then. Nothing to paste: don't call it.
+    pub fn paste(ui: *Ui, words: []const u8) void {
+        ui.clip.bring(ui.gpa, words) catch return;
+        ui.needs = true;
+    }
+
+    /// Whether the pointer is over something typed into, or picks words in it: it looks like a caret there.
+    pub fn overText(ui: *const Ui) bool {
+        const h = ui.shown(ui.active orelse ui.hot orelse return false) orelse return false;
+        return h.role == .text and h.enabled;
     }
 
     /// Lets go of the slider `id`: what waits for it goes.
@@ -1085,6 +1137,7 @@ pub const Ui = struct {
         if (ui.took == .none) ui.cause = null;
         ui.took = .none;
         ui.typing.compact();
+        ui.clip.begin(ui.gpa);
         ui.asked = .rest;
         ui.err = null;
         ui.next_order = 0;
@@ -1158,6 +1211,11 @@ pub const Ui = struct {
             } else if (ui.click_len > 0) ui.dropClicks(ui.clicks[0].id);
         }
 
+        // The field that asked for it had its turn, unless another event came first.
+        if (ui.clip.arrived) if (ui.took == .none) ui.clip.drop() else {
+            ui.needs = true;
+        };
+
         // An area that was built has taken its own.
         ui.turn_len = 0;
 
@@ -1202,6 +1260,7 @@ pub const Ui = struct {
                     .checked = st.checked,
                     .group = st.group,
                     .tab_stop = st.tab_stop,
+                    .drags = st.drags,
                     .value = st.value,
                     .fraction = st.fraction,
                 };
@@ -1883,6 +1942,22 @@ pub const Ui = struct {
         return slider_mod.slider(ui, words, value, options);
     }
 
+    /// A line of text people type in, which the app keeps in `state`: with everything they expect of one, from
+    /// picking words with the pointer to the clipboard and undo. `words` names it (it isn't drawn). Says what
+    /// the person did with it since the last build. See text_field.zig.
+    ///
+    /// ```zig
+    /// if (ui.textField("Search", &s.search, .{ .hint = "Search" }).changed) s.find();
+    /// ```
+    pub fn textField(ui: *Ui, words: []const u8, state: *text_field_mod.TextField, options: text_field_mod.Options) text_field_mod.Said {
+        return text_field_mod.textField(ui, words, state, options);
+    }
+
+    /// `textField` in `rect`, taking no place in the layout: for an app that places its own things.
+    pub fn textFieldAt(ui: *Ui, words: []const u8, rect: draw.Rect, state: *text_field_mod.TextField, options: text_field_mod.Options) text_field_mod.Said {
+        return text_field_mod.textFieldAt(ui, words, rect, state, options);
+    }
+
     /// Makes `rect` something the wheel and the touchpad scroll, known by `key` in the current scope, and
     /// works out `Scroll.offset` for this frame. Call it before drawing what scrolls. It draws nothing and
     /// takes no press, but one there stops what rolls. As for `handle`, only its visible part counts, and in a
@@ -1959,6 +2034,7 @@ pub const Ui = struct {
         st.checked = false;
         st.group = null;
         st.tab_stop = true;
+        st.drags = false;
         st.clip = everywhere;
         st.role = role;
         st.label_hash = std.hash.Wyhash.hash(0, visible_label);

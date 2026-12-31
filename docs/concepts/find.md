@@ -1,7 +1,7 @@
 # Search
 
 Use `zui.find` when a person looks for something by its name: a setting, a city, a file in a folder.
-Use `zui.Field` for the line they type in. The app draws both.
+Use [`Ui.textField`](text-field.md) for the line they type in, or `zui.Field` if your app draws that itself.
 
 `zui.find` isn't for the text inside a document or for all the files of a disk.
 
@@ -65,6 +65,8 @@ On an i5-12400F, 5,000 names take about 1 ms.
 
 ## The line people type in
 
+This is the line without looks, for an app that draws its own. [`Ui.textField`](text-field.md) is finished.
+
 `zui.Field` holds the words, the caret and what is selected. The caret goes by whole letters: a family emoji
 or a letter with its accent is one step, and one Backspace.
 
@@ -93,7 +95,8 @@ const SearchBox = struct {
 - **Searching again**: `field.changes` goes up when the words change, not when only the caret moves.
 - **Drawing**: draw `field.text()`, a mark behind `field.range()` and a line at `field.caret`. All are in bytes, so
   measure `text()[0..caret]`.
-- **The pointer**: `field.place(at, false)` puts the caret at a byte, `true` selects up to it.
+- **The pointer**: `field.place(at, false)` puts the caret at a byte, `true` selects up to it. `zui.text.caret.near`
+  says which byte is nearest to a point, and `field.wordAt` which word a double click picks.
 - **Copying**: `field.picked()` is what is selected. To cut, `erase` it afterwards.
 - **`set`** starts anew, with the first bytes selected: a file's name without its ending, to rename it.
 

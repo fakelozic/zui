@@ -5,7 +5,7 @@
 //! - `Event`: what a platform tells it: pointer, keys, window focus (event.zig).
 //! - `Theme`: colours, sizes, text styles and motion, dark and light (theme.zig).
 //! - Widgets: `heading`, `label`, `paragraph`, `button` (button.zig), `toggle` (toggle.zig),
-//!   `segmented` (segmented.zig) and `slider` (slider.zig); containers `column`, `row`, and `scope` for ids in loops.
+//!   `segmented` (segmented.zig), `slider` (slider.zig) and `textField` (text_field.zig); containers `column`, `row`, and `scope` for ids in loops.
 //! - Flexible layout: `Ui.flex` opens a region whose boxes are sized together when it ends
 //!   (`Flex`, `Size`), with wrapped paragraphs and `Ui.custom` for the app's own drawing in the
 //!   box it gets (`Leaf`, `Area`). See docs/concepts/layout.md.
@@ -53,6 +53,8 @@ pub const toggle = @import("toggle.zig");
 pub const segmented = @import("segmented.zig");
 /// The slider.
 pub const slider = @import("slider.zig");
+/// The text field.
+pub const text_field = @import("text_field.zig");
 /// Scrolling with the wheel, the touchpad and a bar.
 pub const scroll = @import("scroll.zig");
 /// Minimize, maximize and close, for an app that draws its own title bar without a `Ui`.
@@ -116,6 +118,10 @@ pub const WindowButtons = window_buttons.WindowButtons;
 pub const SegmentedOptions = segmented.Options;
 /// How a slider is made.
 pub const SliderOptions = slider.Options;
+/// A line of text people type in, as the app keeps it (`Ui.textField`).
+pub const TextField = text_field.TextField;
+/// How a text field is made.
+pub const TextFieldOptions = text_field.Options;
 /// How far one direction of something is scrolled (`Ui.scrollArea`).
 pub const Scroll = scroll.Scroll;
 /// How a scroll bar looks (`Ui.scrollBar`).
@@ -137,5 +143,6 @@ test {
     _ = @import("slider_model.zig");
     _ = @import("slider_test.zig");
     _ = @import("scroll_test.zig");
+    _ = @import("text_field_test.zig");
     _ = window_buttons;
 }

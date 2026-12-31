@@ -201,6 +201,33 @@ pub const Field = struct {
         f.typing = false;
     }
 
+    /// The word the byte `at` is in, from and to: what a double click picks. Blanks next to each other are
+    /// picked together, and any other sign alone. Both are the end past it.
+    pub fn wordAt(f: *const Field, at: usize) [2]usize {
+        const Kind = enum { word, blank, sign };
+        const s = f.words.items;
+        var it: Letters = .{ .s = s };
+        var start: usize = 0;
+        var first: usize = 0;
+        var kind: Kind = .sign;
+        var found = false;
+        while (it.next()) |end| : (start = end) {
+            var chars: Chars = .{ .bytes = s, .at = start };
+            const code = chars.next().?.code;
+            const now: Kind = switch (code) {
+                ' ', '\t', 0xa0, 0x2000...0x200a, 0x202f, 0x205f, 0x3000 => .blank,
+                else => if (Class.of(code) == .sign) .sign else .word,
+            };
+            if (now != kind or now == .sign) {
+                if (found) return .{ first, start };
+                first = start;
+                kind = now;
+            }
+            if (at < end) found = true;
+        }
+        return if (found) .{ first, s.len } else .{ s.len, s.len };
+    }
+
     /// Takes the last change back. Letters typed one after the other are one change. False when there
     /// is none.
     pub fn undo(f: *Field, gpa: std.mem.Allocator) bool {
@@ -283,12 +310,14 @@ pub const Field = struct {
 
 /// Where each letter ends, one after the other. A byte that isn't UTF-8 (`set` takes any file's name)
 /// is a letter, as it is where text is drawn.
-const Letters = struct {
+pub const Letters = struct {
+    /// The line.
     s: []const u8,
     at: usize = 0,
     breaker: Breaker = .{},
 
-    fn next(it: *Letters) ?usize {
+    /// Where the next letter ends, in bytes; null after the last.
+    pub fn next(it: *Letters) ?usize {
         var chars: Chars = .{ .bytes = it.s, .at = it.at };
         while (chars.next()) |c| {
             const ends = it.breaker.next(c.code);
@@ -327,6 +356,37 @@ const History = struct {
 };
 
 const testing = std.testing;
+
+test "field: the word at a place, blanks together, a sign alone" {
+    const gpa = testing.allocator;
+    var f: Field = .{};
+    defer f.deinit(gpa);
+    const words = "Très  bien, e\u{301}te\u{301}2! \u{1f44d}日本";
+    f.set(gpa, words, 0);
+    const cases = [_]struct { []const u8, []const u8 }{
+        .{ "Tr", "Très" },
+        .{ "s  ", "Très" },
+        .{ "  b", "  " },
+        .{ " b", "  " },
+        .{ "ien", "bien" },
+        .{ ", ", "," },
+        .{ " e", " " },
+        .{ "\u{301}t", "e\u{301}te\u{301}2" },
+        .{ "2!", "e\u{301}te\u{301}2" },
+        .{ "! ", "!" },
+        .{ "日", "\u{1f44d}日本" },
+    };
+    for (cases) |c| {
+        const r = f.wordAt(std.mem.indexOf(u8, words, c[0]).?);
+        try testing.expectEqualStrings(c[1], words[r[0]..r[1]]);
+    }
+    try testing.expectEqual([2]usize{ words.len, words.len }, f.wordAt(words.len));
+    f.set(gpa, "", 0);
+    try testing.expectEqual([2]usize{ 0, 0 }, f.wordAt(0));
+    // A name in another encoding is a word all the same.
+    f.set(gpa, "caf\xe9s x", 0);
+    try testing.expectEqual([2]usize{ 0, 5 }, f.wordAt(3));
+}
 
 test "field: a step by word stays out of letters made of a sign and marks" {
     const gpa = testing.allocator;

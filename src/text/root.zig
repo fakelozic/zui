@@ -39,6 +39,8 @@ pub const name = @import("name.zig");
 pub const find = @import("find.zig");
 /// One line of text being typed.
 pub const field = @import("field.zig");
+/// Where the caret can stand in a line, and which letter is at a point.
+pub const caret = @import("caret.zig");
 /// Undo that forgets nothing: `undo.UndoTree`.
 pub const undo = @import("undo.zig");
 
@@ -115,6 +117,7 @@ test {
     std.testing.refAllDecls(name);
     _ = find;
     _ = undo;
+    _ = caret;
     std.testing.refAllDecls(Field);
     std.testing.refAllDecls(emoji.EmojiFont);
     std.testing.refAllDecls(colr.Colr);

@@ -8,6 +8,7 @@ const input = @import("input");
 const motion = @import("motion");
 const os = @import("os");
 const ui = @import("ui");
+const text = @import("text");
 const run = @import("root.zig");
 const testing = std.testing;
 
@@ -986,4 +987,142 @@ test "a toggle and a segmented control run on the scripted compositor: drawn, pi
     display.deinit();
     try comp.join();
     try testing.expectEqual(@as(usize, 0), comp.problem_count);
+}
+
+/// One field, for what `zui.run` does for it.
+const Line = struct {
+    name: ui.TextField = .{},
+    fn view(u: *ui.Ui, s: *@This()) void {
+        _ = u.textField("Name", &s.name, .{ .autofocus = true });
+    }
+};
+
+test "the shortcuts of a text field go by the letters of the person's layout, and the older keys work too" {
+    const says = struct {
+        fn it(key: input.Key, label: u8, mods: input.Mods) ?ui.event.Key {
+            const got = translated(.{ .key = .{ .key = key, .label = label, .sym = label, .state = .pressed, .surface = window, .mods = mods } });
+            return if (got.len == 0) null else got[0].key.key;
+        }
+    }.it;
+    const ctrl: input.Mods = .{ .ctrl = true };
+    const shift: input.Mods = .{ .shift = true };
+    const both: input.Mods = .{ .ctrl = true, .shift = true };
+    const K = ui.event.Key;
+    for ([_]input.Key{ .a, .c, .x, .v, .z, .y }, "acxvzy", [_]K{ .select_all, .copy, .cut, .paste, .undo, .redo }) |key, label, want| {
+        try testing.expectEqual(want, says(key, label, ctrl).?);
+        // Without a letter by position, and nothing else than Ctrl.
+        try testing.expectEqual(want, says(key, 0, ctrl).?);
+        for ([_]input.Mods{ .{}, shift, .{ .ctrl = true, .alt = true }, .{ .super = true } }) |mods| try testing.expectEqual(null, says(key, label, mods));
+    }
+    // A German keyboard has Z where the US one has Y.
+    try testing.expectEqual(K.undo, says(.y, 'z', ctrl).?);
+    try testing.expectEqual(K.redo, says(.y, 'z', both).?);
+    try testing.expectEqual(K.redo, says(.z, 'y', ctrl).?);
+    try testing.expectEqual(null, says(.c, 'c', both));
+    try testing.expectEqual(K.copy, says(.insert, 0, ctrl).?);
+    try testing.expectEqual(K.paste, says(.insert, 0, shift).?);
+    try testing.expectEqual(K.cut, says(.delete, 0, shift).?);
+    try testing.expectEqual(K.delete, says(.delete, 0, ctrl).?);
+    try testing.expectEqual(null, says(.insert, 0, .{}));
+    try testing.expectEqual(ui.Event{ .modifiers = .{ .shift = true } }, translated(.{ .modifiers = shift })[0]);
+    // An app that takes the keys itself still has Delete with Shift, and the clipboard is its own.
+    var f: text.Field = .{};
+    defer f.deinit(testing.allocator);
+    f.put(testing.allocator, "ab");
+    f.move(.back, .all, false);
+    try testing.expect(run.fieldKey(&f, testing.allocator, &.{ .key = .delete, .state = .pressed, .mods = shift }));
+    try testing.expectEqualStrings("b", f.text());
+    for ([_]input.Mods{ ctrl, shift }) |mods| try testing.expect(!run.fieldKey(&f, testing.allocator, &.{ .key = .insert, .state = .pressed, .mods = mods }));
+}
+
+test "a text field's clipboard: another app's text comes when it is ready, and ours goes out" {
+    const gpa = testing.allocator;
+    const sys = os.sys;
+    var k: input.testing.Harness = .{};
+    try k.start(.{ .xkb = false });
+    var done = false;
+    errdefer if (!done) k.finish() catch {};
+    var h: ui.testing.Harness = undefined;
+    try h.init(gpa, .{ .size = .{ 240, 60 } });
+    defer h.deinit();
+    var s: Line = .{};
+    defer s.name.deinit(gpa);
+    {
+        var c: run.FieldClipboard = .{ .it = try .init(gpa, &k.conn, &k.globals, k.seat.id) };
+        defer c.deinit();
+        var loop = surface.Loop.init(&k.conn);
+        const pump = struct {
+            fn all(b: *input.testing.Harness, clip: *run.FieldClipboard) !void {
+                for (0..2) |_| {
+                    try b.comp.sync(&b.conn);
+                    while (try b.conn.next()) |m| try clip.handle(m);
+                }
+            }
+            /// A build as `zui.run` makes one: the harness's own clipboard stays out of it.
+            fn build(t: *ui.testing.Harness, line: *Line, clip: *run.FieldClipboard) !void {
+                for (0..4) |_| {
+                    t.ui.beginFrame(.{ .size = t.size, .now = t.now });
+                    Line.view(&t.ui, line);
+                    _ = try t.ui.endFrame();
+                    clip.serve(&t.ui, 5);
+                }
+            }
+        };
+        try pump.build(&h, &s, &c);
+        try c.update(&h.ui, &loop, 1);
+        try testing.expect(c.slot != null);
+
+        // Nothing there: nothing happens, and nothing is waited for.
+        h.tap(.paste, .{ .ctrl = true });
+        try pump.build(&h, &s, &c);
+        try c.wait(&loop);
+        try testing.expect(c.reading == null and loop.deadline == null);
+
+        try k.send(input.testing.Compositor.offerSelection, .{@as([]const []const u8, &.{"text/plain;charset=utf-8"})});
+        try pump.all(&k, &c);
+        h.tap(.paste, .{ .ctrl = true });
+        try pump.build(&h, &s, &c);
+        try c.wait(&loop);
+        // The loop waits for the other app, and typing goes on meanwhile.
+        try testing.expect(c.reading_slot != null and loop.deadline != null);
+        try pump.all(&k, &c);
+        const other = k.comp.takeAsked() orelse return error.NothingAsked;
+        _ = h.typeText("a");
+        try c.update(&h.ui, &loop, os.sys.monoNs());
+        try pump.build(&h, &s, &c);
+        try testing.expectEqualStrings("a", s.name.text());
+        _ = try sys.write(other, "bc\nd");
+        try c.update(&h.ui, &loop, os.sys.monoNs());
+        try testing.expect(c.reading != null);
+        sys.close(other);
+        try c.update(&h.ui, &loop, os.sys.monoNs());
+        try pump.build(&h, &s, &c);
+        try testing.expectEqualStrings("abc d", s.name.text());
+        try testing.expect(c.reading == null and c.reading_slot == null);
+
+        // What it copies is its own at once, without a pipe.
+        h.tap(.select_all, .{ .ctrl = true });
+        h.tap(.copy, .{ .ctrl = true });
+        try pump.build(&h, &s, &c);
+        try pump.all(&k, &c);
+        h.tap(.end, .{});
+        h.tap(.paste, .{ .ctrl = true });
+        try pump.build(&h, &s, &c);
+        try pump.build(&h, &s, &c);
+        try testing.expectEqualStrings("abc dabc d", s.name.text());
+
+        // An app that never answers is given up.
+        try k.send(input.testing.Compositor.offerSelection, .{@as([]const []const u8, &.{"text/plain"})});
+        try pump.all(&k, &c);
+        h.tap(.paste, .{ .ctrl = true });
+        try pump.build(&h, &s, &c);
+        try pump.all(&k, &c);
+        const silent = k.comp.takeAsked() orelse return error.NothingAsked;
+        defer sys.close(silent);
+        try c.update(&h.ui, &loop, os.sys.monoNs() + input.clipboard.patience_ns);
+        try testing.expect(c.reading == null);
+        try testing.expectEqualStrings("abc dabc d", s.name.text());
+    }
+    done = true;
+    try k.finish();
 }

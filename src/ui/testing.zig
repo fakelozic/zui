@@ -90,6 +90,8 @@ pub const Harness = struct {
     damage: draw.Region = .{},
     /// Every frame's damage since `forget` (as a window collects it between two shown frames).
     damage_total: draw.Region = .{},
+    /// The clipboard: what a text field copied last, or what the test put there, for the next one that pastes.
+    clipboard: std.ArrayList(u8) = .empty,
 
     /// Sets up in place (the renderer points into it): don't move it afterwards.
     pub fn init(h: *Harness, gpa: std.mem.Allocator, options: Options) !void {
@@ -121,6 +123,7 @@ pub const Harness = struct {
     /// Frees everything.
     pub fn deinit(h: *Harness) void {
         h.ui.deinit();
+        h.clipboard.deinit(h.gpa);
         h.cache.deinit();
         h.smaller.deinit();
         h.gpa.free(h.pixels);
@@ -170,6 +173,10 @@ pub const Harness = struct {
         if (out.change.todo.move) |m| draw.movePixels(h.pixels, h.width, m);
         draw.replay(&c, out.list, out.change.todo.redraw.items(), h.replayOptions());
         if (h.check_every_frame) try h.expectFullRedraw();
+        if (h.ui.takeClip()) |wish| switch (wish) {
+            .copy => |words| try h.setClipboard(words),
+            .paste => h.ui.paste(h.clipboard.items),
+        };
         return out;
     }
 
@@ -336,6 +343,17 @@ pub const Harness = struct {
     /// Text typed now, as the platform commits it; true if a text target with focus took it.
     pub fn typeText(h: *Harness, bytes: []const u8) bool {
         return h.ui.inputText(bytes, h.now);
+    }
+
+    /// These modifiers are held from now on, for a click with Shift.
+    pub fn hold(h: *Harness, mods: event.Mods) void {
+        _ = h.send(.{ .modifiers = mods });
+    }
+
+    /// Puts words on the clipboard, as another app would.
+    pub fn setClipboard(h: *Harness, words: []const u8) !void {
+        h.clipboard.clearRetainingCapacity();
+        try h.clipboard.appendSlice(h.gpa, words);
     }
 
     /// The buffer as a PNG file's bytes. The caller frees them.

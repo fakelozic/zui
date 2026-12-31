@@ -12,7 +12,8 @@
 //! 1. Every Wayland message is handled first (buffered ones too). Pointer frames, keys and
 //!    keyboard focus for the window become `ui.Event`s, taken at once (`translate`), each with the
 //!    time it happened (`stamp`). With `Options.text`, what the seat commits as typed goes to
-//!    `Ui.inputText` right after the key that typed it.
+//!    `Ui.inputText` right after the key that typed it, text fields have the clipboard, and the pointer
+//!    is a caret over them.
 //! 2. A frame is built only when something needs one: input that changed what is shown, a new
 //!    size or scale, something moving or fading, or a time the view waits for (`Ui.deadline`), and
 //!    only when the compositor is ready for a frame (no frame callback out). The clock is read once
@@ -66,8 +67,8 @@ pub fn Options(comptime State: type) type {
         /// Motion and fades (false: reduced motion). The view can change it with `Ui.setMotion`.
         motion: bool = true,
         /// Typing for text targets (`Ui.textTarget`): libxkbcommon is loaded for the person's layout,
-        /// dead keys and Compose (`input.Options.compose`), and what they type goes to `Ui.inputText`.
-        /// False (buttons only): keys by position, and the library is never loaded.
+        /// dead keys and Compose (`input.Options.compose`), and what they type goes to `Ui.inputText`. Text
+        /// fields (`Ui.textField`) need it: it brings them the clipboard too. False (buttons only): keys by position, and the library is never loaded.
         text: bool = false,
         /// With `text`: whose Compose sequences. Null takes the locale from the environment in
         /// `run`, and "C" in `runOn`.
@@ -132,6 +133,10 @@ pub fn Runner(comptime State: type) type {
         seat: input.Seat,
         /// The UI.
         ui: ui.Ui,
+        /// The clipboard, for text fields: with `Options.text`.
+        clipboard: ?FieldClipboard = null,
+        /// The pointer is a caret now.
+        over_text: bool = false,
         /// The app's fonts, or `shipped`.
         fonts: *const text.Fonts,
         /// The faces zui ships, when the app gave none.
@@ -182,6 +187,8 @@ pub fn Runner(comptime State: type) type {
                 .compose = if (options.text) options.compose orelse .named("C") else null,
             });
             errdefer r.seat.deinit();
+            if (options.text) r.clipboard = try .init(gpa, display, r.seat.id);
+            errdefer if (r.clipboard) |*c| c.deinit();
             try r.window.init(display, .{
                 .title = options.title,
                 .app_id = options.app_id,
@@ -194,6 +201,7 @@ pub fn Runner(comptime State: type) type {
         /// Closes the window and frees everything.
         pub fn deinit(r: *Self) void {
             r.window.deinit();
+            if (r.clipboard) |*c| c.deinit();
             r.seat.deinit();
             r.ui.deinit();
             r.cache.deinit();
@@ -208,6 +216,7 @@ pub fn Runner(comptime State: type) type {
                 .close => r.closing = true,
                 else => {},
             };
+            if (r.clipboard) |*c| try c.handle(m);
             if (try r.seat.handle(m)) |ev| r.feed(ev);
             r.feedText(os.sys.monoNs());
         }
@@ -237,6 +246,7 @@ pub fn Runner(comptime State: type) type {
             const now = os.sys.monoNs();
             while (r.seat.repeat(now)) |ev| r.feed(ev);
             r.feedText(now); // the key that ended a dead-key sequence repeats as text alone
+            if (r.clipboard) |*c| try c.update(&r.ui, loop, now);
             _ = r.window.surface.check(now);
             const s = &r.window.surface;
             const size = r.window.size();
@@ -246,6 +256,10 @@ pub fn Runner(comptime State: type) type {
             const hidden = r.window.states.suspended and !s.must_commit;
             const ready = s.configured and size[0] > 0 and size[1] > 0 and !hidden and !s.waiting();
             if (ready and (fresh or r.ui.needsFrameAt(now))) try r.build(size, scale, now);
+            if (r.clipboard != null and r.ui.overText() != r.over_text) {
+                r.over_text = !r.over_text;
+                _ = try r.seat.setCursor(if (r.over_text) .text else .default);
+            }
             s.animate(r.ui.animating);
             const buffer_timer = meter.start();
             if (r.window.wantsFrame()) if (try r.window.begin()) |frame| {
@@ -266,6 +280,7 @@ pub fn Runner(comptime State: type) type {
                 meter.finish(.commit, commit_timer);
                 r.presents += 1;
             };
+            if (r.clipboard) |*c| try c.wait(loop);
             loop.wakeAt(s.deadline());
             loop.wakeAt(r.seat.deadline());
             // A time the view waits for. Once it has passed while the compositor isn't ready, its
@@ -286,6 +301,7 @@ pub fn Runner(comptime State: type) type {
                 if (meter.enabled) meter.count(.damage_pixels, out.damage.area());
                 r.window.surface.damageChange(&out.change, .{});
                 r.builds += 1;
+                if (r.clipboard) |*c| c.serve(&r.ui, r.seat.lastSerial());
                 // A click changed the app's state: show a frame that agrees with it.
                 if (!r.ui.needs) break;
             }
@@ -293,6 +309,86 @@ pub fn Runner(comptime State: type) type {
         }
     };
 }
+
+/// The clipboard for the text fields of a window: `zui.run` has one, and an app with its own loop can. Nothing
+/// waits for another app: what it has copied comes in when it is there, and the window goes on meanwhile.
+///
+/// Give it every message with `handle`; then in each update call `update` before building, `serve` after each
+/// `Ui.endFrame`, and `wait` last.
+pub const FieldClipboard = struct {
+    /// The clipboard itself.
+    it: input.Clipboard,
+    /// Its place in the loop, once it has one.
+    slot: ?usize = null,
+    /// What another app is sending us, and that one's place.
+    reading: ?input.clipboard.Reading = null,
+    /// See `reading`.
+    reading_slot: ?usize = null,
+
+    /// More than this isn't pasted into a line: 1 MB.
+    pub const most = 1 << 20;
+
+    /// The clipboard of `seat` (`input.Clipboard.init`).
+    pub fn init(gpa: std.mem.Allocator, display: *surface.Display, seat: u32) input.Clipboard.Error!FieldClipboard {
+        return .{ .it = try .init(gpa, &display.conn, &display.globals, seat) };
+    }
+
+    /// Ends what is on its way and lets it go.
+    pub fn deinit(c: *FieldClipboard) void {
+        c.drop();
+        c.it.deinit();
+    }
+
+    /// Takes the clipboard's messages; ignores any other.
+    pub fn handle(c: *FieldClipboard, m: wl.Message) wl.Error!void {
+        try c.it.handle(m);
+    }
+
+    fn drop(c: *FieldClipboard) void {
+        if (c.reading) |*r| r.deinit();
+        c.reading = null;
+    }
+
+    /// Does what a field wanted in the build that just ended. `serial` is `Seat.lastSerial`. Where it can't be
+    /// done nothing happens, as with an empty clipboard.
+    pub fn serve(c: *FieldClipboard, u: *ui.Ui, serial: u32) void {
+        switch (u.takeClip() orelse return) {
+            .copy => |words| c.it.copy(.{ .text = words }, serial) catch {},
+            .paste => {
+                c.drop();
+                switch (c.it.paste(.text, most) catch return) {
+                    .none => {},
+                    .now => |words| {
+                        defer c.it.gpa.free(words);
+                        u.paste(words);
+                    },
+                    .reading => |r| c.reading = r,
+                }
+            },
+        }
+    }
+
+    /// Goes on with what is on its way, out and in: `now` is monotonic ns.
+    pub fn update(c: *FieldClipboard, u: *ui.Ui, loop: *surface.Loop, now: u64) surface.loop.Error!void {
+        if (c.slot == null) c.slot = try loop.add(c.it.fd, std.os.linux.POLL.IN);
+        c.it.step(now);
+        if (c.reading_slot) |i| loop.remove(i);
+        c.reading_slot = null;
+        const r = if (c.reading) |*r| r else return;
+        if (r.step(now)) |whole| {
+            if (!whole) return;
+            u.paste(r.got.items);
+        } else |_| {}
+        c.drop();
+    }
+
+    /// Has the loop wait for what is still to come: last in an update, as a build may have asked for it.
+    pub fn wait(c: *FieldClipboard, loop: *surface.Loop) surface.loop.Error!void {
+        const r = if (c.reading) |*r| r else return;
+        c.reading_slot = try loop.add(r.fd, std.os.linux.POLL.IN);
+        loop.wakeAt(r.until);
+    }
+};
 
 /// When a seat event happened, on our clock, for one received at `now` (monotonic ns).
 ///
@@ -359,7 +455,7 @@ pub fn translate(ev: input.Event, window: u32, out: *[max_events]ui.Event) []ui.
                 .key = key,
                 .down = k.state != .released,
                 .repeat = k.state == .repeated,
-                .mods = .{ .shift = k.mods.shift, .ctrl = k.mods.ctrl, .alt = k.mods.alt, .super = k.mods.super },
+                .mods = modsOf(k.mods),
             } });
         },
         .focus => |f| if (f.surface == window) push(out, &n, .{ .window_focus = f.in }),
@@ -370,9 +466,14 @@ pub fn translate(ev: input.Event, window: u32, out: *[max_events]ui.Event) []ui.
             }
             if (d.keyboard_left == window) push(out, &n, .{ .window_focus = false });
         },
-        .modifiers, .keymap => {},
+        .modifiers => |m| push(out, &n, .{ .modifiers = modsOf(m) }),
+        .keymap => {},
     }
     return out[0..n];
+}
+
+fn modsOf(m: input.Mods) ui.event.Mods {
+    return .{ .shift = m.shift, .ctrl = m.ctrl, .alt = m.alt, .super = m.super };
 }
 
 /// What `k` is to a widget. With a keysym it goes by that: Escape is where the person put it (a
@@ -392,7 +493,25 @@ fn keyOf(k: *const input.KeyEvent) ?ui.event.Key {
         .escape => return .escape,
         else => {},
     }
-    return editKey(k);
+    return shortcut(k) orelse editKey(k);
+}
+
+/// The shortcut `k` is for a text target: Ctrl with a letter as the person's layout has it, or the older keys
+/// that every Linux desktop still knows.
+fn shortcut(k: *const input.KeyEvent) ?ui.event.Key {
+    const m = k.mods;
+    if (m.alt or m.super or m.ctrl == m.shift and !(m.ctrl and k.isKey(.z))) return null;
+    if (m.shift and !m.ctrl) return switch (k.key) {
+        .insert => .paste,
+        .delete => .cut,
+        else => null,
+    };
+    if (k.key == .insert) return .copy;
+    const Letter = struct { input.Key, ui.event.Key };
+    for ([_]Letter{ .{ .a, .select_all }, .{ .c, .copy }, .{ .x, .cut }, .{ .v, .paste }, .{ .z, .undo }, .{ .y, .redo } }) |l| {
+        if (k.isKey(l[0])) return if (m.shift) .redo else l[1];
+    }
+    return null;
 }
 
 /// The editing key `k` is for a text target. With a keysym it goes by that, so the keypad's 4 is
@@ -431,28 +550,9 @@ fn editKey(k: *const input.KeyEvent) ?ui.event.Key {
 pub fn fieldKey(field: *text.Field, gpa: std.mem.Allocator, k: *const input.KeyEvent) bool {
     const mods = k.mods;
     if (!k.down() or mods.alt or mods.super) return false;
-    const step: text.field.Step = if (mods.ctrl) .word else .letter;
-    if (editKey(k)) |key| {
-        switch (key) {
-            .left => field.move(.back, step, mods.shift),
-            .right => field.move(.on, step, mods.shift),
-            .home => field.move(.back, .all, mods.shift),
-            .end => field.move(.on, .all, mods.shift),
-            .backspace => field.erase(gpa, .back, step),
-            .delete => field.erase(gpa, .on, step),
-            else => return false,
-        }
-        return true;
-    }
-    if (mods.ctrl) {
-        if (k.isKey(.a) and !mods.shift) field.pickAll() else if (k.isKey(.z)) {
-            _ = if (mods.shift) field.redo(gpa) else field.undo(gpa);
-        } else if (k.isKey(.y) and !mods.shift) {
-            _ = field.redo(gpa);
-        } else return false;
-        return true;
-    }
-    if (k.text().len == 0) return false;
+    // Shift+Delete is only a shortcut for an app that is told of it: here it takes away, as Delete does.
+    if (editKey(k) orelse shortcut(k)) |key| return ui.text_field.edit(field, gpa, .{ .key = key, .down = true, .mods = modsOf(mods) });
+    if (mods.ctrl or k.text().len == 0) return false;
     field.put(gpa, k.text());
     return true;
 }

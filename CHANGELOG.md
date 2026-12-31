@@ -5,6 +5,13 @@ Every change an app might notice, newest first. Breaking changes say how to migr
 
 ## 0.2.0-dev (unreleased)
 
+- `Ui.textField` and `TextField`: one line people type in, with what they expect of one. Clicks, drags, double and triple clicks,
+  Shift with a click, the clipboard, undo, and long text that moves along with the caret. `Ui.textFieldAt` puts one in a place of
+  the app's, `Options.look` gives it other colours. `zui.run` brings the clipboard and shows a caret as the pointer with
+  `.text = true`; an app with its own loop has `runner.FieldClipboard` and `Ui.overText` for that. `text.caret` says where the
+  letters of a line are, and `Field.wordAt` which word a byte is in. See docs/concepts/text-field.md and the `form` example.
+  **Migration** — an app that switches over every `ui.Event` or `ui.event.Key` has more of them: `.modifiers`, and
+  `.select_all`, `.copy`, `.cut`, `.paste`, `.undo`, `.redo`. `run.translate` gives those too.
 - `Ui.scrollArea`, `Ui.scrollBar` and `Scroll`: a list or a page scrolls the same way in every app. The wheel glides, the touchpad
   moves the content with the fingers and lets it roll on, and the bar is dragged. `Scroll.rows` says which rows of a long list
   are in sight. `Harness.wheel`, `swipe` and `lift` are for tests. See docs/concepts/scrolling.md and the `list` example.

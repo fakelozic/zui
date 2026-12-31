@@ -190,8 +190,8 @@ over a video.
 
 ## Typing into a text target
 
-A text field is a place the app draws its own text in. `Ui.textTarget(key, rect)` makes that
-place something typed into, as `handle` makes one dragged: a press on it or Tab gives it focus,
+[`Ui.textField`](text-field.md) is a finished text field. For something else that is typed into, draw it
+yourself: `Ui.textTarget(key, rect)` makes a place something typed into, as `handle` makes one dragged: a press on it or Tab gives it focus,
 and what is typed goes to it. `Ui.typed` gives it out, oldest first:
 
 <!-- snippet: src/ui/docs_test.zig#text-target -->
@@ -236,9 +236,8 @@ fn searchView(ui: *Ui, s: *Search) void {
   of typing). `inputText` returns false then, and while no text target has focus.
 
 This is typing, not a text field: the app keeps the text and the caret, draws them and moves the
-caret. Selection, the clipboard, Ctrl+A and Ctrl+Backspace (letters with Ctrl aren't `ui.Key`s),
-and placing the caret where the pointer pressed are not there yet. An app that takes the seat's keys
-itself has them all in [`zui.Field`](find.md#the-line-people-type-in).
+caret. The shortcuts of a text field come as keys too (`.select_all`, `.copy`, `.cut`, `.paste`, `.undo`,
+`.redo`), whatever the person's layout; what they do is up to you.
 
 ## Theme
 
@@ -376,12 +375,11 @@ drag off, Tab, Enter, Space, Escape, and 10 s idle with no CPU ticks and no wake
 
 ## Not yet
 
-- Text fields, menus, icon buttons and round buttons. A field you draw
-  yourself can already receive text through a text target.
+- Menus, icon buttons and round buttons.
 - A grid, a [scroll area](scrolling.md) that lays out widgets by itself, and a size of a widget's own in a flexible region
   ([layout](layout.md#limits)).
 - Window decorations where the compositor draws none (Mutter): the counter's window has no title
   bar there yet.
 - The desktop's light or dark setting and accent colour from the portal; input methods
-  (`text-input-v3`, preedit); pointer cursor shapes over buttons and text targets.
+  (`text-input-v3`, preedit); pointer cursor shapes over buttons.
 - Accessibility (AT-SPI). The ids and roles it will need are already there.

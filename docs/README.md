@@ -13,7 +13,8 @@ The [changelog](../CHANGELOG.md) lists API changes and migration steps.
 | Support keyboard layouts and Compose | [Text targets](concepts/ui.md#typing-into-a-text-target) and [typed input](concepts/input.md#typed-text-dead-keys-and-compose) |
 | Transfer files or text between apps | [Clipboard](concepts/input.md#the-clipboard), [drag out](concepts/input.md#dragging-files-and-text-into-other-apps) and [accept drops](concepts/input.md#files-and-text-dragged-in) |
 | Scroll a list or a page | [Scrolling](concepts/scrolling.md) |
-| Add a search box | [Search](concepts/find.md) |
+| Let people type something in | [Text fields](concepts/text-field.md) |
+| Add a search box | [Text fields](concepts/text-field.md) and [search](concepts/find.md) |
 | Let people take back what they did | [Undo](concepts/undo.md) |
 | Test a view without a display | [Headless harness](concepts/ui.md#testing-a-view-without-a-window) and [motion replay](concepts/motion.md) |
 | Keep my event loop | [Porting an app](porting.md), [surfaces](concepts/surfaces.md) and [event loop](concepts/loop.md) |
@@ -37,6 +38,7 @@ The [changelog](../CHANGELOG.md) lists API changes and migration steps.
 | [D-Bus](concepts/dbus.md) | The session bus without libdbus, serving an object, the portal's theme, a tray icon with a menu |
 | [Widgets](concepts/ui.md) | `Ui` and `zui.run`: the counter app, a frame, ids, keys and scopes, the button, the theme, testing a view without a window |
 | [Controls](concepts/controls.md) | Toggles, segmented choices and sliders, keyboard navigation, disabled states, sizing and testing |
+| [Text fields](concepts/text-field.md) | A line people type in: picking with the pointer, the clipboard, undo, long text |
 | [Scrolling](concepts/scrolling.md) | A list or page scrolled by the wheel, the touchpad and a bar, and long lists |
 | [Motion](concepts/motion.md) | Springs that turn round, flings, sequences, transforms, the event's time, reduced motion, replaying one instant, debugging, what it costs |
 | [Layout](concepts/layout.md) | Immediate and flexible layout, minimum sizes, alignment, baselines, clipping, hit testing and custom drawing |

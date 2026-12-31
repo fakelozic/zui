@@ -37,7 +37,7 @@ includes a headless test that drives the same view with both inputs. Run
   buttons, labels, rows, columns and motion. Follow the [app setup](docs/getting-started.md#adding-zui-to-an-app)
   to start a project with the release.
 - **[0.2.0-dev](CHANGELOG.md)** is the development checkout. It adds flexible layout,
-  paragraphs, toggles, segmented controls, sliders, scrolling, desktop fonts, clipboard support and drag and drop.
+  paragraphs, toggles, segmented controls, sliders, text fields, scrolling, desktop fonts, clipboard support and drag and drop.
   Pin a commit if your app uses these features.
 
 Check `zui.version` for the linked version. Before 1.0, minor releases can change the API.
@@ -53,6 +53,7 @@ After `zig build examples`, run an example from `zig-out/bin/`.
 | [layout](examples/layout/main.zig) | Resize a settings window and watch [flexible regions](docs/concepts/layout.md) share space and wrap text. |
 | [controls](examples/controls/main.zig) | Toggle a setting and choose a panel position with the [keyboard or pointer](docs/concepts/controls.md). |
 | [list](examples/list/main.zig) | Scroll ten thousand lines with the [wheel, the touchpad or the bar](docs/concepts/scrolling.md). |
+| [form](examples/form/main.zig) | Type, pick words with the pointer, copy and paste in a [text field](docs/concepts/text-field.md). |
 | [typography](examples/typography/main.zig) | Change weight and optical size in a [variable font](docs/concepts/text.md#variable-fonts). |
 | [motion](examples/motion/main.zig) | Throw a puck, reverse a spring and [replay a frame](docs/concepts/motion.md). |
 | [strips](examples/strips/main.zig) | Scroll a million rows in a 4K window that [the desktop moves](docs/research-2026-12-31-strips.md). |
@@ -61,7 +62,7 @@ After `zig build examples`, run an example from `zig-out/bin/`.
 ## Window options
 
 - **Typing.** Set `.text = true` to load libxkbcommon for keyboard layouts, dead keys and
-  Compose. Use `Ui.textTarget` and `Ui.typed` for a field you draw yourself. By default,
+  Compose, and for the clipboard. [`Ui.textField`](docs/concepts/text-field.md) is a line to type in. By default,
   `zui.run` handles keys by position. Apps using `input.Seat` directly can enable
   [Compose](docs/concepts/input.md#typed-text-dead-keys-and-compose) with `input.Options.compose`.
 - **Wayland experiments.** Use `pace_resize` to group interactive resize events within a frame,

@@ -99,6 +99,10 @@ pub const Theme = struct {
     slider_rail: f32 = 4,
     /// How wide and high a slider's thumb is.
     slider_thumb: f32 = 14,
+    /// How wide a text field is where there is room.
+    field_width: f32 = 200,
+    /// Space between a text field's edge and its words.
+    field_pad: f32 = 10,
 
     /// Ordinary text.
     body: TextStyle = .{ .size = 14, .weight = 500 },
