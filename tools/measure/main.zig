@@ -23,7 +23,10 @@ fn files(ui: *z.Ui, s: *State) !void {
     const l = &ui.list;
     const size = ui.info.size;
     const area: z.draw.Rect = .{ .x = 12, .y = 150, .w = @as(f32, @floatFromInt(size[0])) - 24, .h = @as(f32, @floatFromInt(size[1])) - 162 };
-    const top = ui.follow(&s.top).value;
+    // In whole device pixels, as our apps do it. By parts of one, a row's boxes and letters go to the next
+    // pixel in different frames, and then `draw.shift` finds nothing to move: all of it is drawn anew.
+    const scale = ui.info.scale;
+    const top = scale.snap(ui.follow(&s.top).value) / scale.factor();
     const first: usize = if (s.scene == .long) 0 else @trunc(top / row_high);
     const last: usize = if (s.scene == .long) list_rows else @min(list_rows, first + @as(usize, @trunc(area.h / row_high)) + 2);
     try l.pushClip(area);
