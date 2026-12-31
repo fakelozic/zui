@@ -29,7 +29,7 @@ The [changelog](../CHANGELOG.md) lists API changes and migration steps.
 | [Protocols](concepts/protocols.md) | The Wayland wire client, interface descriptors, adding an app's own protocols |
 | [Pixels](concepts/pixels.md) | Logical and device pixels, fractional scale, snapping edges |
 | [Drawing](concepts/drawing.md) | The CPU canvas, colours, premultiplied alpha, damage |
-| [Text](concepts/text.md) | TrueType, variable fonts, the desktop's own fonts, the rasteriser, glyph cache, what the default text tier can't do |
+| [Text](concepts/text.md) | Font files, variable fonts, the desktop's own fonts, letters from other fonts, emoji, the rasteriser, glyph cache, what the default text tier can't do |
 | [Search](concepts/find.md) | Finding things by name, and the line of text people type in |
 | [Undo](concepts/undo.md) | Steps back and on, with branches that are never thrown away |
 | [Surfaces](concepts/surfaces.md) | The display and its outputs, windows, buffers and buffer age, scale, frame pacing, blur, a window without a title bar, layer surfaces and the catcher, the session lock, the scripted compositor |

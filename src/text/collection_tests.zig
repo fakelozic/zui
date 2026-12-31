@@ -101,7 +101,10 @@ test "the first face of a collection says its name and its axes, and takes a wei
     defer testing.allocator.free(both);
     var buf: [2][64]u8 = undefined;
     try testing.expectEqualStrings(name.family(variable, &buf[0]).?, name.family(both, &buf[1]).?);
-    try testing.expectEqualDeep(try @import("variable.zig").axes(variable), try @import("variable.zig").axes(both));
+    const axes = @import("variable.zig").axes;
+    const one = try axes(variable);
+    const first = try axes(both);
+    try testing.expectEqualDeep(one.slice(), first.slice());
     var fonts: layout.Fonts = .{};
     _ = try fonts.addVariable(both, &.{.wght(650)});
     _ = try fonts.addVariable(variable, &.{.wght(650)});

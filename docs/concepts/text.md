@@ -1,18 +1,18 @@
 # Text
 
-zui's default text tier reads TrueType fonts and draws them itself, in Zig, with no C library.
+zui's default text tier reads TrueType and PostScript fonts (`.ttf`, `.otf`, `.ttc`) and draws them itself, in Zig, with no C library.
 It is small and fast, and it is enough for most UI labels. This page says how it works and,
 plainly, what it can't do.
 
 ## What it can't do
 
-- **No complex scripts.** Arabic, Hebrew, Devanagari, Thai and others need shaping: letters
+- **No complex scripts.** Arabic, Hebrew, Hindi, Tamil and others need shaping: letters
   change form and order. zui places one glyph per character, left to right. Text in these
-  scripts will look wrong.
+  scripts will look wrong. Thai reads right, but a tone mark above another mark can touch it.
 - **No emoji until you ask for them**, and then only from a font with colour pictures: see
   [Emoji](#emoji).
-- **No font fallback**, apart from emoji. A character missing from the font draws as the font's
-  "missing" glyph. Nothing looks in other fonts.
+- **No letters from other fonts until you ask for them.** A character missing from the font draws as a box.
+  One line brings Chinese, Japanese, Korean and more: see [Letters from other fonts](#letters-from-other-fonts).
 - **No ligatures or other OpenType features**, apart from kerning.
 - **Marks are placed only through the font's own letters.** "e" and a separate U+0301 draw as
   the font's "é", but a mark with no such letter (the stress in Russian "а́", "x̣") is drawn
@@ -20,7 +20,7 @@ plainly, what it can't do.
   [Whole characters](#whole-characters).
 
 These come with an optional HarfBuzz tier, not built yet. Until then, use the default tier
-for Latin, Greek and Cyrillic UI text.
+for Latin, Greek and Cyrillic UI text, and with other fonts for Chinese, Japanese and Korean.
 
 ## Fonts and faces
 
@@ -32,7 +32,7 @@ The fonts are borrowed bytes; zui never copies them. A font can be embedded with
 or mapped from disk: `text.system.first(&text.system.sans)` maps the first of the usual sans
 fonts (Inter, Noto Sans, DejaVu Sans) that parses, read-only and private, and gives its path for
 the log. A file with several fonts in it (a collection, `.ttc`) works too: `fonts.addFace(bytes, 3)`
-takes its fourth. A font file must be a plain file of at most 16 MB. Keep the mapping as long as the
+takes its fourth. A font file must be a plain file of at most 128 MB. Keep the mapping as long as the
 fonts use it; an app that falls back to an embedded face when none is found never fails here.
 
 ### The desktop's own fonts
@@ -152,7 +152,7 @@ Good to know:
 - **`byWeight` sees instances.** It picks the nearest of *all* faces, the first added on a tie.
   Give the window's text styles the exact weights you added, as `themed` does in the example.
 - **Digits** line up with `tabular`, as with any font.
-- **Not supported:** CFF2 outlines, alternate glyphs that swap in along an axis (the dollar sign
+- **Not supported:** alternate glyphs that swap in along an axis (the dollar sign
   with a shorter stroke in heavy weights of some fonts), and composite glyphs placed by matching
   points. Underline and strikeout metrics aren't read.
 - **Overlapping strokes.** Variable fonts keep strokes as separate, overlapping shapes, and the
@@ -200,6 +200,53 @@ lays out slower, because each advance is then worked out from the glyph's outlin
 
 Each instance a moving axis passes through leaves its glyphs in the cache until it is full and
 starts again; that is inside the cache's fixed limit (1 MB by default).
+
+## Letters from other fonts
+
+Inter has no Chinese, so a Chinese file name is boxes until the app says where other letters come from. One line
+does, where the fonts are loaded:
+
+<!-- snippet: src/text/docs_test.zig#others -->
+```zig
+/// The app's fonts, with the desktop's for letters they lack.
+fn withOthers(bytes: []const u8, environ: os.Environ) !text.Fonts {
+    var fonts: text.Fonts = .{};
+    _ = try fonts.add(bytes);
+    fonts.others = text.desktop.others(environ);
+    return fonts;
+}
+```
+
+From then on everything that takes the fonts uses them: `measure`, `fit`, `wrap`, `ink`, `Pen`, drawing, and `Ui`
+with its text fields. The line itself looks for nothing and reads nothing, and an app that only shows text its own
+font has never pays for it. [The names example](../../examples/names/main.zig) is a whole app.
+
+![Chinese, Japanese and Korean, a Thai word and accents beside Inter, regular and bold](../../tests/golden/text-others-2x.png)
+
+**Which font.** The one the desktop prefers for that script: fontconfig is asked for `sans-serif` in the language
+the script is written in, regular or bold. The answers are the ones GTK and Qt get, except for Chinese beside an English desktop,
+where those two may take an old Droid font. Characters shared by Chinese and Japanese are drawn the
+way the person's own language draws them (`LC_ALL`, `LC_CTYPE`, `LANG`), otherwise as in China. An app may bring fonts of its own instead: `var
+more: text.Others = .init(&.{bytes});` and `fonts.others = &more;`. Both must stay where they are as long as the
+fonts do.
+
+- **A whole character comes from one font**, its marks included, so an accent never sits on a letter of another font.
+- **It doesn't depend on what was drawn before**: the same words have the same width every time.
+- **Weight** follows the app's face, in steps of 100, where the other font has weights.
+- **Lines break** between Chinese and Japanese characters, which have no spaces, but not before `。` or after `「`.
+- **The line box stays the app's own font's.** Ink may rise a quarter of the text's size above and below it, as before;
+  what a font draws beyond that is cut.
+
+**What it costs.** Text the app's font has takes the same time as without: drawing it got 1% faster, and laying out
+2,171 letters again takes 0.5 µs longer than the 12.6 it took. Measured on a Core i5-12400F, one thread, ReleaseSafe,
+2027-01-01:
+
+| | |
+|---|---|
+| the first letter of a script, the first time any zui app needs it | 7 to 14 ms: fontconfig is asked |
+| the same at every later start | 0.07 to 0.2 ms: the answer is kept in `zui/fonts-regular` and `fonts-bold` in the cache folder |
+| drawing a short line of them, once they were drawn before | 5 to 9 µs |
+| memory of a window with Chinese, Japanese, Korean and Thai in it | 0.12 MB more of its own; GTK takes 0.95 MB |
 
 ## Emoji
 

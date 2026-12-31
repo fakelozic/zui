@@ -19,6 +19,7 @@ const read = @import("bytes.zig");
 const unicode = @import("unicode.zig");
 const memo = @import("memo.zig");
 const emoji_mod = @import("emoji.zig");
+const others_mod = @import("others.zig");
 
 const Font = font_mod.Font;
 const Kerning = font_mod.Kerning;
@@ -28,6 +29,9 @@ pub const ellipsis = "\u{2026}";
 
 /// A colour font for emoji.
 pub const EmojiFont = emoji_mod.EmojiFont;
+
+/// Other fonts, for letters the app's lacks.
+pub const Others = others_mod.Others;
 
 /// Which face in `Fonts`.
 pub const FaceId = u8;
@@ -69,6 +73,11 @@ pub const Face = struct {
         return .of(try .initVariable(data, settings));
     }
 
+    /// `initVariable`, for face `index` of a collection.
+    pub fn initFaceVariable(data: []const u8, index: u16, settings: []const variable.Coordinate) variable.Error!Face {
+        return .of(try .initFaceVariable(data, index, settings));
+    }
+
     fn of(font: Font) Face {
         return .{ .font = font, .kerning = Kerning.of(&font), .digit_advance = widestDigit(&font), .serial = memo.serial() };
     }
@@ -107,6 +116,7 @@ pub const Face = struct {
 
     noinline fn askLetter(f: *const Face, code: u21) memo.Letter {
         if (memo.letterElsewhere(f.serial, code)) |known| return known;
+        if (memo.lacks(f.serial, code)) |known| return known;
         const glyph = f.font.glyphIndex(code);
         const found: memo.Letter = .{ .glyph = glyph, .advance = f.font.advance(glyph) };
         memo.putLetter(f.serial, code, found);
@@ -138,6 +148,9 @@ pub const Fonts = struct {
     /// The colour font emoji are drawn from, whatever the face: `text.desktop.emoji(environ)` for the
     /// desktop's. Null: an emoji is a character like any other, and the face has no letter for it.
     emoji: ?*emoji_mod.EmojiFont = null,
+    /// Where letters come from that the face lacks: `text.desktop.others(environ)` for the desktop's fonts.
+    /// Null: they are the face's own "missing" box.
+    others: ?*others_mod.Others = null,
 
     /// Adds a face from font bytes (which must outlive `Fonts`) and returns its id.
     /// Of a collection (`.ttc`), the first face.
@@ -225,29 +238,33 @@ pub const Chars = struct {
 
     /// The next character, or null at the end.
     ///
-    /// Part of the loop it is called in: from a call, a `Char` comes back through memory, written in other pieces
-    /// than it is read in, and the processor waits for that. It was a third of what measuring a line took.
+    /// Part of the loop it is called in, and put together here even for a character of more bytes: from a call, a
+    /// `Char` comes back through memory, written in other pieces than it is read in, and the processor waits for
+    /// that, also for the characters that never took the call. It was a third of what measuring a line took.
     pub inline fn next(it: *Chars) ?Char {
         const start = it.at;
         if (start >= it.bytes.len) return null;
         const first = it.bytes[start];
-        if (first >= 0x80) return it.wide(start);
+        if (first >= 0x80) {
+            const code = it.wide(start);
+            return .{ .code = code, .start = start, .end = it.at };
+        }
         it.at = start + 1;
         return .{ .code = first, .start = start, .end = start + 1 };
     }
 
-    /// One of more than one byte.
-    noinline fn wide(it: *Chars, start: usize) Char {
+    /// The code point of one of more than one byte, stepping past it.
+    noinline fn wide(it: *Chars, start: usize) u21 {
         const len = std.unicode.utf8ByteSequenceLength(it.bytes[start]) catch return it.bad(start);
         if (len > it.bytes.len - start) return it.bad(start);
         const code = std.unicode.utf8Decode(it.bytes[start..][0..len]) catch return it.bad(start);
         it.at = start + len;
-        return .{ .code = code, .start = start, .end = it.at };
+        return code;
     }
 
-    fn bad(it: *Chars, start: usize) Char {
+    fn bad(it: *Chars, start: usize) u21 {
         it.at = start + 1;
-        return .{ .code = 0xfffd, .start = start, .end = start + 1 };
+        return 0xfffd;
     }
 };
 
@@ -261,6 +278,8 @@ pub const Placed = struct {
     /// `glyph` is a picture of `Fonts.emoji`, not a letter of the face. How it is drawn at `x` is
     /// `EmojiFont.place`.
     emoji: bool = false,
+    /// Above 0, `glyph` is of another font: `Others.face(other)`.
+    other: u8 = 0,
 };
 
 /// How many glyphs pens have placed on this thread. Tests count `wrap`'s work with it, which says
@@ -286,11 +305,20 @@ pub const Pen = struct {
     /// Where the last emoji ended, and where what is joined to it starts: byte offsets.
     emoji_end: usize = std.math.maxInt(usize),
     joined_at: usize = std.math.maxInt(usize),
+    others: ?*others_mod.Others = null,
+    /// The other font the last character came from, and where that character ends: marks up to there are of it too.
+    other: u8 = 0,
+    other_end: usize = 0,
+    /// The last glyph from another font, and where what kerns with it starts.
+    other_prev: u16 = 0,
+    other_at: usize = std.math.maxInt(usize),
+    /// The face's own glyph for a letter whose mark it lacks, if no other font has both.
+    bare: ?memo.Letter = null,
 
     /// A pen at the start of `words`.
     pub fn init(fonts: *const Fonts, style: Style, words: []const u8) Pen {
         const face = fonts.get(style.face);
-        return .{ .face = face, .style = style, .per_unit = face.perUnit(style.size), .chars = .{ .bytes = words }, .emoji = fonts.emoji };
+        return .{ .face = face, .style = style, .per_unit = face.perUnit(style.size), .chars = .{ .bytes = words }, .emoji = fonts.emoji, .others = fonts.others };
     }
 
     /// How far glyph `id` would move by kerning against the glyph before it, in logical pixels.
@@ -312,28 +340,41 @@ pub const Pen = struct {
     /// `next`, with the steps, and made part of the loop it is called in: for the loops that walk every
     /// character of a window.
     pub inline fn move(p: *Pen) ?Move {
-        var c = p.chars.next() orelse return null;
+        const c = p.chars.next() orelse return null;
         if (builtin.is_test) placed_in_tests += 1;
         const at = p.chars.at;
         // Nothing before "©" is an emoji by itself or never drawn.
         if (c.code >= 0xa9) {
-            if (p.emoji) |font| if (unicode.maybeEmoji(c.code)) if (p.picture(font, c)) |m| return m;
-            if (unicode.ignorable(c.code)) if (p.hidden(c)) |placed| {
+            if (p.emoji) |font| if (unicode.maybeEmoji(c.code)) if (p.picture(font, c.code, c.start)) |m| return m;
+            if (unicode.ignorable(c.code)) if (p.hidden(c.code, c.start)) |placed| {
                 if (c.code == 0x200d and c.start == p.emoji_end) p.joined_at = c.end;
                 return .{ .placed = placed, .kerning = 0, .advance = 0 };
             };
+            if (c.start < p.other_end) return p.more(c.code, c.start);
         }
-        var known = p.face.letter(c.code);
-        // What may change a letter starts with a byte from 0xcc up.
+        // What may change a letter starts with a byte from 0xcc up: a mark (U+0300 to U+037F), or after ASCII a
+        // selector or a keycap, as in "1" and U+FE0F, U+20E3.
         if (at < p.chars.bytes.len and p.chars.bytes[at] >= 0xcc) {
             const then = p.chars.bytes[at];
-            if (then & 0xfe == 0xcc) {
-                c, known = p.join(c, known); // U+0300 to U+037F
-            } else if (c.code < 0x80 and (then == 0xef or then == 0xe2)) {
-                // A selector or a keycap: "1" and U+FE0F, U+20E3.
-                if (p.emoji) |font| if (p.picture(font, c)) |m| return m;
-            }
+            if (then & 0xfe == 0xcc or (c.code < 0x80 and (then == 0xef or then == 0xe2))) return p.careful(c.code, c.start);
         }
+        // One the face lacks is never known at once, so the letters it has don't pay for the question.
+        const known = memo.letter(p.face.serial, c.code) orelse asked: {
+            const l = p.face.askLetter(c.code);
+            if (l.glyph == 0) return p.careful(c.code, c.start);
+            break :asked l;
+        };
+        return p.set(c, known);
+    }
+
+    /// The character just read. `move` hands on its parts, never the address of its own: with that it would keep
+    /// every character in memory (see `Chars.next`).
+    fn just(p: *const Pen, code: u21, start: usize) Char {
+        return .{ .code = code, .start = start, .end = p.chars.at };
+    }
+
+    /// The face's own glyph for `c`, and the pen past it.
+    inline fn set(p: *Pen, c: Char, known: memo.Letter) Move {
         const tab = p.style.tabular and c.code >= '0' and c.code <= '9';
         const id = known.glyph;
         const kerning = p.kern(id, tab);
@@ -348,8 +389,30 @@ pub const Pen = struct {
         return .{ .placed = placed, .kerning = kerning, .advance = advance };
     }
 
-    /// The emoji that starts at `c`, if one does and the font has it.
-    noinline fn picture(p: *Pen, font: *emoji_mod.EmojiFont, c: Char) ?Move {
+    /// `move` from `first` on, for a letter the face lacks, and one that what follows may change.
+    noinline fn careful(p: *Pen, code: u21, start: usize) Move {
+        var c = p.just(code, start);
+        var known = p.face.letter(c.code);
+        const at = p.chars.at;
+        if (at < p.chars.bytes.len) {
+            const then = p.chars.bytes[at];
+            if (then & 0xfe == 0xcc) {
+                c, known = p.join(c, known);
+            } else if (c.code < 0x80 and (then == 0xef or then == 0xe2)) {
+                if (p.emoji) |font| if (p.picture(font, c.code, c.start)) |m| return m;
+            }
+        }
+        if (known.glyph == 0) if (p.others) |others| {
+            if (p.borrow(others, c)) |m| return m;
+            if (p.bare) |own| known = own;
+            p.bare = null;
+        };
+        return p.set(c, known);
+    }
+
+    /// The emoji that starts at `start`, if one does and the font has it.
+    noinline fn picture(p: *Pen, font: *emoji_mod.EmojiFont, code: u21, start: usize) ?Move {
+        const c = p.just(code, start);
         const joined = c.start == p.joined_at;
         if (!emoji_mod.maybe(p.face, p.chars.bytes, c, joined)) return null;
         const open = font.open() orelse return null;
@@ -370,9 +433,75 @@ pub const Pen = struct {
         return .{ .placed = placed, .kerning = 0, .advance = advance };
     }
 
+    /// The character that starts at `first`, which the face lacks, from another font. Null when none has it.
+    noinline fn borrow(p: *Pen, others: *others_mod.Others, first: Char) ?Move {
+        // Control characters have no letter in any font.
+        if (first.code < 0xa0 and p.bare == null) return null;
+        const words = p.chars.bytes;
+        const end = clusterEnd(words, first.start);
+        // Its code points as they are written, and as few as they can be: a font has "é", but not always the accent.
+        var codes: [16]u21 = undefined;
+        var n: usize = 1;
+        codes[0] = first.code;
+        var whole = first;
+        var composing = true;
+        var chars: Chars = .{ .bytes = words, .at = first.end };
+        while (chars.at < end) {
+            const c = chars.next() orelse break;
+            if (composing) if (unicode.composeAny(whole.code, c.code)) |code| {
+                whole = .{ .code = code, .start = first.start, .end = c.end };
+                n = 1;
+                codes[0] = code;
+                continue;
+            };
+            composing = false;
+            if (unicode.ignorable(c.code) or n == codes.len) continue;
+            codes[n] = c.code;
+            n += 1;
+        }
+        var c = whole;
+        const found = others.find(p.face, codes[0..n]) orelse blk: {
+            // Not as one: letter by letter.
+            if (p.bare != null) return null;
+            c = first;
+            break :blk others.find(p.face, &.{first.code}) orelse return null;
+        };
+        p.bare = null;
+        p.other = found.slot;
+        p.other_end = end;
+        p.chars.at = c.end;
+        return p.put(others.face(found.slot), c, found.letter);
+    }
+
+    /// A mark on a character from another font.
+    noinline fn more(p: *Pen, code: u21, start: usize) Move {
+        const c = p.just(code, start);
+        const face = p.others.?.face(p.other);
+        return p.put(face, c, face.letter(c.code));
+    }
+
+    /// Places a glyph of the other font `p.other`.
+    fn put(p: *Pen, face: *const Face, c: Char, letter: memo.Letter) Move {
+        const per_unit = face.perUnit(p.style.size);
+        // The kerning of Chinese and Japanese is for text set tight, which this isn't.
+        const kerning = if (c.start == p.other_at and c.code < 0x1100) face.kern(p.other_prev, letter.glyph) * per_unit else 0;
+        p.x += kerning;
+        var placed: Placed = .{ .glyph = letter.glyph, .x = p.x, .char = c, .other = p.other };
+        var advance = letter.advance * per_unit;
+        // A mark goes back over its letter, not over the space after it.
+        if (advance == 0) placed.x -= p.style.spacing else advance += p.style.spacing;
+        p.x += advance;
+        p.prev = null;
+        p.prev_tabular = false;
+        p.other_prev = letter.glyph;
+        p.other_at = c.end;
+        return .{ .placed = placed, .kerning = kerning, .advance = advance };
+    }
+
     /// What stands for a character that is never drawn: a space where the pen is. Null for a
     /// Hangul filler the font has a blank for.
-    fn hidden(p: *const Pen, c: Char) ?Placed {
+    fn hidden(p: *const Pen, code: u21, start: usize) ?Placed {
+        const c = p.just(code, start);
         if (unicode.filler(c.code) and p.face.letter(c.code).glyph != 0) return null;
         const space = p.face.letter(' ').glyph;
         // A font without a space would draw its "missing" box. No font has a glyph 0xffff, as the
@@ -396,6 +525,14 @@ pub const Pen = struct {
             taken = mark.end;
         }
         p.chars.at = taken;
+        // A letter and a mark the face lacks go to another font together.
+        if (p.others != null and known.glyph != 0) if (p.chars.next()) |after| {
+            p.chars.at = taken;
+            if (after.code >= 0x300 and after.code < 0x370 and !unicode.ignorable(after.code) and p.face.letter(after.code).glyph == 0) {
+                p.bare = known;
+                known.glyph = 0;
+            }
+        };
         return .{ c, known };
     }
 };
@@ -509,6 +646,14 @@ pub fn ink(fonts: *const Fonts, style: Style, words: []const u8) ?Ink {
             continue;
         }
         box.x = p.x;
+        if (p.other != 0) {
+            const face = pen.others.?.face(p.other);
+            const own = box.per_unit;
+            box.per_unit = face.perUnit(style.size);
+            face.font.outline(p.glyph, &box, .identity) catch {};
+            box.per_unit = own;
+            continue;
+        }
         pen.face.font.outline(p.glyph, &box, .identity) catch continue;
     }
     return box.found;
@@ -552,7 +697,8 @@ pub fn fit(fonts: *const Fonts, style: Style, words: []const u8, max: f32) Fit {
     return .{ .text = words[0..end], .cut = true, .dots = true, .width = end_x, .total = total };
 }
 
-/// Breaks `words` into at most `lines.len` lines of at most `max` logical pixels, at spaces; a word
+/// Breaks `words` into at most `lines.len` lines of at most `max` logical pixels, at spaces and between the
+/// characters of Chinese and Japanese, which have none (`unicode.mayBreak`); a word
 /// too long for a line is cut between whole characters (ryos's `ui.wrap`), and holds at least one.
 /// The spaces at a break are left out, but not one that carries a mark. The last line holds whatever
 /// is left: draw it with a `fit` so it ends in "…". Returns the number of lines. A NaN `max` fits
@@ -586,6 +732,8 @@ pub fn wrap(fonts: *const Fonts, style: Style, words: []const u8, max: f32, line
         var cut_done = false;
         var whole = true;
         var cluster_end = clusterEnd(rest, 0);
+        // Where the cluster under way starts.
+        var began: usize = 0;
         while (pen.next()) |placed| {
             const at = placed.char.end;
             const over = pen.x > most;
@@ -599,8 +747,10 @@ pub fn wrap(fonts: *const Fonts, style: Style, words: []const u8, max: f32, line
             }
             if (at < cluster_end) continue;
             cluster_end = clusterEnd(rest, at);
+            const start = began;
+            began = at;
             if (over) cut_done = true else if (!cut_done) cut = at;
-            if (at == rest.len or (rest[at] == ' ' and cluster_end == at + 1)) {
+            if (at == rest.len or (rest[at] == ' ' and cluster_end == at + 1) or @max(rest[start], rest[at]) >= 0xe2 and breaksAt(rest, start, at)) {
                 if (over) {
                     whole = false;
                     break;
@@ -624,6 +774,14 @@ pub fn wrap(fonts: *const Fonts, style: Style, words: []const u8, max: f32, line
         rest = trimStart(rest[end..]);
     }
     return n;
+}
+
+/// Whether a line may end at `at`, after the cluster that starts at `start`, where there is no space. Never where
+/// both sides start with a byte below 0xe2, which all that `unicode.mayBreak` looks for is above.
+noinline fn breaksAt(words: []const u8, start: usize, at: usize) bool {
+    var before: Chars = .{ .bytes = words, .at = start };
+    var after: Chars = .{ .bytes = words, .at = at };
+    return unicode.mayBreak(before.next().?.code, after.next().?.code);
 }
 
 /// Whether a pen over any part of `words` that starts where a cluster does never moves left, float

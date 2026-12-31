@@ -322,7 +322,7 @@ fn wrapSlowly(fonts: *const Fonts, style: Style, words: []const u8, max: f32, li
         }
         var end = first;
         for (first + 1..last + 1) |i| {
-            if (i < last and !Spaces.is(words, at, i)) continue;
+            if (i < last and !Spaces.is(words, at, i) and !unicode.mayBreak(codeAt(words, at[i - 1]), codeAt(words, at[i]))) continue;
             if (!(layout.measure(fonts, style, words[at[first]..at[i]]) <= max)) break;
             end = i;
         }
@@ -339,6 +339,11 @@ fn wrapSlowly(fonts: *const Fonts, style: Style, words: []const u8, max: f32, li
         while (first < last and Spaces.is(words, at, first)) first += 1;
     }
     return n;
+}
+
+fn codeAt(words: []const u8, at: usize) u21 {
+    var chars: layout.Chars = .{ .bytes = words, .at = at };
+    return chars.next().?.code;
 }
 
 fn expectWrap(fonts: *const Fonts, style: Style, words: []const u8, max: f32, count: usize) !void {

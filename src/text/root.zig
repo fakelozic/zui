@@ -3,8 +3,8 @@
 //! The default text tier is our own: `glyf` outlines, `cmap` 4 and 12, advances, GPOS pair kerning
 //! and the font-rs rasteriser (in `zui.draw`). It keeps grapheme clusters together when cutting
 //! text and combines common accents when the font has the corresponding letter. Emoji are drawn from a
-//! colour font (`Fonts.emoji`). Complex shaping (Arabic, Indic) and font fallback await the optional
-//! HarfBuzz tier, not built yet.
+//! colour font (`Fonts.emoji`), and letters the app's font lacks from other fonts (`Fonts.others`). Complex shaping
+//! (Arabic, Indic) awaits the optional HarfBuzz tier, not built yet.
 //! docs/concepts/text.md says what that means for an app.
 
 const std = @import("std");
@@ -62,6 +62,10 @@ pub const FaceId = layout.FaceId;
 pub const Fonts = layout.Fonts;
 /// A colour font for emoji: see `Fonts.emoji`.
 pub const EmojiFont = emoji.EmojiFont;
+/// Fonts for the letters an app's own lacks.
+pub const others = @import("others.zig");
+/// Fonts for the letters an app's own lacks: see `Fonts.others`.
+pub const Others = others.Others;
 /// Face, size, spacing and tabular digits.
 pub const Style = layout.Style;
 /// Text cut to fit, and whether "…" follows.
@@ -120,6 +124,9 @@ test {
     _ = caret;
     std.testing.refAllDecls(Field);
     std.testing.refAllDecls(emoji.EmojiFont);
+    std.testing.refAllDecls(Others);
+    std.testing.refAllDecls(@import("cff.zig"));
+    _ = @import("others_tests.zig");
     std.testing.refAllDecls(colr.Colr);
     std.testing.refAllDecls(pictures.Pictures);
     std.testing.refAllDecls(grid);

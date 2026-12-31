@@ -136,6 +136,53 @@ pub fn compose(base: u21, mark: u21) ?u21 {
     return null;
 }
 
+/// `compose`, and for Korean written in parts: a syllable from its first letter and vowel, or with its last letter.
+pub fn composeAny(base: u21, next: u21) ?u21 {
+    if (base >= 0x1100 and base < 0x1113 and next >= 0x1161 and next < 0x1176) return 0xac00 + ((base - 0x1100) * 21 + (next - 0x1161)) * 28;
+    if (syllable(base) and (base - 0xac00) % 28 == 0 and next > 0x11a7 and next < 0x11c3) return base + (next - 0x11a7);
+    return compose(base, next);
+}
+
+/// Whether a line may end between two characters with no space there: beside a Chinese, Japanese or Korean one, unless
+/// a mark that belongs to what is before it would start the next line, or an opening one end this. The part of
+/// Unicode's line breaking (UAX #14) that those languages need. Thai, Lao and Khmer have no spaces either, but need a
+/// dictionary.
+pub fn mayBreak(before: u21, after: u21) bool {
+    if (!ideographic(before) and !ideographic(after)) return false;
+    return !opens(before) and !neverFirst(after);
+}
+
+fn ideographic(c: u21) bool {
+    return switch (c) {
+        0x2e80...0x2fff, 0x3001...0x312f, 0x3130...0x9fff, 0xa960...0xa97f, 0xac00...0xd7a3, 0xf900...0xfaff, 0xfe30...0xfe4f, 0xff01...0xffe6, 0x20000...0x3ffff => true,
+        else => false,
+    };
+}
+
+fn opens(c: u21) bool {
+    return switch (c) {
+        '(', '[', '{', '$', 0xa1, 0xa3, 0xa5, 0xab, 0xbf, 0x2018, 0x201c => true,
+        0x3008, 0x300a, 0x300c, 0x300e, 0x3010, 0x3014, 0x3016, 0x3018, 0x301a, 0x301d => true,
+        0xff04, 0xff08, 0xff3b, 0xff5b, 0xff5f, 0xff62, 0xffe1, 0xffe5 => true,
+        // A space that isn't to be broken at.
+        0xa0, 0x202f, 0x2060 => true,
+        else => false,
+    };
+}
+
+fn neverFirst(c: u21) bool {
+    return switch (c) {
+        ')', ']', '}', '!', '?', ',', '.', ':', ';', '%', '/', 0xa2, 0xb0, 0xbb, 0x2019, 0x201d, 0x2026, 0x2030, 0x2103 => true,
+        0x3001, 0x3002, 0x3005, 0x3009, 0x300b, 0x300d, 0x300f, 0x3011, 0x3015, 0x3017, 0x3019, 0x301b...0x301c, 0x301e...0x301f, 0x303b => true,
+        // The small letters of Japanese, and what makes a letter long or says it again.
+        0x3041, 0x3043, 0x3045, 0x3047, 0x3049, 0x3063, 0x3083, 0x3085, 0x3087, 0x308e, 0x3095...0x3096, 0x309b...0x309e => true,
+        0x30a0...0x30a1, 0x30a3, 0x30a5, 0x30a7, 0x30a9, 0x30c3, 0x30e3, 0x30e5, 0x30e7, 0x30ee, 0x30f5...0x30f6, 0x30fb...0x30fe, 0x31f0...0x31ff => true,
+        0xff01, 0xff05, 0xff09, 0xff0c, 0xff0e, 0xff1a...0xff1b, 0xff1f, 0xff3d, 0xff5d, 0xff60...0xff61, 0xff63...0xff65, 0xff67...0xff70, 0xff9e...0xff9f, 0xffe0 => true,
+        0xa0, 0x202f, 0x2060 => true,
+        else => false,
+    };
+}
+
 test "a class for every character: the table's runs are in order, and syllables end as they should" {
     var last: i64 = -1;
     for (tables.runs) |run| {

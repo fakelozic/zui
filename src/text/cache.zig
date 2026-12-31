@@ -270,7 +270,10 @@ pub const GlyphCache = struct {
         meter.count(.glyph_requests, 1);
         if (in.size == 0) return null;
         if (c.lookUp(in.key(id, quarter), in.variation)) |e| return if (e.at == refused) null else c.glyphOf(e.*);
-        return c.make(in, id, quarter);
+        // Field by field: one that was made comes in memory, and then every one would go through it, written in
+        // pieces and read whole, which a processor waits for.
+        const made = c.make(in, id, quarter) orelse return null;
+        return .{ .left = made.left, .top = made.top, .w = made.w, .h = made.h, .coverage = made.coverage };
     }
 
     /// Rasterises a glyph that isn't there yet, and keeps it.

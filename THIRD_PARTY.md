@@ -55,6 +55,19 @@ licences. Each is listed here with where it lives in this repository and what wa
 - **Changes:** only some 60 characters are left in it and the family has another name.
   `src/text/testing/emoji_fonts.py` makes it, and beside it `ColorPaints.ttf`, which is zui's own.
 
+## Noto Sans CJK and Noto Sans Thai, for tests only (SIL Open Font License 1.1)
+
+- **Where:** `src/text/testing/NotoHan-subset.otf`, `NotoHanStatic-subset.otf` and `NotoThai-subset.ttf`, which
+  zui's tests draw from. No app holds them: apps use the fonts of the system they run on.
+- **From:** Noto Sans CJK, <https://github.com/notofonts/noto-cjk>, version 2.004, file `NotoSansCJK-VF.ttc`; and
+  Noto Sans Thai, <https://github.com/notofonts/thai>, file `NotoSansThai[wght].ttf`; both as Fedora ships them.
+- **Copyright:** © 2014-2021 Adobe (<http://www.adobe.com/>), with Reserved Font Name 'Source' (CJK). Copyright 2022
+  The Noto Project Authors (Thai).
+- **Licence:** SIL Open Font License, Version 1.1. The full text is in `src/text/testing/OFL-NotoEmoji.txt`, next to
+  the fonts, and holds for them too.
+- **Changes:** only some 40 and some 10 characters are left in them, and the static one has a single weight.
+  `src/text/testing/other_fonts.py` makes them, and beside them `CffSteps.otf`, which is zui's own.
+
 ## Unicode Character Database (Unicode License V3)
 
 - **Where:** `src/text/unicode_tables.zig` (tables made from the data) and

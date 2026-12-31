@@ -158,9 +158,15 @@ pub const Renderer = struct {
         const sized: cache_mod.GlyphCache.Sized = .of(run.face, face, px_size);
         var pen: layout.Pen = .init(fonts, style, words);
         while (pen.move()) |step| {
-            const p = &step.placed;
+            // Never by its address: then the compiler keeps the step in registers. In memory it was written in
+            // pieces and read back whole, which a processor waits for (7 % of drawing text, measured 2027-01-01).
+            const p = step.placed;
             if (p.emoji) {
-                if (!paintEmoji(pen.emoji.?.open().?, cache, face, canvas, run, p, baseline, part)) return null;
+                if (!paintEmoji(pen.emoji.?.open().?, cache, face, canvas, run, p.glyph, p.x, baseline, part)) return null;
+                continue;
+            }
+            if (p.other != 0) {
+                if (!paintOther(pen.others.?, cache, canvas, run, p.other, p.glyph, p.x, baseline, part, &ink)) return null;
                 continue;
             }
             // Where it goes, in quarters of a pixel: a whole pixel, and which of its quarters.
@@ -173,7 +179,8 @@ pub const Renderer = struct {
                 cache.getIn(&sized, p.glyph, quarter) orelse continue;
             if (g.w == 0) continue;
             if (part != 0) {
-                drawBetween(canvas, whole + g.left, baseline + g.top, &g, part, &ink);
+                const held = g; // its own, so that `g` has no address either
+                drawBetween(canvas, whole + g.left, baseline + g.top, &held, part, &ink);
                 continue;
             }
             canvas.letter(whole + g.left, baseline + g.top, g.w, g.h, g.coverage, g.w, &ink);
@@ -181,20 +188,37 @@ pub const Renderer = struct {
         return pen.x;
     }
 
-    /// Draws the emoji `p` of a run. False when the cache is one that is only looked at and hasn't got
-    /// it. Apart from `paint`, so that letters don't pay for it.
-    noinline fn paintEmoji(font: *const layout.EmojiFont, cache: anytype, face: *const layout.Face, canvas: *draw.Canvas, run: *const draw.list.Text, p: *const layout.Placed, baseline: i32, part: u8) bool {
+    /// Draws letter `glyph` of another font at `x` of a run. As `paintEmoji` in all else.
+    noinline fn paintOther(others: *const layout.Others, cache: anytype, canvas: *draw.Canvas, run: *const draw.list.Text, slot: u8, glyph: u16, x: f32, baseline: i32, part: u8, ink: *const draw.canvas.Ink) bool {
         const s = canvas.scale.factor();
-        const place = font.place(face, run.size, p.glyph);
+        const face = others.face(slot);
+        const sized: cache_mod.GlyphCache.Sized = .of(layout.Others.id(slot), face, run.size * s);
+        const at = draw.geom.toInt(@floor((run.x + x) * s * 4));
+        const quarter: u2 = @truncate(@as(u32, @bitCast(at)));
+        const g = if (@TypeOf(cache) == *const cache_mod.GlyphCache)
+            cache.findIn(&sized, glyph, quarter) orelse return false
+        else
+            cache.getIn(&sized, glyph, quarter) orelse return true;
+        if (g.w == 0) return true;
+        const left = (at >> 2) + g.left;
+        if (part != 0) drawBetween(canvas, left, baseline + g.top, &g, part, ink) else canvas.letter(left, baseline + g.top, g.w, g.h, g.coverage, g.w, ink);
+        return true;
+    }
+
+    /// Draws the emoji `glyph` at `x` of a run. False when the cache is one that is only looked at and hasn't got
+    /// it. Apart from `paint`, so that letters don't pay for it.
+    noinline fn paintEmoji(font: *const layout.EmojiFont, cache: anytype, face: *const layout.Face, canvas: *draw.Canvas, run: *const draw.list.Text, glyph: u16, x: f32, baseline: i32, part: u8) bool {
+        const s = canvas.scale.factor();
+        const place = font.place(face, run.size, glyph);
         const picture = if (@TypeOf(cache) == *const cache_mod.GlyphCache)
-            cache.pictures.find(font, place.size * s, p.glyph, run.color) orelse return false
+            cache.pictures.find(font, place.size * s, glyph, run.color) orelse return false
         else
             // One that can't be painted is left out.
-            cache.picture(font, place.size * s, p.glyph, run.color) orelse return true;
+            cache.picture(font, place.size * s, glyph, run.color) orelse return true;
         // On whole pixels both ways, so it is the same picture everywhere.
-        const x = draw.geom.toInt(@round((run.x + p.x + place.left) * s));
+        const left = draw.geom.toInt(@round((run.x + x + place.left) * s));
         const down = draw.geom.toInt(@round(place.down * s));
-        drawPicture(canvas, x + picture.left, baseline + down + picture.top, &picture, part, run.color.premultiplied().a);
+        drawPicture(canvas, left + picture.left, baseline + down + picture.top, &picture, part, run.color.premultiplied().a);
         return true;
     }
 };

@@ -18,7 +18,7 @@ const linux = std.os.linux;
 
 /// The most a font file may be. A bigger one is not a font anyone ships (Noto CJK is 20 MB as an
 /// OTF collection, which this parser doesn't read anyway).
-pub const max_bytes: usize = 16 * 1024 * 1024;
+pub const max_bytes: usize = 128 * 1024 * 1024;
 
 /// Where the common sans-serif faces live on Fedora, Debian, Arch and openSUSE, best first: Inter,
 /// then Noto Sans, then DejaVu Sans. Regular weight.

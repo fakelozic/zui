@@ -95,9 +95,14 @@ pub const Axes = struct {
 /// The axes of a font's bytes: what `Fonts.addVariable` can set. `error.NotVariable` for a static
 /// font.
 pub fn axes(data: []const u8) Error!Axes {
-    const fvar = read.table(data, "fvar") catch {
+    return axesOf(data, try read.faceAt(data, 0));
+}
+
+/// `axes`, for the face whose list of tables is at `face` (`bytes.faceAt`).
+fn axesOf(data: []const u8, face: usize) Error!Axes {
+    const fvar = read.tableOf(data, face, "fvar") catch {
         // A font without the table isn't broken; bytes that aren't a font are.
-        _ = try read.table(data, "head");
+        _ = try read.tableOf(data, face, "head");
         return error.NotVariable;
     };
     if (try u16At(data, fvar) != 1) return error.UnsupportedFont;
@@ -169,12 +174,13 @@ pub const Variation = struct {
     /// The `wght` coordinate, when the font has that axis.
     weight: ?f32 = null,
     // gvar: where the shared tuples, the offsets and the glyphs' data are.
-    tuples: usize,
-    tuple_count: u16,
-    offsets: usize,
-    long_offsets: bool,
-    glyph_count: u16,
-    glyph_data: usize,
+    // None in a font with `CFF2` outlines.
+    tuples: usize = 0,
+    tuple_count: u16 = 0,
+    offsets: usize = 0,
+    long_offsets: bool = false,
+    glyph_count: u16 = 0,
+    glyph_data: usize = 0,
     /// HVAR's store and, when it has one, its glyph map. Null: advances come from `gvar`.
     advances: ?struct { store: usize, map: ?usize } = null,
     /// GDEF's store, which the kerning's deltas are in.
@@ -185,7 +191,12 @@ pub const Variation = struct {
 
     /// The instance of `data` at `settings`; an axis they don't name is at its default.
     pub fn init(data: []const u8, settings: []const Coordinate) Error!Variation {
-        const found = try axes(data);
+        return initFace(data, try read.faceAt(data, 0), settings);
+    }
+
+    /// `init`, for the face whose list of tables is at `face` (`bytes.faceAt`).
+    pub fn initFace(data: []const u8, face: usize, settings: []const Coordinate) Error!Variation {
+        const found = try axesOf(data, face);
         var values: [max_axes]f32 = undefined;
         var given: [max_axes]bool = @splat(false);
         for (found.slice(), values[0..found.len]) |axis, *value| value.* = axis.default;
@@ -202,39 +213,40 @@ pub const Variation = struct {
             if (!known) return error.UnknownAxis;
         }
 
-        const gvar = read.table(data, "gvar") catch return error.NotVariable;
-        if (try u16At(data, gvar) != 1) return error.UnsupportedFont;
-        if (try u16At(data, gvar + 4) != found.len) return error.BadFont;
-        var v: Variation = .{
-            .axis_count = @intCast(found.len),
-            .key = 0,
-            .tuples = gvar + try u32At(data, gvar + 8),
-            .tuple_count = try u16At(data, gvar + 6),
-            .offsets = gvar + 20,
-            .long_offsets = try u16At(data, gvar + 14) & 1 != 0,
-            .glyph_count = try u16At(data, gvar + 12),
-            .glyph_data = gvar + try u32At(data, gvar + 16),
-        };
+        var v: Variation = .{ .axis_count = @intCast(found.len), .key = 0 };
+        if (read.tableOf(data, face, "gvar")) |gvar| {
+            if (try u16At(data, gvar) != 1) return error.UnsupportedFont;
+            if (try u16At(data, gvar + 4) != found.len) return error.BadFont;
+            v.tuples = gvar + try u32At(data, gvar + 8);
+            v.tuple_count = try u16At(data, gvar + 6);
+            v.offsets = gvar + 20;
+            v.long_offsets = try u16At(data, gvar + 14) & 1 != 0;
+            v.glyph_count = try u16At(data, gvar + 12);
+            v.glyph_data = gvar + try u32At(data, gvar + 16);
+        } else |_| {
+            // These outlines vary by themselves (cff.zig).
+            _ = read.tableOf(data, face, "CFF2") catch return error.NotVariable;
+        }
         for (found.slice(), values[0..found.len], v.coords[0..found.len]) |axis, value, *c| {
             if (std.mem.eql(u8, &axis.tag, "wght")) v.weight = value;
             c.* = toFixed(normalize(axis, value));
         }
-        try v.mapAxes(data);
+        try v.mapAxes(data, face);
         v.key = keyOf(v.coords[0..found.len]);
         // The rest only adjusts: a font without these, or with broken ones, still draws.
-        if (read.table(data, "HVAR")) |hvar| {
+        if (read.tableOf(data, face, "HVAR")) |hvar| {
             v.advances = advancesAt(data, hvar) catch null;
         } else |_| {}
-        if (read.table(data, "GDEF")) |gdef| {
+        if (read.tableOf(data, face, "GDEF")) |gdef| {
             v.kerning = storeOf(data, gdef) catch null;
         } else |_| {}
-        v.lineMetrics(data) catch {};
+        v.lineMetrics(data, face) catch {};
         return v;
     }
 
     /// `avar`: bends each axis as the font's maker drew it.
-    fn mapAxes(v: *Variation, data: []const u8) Error!void {
-        const avar = read.table(data, "avar") catch return;
+    fn mapAxes(v: *Variation, data: []const u8, face: usize) Error!void {
+        const avar = read.tableOf(data, face, "avar") catch return;
         if (try u16At(data, avar) != 1) return error.UnsupportedFont;
         if (try u16At(data, avar + 6) != v.axis_count) return error.BadFont;
         var at = avar + 8;
@@ -247,8 +259,8 @@ pub const Variation = struct {
         }
     }
 
-    fn lineMetrics(v: *Variation, data: []const u8) read.Error!void {
-        const mvar = read.table(data, "MVAR") catch return;
+    fn lineMetrics(v: *Variation, data: []const u8, face: usize) read.Error!void {
+        const mvar = read.tableOf(data, face, "MVAR") catch return;
         if (try u16At(data, mvar) != 1) return;
         const size = try u16At(data, mvar + 6);
         const count = try u16At(data, mvar + 8);
@@ -419,6 +431,26 @@ pub const Variation = struct {
         return scalar;
     }
 };
+
+/// How strongly each region of row `outer` of the item variation store at `store` applies to `v`, into
+/// `out`: what the numbers of a `CFF2` glyph are blended with. Returns how many there are. Without an
+/// instance the font is at its defaults, where none applies.
+pub fn masters(d: []const u8, store: usize, outer: u16, v: ?*const Variation, out: []f32) read.Error!usize {
+    if (try u16At(d, store) != 1) return error.BadFont;
+    const regions = store + try u32At(d, store + 2);
+    const axis_count = try u16At(d, regions);
+    if (v) |one| if (axis_count != one.axis_count) return error.BadFont;
+    if (outer >= try u16At(d, store + 6)) return error.BadFont;
+    const sub = store + try u32At(d, store + 8 + @as(usize, outer) * 4);
+    const count = try u16At(d, sub + 4);
+    if (count > out.len) return error.BadFont;
+    for (out[0..count], 0..) |*s, i| {
+        const region = try u16At(d, sub + 6 + i * 2);
+        if (region >= try u16At(d, regions + 2)) return error.BadFont;
+        s.* = if (v) |one| try one.regionScalar(d, regions + 4 + @as(usize, region) * axis_count * 6) else 0;
+    }
+    return count;
+}
 
 /// What `deltas` needs to know of a simple glyph to place the points a tuple leaves out: its
 /// default outline, and its bytes, which say where each contour ends.

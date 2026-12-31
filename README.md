@@ -54,6 +54,7 @@ After `zig build examples`, run an example from `zig-out/bin/`.
 | [controls](examples/controls/main.zig) | Toggle a setting and choose a panel position with the [keyboard or pointer](docs/concepts/controls.md). |
 | [list](examples/list/main.zig) | Scroll ten thousand lines with the [wheel, the touchpad or the bar](docs/concepts/scrolling.md). |
 | [form](examples/form/main.zig) | Type, pick words with the pointer, copy and paste in a [text field](docs/concepts/text-field.md). |
+| [names](examples/names/main.zig) | Chinese, Japanese and Korean beside the app's own font: [letters from other fonts](docs/concepts/text.md#letters-from-other-fonts). |
 | [typography](examples/typography/main.zig) | Change weight and optical size in a [variable font](docs/concepts/text.md#variable-fonts). |
 | [motion](examples/motion/main.zig) | Throw a puck, reverse a spring and [replay a frame](docs/concepts/motion.md). |
 | [strips](examples/strips/main.zig) | Scroll a million rows in a 4K window that [the desktop moves](docs/research-2026-12-31-strips.md). |

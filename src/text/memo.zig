@@ -4,7 +4,8 @@
 //! (zui-stress, 2026-12-22). Remembered, a character takes about 5.
 //!
 //! One set of fixed tables serves every face in the program. They are statics: they allocate nothing
-//! and cost no memory until used, and then at most 76 KB (4 more once there are emoji). A face is
+//! and cost no memory until used, and then at most 76 KB (4 more once there are emoji, and 48 once letters come
+//! from other fonts than the app's). A face is
 //! known by its serial number, which is never given twice, so an entry can't outlive what it was
 //! worked out from: a face moved to another instance (`Fonts.vary`) gets a new number and starts again.
 //!
@@ -85,8 +86,14 @@ pub const Letter = struct { glyph: u16, advance: f32 };
 var letters: Table(u64, 512) = .{};
 var sequences: Table(u32, 256) = .{};
 var pairs: Table(u32, 4096) = .{};
+// A page of Chinese has some thousand different characters.
+var others: Table(u64, 2048) = .{};
 
-/// The glyph and advance of `code` in the face `face`, if known and in the first place it may be in.
+/// Set in the key of a character its face has no glyph for: `letter` never finds those.
+const lacking: u64 = 1 << 31;
+
+/// The glyph and advance of `code` in the face `face`, if known and in the first place it may be in. Never glyph 0:
+/// that is what `lacks` is for.
 pub inline fn letter(face: Serial, code: u21) ?Letter {
     const v = letters.get(@as(u64, face) << 32 | code) orelse return null;
     return .{ .glyph = @truncate(v >> 32), .advance = @bitCast(@as(u32, @truncate(v))) };
@@ -98,9 +105,16 @@ pub fn letterElsewhere(face: Serial, code: u21) ?Letter {
     return .{ .glyph = @truncate(v >> 32), .advance = @bitCast(@as(u32, @truncate(v))) };
 }
 
-/// Remembers `letter`.
+/// Glyph 0 and its advance, if it is known that the face has none for `code`.
+pub fn lacks(face: Serial, code: u21) ?Letter {
+    const key = @as(u64, face) << 32 | lacking | code;
+    const v = letters.get(key) orelse letters.getOther(key) orelse return null;
+    return .{ .glyph = 0, .advance = @bitCast(@as(u32, @truncate(v))) };
+}
+
+/// Remembers `letter`, or `lacks` for glyph 0.
 pub fn putLetter(face: Serial, code: u21, l: Letter) void {
-    if (face != 0) letters.put(@as(u64, face) << 32 | code, @as(u64, l.glyph) << 32 | @as(u32, @bitCast(l.advance)));
+    if (face != 0) letters.put(@as(u64, face) << 32 | @as(u64, if (l.glyph == 0) lacking else 0) | code, @as(u64, l.glyph) << 32 | @as(u32, @bitCast(l.advance)));
 }
 
 /// What a run of characters that may be one emoji stands for, if known. `key` is a hash of the font's
@@ -112,6 +126,16 @@ pub inline fn sequence(key: u64) ?u32 {
 /// Remembers `sequence`.
 pub fn putSequence(key: u64, value: u32) void {
     sequences.put(key, value);
+}
+
+/// Which other font has a character (others.zig), if known. `key` stands for the character, and isn't 0.
+pub inline fn other(key: u64) ?u64 {
+    return others.get(key) orelse others.getOther(key);
+}
+
+/// Remembers `other`.
+pub fn putOther(key: u64, value: u64) void {
+    others.put(key, value);
 }
 
 fn pairKey(face: Serial, left: u16, right: u16) u64 {
@@ -216,4 +240,5 @@ test "threads that write and read the same entries never get a mixed answer" {
 test "the tables are as small as the top of this file says" {
     try testing.expect(@sizeOf(@TypeOf(letters)) + @sizeOf(@TypeOf(pairs)) <= 78 * 1024);
     try testing.expect(@sizeOf(@TypeOf(sequences)) <= 6 * 1024);
+    try testing.expect(@sizeOf(@TypeOf(others)) <= 48 * 1024);
 }

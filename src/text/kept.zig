@@ -23,8 +23,10 @@ const Hash = std.hash.Wyhash;
 
 /// How long an answer is believed.
 const day_ns: u64 = std.time.ns_per_day;
-/// The most the file may be: some 40 answers.
-const max_bytes = 8192;
+/// The most the file may be: some 80 answers.
+const max_bytes = 16384;
+/// The most a list may be: some 200 fonts.
+pub const max_long = 16384;
 const mark = "zui fonts 2";
 
 /// One answer: a font file and its family's name.
@@ -60,12 +62,7 @@ pub const Kept = struct {
         const folder = (sys.appFolder(env, "XDG_CACHE_HOME", ".cache", "zui") catch return) orelse return;
         k.file = sys.Path.join(&.{ folder.slice(), "fonts" }) catch return;
         k.stamp = stampOf(env);
-        var h: Hash = .init(2);
-        for ([_][]const u8{ "FONTCONFIG_FILE", "FONTCONFIG_PATH", "FONTCONFIG_SYSROOT", "FC_LANG", "LC_ALL", "LC_CTYPE", "LANG" }) |name| {
-            h.update(env.get(name) orelse "");
-            h.update("\n");
-        }
-        k.said = h.final();
+        k.said = saidOf(env);
         const text = os.private_file.read(k.file.?.z(), &k.buf) catch return;
         const head, const lines = std.mem.cutScalar(u8, text, '\n') orelse return;
         // The mark, a check of the rest, what the answers depend on, and when they came.
@@ -128,6 +125,59 @@ pub const Kept = struct {
         w.print(fmt, args) catch {
             w.end = had;
         };
+    }
+};
+
+/// The variables fontconfig answers by, as one number.
+fn saidOf(env: sys.Environ) u64 {
+    var h: Hash = .init(2);
+    for ([_][]const u8{ "FONTCONFIG_FILE", "FONTCONFIG_PATH", "FONTCONFIG_SYSROOT", "FC_LANG", "LC_ALL", "LC_CTYPE", "LANG" }) |name| {
+        h.update(env.get(name) orelse "");
+        h.update("\n");
+    }
+    return h.final();
+}
+
+/// One long answer in a file of its own: all the fonts of the machine in the order fontconfig would use them. It
+/// holds as long as the others do.
+pub const Long = struct {
+    file: sys.Path,
+    now: u64,
+    /// What it depends on, the question included.
+    stamp: u64,
+
+    const long_mark = "zui font list 1";
+
+    /// Null: nowhere to keep it.
+    pub fn of(env: sys.Environ, name: []const u8, now: u64, asked: []const u8) ?Long {
+        const folder = (sys.appFolder(env, "XDG_CACHE_HOME", ".cache", "zui") catch return null) orelse return null;
+        const file = sys.Path.join(&.{ folder.slice(), name }) catch return null;
+        return .{ .file = file, .now = now, .stamp = Hash.hash(stampOf(env) ^ saidOf(env), asked) };
+    }
+
+    /// The answer, if it is kept and holds. In `buf`.
+    pub fn read(l: *const Long, buf: []u8) ?[]const u8 {
+        const text = os.private_file.read(l.file.z(), buf) catch return null;
+        const head, const rest = std.mem.cutScalar(u8, text, '\n') orelse return null;
+        if (!std.mem.startsWith(u8, head, long_mark ++ " ")) return null;
+        const check, const more = std.mem.cutScalar(u8, head[long_mark.len + 1 ..], ' ') orelse return null;
+        const stamp, const time = std.mem.cutScalar(u8, more, ' ') orelse return null;
+        if (number(check) != Hash.hash(3, text[long_mark.len + 1 + check.len ..])) return null;
+        const since = number(time) orelse return null;
+        if (number(stamp) != l.stamp or since > l.now or l.now - since > day_ns) return null;
+        return rest;
+    }
+
+    /// Keeps `text`. Failing is harmless: it is asked for again.
+    pub fn write(l: *const Long, text: []const u8) void {
+        var out: [max_long]u8 = undefined;
+        const start = long_mark.len + 1 + 16;
+        var w: std.Io.Writer = .fixed(out[start..]);
+        w.print(" {x} {x}\n{s}", .{ l.stamp, l.now, text }) catch return;
+        const rest = w.buffered();
+        _ = std.fmt.bufPrint(out[0..start], long_mark ++ " {x:0>16}", .{Hash.hash(3, rest)}) catch return;
+        sys.makePath(l.file.parent().?, 0o700) catch return;
+        os.private_file.replaceQuick(l.file.slice(), out[0 .. start + rest.len]) catch {};
     }
 };
 

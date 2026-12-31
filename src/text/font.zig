@@ -21,6 +21,7 @@
 const std = @import("std");
 const read = @import("bytes.zig");
 const variable = @import("variable.zig");
+const cff_mod = @import("cff.zig");
 
 const tableOf = read.tableOf;
 const byteAt = read.byteAt;
@@ -61,6 +62,8 @@ pub const Font = struct {
     head: usize,
     loca: usize,
     glyf: usize,
+    /// Where the outlines are when they aren't in `glyf`.
+    cff: ?struct { at: usize, two: bool } = null,
     hmtx: usize,
     cmap: usize,
     cmap_format: u16,
@@ -68,14 +71,15 @@ pub const Font = struct {
     /// read with `init`, which is drawn at its defaults.
     variation: ?variable.Variation = null,
 
-    /// Reads the tables a font needs. Fails on anything that isn't a usable TrueType font.
+    /// Reads the tables a font needs. Fails on anything that isn't a usable font: one with TrueType
+    /// (`glyf`) or PostScript (`CFF `, `CFF2`) outlines.
     /// Of a collection (`.ttc`), the first face.
     pub fn init(data: []const u8) Error!Font {
         return initFace(data, 0);
     }
 
     /// Face `index` of a collection, a file with several fonts in it. A file with one font has only
-    /// face 0. A variable font in a collection is drawn at its defaults.
+    /// face 0. A variable font is drawn at its defaults.
     pub fn initFace(data: []const u8, index: u16) Error!Font {
         return initWith(data, index, true);
     }
@@ -104,12 +108,21 @@ pub const Font = struct {
             .weight = 400,
             .head = head,
             // Past the end, where every read is an error.
-            .loca = if (outlines) try tableOf(data, face, "loca") else data.len,
-            .glyf = if (outlines) try tableOf(data, face, "glyf") else data.len,
+            .loca = data.len,
+            .glyf = data.len,
             .hmtx = try tableOf(data, face, "hmtx"),
             .cmap = 0,
             .cmap_format = 0,
         };
+        if (outlines) {
+            if (tableOf(data, face, "glyf")) |glyf| {
+                font.glyf = glyf;
+                font.loca = try tableOf(data, face, "loca");
+            } else |_| {
+                font.cff = if (tableOf(data, face, "CFF2")) |at| .{ .at = at, .two = true } else |_| .{ .at = try tableOf(data, face, "CFF "), .two = false };
+                _ = try font.postScript();
+            }
+        }
         if (tableOf(data, face, "OS/2")) |os2| {
             font.weight = u16At(data, os2 + 4) catch 400;
             const selection = try u16At(data, os2 + 62);
@@ -126,14 +139,26 @@ pub const Font = struct {
     /// `settings`. An axis they don't name is at its default, and a value past an axis's end is at
     /// that end. `variable.axes` lists what the font can vary.
     pub fn initVariable(data: []const u8, settings: []const variable.Coordinate) variable.Error!Font {
-        var font: Font = try .init(data);
-        const v: variable.Variation = try .init(data, settings);
+        return initFaceVariable(data, 0, settings);
+    }
+
+    /// `initVariable`, for face `index` of a collection.
+    pub fn initFaceVariable(data: []const u8, index: u16, settings: []const variable.Coordinate) variable.Error!Font {
+        var font: Font = try .initFace(data, index);
+        const v: variable.Variation = try .initFace(data, font.face, settings);
         font.ascender += v.ascender;
         font.descender += v.descender;
         // An axis may reach past a u16, if never in a real font.
         if (v.weight) |w| font.weight = @intFromFloat(@round(std.math.clamp(w, 0, 65535)));
         font.variation = v;
         return font;
+    }
+
+    /// Where the parts of its `CFF ` or `CFF2` table are. Read for each glyph: it takes a fraction of what drawing the
+    /// glyph does, and every face would have to hold it.
+    pub fn postScript(font: *const Font) Error!cff_mod.Cff {
+        const c = font.cff orelse return error.BadFont;
+        return .init(font.data, c.at, c.two);
     }
 
     fn findCmap(font: *Font, cmap: usize) Error!void {
@@ -205,12 +230,39 @@ pub const Font = struct {
         return 0;
     }
 
+    /// Which blocks of 256 characters the font has any of, a bit for each: never too few, now and then one too many.
+    /// For looking through many fonts without keeping them.
+    pub fn blocks(font: *const Font) [768]bool {
+        var has: [768]bool = @splat(false);
+        font.markBlocks(&has) catch {};
+        return has;
+    }
+
+    fn markBlocks(font: *const Font, has: *[768]bool) Error!void {
+        const d = font.data;
+        const at = font.cmap;
+        const wide = font.cmap_format == 12;
+        const count: usize = if (wide) try u32At(d, at + 12) else try u16At(d, at + 6) / 2;
+        // No font has more characters than this.
+        for (0..@min(count, 65536)) |i| {
+            const first: u32, const last: u32 = if (wide) .{
+                try u32At(d, at + 16 + i * 12),
+                try u32At(d, at + 16 + i * 12 + 4),
+            } else .{
+                try u16At(d, at + 14 + count * 2 + 2 + i * 2),
+                try u16At(d, at + 14 + i * 2),
+            };
+            if (first > last or first >> 8 >= has.len) continue;
+            @memset(has[first >> 8 .. @min(last >> 8, has.len - 1) + 1], true);
+        }
+    }
+
     /// How far the pen moves after a glyph, in font units.
     pub fn advance(font: *const Font, glyph: u16) f32 {
         const index = @min(glyph, font.metric_count -| 1);
         const own: f32 = @floatFromInt(u16At(font.data, font.hmtx + @as(usize, index) * 4) catch 0);
         const v = if (font.variation) |*v| v else return own;
-        const more = v.advance(font.data, glyph) orelse blk: {
+        const more = v.advance(font.data, glyph) orelse if (font.cff != null) 0 else blk: {
             // No HVAR: the advance is how far apart the glyph's first two phantom points are.
             const p = font.phantoms(v, glyph) catch break :blk 0;
             break :blk p[1] - p[0];
@@ -269,7 +321,8 @@ pub const Font = struct {
     }
 
     /// The box the font says a glyph's outline stays in: least x and y, then most, in font units.
-    /// Null for one with no outline. Not of an instance: its points may be elsewhere.
+    /// Null for one with no outline. Not of an instance: its points may be elsewhere. Only TrueType
+    /// outlines have one.
     pub fn box(font: *const Font, glyph: u16) Error!?[4]f32 {
         const g = try font.glyphRange(glyph);
         if (g.len == 0) return null;
@@ -281,6 +334,11 @@ pub const Font = struct {
     /// Feeds a glyph's outline to `sink` (`moveTo`, `lineTo`, `quadTo`, `close`), in font units,
     /// moved and scaled by `transform`. `draw.Raster` is such a sink.
     pub fn outline(font: *const Font, glyph: u16, sink: anytype, transform: Transform) Error!void {
+        if (font.cff != null) {
+            const c = try font.postScript();
+            var out: FromCubic(@TypeOf(sink)) = .{ .sink = sink, .t = transform, .em = font.units_per_em };
+            return c.outline(font.data, if (font.variation) |*v| v else null, glyph, out.asSink());
+        }
         var parts: u32 = 0;
         var t = transform;
         if (font.variation) |*v| {
@@ -333,6 +391,50 @@ pub const Font = struct {
         }
     }
 };
+
+/// What `cff.Cff.outline` draws to, for a sink that takes only quadratic curves.
+fn FromCubic(comptime S: type) type {
+    return struct {
+        const Self = @This();
+        sink: S,
+        t: Transform,
+        em: f32,
+        pen: [2]f32 = .{ 0, 0 },
+
+        fn asSink(f: *Self) cff_mod.Sink {
+            return .{ .to = f, .move = move, .line = line, .curve = curve, .close = close };
+        }
+        fn of(to: *anyopaque) *Self {
+            return @ptrCast(@alignCast(to));
+        }
+        fn move(to: *anyopaque, p: [2]f32) void {
+            const f = of(to);
+            f.pen = p;
+            const at = f.t.apply(p[0], p[1]);
+            f.sink.moveTo(at[0], at[1]);
+        }
+        fn line(to: *anyopaque, p: [2]f32) void {
+            const f = of(to);
+            f.pen = p;
+            const at = f.t.apply(p[0], p[1]);
+            f.sink.lineTo(at[0], at[1]);
+        }
+        fn curve(to: *anyopaque, a: [2]f32, b: [2]f32, p: [2]f32) void {
+            const f = of(to);
+            cff_mod.quads(f.pen, a, b, p, f.em, f);
+            f.pen = p;
+        }
+        fn close(to: *anyopaque) void {
+            of(to).sink.close();
+        }
+        /// For `cff.quads`.
+        pub fn quadTo(f: *Self, cx: f32, cy: f32, x: f32, y: f32) void {
+            const by = f.t.apply(cx, cy);
+            const at = f.t.apply(x, y);
+            f.sink.quadTo(by[0], by[1], at[0], at[1]);
+        }
+    };
+}
 
 /// Walks a composite glyph's parts.
 const Parts = struct {

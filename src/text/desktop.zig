@@ -30,6 +30,7 @@ const std = @import("std");
 const os = @import("os");
 const font_mod = @import("font.zig");
 const layout = @import("layout.zig");
+const others_mod = @import("others.zig");
 const name = @import("name.zig");
 const system = @import("system.zig");
 const kept_mod = @import("kept.zig");
@@ -197,7 +198,8 @@ pub fn emoji(environ: sys.Environ) *layout.EmojiFont {
     return &emoji_font;
 }
 
-/// The longest the first emoji waits for fontconfig: a line of text is being laid out meanwhile.
+/// The longest the first emoji, or the first letter of a script, waits for fontconfig: a line of text is being laid out
+/// meanwhile.
 const emoji_limit_ns = 300 * std.time.ns_per_ms;
 
 fn findEmoji() ?[]const u8 {
@@ -209,18 +211,8 @@ fn findEmoji() ?[]const u8 {
 fn findEmojiWith(kept: *const kept_mod.Kept, env: sys.Environ, limit: u64, common: []const [*:0]const u8) ?[]const u8 {
     // The generic family alone: the desktop's settings name no emoji font.
     const pat = "emoji";
-    const question = kept.question(pat);
-    var found: ?Found = recall(kept, question, .pictures);
-    if (found == null) {
-        var loaded: Loaded = .{};
-        var room: [linux.PATH_MAX + 1]u8 = undefined;
-        var paths: std.Io.Writer = .fixed(&room);
-        found = Ask.start(env, pat).finish(.pictures, sys.monoNs() + limit, &loaded, &paths);
-        // Kept also when its pictures are of a kind this can't draw, so that it isn't asked for each time.
-        remember(kept, &.{question}, &.{null}, &.{found});
-        for (loaded.late.pids[0..loaded.late.count]) |pid| collect(pid);
-    }
-    if (found) |f| {
+    // Kept also when its pictures are of a kind this can't draw, so that it isn't asked for each time.
+    if (askOne(kept, env, pat, .pictures, limit)) |f| {
         if (f.index == 0 and layout.EmojiFont.usable(f.mapped.data)) return f.mapped.data;
         f.mapped.unmap();
     }
@@ -230,6 +222,268 @@ fn findEmojiWith(kept: *const kept_mod.Kept, env: sys.Environ, limit: u64, commo
         mapped.unmap();
     }
     return null;
+}
+
+/// The font fontconfig answers one pattern with, asked for unless its answer is kept.
+fn askOne(kept: *const kept_mod.Kept, env: sys.Environ, pat: [:0]const u8, wanted: Wanted, limit: u64) ?Found {
+    const question = kept.question(pat);
+    if (recall(kept, question, wanted)) |f| return f;
+    var loaded: Loaded = .{};
+    var room: [linux.PATH_MAX + 1]u8 = undefined;
+    var paths: std.Io.Writer = .fixed(&room);
+    const found = Ask.start(env, pat).finish(wanted, sys.monoNs() + limit, &loaded, &paths);
+    remember(kept, &.{question}, &.{null}, &.{found});
+    for (loaded.late.pids[0..loaded.late.count]) |pid| collect(pid);
+    return found;
+}
+
+var other_fonts: layout.Others = .{ .ask = findOther };
+var other_environ: sys.Environ = .empty;
+
+/// The desktop's fonts, for `Fonts.others`: letters the app's font lacks then come from them, as in GTK and Qt. There
+/// is one for the whole program.
+///
+/// ```zig
+/// fonts.others = text.desktop.others(environ);
+/// ```
+///
+/// This looks for nothing yet. The first letter of a script the app's font lacks does: some 10 ms for the first zui
+/// app to ask, and less than one for the others, as the answers are kept with those of `load`. `environ` must last as
+/// long as the program, as the one from `main` does.
+pub fn others(environ: sys.Environ) *layout.Others {
+    other_fonts.lock.lock();
+    defer other_fonts.lock.unlock();
+    if (other_fonts.number.load(.monotonic) == 0) other_environ = environ;
+    return &other_fonts;
+}
+
+/// Scripts, and the language fontconfig knows each by. The best font for a script is the one it has for that language:
+/// its list of all fonts has some first that have every script and none well.
+const scripts = [_]struct { first: u21, last: u21, lang: []const u8 }{
+    .{ .first = 0x530, .last = 0x58f, .lang = "hy" },
+    .{ .first = 0x590, .last = 0x5ff, .lang = "he" },
+    .{ .first = 0x600, .last = 0x6ff, .lang = "ar" },
+    .{ .first = 0x700, .last = 0x74f, .lang = "syr" },
+    .{ .first = 0x750, .last = 0x77f, .lang = "ar" },
+    .{ .first = 0x780, .last = 0x7bf, .lang = "dv" },
+    .{ .first = 0x8a0, .last = 0x8ff, .lang = "ar" },
+    .{ .first = 0x900, .last = 0x97f, .lang = "hi" },
+    .{ .first = 0x980, .last = 0x9ff, .lang = "bn" },
+    .{ .first = 0xa00, .last = 0xa7f, .lang = "pa" },
+    .{ .first = 0xa80, .last = 0xaff, .lang = "gu" },
+    .{ .first = 0xb00, .last = 0xb7f, .lang = "or" },
+    .{ .first = 0xb80, .last = 0xbff, .lang = "ta" },
+    .{ .first = 0xc00, .last = 0xc7f, .lang = "te" },
+    .{ .first = 0xc80, .last = 0xcff, .lang = "kn" },
+    .{ .first = 0xd00, .last = 0xd7f, .lang = "ml" },
+    .{ .first = 0xd80, .last = 0xdff, .lang = "si" },
+    .{ .first = 0xe00, .last = 0xe7f, .lang = "th" },
+    .{ .first = 0xe80, .last = 0xeff, .lang = "lo" },
+    .{ .first = 0xf00, .last = 0xfff, .lang = "bo" },
+    .{ .first = 0x1000, .last = 0x109f, .lang = "my" },
+    .{ .first = 0x10a0, .last = 0x10ff, .lang = "ka" },
+    .{ .first = 0x1100, .last = 0x11ff, .lang = "ko" },
+    .{ .first = 0x1200, .last = 0x139f, .lang = "am" },
+    .{ .first = 0x13a0, .last = 0x13ff, .lang = "chr" },
+    .{ .first = 0x1780, .last = 0x17ff, .lang = "km" },
+    .{ .first = 0x1800, .last = 0x18af, .lang = "mn-cn" },
+    .{ .first = 0x1c90, .last = 0x1cbf, .lang = "ka" },
+    .{ .first = 0x2e80, .last = 0x303f, .lang = han },
+    .{ .first = 0x3040, .last = 0x30ff, .lang = "ja" },
+    .{ .first = 0x3100, .last = 0x312f, .lang = "zh-tw" },
+    .{ .first = 0x3130, .last = 0x318f, .lang = "ko" },
+    .{ .first = 0x3190, .last = 0x31ef, .lang = han },
+    .{ .first = 0x31f0, .last = 0x31ff, .lang = "ja" },
+    .{ .first = 0x3200, .last = 0x9fff, .lang = han },
+    .{ .first = 0xa960, .last = 0xa97f, .lang = "ko" },
+    .{ .first = 0xac00, .last = 0xd7ff, .lang = "ko" },
+    .{ .first = 0xf900, .last = 0xfaff, .lang = han },
+    .{ .first = 0xfb13, .last = 0xfb17, .lang = "hy" },
+    .{ .first = 0xfb1d, .last = 0xfb4f, .lang = "he" },
+    .{ .first = 0xfb50, .last = 0xfdff, .lang = "ar" },
+    .{ .first = 0xfe30, .last = 0xfe4f, .lang = han },
+    .{ .first = 0xfe70, .last = 0xfefe, .lang = "ar" },
+    .{ .first = 0xff00, .last = 0xffef, .lang = han },
+    .{ .first = 0x20000, .last = 0x3ffff, .lang = han },
+};
+
+/// Chinese characters are written a little differently in China, Taiwan, Japan and Korea: as the person's own language
+/// has them, or as in China.
+const han = "han";
+
+fn hanOf(env: sys.Environ) []const u8 {
+    for ([_][]const u8{ "LC_ALL", "LC_CTYPE", "LANG" }) |variable| {
+        const l = env.get(variable) orelse continue;
+        if (l.len == 0) continue;
+        if (std.mem.startsWith(u8, l, "ja")) return "ja";
+        if (std.mem.startsWith(u8, l, "ko")) return "ko";
+        if (std.mem.startsWith(u8, l, "zh_TW")) return "zh-tw";
+        if (std.mem.startsWith(u8, l, "zh_HK") or std.mem.startsWith(u8, l, "zh_MO")) return "zh-hk";
+        break;
+    }
+    return "zh-cn";
+}
+
+fn langOf(env: sys.Environ, code: u21) ?[]const u8 {
+    for (scripts) |s| {
+        if (code < s.first) return null;
+        if (code <= s.last) return if (s.lang.ptr == han.ptr) hanOf(env) else s.lang;
+    }
+    return null;
+}
+
+/// What is known of the desktop's fonts, for text of one boldness. Only under `Others.lock`.
+const Known = struct {
+    /// The font for each script, by its place in `scripts`.
+    best: [scripts.len]struct { asked: bool = false, file: ?others_mod.File = null } = @splat(.{}),
+    /// fontconfig's list of all of them, a line each.
+    text: [kept_mod.max_long]u8 = undefined,
+    listed: bool = false,
+    lines: [most_listed]Listed = undefined,
+    count: usize = 0,
+    /// What questions are asked with.
+    env: sys.Environ = .empty,
+
+    const most_listed = 160;
+    const Listed = struct {
+        /// The line, in `text`.
+        from: u16,
+        len: u16,
+        /// Which blocks it has characters in; empty until it was looked at.
+        blocks: std.StaticBitSet(768) = .empty,
+        state: enum { unread, read, useless } = .unread,
+        /// Set while it stays mapped: it had a character that was asked for.
+        file: ?others_mod.File = null,
+    };
+
+    /// The font number `nth` that has `code`.
+    fn find(k: *Known, code: u21, bold: bool, nth: usize) ?others_mod.File {
+        var n: usize = 0;
+        const best = k.bestFor(code, bold);
+        if (best) |f| {
+            if (nth == n) return f;
+            n += 1;
+        }
+        k.list(bold);
+        if (code >> 8 >= 768) return null;
+        for (k.lines[0..k.count]) |*l| {
+            const f = k.has(l, code) orelse continue;
+            // The script's own font once more.
+            if (best) |b| if (b.data.ptr == f.data.ptr and b.index == f.index) continue;
+            if (nth == n) return f;
+            n += 1;
+        }
+        return null;
+    }
+
+    fn bestFor(k: *Known, code: u21, bold: bool) ?others_mod.File {
+        const at = for (scripts, 0..) |s, i| {
+            if (code >= s.first and code <= s.last) break i;
+        } else return null;
+        const lang = langOf(k.env, code).?;
+        // Several ranges may be of one script: the first of them knows.
+        const one = &k.best[
+            for (scripts, 0..) |s, i| {
+                if (std.mem.eql(u8, s.lang, scripts[at].lang)) break i;
+            } else unreachable
+        ];
+        if (!one.asked) {
+            one.asked = true;
+            var buf: [64]u8 = undefined;
+            const pat = std.fmt.bufPrintSentinel(&buf, "sans-serif:lang={s}:weight={s}", .{ lang, weightOf(bold) }, 0) catch unreachable;
+            var kept: kept_mod.Kept = undefined;
+            kept.open(k.env, sys.wallNs());
+            if (askOne(&kept, k.env, pat, .letters, emoji_limit_ns)) |f| one.file = same(f.mapped, f.index);
+        }
+        const file = one.file orelse return null;
+        const font: font_mod.Font = font_mod.Font.initFace(file.data, file.index) catch return null;
+        return if (font.glyphIndex(code) != 0) file else null;
+    }
+
+    fn weightOf(bold: bool) []const u8 {
+        return if (bold) "bold" else "regular";
+    }
+
+    /// Reads the list, once.
+    fn list(k: *Known, bold: bool) void {
+        if (k.listed) return;
+        k.listed = true;
+        var buf: [64]u8 = undefined;
+        const pat = std.fmt.bufPrintSentinel(&buf, "sans-serif:weight={s}", .{weightOf(bold)}, 0) catch unreachable;
+        const long = kept_mod.Long.of(k.env, if (bold) "fonts-bold" else "fonts-regular", sys.wallNs(), pat);
+        const text = (if (long) |*l| l.read(&k.text) else null) orelse blk: {
+            var loaded: Loaded = .{};
+            defer for (loaded.late.pids[0..loaded.late.count]) |pid| collect(pid);
+            const said = Ask.startAll(k.env, pat).answer(&k.text, sys.monoNs() + emoji_limit_ns, &loaded) orelse return;
+            if (long) |*l| l.write(said);
+            break :blk said;
+        };
+        const base = @intFromPtr(text.ptr) - @intFromPtr(&k.text);
+        var lines = std.mem.splitScalar(u8, text, '\n');
+        while (lines.next()) |line| {
+            if (line.len == 0) continue;
+            if (k.count == most_listed) break;
+            const from = base + (@intFromPtr(line.ptr) - @intFromPtr(text.ptr));
+            k.lines[k.count] = .{ .from = @intCast(from), .len = @intCast(line.len) };
+            k.count += 1;
+        }
+    }
+
+    /// The font of a line of the list, if it has `code`. A font is mapped to look, and stays mapped if it does.
+    fn has(k: *Known, l: *Listed, code: u21) ?others_mod.File {
+        if (l.state == .useless or l.state == .read and !l.blocks.isSet(code >> 8)) return null;
+        if (l.file) |f| {
+            const font: font_mod.Font = font_mod.Font.initFace(f.data, f.index) catch return null;
+            return if (font.glyphIndex(code) != 0) f else null;
+        }
+        const was = l.state;
+        l.state = .useless;
+        const answer = Answer.of(k.text[l.from..][0..l.len]) orelse return null;
+        const path = sys.Path.from(answer.file) catch return null;
+        const mapped = system.map(path.z()) orelse return null;
+        const font = font_mod.Font.initFace(mapped.data, answer.face) catch {
+            mapped.unmap();
+            return null;
+        };
+        l.state = .read;
+        if (was == .unread) for (font.blocks(), 0..) |yes, i| if (yes) l.blocks.set(i);
+        if (font.glyphIndex(code) == 0) {
+            mapped.unmap();
+            return null;
+        }
+        l.file = same(mapped, answer.face);
+        return l.file;
+    }
+};
+
+var known_fonts: [2]Known = .{ .{}, .{} };
+
+fn findOther(code: u21, bold: bool, nth: usize) ?others_mod.File {
+    const k = &known_fonts[@intFromBool(bold)];
+    k.env = other_environ;
+    return k.find(code, bold, nth);
+}
+
+/// Every file kept mapped for other fonts, once.
+var mapped_files: [64]struct { data: []const u8, version: u64 } = undefined;
+var mapped_count: usize = 0;
+
+/// The file, or the same one if it was mapped before: several scripts may have one font. Told by its size and its
+/// start, which holds sums of all its tables.
+fn same(mapped: system.Mapped, index: u16) ?others_mod.File {
+    const data = mapped.data;
+    const version = std.hash.Wyhash.hash(data.len, data[0..@min(data.len, 512)]);
+    for (mapped_files[0..mapped_count]) |m| if (m.version == version and m.data.len == data.len) {
+        mapped.unmap();
+        return .{ .data = m.data, .index = index };
+    };
+    if (mapped_count == mapped_files.len) {
+        mapped.unmap();
+        return null;
+    }
+    mapped_files[mapped_count] = .{ .data = data, .version = version };
+    mapped_count += 1;
+    return .{ .data = data, .index = index };
 }
 
 /// Collects a late `fc-match` when it ends, on a thread of its own that only waits: nobody asks for the emoji font
@@ -485,13 +739,23 @@ const Ask = struct {
     /// Readable once it has exited; -1 where pidfds are refused (a seccomp filter).
     exited: sys.fd_t = -1,
 
+    /// Asks for the best font.
     fn start(env: sys.Environ, pat: [:0]const u8) Ask {
+        // The face's index and its file: an index above 0 is a face of a collection.
+        return run(env, &.{ "fc-match", "-f", "%{index}:%{family[0]}:%{file}", pat });
+    }
+
+    /// Asks for all fonts, the best first, without those that add no character to the ones before.
+    fn startAll(env: sys.Environ, pat: [:0]const u8) Ask {
+        return run(env, &.{ "fc-match", "-s", "-f", "%{index}::%{file}\\n", pat });
+    }
+
+    fn run(env: sys.Environ, args: []const [*:0]const u8) Ask {
         const program = spawn.onPath(env, "fc-match") orelse return .{};
         var fds: [2]sys.fd_t = undefined;
         _ = sys.check(linux.pipe2(&fds, .{ .CLOEXEC = true })) catch return .{};
         defer sys.close(fds[1]);
-        // The face's index and its file: an index above 0 is a face of a collection.
-        const pid = spawn.spawn(program.z(), &.{ "fc-match", "-f", "%{index}:%{family[0]}:%{file}", pat }, .{ .environ = env, .stdout = fds[1] }) catch {
+        const pid = spawn.spawn(program.z(), args, .{ .environ = env, .stdout = fds[1] }) catch {
             sys.close(fds[0]);
             return .{};
         };
@@ -502,12 +766,23 @@ const Ask = struct {
     /// exit seen) is left running and put in `loaded.late`. Its path goes to `paths`; without room
     /// there it isn't kept.
     fn finish(a: Ask, wanted: Wanted, deadline: u64, loaded: *Loaded, paths: *std.Io.Writer) ?Found {
+        var buf: [4200]u8 = undefined;
+        const answer_ = Answer.of(a.answer(&buf, deadline, loaded) orelse return null) orelse return null;
+        const path = sys.Path.from(answer_.file) catch return null;
+        var found: Found = .of(mapFont(path.z(), answer_.face, wanted) orelse return null, answer_.family);
+        found.index = answer_.face;
+        const at = paths.end;
+        if (paths.print("{s}\x00", .{answer_.file})) found.path = paths.buffer[at .. paths.end - 1 :0] else |_| paths.end = at;
+        return found;
+    }
+
+    /// What it wrote, in `buf`, or null: it failed, or isn't done by `deadline`.
+    fn answer(a: Ask, buf: []u8, deadline: u64, loaded: *Loaded) ?[]const u8 {
         const pid = a.pid orelse return null;
         // The reading end, until there is nothing more to read.
         var out = a.out;
         defer if (out >= 0) sys.close(out);
         defer if (a.exited >= 0) sys.close(a.exited);
-        var buf: [4200]u8 = undefined;
         var len: usize = 0;
         const exit: ?spawn.Exit = while (true) {
             const reading = out >= 0;
@@ -542,27 +817,29 @@ const Ask = struct {
             if (sys.monoNs() >= deadline) return leave(pid, loaded);
         };
         if (exit) |e| if (!e.success()) return null;
-        const line = std.mem.trim(u8, buf[0..len], " \n");
-        const index, const rest = std.mem.cutScalar(u8, line, ':') orelse return null;
-        // The low half is the face in a collection. The high half names a variable font's instance (its Bold,
-        // say); the font is set to the role's weight in any case.
-        const face: u16 = @truncate(std.fmt.parseInt(u32, index, 10) catch return null);
-        // A family may hold a colon; the path starts at the root.
-        const end = std.mem.find(u8, rest, ":/") orelse return null;
-        const got = rest[0..end];
-        const file = rest[end + 1 ..];
-        const path = sys.Path.from(file) catch return null;
-        var found: Found = .of(mapFont(path.z(), face, wanted) orelse return null, got);
-        found.index = face;
-        const at = paths.end;
-        if (paths.print("{s}\x00", .{file})) found.path = paths.buffer[at .. paths.end - 1 :0] else |_| paths.end = at;
-        return found;
+        return std.mem.trim(u8, buf[0..len], " \n");
     }
 
-    fn leave(pid: linux.pid_t, loaded: *Loaded) ?Found {
+    fn leave(pid: linux.pid_t, loaded: *Loaded) ?[]const u8 {
         loaded.late.add(pid);
         loaded.unsure = true;
         return null;
+    }
+};
+
+/// One line of what `fc-match` writes.
+const Answer = struct {
+    face: u16,
+    family: []const u8,
+    file: []const u8,
+
+    fn of(line: []const u8) ?Answer {
+        const index, const rest = std.mem.cutScalar(u8, line, ':') orelse return null;
+        // A family may hold a colon; the path starts at the root.
+        const end = std.mem.find(u8, rest, ":/") orelse return null;
+        // The low half is the face in a collection. The high half names a variable font's instance (its Bold,
+        // say); the font is set to the role's weight in any case.
+        return .{ .face = @truncate(std.fmt.parseInt(u32, index, 10) catch return null), .family = rest[0..end], .file = rest[end + 1 ..] };
     }
 };
 
@@ -1060,6 +1337,79 @@ test "a late answer for the emoji font is collected when it comes" {
         try testing.expect(sys.monoNs() < until);
         sys.sleepNs(10 * ms);
     }
+}
+
+test "letters from the desktop's fonts: the script's own first, then the list, and kept for the next start" {
+    var f: Fake = undefined;
+    // Every script but Japanese gets a font that has none of its letters.
+    try f.init(
+        \\echo "$*" >> "$D/asked"
+        \\case "$*" in
+        \\  "-s "*) printf '0::%s\n0::%s\n0::%s\n' "$D/none.ttf" "$D/L.ttf" "$D/han.otf";;
+        \\  *lang=ja*) printf '0:Han:%s' "$D/han.otf";;
+        \\  *) answer "$@";;
+        \\esac
+    );
+    defer f.deinit();
+    try f.setVar("XDG_CACHE_HOME", "/cache");
+    try f.tmp.dir.writeFile(testing.io, .{ .sub_path = "han.otf", .data = @embedFile("testing/NotoHan-subset.otf") });
+    try f.tmp.dir.writeFile(testing.io, .{ .sub_path = "L.ttf", .data = inter_bold });
+    const first = mapped_count;
+    defer for (mapped_files[first..mapped_count]) |m| (system.Mapped{ .data = @alignCast(m.data) }).unmap();
+    defer mapped_count = first;
+    for (0..2) |start| {
+        // Each start is a program of its own, and maps the files again.
+        const k = try testing.allocator.create(Known);
+        defer testing.allocator.destroy(k);
+        k.* = .{ .env = f.env() };
+        // Japanese has a font, which the list has too: it comes once.
+        const kana = k.find(0x3072, false, 0).?;
+        try testing.expect((try font_mod.Font.init(kana.data)).glyphIndex(0x3072) != 0);
+        try testing.expect(k.find(0x3072, false, 1) == null);
+        // The best font of this script hasn't the letter, but one of the list does.
+        const han_ = k.find(0x6f22, false, 0).?;
+        try testing.expectEqual(kana.data.ptr, han_.data.ptr);
+        // No script of its own, and nobody has it.
+        try testing.expect(k.find(0x2603, false, 0) == null and k.find(0x905, false, 0) == null and k.find(0x3fffe, false, 0) == null);
+        // A letter of the font that was only looked at: it is mapped again, and stays.
+        try testing.expectEqual(0, try f.mappings("L.ttf"));
+        try testing.expect(k.find('é', false, 0) != null);
+        try testing.expectEqual(1, try f.mappings("L.ttf"));
+        const asked = try f.tmp.dir.readFileAlloc(testing.io, "asked", testing.allocator, .unlimited);
+        defer testing.allocator.free(asked);
+        // Japanese, Chinese, all, and Hindi; and nothing more the second time.
+        errdefer std.debug.print("start {d}: {s}\n", .{ start, asked });
+        try testing.expectEqual(4, std.mem.count(u8, asked, "\n"));
+        try testing.expect(std.mem.find(u8, asked, "lang=zh-cn") != null);
+        for (mapped_files[first..mapped_count]) |m| (system.Mapped{ .data = @alignCast(m.data) }).unmap();
+        mapped_count = first;
+    }
+}
+
+test "a hung fc-match costs one wait for a script, and one for the list" {
+    var f: Fake = undefined;
+    try f.init("exec sleep 5");
+    defer f.deinit();
+    const k = try testing.allocator.create(Known);
+    defer testing.allocator.destroy(k);
+    k.* = .{ .env = f.env() };
+    const start = sys.monoNs();
+    for (0..50) |i| try testing.expect(k.find(@intCast(0x4e00 + i), false, 0) == null);
+    const took = sys.monoNs() - start;
+    try testing.expect(took >= 2 * emoji_limit_ns and took < 2 * emoji_limit_ns + 2 * std.time.ns_per_s);
+}
+
+test "Chinese characters are written as the person's language has them" {
+    var block: [1:null]?[*:0]const u8 = .{null};
+    const env: sys.Environ = .{ .block = &block };
+    for ([_][2][:0]const u8{ .{ "LANG=en_US.UTF-8", "zh-cn" }, .{ "LANG=ja_JP.UTF-8", "ja" }, .{ "LC_ALL=zh_TW.UTF-8", "zh-tw" }, .{ "LANG=zh_HK", "zh-hk" }, .{ "LC_CTYPE=ko_KR", "ko" }, .{ "LANG=zh_CN", "zh-cn" } }) |case| {
+        block[0] = case[0].ptr;
+        try testing.expectEqualStrings(case[1], langOf(env, 0x6f22).?);
+    }
+    try testing.expectEqualStrings("hi", langOf(env, 0x928).?);
+    try testing.expectEqualStrings("ar", langOf(env, 0xfefc).?);
+    try testing.expect(langOf(env, 'a') == null and langOf(env, 0x2192) == null and langOf(env, 0xfeff) == null);
+    for (scripts[0 .. scripts.len - 1], scripts[1..]) |a, b| try testing.expect(a.first <= a.last and a.last < b.first);
 }
 
 test "the program has one emoji font, and asking for it looks for nothing" {

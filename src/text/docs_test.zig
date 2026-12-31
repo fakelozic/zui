@@ -51,6 +51,21 @@ fn withEmoji(bytes: []const u8, environ: os.Environ) !text.Fonts {
 }
 // end-snippet
 
+// snippet: others
+/// The app's fonts, with the desktop's for letters they lack.
+fn withOthers(bytes: []const u8, environ: os.Environ) !text.Fonts {
+    var fonts: text.Fonts = .{};
+    _ = try fonts.add(bytes);
+    fonts.others = text.desktop.others(environ);
+    return fonts;
+}
+// end-snippet
+
+comptime {
+    // Compiled, never run: the letters of this machine's fonts would then be known to every other test.
+    _ = &withOthers;
+}
+
 test "docs: the desktop's emoji in one line" {
     const fonts = try withEmoji(@embedFile("inter_medium"), .empty);
     // No emoji, so no font is looked for.

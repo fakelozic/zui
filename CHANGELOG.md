@@ -5,6 +5,15 @@ Every change an app might notice, newest first. Breaking changes say how to migr
 
 ## 0.2.0-dev (unreleased)
 
+- Letters the app's font doesn't have come from the desktop's fonts, with one line:
+  `fonts.others = zui.text.desktop.others(environ)`. Chinese, Japanese, Korean, Thai, symbols and more are drawn instead of boxes,
+  bold where the text is bold; `text.Others` takes fonts of the app's own. Without the line all is as before. Arabic, Hebrew and
+  Hindi letters are drawn too, but not yet joined or in their right order. See docs/concepts/text.md and the `names` example.
+- Fonts with PostScript outlines (`.otf`, and `CFF2` ones with weights) work wherever a font does.
+- `text.wrap`, and with it `Ui`'s labels, also breaks lines between Chinese and Japanese characters.
+- **Migration** — `text.Placed` has one more field, `other`: an app that draws the glyphs of a `text.Pen` itself takes those above 0 from
+  `Others.face(other)`. A font file may be 128 MB now, not 16.
+- Drawing text is 1% faster.
 - `Ui.textField` and `TextField`: one line people type in, with what they expect of one. Clicks, drags, double and triple clicks,
   Shift with a click, the clipboard, undo, and long text that moves along with the caret. `Ui.textFieldAt` puts one in a place of
   the app's, `Options.look` gives it other colours. `zui.run` brings the clipboard and shows a caret as the pointer with

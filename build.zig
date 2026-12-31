@@ -102,7 +102,7 @@ pub fn build(b: *std.Build) void {
     text.addAnonymousImport("inter_variable", .{ .root_source_file = b.path("assets/fonts/InterVariable.ttf") });
     // `zig build fuzz-text --fuzz=1M`: the TrueType parser's coverage-guided fuzz test, on the
     // LLVM backend for the same reason as `fuzz-wl`.
-    const fuzz_text = b.addTest(.{ .name = "fuzz-text", .root_module = text, .filters = &.{ "fuzz: TrueType parser", "fuzz: variable font tables", "fuzz: emoji font tables" }, .use_llvm = true });
+    const fuzz_text = b.addTest(.{ .name = "fuzz-text", .root_module = text, .filters = &.{ "fuzz: TrueType parser", "fuzz: variable font tables", "fuzz: emoji font tables", "fuzz: PostScript outlines" }, .use_llvm = true });
     b.step("fuzz-text", "Fuzz the TrueType parser (add --fuzz=1M)").dependOn(&b.addRunArtifact(fuzz_text).step);
 
     // ── surface (and Loop) ───────────────────────────────────────────────────────────────────────
@@ -248,7 +248,7 @@ pub fn build(b: *std.Build) void {
     const examples = b.step("examples", "Build the examples into zig-out/bin");
     b.getInstallStep().dependOn(examples);
     const test_examples = b.step("test-examples", "Run the examples' tests");
-    inline for (.{ "hello", "probe", "counter", "typography", "motion", "curves", "layout", "controls", "list", "form", "strips" }) |name| {
+    inline for (.{ "hello", "probe", "counter", "typography", "motion", "curves", "layout", "controls", "list", "form", "names", "strips" }) |name| {
         const module = b.createModule(.{
             .root_source_file = b.path("examples/" ++ name ++ "/main.zig"),
             .target = ctx.target,

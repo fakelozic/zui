@@ -360,6 +360,10 @@ pub const Maker = struct {
                 x = @round((t.x + p.x + place.left) * k);
                 y = @round(place.down * k);
                 break :blk try m.emoji(font, place.size * k, p.glyph, t.color, words) orelse continue;
+            } else if (p.other != 0) blk: {
+                const other = pen.others.?.face(p.other);
+                const its: text.GlyphCache.Sized = .of(text.Others.id(p.other), other, px);
+                break :blk try m.letter(&its, p.glyph, @truncate(@as(u32, @bitCast(quarters))), words) orelse continue;
             } else try m.letter(&sized, p.glyph, @truncate(@as(u32, @bitCast(quarters))), words) orelse continue;
             x += @floatFromInt(which.left);
             y += @floatFromInt(which.top);
