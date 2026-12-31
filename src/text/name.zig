@@ -9,9 +9,10 @@
 //! https://learn.microsoft.com/en-us/typography/opentype/spec/name
 
 const std = @import("std");
+const read = @import("bytes.zig");
 
 /// The family, in UTF-8, in `buf` (cut at a whole character when it doesn't fit), or null when
-/// the font has no usable `name` table. A control character shows as `?`.
+/// the font has no usable `name` table. Of a collection, the first face's. A control character shows as `?`.
 pub fn family(data: []const u8, buf: []u8) ?[]const u8 {
     const name = table(data, "name") orelse return null;
     const count = int(u16, name, 2) orelse return null;
@@ -69,9 +70,10 @@ const Record = struct {
 
 /// The table tagged `tag`, or null.
 fn table(data: []const u8, tag: *const [4]u8) ?[]const u8 {
-    const count = int(u16, data, 4) orelse return null;
+    const face = read.faceAt(data, 0) catch return null;
+    const count = int(u16, data, face + 4) orelse return null;
     for (0..count) |i| {
-        const at = 12 + i * 16;
+        const at = face + 12 + i * 16;
         const t = if (at + 4 <= data.len) data[at..][0..4] else return null;
         if (!std.mem.eql(u8, t, tag)) continue;
         const offset = int(u32, data, at + 8) orelse return null;

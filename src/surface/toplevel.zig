@@ -261,8 +261,7 @@ pub const Toplevel = struct {
         t.toplevel = try p.xdg_surface.get_toplevel(c, t.xdg_surface);
         if (options.title.len > 0) try p.xdg_toplevel.set_title(c, t.toplevel, options.title);
         if (options.app_id.len > 0) try p.xdg_toplevel.set_app_id(c, t.toplevel, options.app_id);
-        if (options.min_size) |m| try p.xdg_toplevel.set_min_size(c, t.toplevel, @intCast(m[0]), @intCast(m[1]));
-        if (options.max_size) |m| try p.xdg_toplevel.set_max_size(c, t.toplevel, @intCast(m[0]), @intCast(m[1]));
+        try t.sendLimits(@splat(.{ 0, 0 }));
         if (d.decorations != 0) {
             t.decoration = try p.zxdg_decoration_manager_v1.get_toplevel_decoration(c, d.decorations, t.toplevel);
             const mode = switch (options.decorations) {
@@ -522,17 +521,37 @@ pub const Toplevel = struct {
     /// Sets the window's smallest logical size, without the margin (null: none). Applies at the
     /// next commit.
     pub fn setMinSize(t: *Toplevel, min: ?[2]u32) Error!void {
+        const before = t.limits();
         t.min_size = min;
-        const m = min orelse [2]u32{ 0, 0 };
-        try p.xdg_toplevel.set_min_size(&t.surface.display.conn, t.toplevel, @intCast(m[0]), @intCast(m[1]));
+        try t.sendLimits(before);
     }
 
-    /// Sets the window's largest logical size, without the margin (null: none). Applies at the
-    /// next commit.
+    /// Sets the window's largest logical size, without the margin (null: none). Where it is below the
+    /// smallest, the smallest counts. Applies at the next commit.
     pub fn setMaxSize(t: *Toplevel, max: ?[2]u32) Error!void {
+        const before = t.limits();
         t.max_size = max;
-        const m = max orelse [2]u32{ 0, 0 };
-        try p.xdg_toplevel.set_max_size(&t.surface.display.conn, t.toplevel, @intCast(m[0]), @intCast(m[1]));
+        try t.sendLimits(before);
+    }
+
+    /// The smallest and the largest size as the compositor may hear them: it ends an app whose largest size is
+    /// below its smallest.
+    fn limits(t: *const Toplevel) [2][2]i32 {
+        var out: [2][2]i32 = undefined;
+        for (0..2) |i| {
+            const least = @min(if (t.min_size) |m| m[i] else 0, surface_mod.max_side);
+            const most = @min(if (t.max_size) |m| m[i] else 0, surface_mod.max_side);
+            out[0][i] = @intCast(least);
+            out[1][i] = @intCast(if (most == 0) 0 else @max(most, least));
+        }
+        return out;
+    }
+
+    fn sendLimits(t: *Toplevel, before: [2][2]i32) Error!void {
+        const c = &t.surface.display.conn;
+        const now = t.limits();
+        if (!std.meta.eql(now[0], before[0])) try p.xdg_toplevel.set_min_size(c, t.toplevel, now[0][0], now[0][1]);
+        if (!std.meta.eql(now[1], before[1])) try p.xdg_toplevel.set_max_size(c, t.toplevel, now[1][0], now[1][1]);
     }
 
     /// Changes the window's logical size on the app's own account, without the margin (a

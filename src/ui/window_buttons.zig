@@ -41,7 +41,8 @@ pub const WindowButtons = struct {
         return side + n * wide + (n - 1) * gap;
     }
 
-    /// Where one is. Null: this window hasn't got it, or it is too narrow and keeps the more important ones.
+    /// Where one is. Null: this window hasn't got it, or it is too narrow and keeps the more important ones, or the bar is
+    /// too low for any.
     pub fn at(b: *const WindowButtons, which: Button) ?Rect {
         const place: f32 = switch (which) {
             .close => 0,
@@ -50,7 +51,7 @@ pub const WindowButtons = struct {
         };
         const x = b.width - side - wide - place * (wide + gap);
         const h = @min(tall, b.high - 4);
-        return if (x < 0) null else .{ .x = x, .y = @round((b.high - h) / 2), .w = wide, .h = h };
+        return if (x < 0 or !(h > 0)) null else .{ .x = x, .y = @round((b.high - h) / 2), .w = wide, .h = h };
     }
 
     /// The part of the bar where a click means this one.
@@ -150,6 +151,10 @@ test "where they are, and that the corner is the last one's" {
     try testing.expectEqual(null, b.under(380, 36));
     const narrow: WindowButtons = .{ .width = 70 };
     try testing.expect(narrow.at(.minimize) == null and narrow.at(.maximize) != null and narrow.under(1, 5) == null);
+    for ([_]f32{ 0, 2, 4 }) |high| {
+        const low: WindowButtons = .{ .width = 400, .high = high };
+        try testing.expect(low.at(.close) == null and low.reach(.close) == null and low.under(399, 0) == null);
+    }
     const small: WindowButtons = .{ .width = 400, .can_grow = false };
     try testing.expectEqual(null, small.at(.maximize));
     try testing.expectEqual(b.at(.maximize), small.at(.minimize));

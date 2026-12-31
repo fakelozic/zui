@@ -7,9 +7,9 @@ const std = @import("std");
 /// The one way a font can be wrong.
 pub const Error = error{BadFont};
 
-/// Where the table `tag` starts, in a file of one font.
+/// Where the table `tag` starts, in a file of one font, or for the first face of a collection.
 pub fn table(data: []const u8, tag: *const [4]u8) Error!usize {
-    return tableOf(data, 0, tag);
+    return tableOf(data, try faceAt(data, 0), tag);
 }
 
 /// Where the list of tables is for face `index` of a file: a file of one font has it at the start, and a

@@ -216,16 +216,16 @@ pub fn build(b: *std.Build) void {
     test_measure.has_side_effects = true;
     b.step("test-measure", "Check measurement accuracy and report comparisons headlessly").dependOn(&test_measure.step);
 
-    // `zig build painter`: the program that has the card and paints for every app (docs/concepts/gpu.md). Always with its
-    // checks on, whatever the rest is built with: `tools/painter.zig` refuses to compile without them.
+    // `zig build painter`: the program that has the card and paints for every app (docs/concepts/gpu.md). It
+    // refuses to compile without its checks (`gpu.Painter`).
     const painter = b.addExecutable(.{ .name = "zui-painter", .root_module = b.createModule(.{
         .root_source_file = b.path("tools/painter.zig"),
         .target = ctx.target,
-        .optimize = if (ctx.optimize == .debug) .debug else .safe,
+        .optimize = ctx.optimize,
         .link_libc = true,
         .imports = &.{.{ .name = "zui", .module = zui }},
     }) });
-    b.step("painter", "Build zui-painter into zig-out/bin (with -Doptimize=ReleaseSafe; always with its checks on)").dependOn(&b.addInstallArtifact(painter, .{}).step);
+    b.step("painter", "Build zui-painter into zig-out/bin (with -Doptimize=ReleaseSafe: not without its checks)").dependOn(&b.addInstallArtifact(painter, .{}).step);
 
     // `zig build test-card`: the painter on this computer's GPU, against the canvas. Skips itself without one.
     const card_options = b.addOptions();

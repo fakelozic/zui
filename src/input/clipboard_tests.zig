@@ -932,3 +932,25 @@ test "out of memory: a copy that fails leaves the clipboard as it was" {
     try b.pump();
     try testing.expect(b.clip.has(.uris));
 }
+
+test "after `clear` there is nothing, also before the compositor says so, and what another app copied is left" {
+    var b: Bench = undefined;
+    try b.init(.{});
+    defer b.deinit();
+    try b.clip.copy(.{ .text = "mine" }, 1);
+    // As a compositor does, our own is offered to us too.
+    try b.send(struct {
+        fn go(comp: *Compositor, mark: []const u8) anyerror!void {
+            const keep = comp.selected;
+            comp.selected = 0;
+            try comp.offerSelection(&.{ "text/plain", mark });
+            comp.selected = keep;
+        }
+    }.go, .{&b.clip.mark});
+    try testing.expect(b.clip.has(.text));
+    try b.clip.clear(3);
+    try testing.expect(!b.clip.has(.text));
+    try testing.expectEqual(.none, std.meta.activeTag(try b.clip.paste(.text, 64)));
+    try b.pump();
+    try testing.expect(!b.clip.has(.text));
+}

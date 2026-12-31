@@ -349,3 +349,42 @@ test "addMeasured adds exactly what addText adds: whole, cut, too narrow, and at
     // All three answers came up.
     try testing.expect(cuts > 50 and nothings > 50);
 }
+
+test "numbers that make no sense never stop a text: size, place, width, spacing, scale" {
+    const testing = std.testing;
+    var fonts: layout.Fonts = .{};
+    _ = try fonts.add(@embedFile("inter_medium"));
+    var cache: cache_mod.GlyphCache = try .init(testing.allocator, .{});
+    defer cache.deinit();
+    var r: Renderer = .{ .fonts = &fonts, .cache = &cache };
+    var l: draw.List = .init(testing.allocator);
+    defer l.deinit();
+    var px: [160 * 60]u32 = undefined;
+    const odd = [_]f32{ std.math.nan(f32), std.math.inf(f32), -std.math.inf(f32), 0, -1, 1e-30, 0.01, 3000, 3e9, -3e9, 1e30, -1e30, 2147483648 };
+    var prng: std.Random.DefaultPrng = .init(testing.random_seed);
+    const rnd = prng.random();
+    const Pick = struct {
+        fn one(q: std.Random, usual: f32) f32 {
+            return if (q.uintLessThan(u8, 4) == 0) odd[q.uintLessThan(usize, odd.len)] else usual * q.float(f32);
+        }
+    };
+    const words = "Sæt 12:07 \u{2764} a\u{301}b";
+    for (0..600) |_| {
+        const style: layout.Style = .{ .size = Pick.one(rnd, 30), .spacing = Pick.one(rnd, 1), .tabular = rnd.boolean() };
+        const most: ?f32 = if (rnd.boolean()) Pick.one(rnd, 100) else null;
+        const x = Pick.one(rnd, 40);
+        const y = Pick.one(rnd, 30);
+        const scale: draw.Scale = .{ .per120 = ([_]u32{ 120, 150, 360 })[rnd.uintLessThan(usize, 3)] };
+        var c: draw.Canvas = .init(&px, 160, 60, .argb8888, scale);
+        _ = r.drawText(&c, style, x, y, .white, words, most);
+        l.reset();
+        _ = try addText(&l, &fonts, style, x, y, .white, words, most);
+        for (l.commands.items) |*cmd| cmd.text.moving = rnd.boolean();
+        draw.replayAll(&c, &l, .{ .text = r.textRenderer() });
+        _ = layout.measure(&fonts, style, words);
+        _ = layout.ink(&fonts, style, words);
+        _ = layout.fit(&fonts, style, words, most orelse 10);
+        var lines: [8][]const u8 = undefined;
+        _ = layout.wrap(&fonts, style, words, most orelse 10, &lines);
+    }
+}

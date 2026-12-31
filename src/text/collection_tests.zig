@@ -93,3 +93,31 @@ test "a damaged collection is an error or a font, never a crash" {
     }
     for (0..24) |len| try testing.expectError(error.BadFont, font_mod.Font.initFace(both[0..len], 1));
 }
+
+test "the first face of a collection says its name and its axes, and takes a weight" {
+    const variable = @embedFile("inter_variable");
+    const name = @import("name.zig");
+    const both = try make(testing.allocator, &.{ variable, medium });
+    defer testing.allocator.free(both);
+    var buf: [2][64]u8 = undefined;
+    try testing.expectEqualStrings(name.family(variable, &buf[0]).?, name.family(both, &buf[1]).?);
+    try testing.expectEqualDeep(try @import("variable.zig").axes(variable), try @import("variable.zig").axes(both));
+    var fonts: layout.Fonts = .{};
+    _ = try fonts.addVariable(both, &.{.wght(650)});
+    _ = try fonts.addVariable(variable, &.{.wght(650)});
+    _ = try fonts.addFace(both, 1);
+    const got = fonts.get(0);
+    const alone = fonts.get(1);
+    try testing.expectEqual(650, got.font.weight);
+    for ("AVTo.7") |a| {
+        const g = got.font.glyphIndex(a);
+        try testing.expectEqual(alone.font.advance(g), got.font.advance(g));
+    }
+    // The second has no axes, and must not become the first.
+    try testing.expectError(error.NotVariable, fonts.vary(2, &.{.wght(650)}));
+    try testing.expectEqual(500, fonts.get(2).font.weight);
+    // Nor has the first of two that don't vary.
+    const plain = try make(testing.allocator, &.{ medium, variable });
+    defer testing.allocator.free(plain);
+    try testing.expectError(error.NotVariable, fonts.addVariable(plain, &.{.wght(650)}));
+}

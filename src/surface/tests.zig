@@ -417,6 +417,39 @@ test "a resize proposal is clamped to the minimum and maximum, and damages every
     try h.finish();
 }
 
+test "the compositor never hears of a largest size below the smallest, for which it would end the app" {
+    var h: Harness = .{};
+    try h.start();
+    defer h.finish() catch {};
+    var t: Toplevel = undefined;
+    try t.init(&h.display, .{ .size = .{ 400, 300 }, .min_size = .{ 500, 150 }, .max_size = .{ 450, 0 } });
+    defer t.deinit();
+    _ = try h.pump(&t);
+    const id = t.surface.id;
+    const Limits = [2][2]i32;
+    const Check = struct {
+        fn now(harness: *Harness, top: *Toplevel, want: Limits) !void {
+            top.surface.damage_all = true;
+            _ = try drawFrame(top, 0xff111111);
+            try harness.sync();
+            const s = harness.comp.surface(top.surface.id).?;
+            try testing.expectEqual(want, Limits{ s.min_size, s.max_size });
+            _ = try harness.pump(top);
+        }
+    };
+    try testing.expectEqual(Limits{ .{ 500, 150 }, .{ 500, 0 } }, Limits{ h.comp.surface(id).?.min_size, h.comp.surface(id).?.max_size });
+    // Raised past the largest, and back: the largest is what the app said again.
+    try t.setMaxSize(.{ 800, 600 });
+    try t.setMinSize(.{ 900, 100 });
+    try Check.now(&h, &t, .{ .{ 900, 100 }, .{ 900, 600 } });
+    try t.setMinSize(.{ 100, 100 });
+    try Check.now(&h, &t, .{ .{ 100, 100 }, .{ 800, 600 } });
+    // More than a window can have.
+    try t.setMaxSize(.{ std.math.maxInt(u32), 700 });
+    try Check.now(&h, &t, .{ .{ 100, 100 }, .{ 32768, 700 } });
+    try h.finish();
+}
+
 test "a floating window picks its own new size; maximized, only the size it floats at next" {
     var h: Harness = .{};
     try h.start();

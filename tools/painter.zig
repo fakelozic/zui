@@ -15,11 +15,6 @@ const os = zui.os;
 const sys = os.sys;
 const linux = sys.linux;
 
-comptime {
-    // Every index and every sum is checked in here, whatever else is built for speed.
-    if (!std.debug.runtime_safety) @compileError("build zui-painter with -Doptimize=ReleaseSafe: it reads what other programs write");
-}
-
 pub const std_options: std.Options = .{ .signal_stack_size = os.signal_stack_size };
 
 const idle_ns = 30 * std.time.ns_per_s;

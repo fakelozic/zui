@@ -14,6 +14,7 @@
 //! program that does.
 
 const std = @import("std");
+const builtin = @import("builtin");
 const os = @import("os");
 const draw = @import("draw");
 const talk = @import("talk.zig");
@@ -80,6 +81,8 @@ inline fn callsNamed(comptime names: []const u8) []const linux.SYS {
 
 /// Paints for every app that connects, on one thread.
 pub fn Painter(comptime Hand: type) type {
+    // Here, where it reads what other programs write: a program's own mode says nothing about this module's.
+    if (!builtin.is_test and !builtin.mode.runtimeSafety()) @compileError("build the painter with -Doptimize=ReleaseSafe: it reads what other programs write");
     return struct {
         gpa: std.mem.Allocator,
         hand: *Hand,

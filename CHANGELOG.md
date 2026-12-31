@@ -5,6 +5,17 @@ Every change an app might notice, newest first. Breaking changes say how to migr
 
 ## 0.2.0-dev (unreleased)
 
+- After `Clipboard.clear` there is nothing to paste at once; for a moment it still said that there was text.
+- `text.Field` takes its own words back (`put`, `set` with a part of `text`). They could come out as garbage.
+- A font file with several fonts in it says its name and its axes, and its first font takes a weight (`Fonts.addVariable`).
+  Before it had neither.
+- The program that looks for the emoji font is collected when it was too slow to be waited for.
+- A list that loses 64 rows or more at once glides on; before it stood on whole pixels for one picture.
+- A window one or a few pixels wide no longer claims that its cut corners are solid.
+- `WindowButtons.at` and `reach` give null in a bar of 4 pixels or less, where a button had no or a negative height.
+- A smallest window size above the largest no longer ends the app: the smallest counts (`Toplevel.setMinSize`, `setMaxSize`).
+- `zig build painter` refuses to build without its checks in every part, not only in its own file. **Migration** — build it
+  with `-Doptimize=ReleaseSafe`, as before; `ReleaseFast` is an error now.
 - The `strips` example: a list that the desktop scrolls, for large windows. At 4K a step takes 2.3 ms of processor time instead
   of 11 to 13 in ryo-cage, and less memory. zui itself is as before. See docs/research-2026-12-31-strips.md.
 - `surface.testing.Compositor` knows subsurfaces: with `screens` it puts a window together from them, so that a test can

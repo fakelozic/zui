@@ -15,6 +15,7 @@ const std = @import("std");
 const builtin = @import("builtin");
 const font_mod = @import("font.zig");
 const variable = @import("variable.zig");
+const read = @import("bytes.zig");
 const unicode = @import("unicode.zig");
 const memo = @import("memo.zig");
 const emoji_mod = @import("emoji.zig");
@@ -180,6 +181,8 @@ pub const Fonts = struct {
     pub fn vary(f: *Fonts, id: FaceId, settings: []const variable.Coordinate) variable.Error!void {
         const face = &f.faces[if (id < f.count) id else 0];
         std.debug.assert(f.count > 0);
+        // Only the first face of a collection can be made to vary.
+        if (face.font.face != try read.faceAt(face.font.data, 0)) return error.NotVariable;
         // The kerning tables are where they were: only the instance changes.
         const font: Font = try .initVariable(face.font.data, settings);
         // What is remembered of an instance goes with it. Asked for again each frame, it hasn't

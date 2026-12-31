@@ -1029,3 +1029,75 @@ test "damage: reordering long lists finds overlaps across runs and in the short 
         }
     }
 }
+
+test "numbers that make no sense never stop a picture, in any command" {
+    const gpa = testing.allocator;
+    const nan = std.math.nan(f32);
+    const inf = std.math.inf(f32);
+    const odd = [_]f32{ nan, inf, -inf, 0, -0.0, -1, -40, 1e-40, 1e-9, 3e9, -3e9, 1e20, -1e20, std.math.floatMax(f32), -std.math.floatMax(f32), 16384.5, 2147483648, -2147483904 };
+    const Pick = struct {
+        rnd: std.Random,
+        wild: u8,
+        fn n(p: @This(), usual: f32) f32 {
+            if (p.rnd.uintLessThan(u8, 100) < p.wild) return odd[p.rnd.uintLessThan(usize, odd.len)];
+            return usual * p.rnd.float(f32) * 1.5;
+        }
+        fn rect(p: @This()) Rect {
+            return .{ .x = p.n(60) - 10, .y = p.n(40) - 10, .w = p.n(60), .h = p.n(40) };
+        }
+        fn color(p: @This()) Color {
+            return .{ .r = p.n(1), .g = p.n(1), .b = p.n(1), .a = p.n(1) };
+        }
+        fn e(p: @This()) f32 {
+            return if (p.rnd.boolean()) 5 else p.n(5);
+        }
+    };
+    var prng: std.Random.DefaultPrng = .init(testing.random_seed);
+    const pixels = try gpa.alloc(u32, 160 * 120);
+    defer gpa.free(pixels);
+    const picture: [64]u32 = @splat(0xff204060);
+    const near: [64]u8 = @splat(200);
+    const cache = try gpa.create(canvas_mod.PaintCache);
+    defer gpa.destroy(cache);
+    cache.* = .{};
+    var damage: damage_mod.Damage = .init(gpa);
+    defer damage.deinit();
+    var glide: @import("glide.zig").Glide = .init(gpa);
+    defer glide.deinit();
+    var l: List = .init(gpa);
+    defer l.deinit();
+    for (0..@as(usize, if (@import("builtin").mode == .debug) 100 else 4000)) |round| {
+        const p: Pick = .{ .rnd = prng.random(), .wild = if (round % 2 == 0) 8 else 40 };
+        l.reset();
+        for (0..6) |i| {
+            try l.element(i);
+            switch (p.rnd.uintLessThan(u8, 9)) {
+                0, 1 => try l.box(p.rect(), .{ .radius = p.n(12), .exponent = p.e(), .fill = p.color(), .border = .{ .width = p.n(2), .color = p.color(), .bottom = if (p.rnd.boolean()) p.color() else null, .over = p.rnd.boolean() } }, if (p.rnd.boolean()) .{ .dx = p.n(4), .dy = p.n(8), .blur = p.n(16), .spread = p.n(3), .color = p.color() } else null),
+                2 => {
+                    var g: canvas_mod.Gradient = .{ .rect = p.rect(), .radius = p.n(12), .exponent = p.e(), .angle = p.n(360), .stop_count = p.rnd.uintLessThan(u8, 5) };
+                    for (&g.stops) |*s| s.* = .{ .at = p.n(1), .color = p.color() };
+                    try l.gradient(g);
+                },
+                3 => try l.image(.{ .rect = p.rect(), .radius = p.n(8), .exponent = p.e(), .image = .{ .pixels = &picture, .width = 8, .height = 8 }, .opacity = p.n(1) }),
+                4, 5 => {
+                    const style: list_mod.PathStyle = .{ .fill = p.color(), .stroke = p.color(), .stroke_width = p.n(3), .closed = p.rnd.boolean(), .sharp = p.n(1) };
+                    if (p.rnd.boolean()) {
+                        try l.svg(p.rect(), .{ p.n(16), p.n(16) }, "M4 6h5a1 1 0 0 1 1 1v5L2 2C1 1 5 5 9 1Z", style);
+                    } else {
+                        const points = [_][2]f32{ .{ p.n(16), p.n(16) }, .{ p.n(16), p.n(16) }, .{ p.n(16), p.n(16) } };
+                        try l.path(p.rect(), .{ 16, 16 }, &.{&points}, style);
+                    }
+                },
+                6 => try l.dithered(p.rect(), if (p.rnd.boolean()) .{ .wipe = .{ .t = p.n(1), .under = p.color(), .edge = p.color(), .dot = p.n(3), .round = p.rnd.boolean(), .band = p.n(1) } } else .{ .burst = .{ .radius = p.n(8), .exponent = p.e(), .light = .{ .from = .{ p.n(60), p.n(40) }, .t = p.n(1), .color = p.color(), .dot = p.n(3), .alpha = p.n(1) } } }),
+                7 => try l.glow(p.rect(), .{ .t = p.n(1), .color = p.color(), .dot = p.n(3), .alpha = p.n(1), .gain = p.n(3) }, 8, 8, &near),
+                else => try l.pushClip(p.rect()),
+            }
+        }
+        const scale: Scale = .{ .per120 = ([_]u32{ 120, 150, 180, 360 })[p.rnd.uintLessThan(usize, 4)] };
+        glide.mark(&l, scale, true);
+        const region = try damage.compute(&l, scale, 160, 120);
+        var c: Canvas = .init(pixels, 160, 120, .argb8888, scale);
+        if (p.rnd.boolean()) c.cache = cache;
+        replay_mod.replay(&c, &l, region.items(), .{ .background = p.color() });
+    }
+}

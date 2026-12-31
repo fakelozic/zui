@@ -62,6 +62,11 @@ pub const Field = struct {
     /// Starts with `words`, its first `pick` bytes selected and the caret after them (a file's name
     /// without its ending, say). There is nothing to undo then. Without memory it is empty.
     pub fn set(f: *Field, gpa: std.mem.Allocator, words: []const u8, pick: usize) void {
+        if (f.isOwn(words)) {
+            const copy = gpa.dupe(u8, words) catch "";
+            defer gpa.free(copy);
+            return f.set(gpa, copy, pick);
+        }
         f.past.clear(gpa);
         f.undone.clear(gpa);
         f.typing = false;
@@ -70,6 +75,12 @@ pub const Field = struct {
         f.changes +%= 1;
         f.mark = 0;
         f.caret = f.whole(pick);
+    }
+
+    /// Whether `s` is part of what is typed (`text`, `picked`): it moves and goes when that changes.
+    fn isOwn(f: *const Field, s: []const u8) bool {
+        const all = f.words.allocatedSlice();
+        return s.len > 0 and @intFromPtr(s.ptr) >= @intFromPtr(all.ptr) and @intFromPtr(s.ptr) < @intFromPtr(all.ptr) + all.len;
     }
 
     /// What is selected, from and to. Both are the caret when nothing is.
@@ -92,6 +103,11 @@ pub const Field = struct {
     /// `put` in place of the bytes `r`. The caret and the mark are still where the person left them:
     /// that is what `undo` brings back.
     fn replace(f: *Field, gpa: std.mem.Allocator, r: [2]usize, s: []const u8) void {
+        if (f.isOwn(s)) {
+            const copy = gpa.dupe(u8, s) catch return;
+            defer gpa.free(copy);
+            return f.replace(gpa, r, copy);
+        }
         const len = f.words.items.len - (r[1] - r[0]) + s.len;
         if (!std.unicode.utf8ValidateSlice(s) or len > @max(most, f.words.items.len)) return;
         if (s.len == 0 and r[0] == r[1]) return;
@@ -625,4 +641,29 @@ test "field: a paste turns every kind of line break and control character into a
     defer f.deinit(gpa);
     f.paste(gpa, "a\u{85}b\u{2028}c\u{2029}d\u{9b}e\u{7f}f\u{a0}g");
     try testing.expectEqualStrings("a b c d e f\u{a0}g", f.words.items);
+}
+
+test "field: its own words can be put into it, and set, also when its memory moves" {
+    const gpa = testing.allocator;
+    var f: Field = .{};
+    defer f.deinit(gpa);
+    f.set(gpa, "ab cd", 5);
+    // All of it again behind itself, until it has moved several times.
+    for (0..6) |_| {
+        f.move(.on, .all, false);
+        f.put(gpa, f.text());
+    }
+    try testing.expectEqual(5 * 64, f.text().len);
+    for (f.text(), 0..) |c, i| try testing.expectEqual("ab cd"[i % 5], c);
+    // In front of itself: what is put in lies behind the place, and moves.
+    f.set(gpa, "one two", 0);
+    f.put(gpa, f.text()[4..]);
+    try testing.expectEqualStrings("twoone two", f.text());
+    try testing.expect(f.undo(gpa));
+    try testing.expectEqualStrings("one two", f.text());
+    f.set(gpa, f.text()[4..], 0);
+    try testing.expectEqualStrings("two", f.text());
+    // Without memory nothing changes.
+    f.put(testing.failing_allocator, f.text());
+    try testing.expectEqualStrings("two", f.text());
 }

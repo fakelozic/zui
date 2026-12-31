@@ -485,6 +485,11 @@ pub const Clipboard = struct {
         if (!c.ownThere()) return;
         try p.wl_data_device.set_selection(c.conn, c.device, 0, serial);
         c.forgetOwn();
+        // The compositor offered it back to us, and will only later say that it is gone.
+        if (c.offer(c.selection)) |o| if (o.ours) {
+            try c.drop(o.id);
+            c.selection = 0;
+        };
     }
 
     // ── dragging ─────────────────────────────────────────────────────────────────────────────

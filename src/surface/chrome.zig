@@ -204,8 +204,9 @@ pub const Chrome = struct {
         // the curve reaches `radius` in, and one more takes a device pixel that straddles it. Past
         // that every device pixel is drawn whole.
         const rim = @as(i64, @intFromFloat(@ceil(c.radius))) + 1;
-        const rows = @min(rim, @divFloor(h, 2));
-        const cols = @min(rim, @divFloor(w, 2));
+        // In a window smaller than two of them both sides look at the row or column in the middle.
+        const rows = @min(rim, @divFloor(h + 1, 2));
+        const cols = @min(rim, @divFloor(w + 1, 2));
         const per: i64 = scale.per120;
         var n: usize = 0;
         var y: i64 = 0;
@@ -537,7 +538,7 @@ test "the edges resize, the inside doesn't" {
 /// The scales the regions are tested at, in 120ths: 1, 1.25, 1.5, 2 and 2.5.
 const region_scales = [_]u32{ 120, 150, 180, 240, 300 };
 /// Window sizes for them: small ones whose corners meet, odd ones, a usual one.
-const region_sizes = [_][2]u32{ .{ 24, 21 }, .{ 61, 37 }, .{ 64, 48 }, .{ 300, 201 }, .{ 641, 427 } };
+const region_sizes = [_][2]u32{ .{ 1, 1 }, .{ 1, 10 }, .{ 9, 1 }, .{ 3, 5 }, .{ 2, 19 }, .{ 21, 7 }, .{ 24, 21 }, .{ 61, 37 }, .{ 64, 48 }, .{ 300, 201 }, .{ 641, 427 } };
 
 /// Row `y` of a region, as [x0, x1); [0, 0) when the region leaves it out.
 fn rowIn(region: []const draw.DeviceRect, y: i64) [2]i64 {

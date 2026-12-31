@@ -218,6 +218,7 @@ fn findEmojiWith(kept: *const kept_mod.Kept, env: sys.Environ, limit: u64, commo
         found = Ask.start(env, pat).finish(.pictures, sys.monoNs() + limit, &loaded, &paths);
         // Kept also when its pictures are of a kind this can't draw, so that it isn't asked for each time.
         remember(kept, &.{question}, &.{null}, &.{found});
+        for (loaded.late.pids[0..loaded.late.count]) |pid| collect(pid);
     }
     if (found) |f| {
         if (f.index == 0 and layout.EmojiFont.usable(f.mapped.data)) return f.mapped.data;
@@ -229,6 +230,17 @@ fn findEmojiWith(kept: *const kept_mod.Kept, env: sys.Environ, limit: u64, commo
         mapped.unmap();
     }
     return null;
+}
+
+/// Collects a late `fc-match` when it ends, on a thread of its own that only waits: nobody asks for the emoji font
+/// again, so nobody else would.
+fn collect(pid: linux.pid_t) void {
+    const wait = struct {
+        fn wait(p: linux.pid_t) void {
+            _ = spawn.wait(p) catch {};
+        }
+    }.wait;
+    (std.Thread.spawn(.{}, wait, .{pid}) catch return).detach();
 }
 
 /// The font a kept answer names, if its file is still the one it was.
@@ -1033,6 +1045,21 @@ test "the emoji font: fontconfig's answer, kept, or else a common file with pict
     try f.tmp.dir.writeFile(testing.io, .{ .sub_path = "E.ttf", .data = strikes });
     for (0..2) |_| try testing.expectEqualSlices(u8, strikes, find(&f, &.{}).?);
     try testing.expectEqual(fds, try openFds());
+}
+
+test "a late answer for the emoji font is collected when it comes" {
+    var f: Fake = undefined;
+    try f.init("echo $$ > \"$D/pid\"; sleep 0.3; answer \"$@\"");
+    defer f.deinit();
+    try testing.expectEqual(null, findEmojiWith(&.{}, f.env(), 100 * ms, &.{}));
+    var buf: [32]u8 = undefined;
+    const pid = try std.fmt.parseInt(linux.pid_t, std.mem.trim(u8, try f.tmp.dir.readFile(testing.io, "pid", &buf), " \n"), 10);
+    // One that ended and wasn't collected can still be sent signal 0.
+    const until = sys.monoNs() + 5000 * ms;
+    while (linux.errno(linux.syscall2(.kill, @intCast(pid), 0)) != .SRCH) {
+        try testing.expect(sys.monoNs() < until);
+        sys.sleepNs(10 * ms);
+    }
 }
 
 test "the program has one emoji font, and asking for it looks for nothing" {

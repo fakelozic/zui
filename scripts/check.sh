@@ -80,12 +80,18 @@ replays() {
     cmp "$out/a.png" "$out/b.png" && cmp "$out/a.json" "$out/b.json"
 }
 
+# It doesn't compile, and says why.
+refused() {
+    zig build painter -Doptimize=ReleaseFast 2>&1 | grep -q "error: build the painter with"
+}
+
 step "zig fmt --check" zig fmt --check build.zig src tools tests examples evals
 step "tests and motion evaluations" tests
 step "ReleaseSafe build and tests" release
 step "ThreadSanitizer" races
-# In the build it is easiest to get wrong: it never goes without its checks.
-step "the painter, built for speed" zig build painter -Doptimize=ReleaseFast
+step "the painter" zig build painter -Doptimize=ReleaseSafe
+# It reads what other programs write, so it never goes without its checks.
+step "the painter is refused without its checks" refused
 step "doccheck" zig build doccheck
 step "docsnip-check" zig build docsnip-check
 step "api-check" zig build api-check

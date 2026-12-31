@@ -74,8 +74,17 @@ pub const Glide = struct {
         const old = g.last.elements.items;
         // Lists hardly change their order: the next element is nearly always the next one then.
         var next: usize = 0;
+        // After many at once went, it is further on. Looked for as far as one walk over the whole list.
+        var left = old.len;
         for (g.now.elements.items, 0..) |e, i| {
-            const j = find(old, e.key, next) orelse continue;
+            const j = find(old, e.key, next) orelse far: {
+                const from = @min(old.len, next + near);
+                for (old[from..][0..@min(left, old.len - from)], from..) |o, at| {
+                    left -= 1;
+                    if (o.key == e.key) break :far at;
+                }
+                continue;
+            };
             next = j + 1;
             const from = g.last.places.items[old[j].first..if (j + 1 < old.len) old[j + 1].first else g.last.places.items.len];
             const end = if (i + 1 < g.now.elements.items.len) g.now.elements.items[i + 1].first else g.now.places.items.len;
@@ -123,9 +132,11 @@ pub const Glide = struct {
         return .{ .edges = .{ scale.px(r.x), scale.px(r.y), scale.px(r.right()), scale.px(r.bottom()) } };
     }
 
+    /// How far `find` looks.
+    const near = 64;
+
     /// `key` in `old`, looking from `from` on, then a little before it.
     fn find(old: []const Element, key: u64, from: usize) ?usize {
-        const near = 64;
         for (old[@min(from, old.len)..@min(from + near, old.len)], from..) |e, i| if (e.key == key) return i;
         const back = from -| near;
         for (old[back..@min(from, old.len)], back..) |e, i| if (e.key == key) return i;
@@ -190,6 +201,21 @@ test "what moves by a part of a pixel glides; whole steps, jumps, and rest are s
     try card(&l, 9, 144.2);
     g.mark(&l, .{ .per120 = 150 }, true);
     try testing.expect(!l.commands.items[0].box.moving);
+}
+
+test "what is left of a list glides on, however many went at once" {
+    for ([_]usize{ 1, 64, 65, 100, 512 }) |gone| {
+        var l: List = .init(testing.allocator);
+        defer l.deinit();
+        var g: Glide = .init(testing.allocator);
+        defer g.deinit();
+        for (0..gone + 128) |i| try card(&l, i + 1, @as(f32, @floatFromInt(i)) * 50);
+        g.mark(&l, .one, true);
+        l.reset();
+        for (gone..gone + 128) |i| try card(&l, i + 1, @as(f32, @floatFromInt(i)) * 50 + 0.4);
+        g.mark(&l, .one, true);
+        for (0..128) |i| try testing.expect(l.commands.items[3 * i].box.moving and l.commands.items[3 * i + 1].text.moving);
+    }
 }
 
 test "a box that slides one way stays on whole pixels the other way" {
