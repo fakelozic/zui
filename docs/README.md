@@ -35,7 +35,7 @@ The [changelog](../CHANGELOG.md) lists API changes and migration steps.
 | [Input](concepts/input.md) | The seat, pointer frames and drags, scrolling, keys by position or by layout (xkb), key repeat on the loop, cursor shapes, the clipboard |
 | [D-Bus](concepts/dbus.md) | The session bus without libdbus, serving an object, the portal's theme, a tray icon with a menu |
 | [Widgets](concepts/ui.md) | `Ui` and `zui.run`: the counter app, a frame, ids, keys and scopes, the button, the theme, testing a view without a window |
-| [Controls](concepts/controls.md) | Toggles and segmented choices, keyboard navigation, disabled states, sizing and testing |
+| [Controls](concepts/controls.md) | Toggles, segmented choices and sliders, keyboard navigation, disabled states, sizing and testing |
 | [Motion](concepts/motion.md) | Springs that turn round, flings, sequences, transforms, the event's time, reduced motion, replaying one instant, debugging, what it costs |
 | [Layout](concepts/layout.md) | Immediate and flexible layout, minimum sizes, alignment, baselines, clipping, hit testing and custom drawing |
 | [The GPU painter](concepts/gpu.md) | Experimental: painting on the card through one locked process, and `os.confine` |

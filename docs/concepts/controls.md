@@ -1,8 +1,8 @@
-# Controls: toggles and segmented choices
+# Controls: toggles, segmented choices and sliders
 
-Use a **toggle** for a Boolean setting and a **segmented control** to select
-one option from a short list. Your app owns the value. Pass a pointer to the
-Boolean or selected index so the control can update it.
+Use a **toggle** for a Boolean setting, a **segmented control** to select
+one option from a short list, and a **slider** for a number between two ends. Your app owns the
+value. Pass a pointer to the Boolean, selected index or number so the control can update it.
 
 ```zig
 _ = ui.toggle("Blur behind", &s.blur);
@@ -21,8 +21,8 @@ watch **Focus follows the mouse** become disabled. Choose **Bottom** to enable
 it again. **Top** stays disabled because its choice sets `.enabled = false`.
 
 The first toggle and position control use immediate layout. A flexible region
-below them contains a toggle, a wrapping description and a segmented control
-with its label hidden.
+below them contains a toggle, a wrapping description, a segmented control
+with its label hidden and a slider. The slider is off while the corners are **Square**.
 
 <!-- snippet: examples/controls/main.zig#choices -->
 ```zig
@@ -57,6 +57,9 @@ pub fn view(ui: *zui.Ui, s: *State) void {
         ui.paragraph("Windows take focus when the pointer enters them.", .{});
     }
     if (ui.segmented("Corners", &s.corner, &corners, .{ .show_label = false })) s.saves += 1;
+    // Dragged, it is true again and again: the page is drawn with the new size each time.
+    const size: zui.ui.SliderOptions = .{ .max = 24, .step = 1, .show = zui.ui.slider.whole, .enabled = s.corner == 0 };
+    if (ui.slider("Corner size", &s.radius, size)) s.saves += 1;
 }
 ```
 
@@ -67,6 +70,7 @@ pub fn view(ui: *zui.Ui, s: *State) void {
 | `toggle(label, &on)` | `*bool` | none |
 | `toggleWith(label, &on, .{ .key, .enabled })` | `*bool` | a key for a label that changes or repeats; disabled |
 | `segmented(label, &index, &choices, .{ .key, .enabled, .show_label })` | `*usize` | a key; the whole control disabled; hide its own label |
+| `slider(label, &number, .{ .min, .max, .step, .show, .width, .key, .enabled, .show_label })` | `*f32` | its two ends (0 and 1); the distance between its values; the value in words; how wide it is |
 
 A `Choice` has a `label`, an optional `key` (its id instead of the label: for translations, or
 two choices with one label) and `enabled`.
@@ -85,9 +89,30 @@ whatever is there now. Focus and hover follow each choice's id, so they stay on 
 choice when others come and go. Focus moves to the control's stop when the focused choice is
 removed.
 
+## Sliders
+
+```zig
+_ = ui.slider("Volume", &s.volume, .{ .show = zui.ui.slider.percent });
+_ = ui.slider("Corner size", &s.corner, .{ .max = 24, .step = 1, .show = zui.ui.slider.whole });
+```
+
+- A press on the rail brings the thumb there, and the drag goes on from it. A press on the thumb moves nothing.
+- The drag goes on wherever the pointer goes. Escape, a cancel, or the slider being disabled puts back the value from
+  before the press.
+- Left and Down make it less, Right and Up more: one `step`, or a hundredth of the range. Home and End go to the ends.
+- `show` writes the value after the rail: `slider.percent`, `slider.whole`, or a function of your own that turns a
+  number into words. The rail keeps its place while the number changes.
+- `width` is how wide all of it is: `.grow` for all there is, `.fixed(300)`. Without it the rail is `theme.slider_width`.
+- A value outside the range shows at the nearer end, and stays as it is until the person moves the slider.
+
+While it is dragged the call is true again and again. Show the new value each time, but wait with what is dear, such as
+writing a file, until `ui.find(.slider, "Volume").?.pressed` is false.
+
+In a narrow place the rail gives way first, down to half, then the label is cut with "…".
+
 ## Keys and pointer
 
-Both controls follow the button's rules. A press and release over the same control activate
+Toggles and segmented controls follow the button's rules. A press and release over the same control activate
 it. Enter activates it when the key goes down and ignores repeats. Space holds it down and
 activates it on release. A press dragged off, Escape, a cancel or the window losing focus
 activates nothing.
@@ -110,7 +135,7 @@ theme's) changes its colours at once, halfway: mixed, knob and track would be th
 
 ## Layout
 
-The two controls work in either layout and take input in the box where they are drawn,
+The controls work in either layout and take input in the box where they are drawn,
 under their clips. In a narrow window, a segmented control's own label is shortened with "…"
 first. Next, its choices lose padding. Its label disappears after that, and choice labels are
 shortened only last. Choices are always equal in width. In a flexible region, the control asks
@@ -119,14 +144,16 @@ shrinks in the same order. A toggle shortens its label before its switch.
 
 ## Look
 
-Both use theme tokens:
+They use theme tokens:
 
 - `track`: off switch and segmented track colours, plus labels on the track
 - `thumb`: the knob of an off switch
-- `primary`: the on switch and the picked choice
+- `primary`: the on switch, the picked choice and the part of a rail up to the thumb
+- `track.border`: the rest of a rail
 - `chosen_edge`: their edge; transparent for none
 - `focus`, `focus_width`, `disabled_text`, `disabled_fill`
-- Sizes: `switch_size`, `track_inset`, `segment_pad`, `label_gap`, `control_height`
+- Sizes: `switch_size`, `track_inset`, `segment_pad`, `label_gap`, `control_height`, `slider_width`, `slider_rail`,
+  `slider_thumb`
 - Motion: `slide_ns`
 
 `toggle.look` and `button.shade` give the same colours to an app that draws its own controls.
@@ -139,4 +166,5 @@ The headless harness finds controls by role and label:
 - `h.choice("Panel position", "Right")` returns a node with `.selected`, `.group` and `.tab_stop`.
 - `h.picked("Panel position")` returns the picked choice.
 - `h.clickToggle(...)` and `h.clickChoice(...)` click the visible part of a control.
+- `h.slider("Volume")` returns a node with `.value` and `.fraction`, and `h.slide("Volume", 0.8)` drags it there.
 - `h.repeat(.right, .{})` sends a key repeat.

@@ -1,7 +1,7 @@
-//! controls: a panel settings page with toggles and a segmented control. The first toggle and the
+//! controls: a panel settings page with toggles, segmented controls and a slider. The first toggle and the
 //! position are placed at once; below them a flexible region puts a toggle beside a paragraph that
-//! wraps, and a segmented control without its label. Every control works with the pointer and the
-//! keyboard (Tab between controls, the arrows inside the position, Space and Enter), keeps its
+//! wraps, a segmented control without its label, and a slider. Every control works with the pointer and the
+//! keyboard (Tab between controls, the arrows inside the position and on the slider, Space and Enter), keeps its
 //! state through a resize, and takes its colours from the theme.
 //!
 //! `zig build examples` builds it into zig-out/bin/controls; run it inside a Wayland session
@@ -24,6 +24,8 @@ pub const State = struct {
     panel: usize = 1,
     /// The corner shape, an index into `corners`.
     corner: usize = 0,
+    /// How round the corners are.
+    radius: f32 = 12,
     /// Times a setting changed, for a save that runs only on a change.
     saves: u32 = 0,
 };
@@ -47,7 +49,7 @@ pub fn main(init: std.process.Init) !void {
     try zui.run(init, State, &state, .{
         .app_id = "io.github.fakelozic.controls",
         .title = "Panel",
-        .size = .{ 440, 300 },
+        .size = .{ 440, 350 },
         .view = view,
     });
 }
@@ -73,6 +75,9 @@ pub fn view(ui: *zui.Ui, s: *State) void {
         ui.paragraph("Windows take focus when the pointer enters them.", .{});
     }
     if (ui.segmented("Corners", &s.corner, &corners, .{ .show_label = false })) s.saves += 1;
+    // Dragged, it is true again and again: the page is drawn with the new size each time.
+    const size: zui.ui.SliderOptions = .{ .max = 24, .step = 1, .show = zui.ui.slider.whole, .enabled = s.corner == 0 };
+    if (ui.slider("Corner size", &s.radius, size)) s.saves += 1;
 }
 // end-snippet
 
@@ -129,6 +134,24 @@ test "pointer: clicks pick and flip; the left side disables the toggle without c
         try testing.expect(!s.blur);
         try testing.expectEqual(@as(u32, 3), s.saves);
     }
+}
+
+test "the slider: dragged and with keys, and off while the corners are square" {
+    var h: Harness = undefined;
+    try h.init(testing.allocator, .{ .size = .{ 440, 350 }, .motion = false });
+    defer h.deinit();
+    var s: State = .{};
+    _ = try h.settle(view, &s);
+    try h.slide("Corner size", 0.75);
+    h.tap(.right, .{});
+    _ = try h.settle(view, &s);
+    try testing.expectEqual(@as(f32, 19), s.radius);
+    try h.clickChoice("Corners", "Square");
+    _ = try h.settle(view, &s);
+    try h.slide("Corner size", 0);
+    _ = try h.settle(view, &s);
+    try testing.expect(!(try h.slider("Corner size")).enabled);
+    try testing.expectEqual(@as(f32, 19), s.radius);
 }
 
 test "steady frames allocate nothing while the controls are used" {

@@ -5,6 +5,10 @@ Every change an app might notice, newest first. Breaking changes say how to migr
 
 ## 0.2.0-dev (unreleased)
 
+- `Ui.slider`: a number between two ends, dragged along a rail or set with the arrows, Home and End. The app keeps the number;
+  steps, the value in words and the width are options. `Harness.slider` and `Harness.slide` are for tests, `Node.value` and
+  `Node.fraction` say where it is, and a theme has `slider_width`, `slider_rail` and `slider_thumb`. See
+  docs/concepts/controls.md. **Migration** — an app that switches over every `ui.Role` has one more: `.slider`.
 - The round corners of the blur behind a window are worked out about ten times faster while it is resized: 0.13 ms instead
   of 1.7 for corners of 13 at 150%, and far more for bigger ones. The region is the same.
 - After `Clipboard.clear` there is nothing to paste at once; for a moment it still said that there was text.

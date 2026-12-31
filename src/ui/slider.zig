@@ -1,450 +1,373 @@
-//! The slider's numbers: how an `f32` the app owns maps to a place on a rail, and what a press, a
-//! drag, a key or a cancel does to it. No drawing, no layout and no input of its own: the `Ui`
-//! that owns the slider finds what was hit, holds the capture and the focus, and calls in here
-//! with the rail it drew and the action it got. Only `std` is imported, nothing allocates, and
-//! the only state is a 16-byte `Gesture` kept while the pointer holds the thumb.
-//!
-//! It is private to the UI package: no public widget is built on it yet.
-//!
-//! ## The rules
-//!
-//! - **Range.** `min` to `max`, 0 to 1 by default. Values change only through an action here,
-//!   and every action but cancel leaves a finite value inside the range (cancel puts back the
-//!   app's own value). A value the app puts outside the range is shown at the nearer end and is
-//!   left alone until the user acts on the slider; that action starts from the nearer end (so
-//!   Right on 5 in 0–1 gives 1).
-//! - **Steps.** With no `step` the pointer moves continuously. With a positive `step` the stops
-//!   are `min`, `min + step`, `min + 2·step`, … and always `max` as well, even when the range is not
-//!   a whole number of steps (0–100 by 30 stops at 0, 30, 60, 90 and 100). This lets the thumb
-//!   reach the end of its rail. Halfway between two stops goes to the upper one.
-//!   A range within one part in a million of a whole number of steps counts as whole, so
-//!   0–0.1 by 0.01 (10.0000004 steps in `f32`) has 11 stops. The tolerance is capped at
-//!   0.001 of a step so it cannot swallow a sizeable fraction of a step on a long range.
-//! - **Keys.** Increase and Decrease go to the next stop up or down, Home to `min`, End to `max`.
-//!   A key repeat moves exactly like a press. A release does nothing. With no `step` a key moves
-//!   1% of the range. Using the stop index avoids rounding drift. On the default range, a hundred
-//!   presses from 0 land on exactly 1 and 37 on exactly `0.37` (as an `f32`).
-//!   A value between stops goes to the neighbouring stop, not one step further.
-//! - **Track press.** A press on the rail outside the thumb moves the thumb's centre to the
-//!   pointer at once, and the drag goes on from there.
-//! - **Thumb press.** A press on the thumb changes nothing. The drag keeps the distance between
-//!   the pointer and the thumb's centre, so a thumb grabbed at its edge doesn't jump.
-//! - **Drag.** The value follows the pointer along the rail and stays at an end while the pointer
-//!   is past it, on either side. Each move uses the rail as it is now, so a rail that moved or
-//!   resized under a drag maps the next move by its new place. A move to the position the drag
-//!   already handled changes nothing, so a change the app made meanwhile stands until the
-//!   pointer really moves. A release is a last move: the position it carries counts, also when
-//!   press, moves and release all arrive between two frames.
-//! - **Cancel.** For Escape, loss of capture or a slider disabled during a drag, call `cancel`
-//!   with the current call's value pointer. It restores the value from before the press. If the
-//!   app changed the value since the drag last set it, or the drag never set it, cancel does
-//!   nothing. If the starting value was nonfinite, a drag that set it restores the displayed
-//!   endpoint (NaN and -inf as `min`, +inf as `max`). Escape outside a drag goes to the scope.
-//! - **Changes.** Every function that can write returns true only when the value really changed
-//!   (`==`, so 0 and -0 are the same; a NaN before is always a change).
-//! - **Disabled.** A press starts nothing, keys and moves change nothing. Cancel still undoes a
-//!   drag, so an owner that disables a slider mid-drag calls `cancel`.
-//!
-//! ## Invalid input
-//!
-//! | Input | What happens |
-//! | --- | --- |
-//! | `min` or `max` NaN or infinite | The slider is inert: nothing is ever written, `fraction` is 0, `at` and `bounds` are null. |
-//! | `max < min` | The range is just `min`. |
-//! | `max == min` | Every action sets `min`. `fraction` is 0. |
-//! | `step` null, 0, negative, NaN or infinite | No step: a continuous pointer and 1% keys. |
-//! | `step` with more than 2^52 stops in the range | Treated as no step (f64 can no longer count them). |
-//! | `step` finer than `f32` can tell apart at the value | A key still moves, by the next `f32` in its direction. |
-//! | Value NaN, ±inf, or outside the range | Shown at the nearer end (NaN at `min`); see the range rule above. |
-//! | Rail travel zero or negative, or either end non-finite | A press starts nothing, a move changes nothing. |
-//! | Pointer position NaN or infinite | Ignored. |
-//! | Thumb length negative or not finite | 0: every press is a track press. |
-//!
-//! Sums are in `f64` and rounded to `f32` once, so a range as wide as all of `f32` (-3.4e38 to
-//! 3.4e38) works and an end is always exactly `min` or `max`.
-//!
-//! Stops closer together than `f32` can show at their value collapse into one.
-//!
-//! ## Wiring it into a widget
-//!
-//! The rail is one-dimensional: positions are along it, growing from `min` towards `max`. For a
-//! horizontal slider pass x. For a vertical one with `min` at the bottom, or right to left, pass a
-//! coordinate that grows the other way (`-y`, `-x`) and a `start` in the same terms. Hit-test a press
-//! against the last drawn frame. Map moves and release using the current rail, even after a resize.
-//!
-//! In this sketch `o` is the slider's options, `rect` its rectangle, `thumb_w` the thumb's width,
-//! `x` the pointer's position along the rail, `value` the app's `*f32` and `state` what the owner
-//! keeps for the slider between frames.
+//! The slider: a number between two ends that is dragged along a rail, for an `f32` the app keeps.
 //!
 //! ```zig
-//! // Each frame: where to draw the thumb.
-//! const model: slider.Model = .{ .min = o.min, .max = o.max, .step = o.step, .enabled = o.enabled };
-//! const rail = slider.Rail.inside(rect.x, rect.w, thumb_w);
-//! const thumb_x = rail.centre(model.fraction(value.*));
-//!
-//! // A primary press on the slider: capture by id only if it returns a gesture. Take the press
-//! // either way, as a disabled button does.
-//! if (slider.Gesture.press(model, rail, value, x)) |p| { state.gesture = p.gesture; changed = p.changed; }
-//! // Motion while captured, inside or outside the rail:
-//! changed = state.gesture.move(model, rail, value, x) or changed;
-//! // The release (its position is the pointer frame's), then drop the capture:
-//! changed = state.gesture.release(model, rail, value, x) or changed;
-//! // Escape while captured (consume it), capture lost or disabled while still present:
-//! changed = state.gesture.cancel(value) or changed;
-//! // If the widget disappears, drop capture and gesture without writing a value.
-//! // Never keep the app's value pointer between calls.
-//!
-//! // Focused and enabled: Left/Down are .decrease, Right/Up .increase (swap for right to left).
-//! // Consume these keys even when nothing changed, so they don't move focus or fire a shortcut.
-//! changed = slider.key(model, value, .increase, .pressed) or changed; // and .repeated
+//! _ = ui.slider("Volume", &s.volume, .{ .show = zui.ui.slider.percent });
+//! _ = ui.slider("Corner size", &s.corner, .{ .max = 24, .step = 1, .show = zui.ui.slider.whole });
 //! ```
 //!
-//! For the semantic snapshot, `bounds` and `stepOf` give the range and step the slider really
-//! uses. The harness can drag to fraction f by pressing at `rail.centre(model.fraction(v))` (on
-//! the thumb, which must be longer than 0) and moving to `rail.centre(f)`; the value then lands on
-//! `model.at(f)`, up to how `f32` rounds the pixel position.
+//! **The value is the app's.** `value.*` is read every build and written only when the person acts
+//! on the slider; the call returns true in the build that changed it. A redraw never writes it: a
+//! value outside the range shows at the nearer end and stays as it is until the person acts.
 //!
-//! A key during a drag counts as a change by the app: `cancel` leaves it, until the pointer moves
-//! again and the drag takes the value back. The owner may also ignore keys while captured.
+//! **Input.** A press on the rail brings the thumb there and the drag goes on from it; a press on the
+//! thumb moves nothing, and the thumb keeps its distance to the pointer. The drag goes on wherever the
+//! pointer goes, until the release. Escape or a cancel puts back the value from before the press, as
+//! does a slider that is disabled under the drag, unless the app has changed it since. A slider that is
+//! no longer built just ends its drag, and the value stays as the drag left it. With the keyboard on
+//! it, Left and Down make it less, Right and Up more, by one step (or a hundredth of the range),
+//! Home and End go to the ends. The rules in full, also for numbers that make no sense, are in
+//! slider_model.zig.
+//!
+//! While it is dragged the call returns true again and again. What is dear to do (writing a file) can
+//! wait until `ui.find(.slider, "Volume").?.pressed` is false.
+//!
+//! **Looks.** The rail up to the thumb is the accent (`theme.primary`), the rest is the colour of a
+//! track's edge. The thumb gets a soft ring under the pointer and a stronger one while it is held; the
+//! keyboard's focus ring is around the thumb. A disabled slider is faded. Nothing slides by itself: the
+//! thumb is where the value is, at once.
+//!
+//! **Size.** Its label, the rail (`theme.slider_width`), then the value if it is shown. `Options.width`
+//! changes that: `.grow` for all there is, `.fixed(300)`. In a narrow place the rail gives way first,
+//! down to half, then the label is cut with "…", then the rail again. The value has the room of the longer of the two ends', so
+//! the rail stays still as the number changes.
+//!
+//! Its id is its label in the current scope, or `Options.key`. Queries: `Ui.find(.slider, label)`, whose
+//! `Node.value` and `Node.fraction` say where it is and whose `rect` is the rail's.
 
 const std = @import("std");
+const draw = @import("draw");
+const text = @import("text");
+const ui_mod = @import("ui.zig");
+const id_mod = @import("id.zig");
+const theme_mod = @import("theme.zig");
+const feel_mod = @import("feel.zig");
+const flex_mod = @import("flex.zig");
+const ring_mod = @import("ring.zig");
+const layout = @import("layout.zig");
+const model = @import("slider_model.zig");
 
-/// Key steps when no step is given: 1% of the range.
-const key_divisions: f64 = 100;
-/// More stops than this and `f64` can't count them: treat as continuous.
-const max_stops: f64 = 4503599627370496.0; // 2^52
-/// A range this close to a whole number of steps (relative) counts as whole.
-const whole_tolerance: f64 = 1e-6;
-/// Limit how much of the last step can merge into the upper endpoint.
-const max_step_error: f64 = 0.001;
+const Ui = ui_mod.Ui;
 
-/// What a slider sets: its range and step, and whether it takes input.
-pub const Model = struct {
-    /// The value at the start of the rail.
+/// Writes a slider's value as words, into `buf` or as a text of its own ("Off").
+pub const Words = fn (buf: []u8, value: f32) []const u8;
+
+/// How a slider is made.
+pub const Options = struct {
+    /// The value at the left end.
     min: f32 = 0,
-    /// The value at the end of the rail.
+    /// The value at the right end.
     max: f32 = 1,
-    /// The distance between stops; null for a continuous slider.
+    /// The distance between the values it can take; null for any value. The right end can always be
+    /// reached.
     step: ?f32 = null,
-    /// False: nothing changes the value (cancel still undoes a drag).
+    /// Its id instead of the label, in the current scope.
+    key: ?[]const u8 = null,
+    /// False: drawn faded; it takes no focus and nothing changes the value.
     enabled: bool = true,
-
-    /// The range the slider uses: `max` raised to `min` if below it; null when either is not
-    /// finite (an inert slider).
-    pub fn bounds(m: Model) ?[2]f32 {
-        const b = resolve(m) orelse return null;
-        return .{ b.min, b.max };
-    }
-
-    /// The step the pointer snaps to, or null when the slider is continuous (no step, an unusable
-    /// one, or a range of one value).
-    pub fn stepOf(m: Model) ?f32 {
-        const b = resolve(m) orelse return null;
-        _ = pointerGrid(m, b) orelse return null;
-        return m.step;
-    }
-
-    /// Where `value` sits on the rail, 0 to 1, for drawing. Outside the range: the nearer end.
-    /// NaN, an inert slider or a range of one value: 0.
-    pub fn fraction(m: Model, value: f32) f32 {
-        const b = resolve(m) orelse return 0;
-        const span = b.span();
-        if (span == 0) return 0;
-        const v: f64 = b.clamp(value);
-        return @floatCast(std.math.clamp((v - b.lo()) / span, 0, 1));
-    }
-
-    /// The value a drag sets at `fraction` of the rail (clamped to 0–1, NaN as 0), on a stop when
-    /// there is a step. Null for an inert slider.
-    pub fn at(m: Model, f: f32) ?f32 {
-        const b = resolve(m) orelse return null;
-        return valueAt(m, b, if (std.math.isNan(f)) 0 else f);
-    }
+    /// Draw its label before the rail. False still names it for queries.
+    show_label: bool = true,
+    /// Write the value after the rail, in these words: `percent`, `whole`, or the app's own.
+    show: ?*const Words = null,
+    /// How wide all of it is. `.fit`: the rail as wide as the theme has it.
+    width: ui_mod.Size = .fit,
 };
 
-/// What a key asks a focused slider for. The owner maps physical keys: Left and Down to
-/// `decrease`, Right and Up to `increase` (Left and Right swapped right to left).
-pub const Key = enum {
-    /// The next stop down.
-    decrease,
-    /// The next stop up.
-    increase,
-    /// The minimum.
-    home,
-    /// The maximum.
-    end,
-};
+/// A value from 0 to 1 as "80%".
+pub fn percent(buf: []u8, value: f32) []const u8 {
+    return std.fmt.bufPrint(buf, "{d:.0}%", .{whole0(value * 100)}) catch "";
+}
 
-/// What happened to the key.
-pub const Edge = enum {
-    /// Went down: moves.
-    pressed,
-    /// Held and repeating: moves exactly like a press.
-    repeated,
-    /// Let go: nothing.
-    released,
-};
+/// A value as a whole number: "12".
+pub fn whole(buf: []u8, value: f32) []const u8 {
+    return std.fmt.bufPrint(buf, "{d:.0}", .{whole0(value)}) catch "";
+}
 
-/// What a key does to `value`. True only when it changed.
-pub fn key(m: Model, value: *f32, k: Key, edge: Edge) bool {
-    if (edge == .released or !m.enabled) return false;
-    const b = resolve(m) orelse return false;
-    const now = b.clamp(value.*);
-    const next: f32 = switch (k) {
-        .home => b.min,
-        .end => b.max,
-        .increase => if (keyGrid(m, b)) |g| g.above(now) else b.max,
-        .decrease => if (keyGrid(m, b)) |g| g.below(now) else b.min,
+/// Rounded, and never "-0".
+fn whole0(v: f32) f32 {
+    return @round(v) + 0;
+}
+
+/// The most bytes the words of a value have room for.
+pub const max_words = 64;
+
+/// Ids of slider elements in the draw list are the widget's id mixed with this.
+const paint_domain: u64 = 0x736c_6964_6572_0001;
+
+/// What `Ui.slider` does.
+pub fn slider(ui: *Ui, label: []const u8, value: *f32, options: Options) bool {
+    const t = ui.theme;
+    const id = id_mod.of(ui.scopeId(), options.key orelse label);
+    const m: model.Model = .{ .min = options.min, .max = options.max, .step = options.step, .enabled = options.enabled };
+    const flexible = ui.flexible();
+    const place_key = ui.placeKey();
+
+    var changed = false;
+    var look: Look = .{ .fraction = 0, .enabled = options.enabled, .shown = .{}, .ring = false };
+    var key = place_key;
+    var state: ?u32 = null;
+    if (ui.claim(id, .slider, label)) |st| {
+        key = id ^ paint_domain;
+        state = @intCast((@intFromPtr(st) - @intFromPtr(ui.states.items.ptr)) / @sizeOf(ui_mod.WidgetState));
+        st.enabled = options.enabled;
+        st.focusable = options.enabled;
+        changed = act(ui, id, st, m, value);
+        st.value = value.*;
+        st.fraction = m.fraction(value.*);
+        if (options.enabled) {
+            // Held, it stays lit wherever the pointer is.
+            const held = ui.active == id;
+            st.feel.update(.{ .hovered = held or ui.holds().on(id, true).hovered, .held = held }, .of(t, ui.motion), ui.info.now);
+            look.ring = ui.focus == id and ui.focus_visible and ui.window_focused;
+        } else {
+            st.feel = .{};
+        }
+        look.shown = st.feel.shown(ui.info.now);
+    }
+    look.fraction = m.fraction(value.*);
+
+    const style = labelStyle(ui);
+    var parts: Parts = .{ .label = if (options.show_label) label else "" };
+    parts.label_w = text.measure(ui.fonts, style, parts.label);
+    var buf: [max_words]u8 = undefined;
+    if (options.show) |say| {
+        var end_buf: [max_words]u8 = undefined;
+        for (m.bounds() orelse .{ value.*, value.* }) |end| parts.words_room = @max(parts.words_room, text.measure(ui.fonts, style, say(&end_buf, end)));
+        parts.words = say(&buf, value.*);
+        parts.words_w = text.measure(ui.fonts, style, parts.words);
+        parts.words_room = @ceil(@max(parts.words_room, parts.words_w));
+    }
+
+    const natural = widthOf(t, parts, t.slider_width);
+    if (flexible) {
+        const r = &ui.region;
+        const label_at = r.copy(ui.gpa, parts.label);
+        const words_at = r.copy(ui.gpa, parts.words);
+        if (label_at == null or words_at == null) {
+            ui.fail(error.OutOfMemory);
+            return changed;
+        }
+        const face = ui.fonts.get(style.face);
+        const dots = if (parts.label.len == 0) 0 else @min(parts.label_w, text.measure(ui.fonts, style, text.ellipsis));
+        var least = parts;
+        least.label_w = dots;
+        const node: layout.Node = .{ .w = options.width, .content = .{
+            .w = natural,
+            .min_w = widthOf(t, least, 3 * t.slider_thumb),
+            .h = t.control_height,
+            .baseline = (t.control_height - face.lineHeight(style.size)) / 2 + face.ascent(style.size),
+        } };
+        flex_mod.record(ui, node, .{ .slider = .{
+            .paint = paintPlaced,
+            .key = key,
+            .label = label_at.?,
+            .label_w = parts.label_w,
+            .words = words_at.?,
+            .words_w = parts.words_w,
+            .words_room = parts.words_room,
+            .fraction = look.fraction,
+            .enabled = look.enabled,
+            .shown = look.shown,
+            .ring = look.ring,
+            .state = state,
+        } });
+        return changed;
+    }
+
+    const room = ui.available();
+    const wide = switch (options.width.rule) {
+        .fit => @min(natural, room),
+        .grow => room,
+        .fixed => |v| v,
+        .percent => |f| f * room,
     };
-    return write(value, next);
+    const rect = ui.place(@min(@max(wide, options.width.min), options.width.max), t.control_height);
+    show(ui, rect, key, state, parts, look);
+    return changed;
 }
 
-/// Where the thumb's centre can go, along the rail's axis, in the owner's logical pixels.
-pub const Rail = struct {
-    /// Where the thumb's centre is at `min`.
-    start: f32,
-    /// How far the thumb's centre moves from `min` to `max`. Must be positive to take a drag.
-    travel: f32,
-    /// The thumb's length along the rail. A press within half of it from the centre grabs the
-    /// thumb; anywhere else on the rail is a track press.
-    thumb: f32 = 0,
-
-    /// The rail of a track from `edge` that is `length` long, with a thumb `thumb` long that
-    /// stays inside it: the centre travels `length - thumb`, starting half a thumb in.
-    pub fn inside(edge: f32, length: f32, thumb: f32) Rail {
-        const t: f32 = if (std.math.isFinite(thumb) and thumb > 0) thumb else 0;
-        return .{ .start = edge + t / 2, .travel = length - t, .thumb = t };
+/// What the person did to it since the last build. True when that changed the value.
+///
+/// Places are mapped with the rail of the frame on screen: it is what the pointer was aimed at.
+fn act(ui: *Ui, id: id_mod.Id, st: *const ui_mod.WidgetState, m: model.Model, value: *f32) bool {
+    var changed = false;
+    if (!m.enabled) {
+        if (heldBy(ui, id)) |g| changed = g.cancel(value);
+        ui.forgetSlider(id);
+        return changed;
     }
-
-    /// Where the thumb's centre is at `f` (clamped to 0–1). An unusable rail: `start` (0 when
-    /// that isn't finite).
-    pub fn centre(r: Rail, f: f32) f32 {
-        if (!r.usable()) return if (std.math.isFinite(r.start)) r.start else 0;
-        const ff: f64 = if (std.math.isNan(f)) 0 else std.math.clamp(f, 0, 1);
-        return @floatCast(@as(f64, r.start) + ff * r.travel);
-    }
-
-    /// The fraction of the rail at a thumb centre `pos`, clamped to 0–1. 0 for an unusable rail
-    /// or a position that isn't finite.
-    pub fn fractionAt(r: Rail, pos: f32) f32 {
-        return @floatCast(r.fractionOf(pos));
-    }
-
-    fn usable(r: Rail) bool {
-        return std.math.isFinite(r.start) and r.travel > 0 and std.math.isFinite(r.start + r.travel);
-    }
-
-    fn half(r: Rail) f64 {
-        return if (std.math.isFinite(r.thumb) and r.thumb > 0) @as(f64, r.thumb) / 2 else 0;
-    }
-
-    fn fractionOf(r: Rail, pos: f64) f64 {
-        if (!r.usable() or !std.math.isFinite(pos)) return 0;
-        return std.math.clamp((pos - r.start) / r.travel, 0, 1);
-    }
-};
-
-/// A pointer holding a slider, from press to release or cancel. The owner keeps it with the
-/// capture (by the slider's id) and drops it after `release` or `cancel`.
-pub const Gesture = struct {
-    /// What `cancel` puts back: the value before the press, made finite.
-    back: f32,
-    /// The value as the drag last left it, to tell the app's own changes apart.
-    wrote: f32,
-    /// The pointer's distance from the thumb's centre at the press (0 for a track press).
-    grab: f32,
-    /// The last position handled.
-    last: f32,
-
-    /// What a press did.
-    pub const Pressed = struct {
-        /// Keep this while captured.
-        gesture: Gesture,
-        /// A track press moved the value.
-        changed: bool,
+    const at: draw.Rect = if (st.hit) |h| h.rect else .{};
+    const rail: model.Rail = .inside(at.x, at.w, ui.theme.slider_thumb);
+    while (ui.sliderInput(id)) |in| switch (in) {
+        .key => |k| {
+            const what: model.Key = switch (k.key) {
+                .left, .down => .decrease,
+                .right, .up => .increase,
+                .home => .home,
+                .end => .end,
+                else => continue,
+            };
+            changed = model.key(m, value, what, if (k.repeat) .repeated else .pressed) or changed;
+        },
+        .drag => |d| switch (d.phase) {
+            .grab => {
+                ui.sliding = null;
+                const p = model.Gesture.press(m, rail, value, d.x) orelse continue;
+                ui.sliding = .{ .id = id, .gesture = p.gesture };
+                changed = p.changed or changed;
+            },
+            .move => if (heldBy(ui, id)) |g| {
+                changed = g.move(m, rail, value, d.x) or changed;
+            },
+            .release => if (heldBy(ui, id)) |g| {
+                changed = g.release(m, rail, value, d.x) or changed;
+                ui.sliding = null;
+            },
+            .cancel => if (heldBy(ui, id)) |g| {
+                changed = g.cancel(value) or changed;
+                ui.sliding = null;
+            },
+        },
     };
+    return changed;
+}
 
-    /// A primary press at `pos` on the slider. Null when it starts nothing (disabled, inert, an
-    /// unusable rail or a position that isn't finite): don't capture, but still take the press.
-    pub fn press(m: Model, rail: Rail, value: *f32, pos: f32) ?Pressed {
-        if (!m.enabled or !rail.usable() or !std.math.isFinite(pos)) return null;
-        const b = resolve(m) orelse return null;
-        const before = value.*;
-        var g: Gesture = .{
-            .back = if (std.math.isFinite(before)) before else b.clamp(before),
-            .wrote = before,
-            .grab = 0,
-            .last = pos,
-        };
-        const centre: f64 = rail.centre(m.fraction(before));
-        const off = @as(f64, pos) - centre;
-        const half = rail.half();
-        if (half > 0 and @abs(off) <= half) {
-            g.grab = @floatCast(off);
-            return .{ .gesture = g, .changed = false };
-        }
-        const changed = g.set(value, valueAt(m, b, rail.fractionOf(pos)));
-        return .{ .gesture = g, .changed = changed };
-    }
+fn heldBy(ui: *Ui, id: id_mod.Id) ?*model.Gesture {
+    const s = if (ui.sliding) |*s| s else return null;
+    return if (s.id == id) &s.gesture else null;
+}
 
-    /// The pointer moved to `pos` (anywhere, inside the rail or not). True when the value changed.
-    pub fn move(g: *Gesture, m: Model, rail: Rail, value: *f32, pos: f32) bool {
-        if (!m.enabled or !rail.usable() or !std.math.isFinite(pos)) return false;
-        const b = resolve(m) orelse return false;
-        if (pos == g.last) return false;
-        g.last = pos;
-        // A thumb that shrank under the drag keeps the pointer on it.
-        const h = rail.half();
-        const grab = std.math.clamp(@as(f64, g.grab), -h, h);
-        return g.set(value, valueAt(m, b, rail.fractionOf(@as(f64, pos) - grab)));
-    }
-
-    /// The pointer let go at `pos`: a last move. The owner then drops the gesture and the capture.
-    pub fn release(g: *Gesture, m: Model, rail: Rail, value: *f32, pos: f32) bool {
-        return g.move(m, rail, value, pos);
-    }
-
-    /// Escape, or the capture was lost: undo the drag. Does nothing when the app changed the value
-    /// since the drag last set it. The owner then drops the gesture and the capture.
-    pub fn cancel(g: Gesture, value: *f32) bool {
-        if (!same(value.*, g.wrote)) return false;
-        // The drag only writes finite values: a non-finite one is still the app's own.
-        if (!std.math.isFinite(g.wrote)) return false;
-        return write(value, g.back);
-    }
-
-    fn set(g: *Gesture, value: *f32, next: f32) bool {
-        // Snapping to a value the app set does not give this drag permission to undo it.
-        if (!write(value, next)) return false;
-        g.wrote = next;
-        return true;
-    }
+/// The words of a slider.
+const Parts = struct {
+    label: []const u8 = "",
+    label_w: f32 = 0,
+    /// The value in words, and how wide they are.
+    words: []const u8 = "",
+    words_w: f32 = 0,
+    /// The room kept for them.
+    words_room: f32 = 0,
 };
 
-/// Writes `next` (always finite) when it differs. True when it did.
-fn write(value: *f32, next: f32) bool {
-    std.debug.assert(std.math.isFinite(next));
-    if (value.* == next) return false;
-    value.* = next;
-    return true;
-}
-
-fn same(a: f32, b: f32) bool {
-    return a == b or (std.math.isNan(a) and std.math.isNan(b));
-}
-
-/// A usable range: both ends finite, `max >= min`.
-const Bounds = struct {
-    min: f32,
-    max: f32,
-
-    fn lo(b: Bounds) f64 {
-        return b.min;
-    }
-
-    fn hi(b: Bounds) f64 {
-        return b.max;
-    }
-
-    fn span(b: Bounds) f64 {
-        return b.hi() - b.lo();
-    }
-
-    /// Into the range; NaN as `min`.
-    fn clamp(b: Bounds, v: f32) f32 {
-        if (std.math.isNan(v) or v < b.min) return b.min;
-        if (v > b.max) return b.max;
-        return v;
-    }
+/// What a slider shows besides its words.
+const Look = struct {
+    /// Where the thumb is, 0 to 1.
+    fraction: f32,
+    enabled: bool,
+    shown: feel_mod.Shown,
+    ring: bool,
 };
 
-fn resolve(m: Model) ?Bounds {
-    if (!std.math.isFinite(m.min) or !std.math.isFinite(m.max)) return null;
-    return .{ .min = m.min, .max = @max(m.min, m.max) };
+fn labelStyle(ui: *const Ui) text.Style {
+    return .{ .face = ui.faces.body, .size = ui.theme.body.size };
 }
 
-fn pointerGrid(m: Model, b: Bounds) ?Grid {
-    const s = m.step orelse return null;
-    return Grid.init(b, s);
+fn widthOf(t: *const theme_mod.Theme, p: Parts, rail: f32) f32 {
+    return besides(t, p.label_w) + rail + besides(t, p.words_room);
 }
 
-fn keyGrid(m: Model, b: Bounds) ?Grid {
-    return pointerGrid(m, b) orelse Grid.init(b, b.span() / key_divisions);
+/// What words `w` wide take away from the rail.
+fn besides(t: *const theme_mod.Theme, w: f32) f32 {
+    return if (w > 0) w + t.label_gap else 0;
 }
 
-/// The value a drag sets at fraction `f` of the rail.
-fn valueAt(m: Model, b: Bounds, f: f64) f32 {
-    if (b.span() == 0 or f <= 0) return b.min;
-    if (f >= 1) return b.max;
-    const x = @min(b.lo() + f * b.span(), b.hi());
-    if (pointerGrid(m, b)) |g| return g.nearest(x);
-    return @floatCast(x);
-}
-
-/// The stops of a stepped range: `lo + i·step` for whole i, and `hi`.
-const Grid = struct {
-    b: Bounds,
-    step: f64,
-    /// The index of `hi`: the last stop.
-    top: f64,
-
-    fn init(b: Bounds, s: f64) ?Grid {
-        const span = b.span();
-        if (!(span > 0) or !std.math.isFinite(s) or !(s > 0)) return null;
-        const count = span / s;
-        if (!(count <= max_stops)) return null;
-        const r = @round(count);
-        if (r >= 1 and @abs(count - r) <= @min(whole_tolerance * r, max_step_error))
-            return .{ .b = b, .step = s, .top = r };
-        return .{ .b = b, .step = s, .top = @floor(count) + 1 };
-    }
-
-    /// Stop `i`, clamped to the range.
-    fn stop(g: Grid, i: f64) f64 {
-        if (i <= 0) return g.b.lo();
-        if (i >= g.top) return g.b.hi();
-        return @min(g.b.lo() + i * g.step, g.b.hi());
-    }
-
-    fn index(g: Grid, v: f64) f64 {
-        return (v - g.b.lo()) / g.step;
-    }
-
-    /// The stop nearest `x` (inside the range); halfway goes up.
-    fn nearest(g: Grid, x: f64) f32 {
-        const k = g.index(x);
-        // Even a near-whole final step ends at the exact maximum.
-        if (k > g.top - 1) {
-            const under = g.stop(g.top - 1);
-            return @floatCast(if (g.b.hi() - x <= x - under) g.b.hi() else under);
-        }
-        return @floatCast(g.stop(@floor(k + 0.5)));
-    }
-
-    /// The lowest stop above `v` (in range) as `f32`, or `max` when there is none. Stops `f32`
-    /// can't tell apart from `v` are skipped: past two of them it takes the next `f32` up.
-    fn above(g: Grid, v: f32) f32 {
-        var i = @floor(g.index(v)) + 1;
-        for (0..3) |_| {
-            const c: f32 = @floatCast(g.stop(i));
-            if (c > v or i >= g.top) return c;
-            i += 1;
-        }
-        return @min(std.math.nextAfter(f32, v, std.math.inf(f32)), g.b.max);
-    }
-
-    /// The highest stop below `v`, as `above` going down.
-    fn below(g: Grid, v: f32) f32 {
-        var i = @min(@ceil(g.index(v)) - 1, g.top);
-        for (0..3) |_| {
-            const c: f32 = @floatCast(g.stop(i));
-            if (c < v or i <= 0) return c;
-            i -= 1;
-        }
-        return @max(std.math.nextAfter(f32, v, -std.math.inf(f32)), g.b.min);
-    }
+/// Where a slider's parts go in its box.
+pub const Arranged = struct {
+    /// The room its label has.
+    label_room: f32,
+    /// The rail, as high as the control: the thumb stays inside, and a press on it counts.
+    rail: draw.Rect,
+    /// The value is shown: there is room for it.
+    words: bool,
 };
 
-test {
-    _ = @import("slider_test.zig");
+/// Shares `rect` out: the rail gives way to half of `Theme.slider_width`, then the label (down to
+/// `label_min`), then the rail again, and where not even the thumb would fit, the value goes.
+pub fn arrange(t: *const theme_mod.Theme, rect: draw.Rect, label_w: f32, label_min: f32, words_room: f32) Arranged {
+    const tail = besides(t, words_room);
+    var room = label_w;
+    var wide = rect.w - besides(t, room) - tail;
+    const short = t.slider_width / 2 - wide;
+    if (short > 0) {
+        const cut = @min(short, @max(room - label_min, 0));
+        room -= cut;
+        wide += cut;
+    }
+    const words = words_room > 0 and wide >= t.slider_thumb;
+    if (!words) wide += tail;
+    if (wide < t.slider_thumb and room > 0) {
+        wide += besides(t, room);
+        room = 0;
+    }
+    return .{
+        .label_room = room,
+        .rail = .{ .x = rect.x + besides(t, room), .y = rect.y, .w = @max(wide, 0), .h = rect.h },
+        .words = words,
+    };
+}
+
+/// Draws a slider of a flexible region in the box it got: from here on input finds it there.
+fn paintPlaced(ui: *Ui, rect: draw.Rect, sl: *const flex_mod.Slider) void {
+    if (sl.state) |i| {
+        ui.states.items[i].order = ui.next_order;
+        ui.next_order += 1;
+    }
+    show(ui, rect, sl.key, sl.state, .{
+        .label = ui.region.bytesOf(sl.label),
+        .label_w = sl.label_w,
+        .words = ui.region.bytesOf(sl.words),
+        .words_w = sl.words_w,
+        .words_room = sl.words_room,
+    }, .{ .fraction = sl.fraction, .enabled = sl.enabled, .shown = sl.shown, .ring = sl.ring });
+}
+
+/// Draws it in `rect`, and gives the state the rail's place.
+fn show(ui: *Ui, rect: draw.Rect, key: u64, state: ?u32, p: Parts, l: Look) void {
+    const dots = if (p.label.len == 0) 0 else @min(p.label_w, text.measure(ui.fonts, labelStyle(ui), text.ellipsis));
+    const a = arrange(ui.theme, rect, p.label_w, dots, p.words_room);
+    if (state) |i| {
+        const st = &ui.states.items[i];
+        st.rect = a.rail;
+        ui.drawn(st);
+    }
+    ui.list.element(key) catch return ui.fail(error.OutOfMemory);
+    paint(ui, rect, a, p, l) catch ui.fail(error.OutOfMemory);
+}
+
+fn paint(ui: *Ui, rect: draw.Rect, a: Arranged, p: Parts, l: Look) error{OutOfMemory}!void {
+    const t = ui.theme;
+    const style = labelStyle(ui);
+    const color = if (l.enabled) t.text else t.disabled_text;
+    const top = rect.y + (rect.h - ui.fonts.get(style.face).lineHeight(style.size)) / 2;
+    if (a.label_room > 0)
+        _ = try text.render.addMeasured(&ui.list, ui.fonts, style, rect.x, top, color, p.label, p.label_w, flex_mod.Region.most(p.label_w, a.label_room));
+    if (a.words)
+        _ = try text.render.addMeasured(&ui.list, ui.fonts, style, rect.right() - p.words_w, top, color, p.words, p.words_w, null);
+
+    const show_most: f32 = if (l.enabled) 1 else t.disabled_fill;
+    const d = @min(t.slider_thumb, @min(a.rail.w, a.rail.h));
+    if (d <= 0) return;
+    const centre = model.Rail.inside(a.rail.x, a.rail.w, d).centre(l.fraction);
+    const mid = rect.y + rect.h / 2;
+    const h = @min(t.slider_rail, d);
+    const line: draw.Rect = .{ .x = a.rail.x, .y = mid - h / 2, .w = a.rail.w, .h = h };
+    try ui.list.box(line, .{ .radius = h / 2, .exponent = draw.circle_exponent, .fill = t.track.border.fade(show_most) }, null);
+    const full: draw.Rect = .{ .x = line.x, .y = line.y, .w = centre - line.x, .h = h };
+    const accent = if (t.chosen_edge.isClear()) t.primary.fill else t.chosen_edge;
+    try ui.list.box(full, .{ .radius = h / 2, .exponent = draw.circle_exponent, .fill = accent.fade(show_most) }, null);
+
+    const ground = t.background.withAlpha(1);
+    const thumb: draw.Rect = .{ .x = centre - d / 2, .y = mid - d / 2, .w = d, .h = d };
+    const glow = @max(l.shown.hover * 0.6, l.shown.press);
+    if (glow > 0) {
+        const halo = thumb.inset(-4 * glow);
+        try ui.list.box(halo, .{ .radius = halo.w / 2, .exponent = draw.circle_exponent, .fill = accent.fade(0.32 * glow) }, null);
+    }
+    const shadow: ?draw.Shadow = if (l.enabled) .{ .dy = 1, .blur = 2, .color = .hexAlpha(0x000000, 0.25) } else null;
+    try ui.list.box(thumb, .{
+        .radius = d / 2,
+        .exponent = draw.circle_exponent,
+        // Solid when it is faded too: the rail is behind it.
+        .fill = ground.mix(.white, show_most),
+        .border = .{ .width = 1, .color = ground.mix(t.track.border.withAlpha(1), show_most) },
+    }, shadow);
+    if (l.ring) try ring_mod.paint(ui, thumb, d / 2, draw.circle_exponent);
 }

@@ -22,6 +22,7 @@ const text = @import("text");
 const ui_mod = @import("ui.zig");
 const theme_mod = @import("theme.zig");
 const event = @import("event.zig");
+const slider_model = @import("slider_model.zig");
 const fonts_mod = @import("fonts.zig");
 
 const Ui = ui_mod.Ui;
@@ -250,6 +251,22 @@ pub const Harness = struct {
     /// The toggle labelled `label` in the frame on screen.
     pub fn toggle(h: *Harness, label: []const u8) Error!ui_mod.Node {
         return h.ui.find(.toggle, label) orelse error.NotFound;
+    }
+
+    /// The slider labelled `label` in the frame on screen.
+    pub fn slider(h: *Harness, label: []const u8) Error!ui_mod.Node {
+        return h.ui.find(.slider, label) orelse error.NotFound;
+    }
+
+    /// Drags the slider labelled `label` by its thumb to `fraction` of its rail, 0 to 1, and lets go.
+    pub fn slide(h: *Harness, label: []const u8, fraction: f32) Error!void {
+        const n = try h.slider(label);
+        const rail: slider_model.Rail = .inside(n.rect.x, n.rect.w, h.ui.theme.slider_thumb);
+        const y = n.target()[1];
+        h.move(rail.centre(n.fraction), y);
+        h.press(rail.centre(n.fraction), y);
+        h.move(rail.centre(fraction), y);
+        h.release(rail.centre(fraction), y);
     }
 
     /// The segmented control labelled `label` in the frame on screen.

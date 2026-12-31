@@ -3,7 +3,7 @@
 zui's widget layer is immediate mode ([decision 0001](../decisions/0001-immediate-mode.md)): the
 app describes its screen from its own state every frame, and a widget call that was activated
 returns `true`. This page covers the `Ui` core, the button, the window runner
-and the headless test harness. See [Controls](controls.md) for toggles and segmented choices.
+and the headless test harness. See [Controls](controls.md) for toggles, segmented choices and sliders.
 The code is in `src/ui/` (portable: it imports only `draw`,
 `text` and `motion`) and `src/run/` (the Wayland side).
 
@@ -376,7 +376,7 @@ drag off, Tab, Enter, Space, Escape, and 10 s idle with no CPU ticks and no wake
 
 ## Not yet
 
-- Sliders, text fields, scrolling, menus, icon buttons and round buttons. A field you draw
+- Text fields, scrolling, menus, icon buttons and round buttons. A field you draw
   yourself can already receive text through a text target.
 - A grid, scrolling regions, and a size of a widget's own in a flexible region
   ([layout](layout.md#limits)).

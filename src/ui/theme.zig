@@ -90,8 +90,15 @@ pub const Theme = struct {
     track_inset: f32 = 3,
     /// Space between a choice's edge and its label in a segmented control, where there is room.
     segment_pad: f32 = 12,
-    /// Space between a toggle's or segmented control's own label and the control.
+    /// Space between a toggle's, segmented control's or slider's own label and the control, and between a
+    /// slider and its value.
     label_gap: f32 = 12,
+    /// How wide a slider's rail is where there is room.
+    slider_width: f32 = 160,
+    /// How thick a slider's rail is.
+    slider_rail: f32 = 4,
+    /// How wide and high a slider's thumb is.
+    slider_thumb: f32 = 14,
 
     /// Ordinary text.
     body: TextStyle = .{ .size = 14, .weight = 500 },

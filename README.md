@@ -37,7 +37,7 @@ includes a headless test that drives the same view with both inputs. Run
   buttons, labels, rows, columns and motion. Follow the [app setup](docs/getting-started.md#adding-zui-to-an-app)
   to start a project with the release.
 - **[0.2.0-dev](CHANGELOG.md)** is the development checkout. It adds flexible layout,
-  paragraphs, toggles, segmented controls, desktop fonts, clipboard support and drag and drop.
+  paragraphs, toggles, segmented controls, sliders, desktop fonts, clipboard support and drag and drop.
   Pin a commit if your app uses these features.
 
 Check `zui.version` for the linked version. Before 1.0, minor releases can change the API.

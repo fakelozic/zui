@@ -4,8 +4,8 @@
 //! - `Ui`: one window's UI. `beginFrame`, the app's view, `endFrame` (ui.zig).
 //! - `Event`: what a platform tells it: pointer, keys, window focus (event.zig).
 //! - `Theme`: colours, sizes, text styles and motion, dark and light (theme.zig).
-//! - Widgets: `heading`, `label`, `paragraph`, `button` (button.zig), `toggle` (toggle.zig) and
-//!   `segmented` (segmented.zig); containers `column`, `row`, and `scope` for ids in loops.
+//! - Widgets: `heading`, `label`, `paragraph`, `button` (button.zig), `toggle` (toggle.zig),
+//!   `segmented` (segmented.zig) and `slider` (slider.zig); containers `column`, `row`, and `scope` for ids in loops.
 //! - Flexible layout: `Ui.flex` opens a region whose boxes are sized together when it ends
 //!   (`Flex`, `Size`), with wrapped paragraphs and `Ui.custom` for the app's own drawing in the
 //!   box it gets (`Leaf`, `Area`). See docs/concepts/layout.md.
@@ -50,6 +50,8 @@ pub const button = @import("button.zig");
 pub const toggle = @import("toggle.zig");
 /// The segmented control.
 pub const segmented = @import("segmented.zig");
+/// The slider.
+pub const slider = @import("slider.zig");
 /// Minimize, maximize and close, for an app that draws its own title bar without a `Ui`.
 pub const window_buttons = @import("window_buttons.zig");
 /// The faces zui ships (Inter).
@@ -109,6 +111,8 @@ pub const Choice = segmented.Choice;
 pub const WindowButtons = window_buttons.WindowButtons;
 /// How a segmented control is made.
 pub const SegmentedOptions = segmented.Options;
+/// How a slider is made.
+pub const SliderOptions = slider.Options;
 
 test {
     std.testing.refAllDecls(@This());
@@ -123,6 +127,7 @@ test {
     _ = @import("flex_test.zig");
     _ = @import("controls_test.zig");
     _ = @import("contrast_test.zig");
-    _ = @import("slider.zig");
+    _ = @import("slider_model.zig");
+    _ = @import("slider_test.zig");
     _ = window_buttons;
 }

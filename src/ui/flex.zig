@@ -103,6 +103,26 @@ pub const Segmented = struct {
     state: ?u32,
 };
 
+/// What a slider keeps until its region is placed. `paint` is the slider's own (slider.zig).
+pub const Slider = struct {
+    paint: *const fn (*Ui, draw.Rect, *const Slider) void,
+    /// Its element key in the draw list.
+    key: u64,
+    label: Span,
+    label_w: f32,
+    /// The value in words, how wide they are, and the room kept for them.
+    words: Span,
+    words_w: f32,
+    words_room: f32,
+    /// Where its thumb is, 0 to 1.
+    fraction: f32,
+    enabled: bool,
+    shown: feel_mod.Shown,
+    ring: bool,
+    /// Its index in `Ui.states`, or null when it is drawn without state.
+    state: ?u32,
+};
+
 /// The view's own paint function and what it paints from, for `Ui.custom`.
 pub const Custom = struct {
     ctx: *anyopaque,
@@ -125,6 +145,7 @@ pub const Item = struct {
         button: Button,
         toggle: Toggle,
         segmented: Segmented,
+        slider: Slider,
         custom: Custom,
     },
 };

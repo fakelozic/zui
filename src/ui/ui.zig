@@ -54,6 +54,8 @@ const feel_mod = @import("feel.zig");
 const button_mod = @import("button.zig");
 const toggle_mod = @import("toggle.zig");
 const segmented_mod = @import("segmented.zig");
+const slider_mod = @import("slider.zig");
+const slider_model = @import("slider_model.zig");
 const window_buttons_mod = @import("window_buttons.zig");
 const anim_mod = @import("anim.zig");
 const drag_mod = @import("drag.zig");
@@ -129,6 +131,8 @@ pub const Role = enum {
     /// One choice of a segmented control: `Node.selected` says whether it is the one picked, and
     /// `Node.group` is its control's id.
     segment,
+    /// A slider (`Ui.slider`): `Node.value` says where it is.
+    slider,
 };
 
 /// How a `Ui` starts.
@@ -283,6 +287,10 @@ pub const Node = struct {
     group: ?Id = null,
     /// Tab stops here: false for the choices of a segmented control other than its one stop.
     tab_stop: bool = true,
+    /// A slider's value.
+    value: f32 = 0,
+    /// Where a slider's thumb is, from 0 (its least) to 1 (its most).
+    fraction: f32 = 0,
     /// The part of `rect` that its clips let show, logical pixels (rounded out to device pixels):
     /// where input can reach it. Empty when it is entirely clipped.
     visible: draw.Rect = .{},
@@ -311,6 +319,8 @@ pub const Hit = struct {
     checked: bool = false,
     group: ?Id = null,
     tab_stop: bool = true,
+    value: f32 = 0,
+    fraction: f32 = 0,
 };
 
 /// A clip that cuts nothing.
@@ -340,6 +350,9 @@ pub const WidgetState = struct {
     group: ?Id = null,
     /// Tab stops here (false: a segmented control's choice other than its one stop). Set each build.
     tab_stop: bool = true,
+    /// A slider's value, and where its thumb is, 0 to 1. Set each build.
+    value: f32 = 0,
+    fraction: f32 = 0,
     /// A switch's knob, or a segmented control's selection, on its way to its place.
     slide: anim_mod.Anim = .{},
     /// The choice a segmented control's selection last headed for, or null for none.
@@ -515,8 +528,10 @@ pub const Ui = struct {
     click_len: usize = 0,
     /// The drag of a handle, and what of it waits to be taken.
     drags: drag_mod.Drags = .{},
-    /// What was typed into text targets and waits to be taken.
+    /// What was typed into text targets and waits to be taken; a slider's keys too.
     typing: typing_mod.Queue = .{},
+    /// The slider the pointer holds, from the build that took the press to the one that takes the end.
+    sliding: ?struct { id: Id, gesture: slider_model.Gesture } = null,
     /// When the event happened that this build (or the one it follows up) took.
     cause: ?u64 = null,
     /// Give each click its own build. Consecutive drag updates can be taken together.
@@ -731,7 +746,7 @@ pub const Ui = struct {
         if (!st.enabled) return;
         ui.active = hit;
         ui.armed = null;
-        if (st.role == .handle) ui.drags.grab(hit, x, y, at);
+        if (st.role == .handle or st.role == .slider) ui.drags.grab(hit, x, y, at);
         if (st.focusable) ui.focus = hit;
         ui.focus_visible = false;
         ui.needs = true;
@@ -748,6 +763,12 @@ pub const Ui = struct {
             },
             .space => return,
             .tab, .other => {},
+        };
+        if (ui.focusedSlider()) |s| switch (k.key) {
+            .left, .right, .up, .down, .home, .end => return if (k.down and plain and !k.mods.shift) ui.slideKey(s, k, at),
+            // There is nothing to press on it.
+            .enter, .space => return,
+            else => {},
         };
         switch (k.key) {
             .tab => if (k.down and plain) {
@@ -846,6 +867,43 @@ pub const Ui = struct {
     fn focusedText(ui: *const Ui) ?Id {
         const f = ui.focusedEnabled() orelse return null;
         return if (ui.isText(f)) f else null;
+    }
+
+    /// The slider with focus in the frame on screen.
+    fn focusedSlider(ui: *const Ui) ?Id {
+        const f = ui.focusedEnabled() orelse return null;
+        const h = ui.shown(f) orelse return null;
+        return if (h.role == .slider) f else null;
+    }
+
+    /// Keeps a key for the slider `id`, unless the pointer holds it.
+    fn slideKey(ui: *Ui, id: Id, k: event_mod.KeyEvent, at: ?u64) void {
+        if (!ui.focus_visible) ui.needs = true;
+        ui.focus_visible = true;
+        if (ui.active == id) return;
+        // Counted like a click: a drag that comes after it is told from one that came before.
+        ui.drags.last_click += 1;
+        if (ui.typing.addKey(id, k, ui.drags.last_click, at)) ui.needs = true;
+    }
+
+    /// The next thing done to the slider `id`, oldest first (slider.zig).
+    pub fn sliderInput(ui: *Ui, id: Id) ?union(enum) { key: event_mod.KeyEvent, drag: drag_mod.Drag } {
+        const key_first = ui.typing.first() == id and
+            (!ui.drags.waiting() or ui.typing.firstAfterClick() <= ui.drags.queue[0].after_click);
+        if (key_first) if (ui.typed(.{ .id = id, .focused = true, .ring = false, .hovered = false })) |got| switch (got) {
+            .key => |k| return .{ .key = k },
+            .text => {},
+        };
+        return .{ .drag = ui.dragged(.{ .id = id, .held = false, .hovered = false }) orelse return null };
+    }
+
+    /// Lets go of the slider `id`: what waits for it goes.
+    pub fn forgetSlider(ui: *Ui, id: Id) void {
+        if (ui.sliding) |s| if (s.id == id) {
+            ui.sliding = null;
+        };
+        ui.drags.drop(id);
+        ui.typing.drop(id);
     }
 
     fn isText(ui: *const Ui, id: Id) bool {
@@ -1075,8 +1133,7 @@ pub const Ui = struct {
             if (st.seen != frame) {
                 st.hit = null;
                 ui.dropClicks(st.id);
-                ui.drags.drop(st.id);
-                ui.typing.drop(st.id);
+                ui.forgetSlider(st.id);
                 if (st.seen + keep_frames < frame) {
                     _ = ui.states.swapRemove(i);
                     continue;
@@ -1093,6 +1150,8 @@ pub const Ui = struct {
                     .checked = st.checked,
                     .group = st.group,
                     .tab_stop = st.tab_stop,
+                    .value = st.value,
+                    .fraction = st.fraction,
                 };
             }
             i += 1;
@@ -1681,6 +1740,7 @@ pub const Ui = struct {
                 .button => |*bt| bt.paint(ui, rect, bt),
                 .toggle => |*tg| tg.paint(ui, rect, tg),
                 .segmented => |*sg| sg.paint(ui, rect, sg),
+                .slider => |*sl| sl.paint(ui, rect, sl),
                 .custom => |c| ui.paintCell(rect, item.key, c),
             }
         }
@@ -1758,6 +1818,17 @@ pub const Ui = struct {
     /// ```
     pub fn segmented(ui: *Ui, words: []const u8, index: *usize, choices: []const segmented_mod.Choice, options: segmented_mod.Options) bool {
         return segmented_mod.segmented(ui, words, index, choices, options);
+    }
+
+    /// A slider labelled `words`: `value.*` between `options.min` and `options.max`, 0 to 1 unless they say
+    /// otherwise. Dragging it, a press on its rail, or the arrows, Home and End set `value.*` and return true
+    /// in that build; it returns false otherwise and never changes `value.*` by itself. See slider.zig.
+    ///
+    /// ```zig
+    /// _ = ui.slider("Volume", &s.volume, .{ .show = zui.ui.slider.percent });
+    /// ```
+    pub fn slider(ui: *Ui, words: []const u8, value: *f32, options: slider_mod.Options) bool {
+        return slider_mod.slider(ui, words, value, options);
     }
 
     /// Minimize, maximize and close at the right end of the app's own title bar, over whatever is there. Returns the one
@@ -1917,11 +1988,14 @@ pub const Ui = struct {
             .enabled = h.enabled,
             .focused = ui.focus == id,
             .hovered = r.hovered,
-            .pressed = r.held,
+            // A slider is held wherever the pointer is.
+            .pressed = r.held or (h.role == .slider and ui.active == id),
             .checked = h.role == .toggle and h.checked,
             .selected = h.role == .segment and h.checked,
             .group = h.group,
             .tab_stop = h.focusable and h.tab_stop,
+            .value = h.value,
+            .fraction = h.fraction,
             .visible = shownPart(h.rect, h.clip, ui.shown_scale),
         };
     }
@@ -1931,7 +2005,8 @@ pub const Ui = struct {
 fn feels(role: Role) bool {
     return switch (role) {
         .button, .toggle, .segment => true,
-        .handle, .text, .segmented => false,
+        // A slider stays lit off its rail while it is held: it sees to that itself.
+        .handle, .text, .segmented, .slider => false,
     };
 }
 
