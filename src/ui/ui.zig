@@ -56,6 +56,7 @@ const toggle_mod = @import("toggle.zig");
 const segmented_mod = @import("segmented.zig");
 const slider_mod = @import("slider.zig");
 const slider_model = @import("slider_model.zig");
+const scroll_mod = @import("scroll.zig");
 const window_buttons_mod = @import("window_buttons.zig");
 const anim_mod = @import("anim.zig");
 const drag_mod = @import("drag.zig");
@@ -133,6 +134,8 @@ pub const Role = enum {
     segment,
     /// A slider (`Ui.slider`): `Node.value` says where it is.
     slider,
+    /// What the wheel and the touchpad scroll (`Ui.scrollArea`): `Node.value` is how far. It takes no press.
+    scroll,
 };
 
 /// How a `Ui` starts.
@@ -287,9 +290,9 @@ pub const Node = struct {
     group: ?Id = null,
     /// Tab stops here: false for the choices of a segmented control other than its one stop.
     tab_stop: bool = true,
-    /// A slider's value.
+    /// A slider's value; how far an area is scrolled.
     value: f32 = 0,
-    /// Where a slider's thumb is, from 0 (its least) to 1 (its most).
+    /// The same as a part of the way, from 0 to 1.
     fraction: f32 = 0,
     /// The part of `rect` that its clips let show, logical pixels (rounded out to device pixels):
     /// where input can reach it. Empty when it is entirely clipped.
@@ -370,6 +373,9 @@ const Mark = struct { state: u32, cmd: u32 };
 /// A click waiting to be taken, and when it happened (null: nobody said).
 const Click = struct { id: Id, at: ?u64, serial: u64 };
 const Taken = enum { none, click, drag, typing };
+
+/// The wheel turned over the area `id`, or (null) it was pressed there.
+const Turn = struct { id: Id, at: ?u64, what: ?event_mod.Scroll };
 
 const Open = struct {
     /// `flex`: a box of the region being recorded. `cell`: a `custom` leaf being painted, which
@@ -530,8 +536,11 @@ pub const Ui = struct {
     drags: drag_mod.Drags = .{},
     /// What was typed into text targets and waits to be taken; a slider's keys too.
     typing: typing_mod.Queue = .{},
-    /// The slider the pointer holds, from the build that took the press to the one that takes the end.
+    /// The slider or scroll bar the pointer holds, from the build that took the press to the one that takes the end.
     sliding: ?struct { id: Id, gesture: slider_model.Gesture } = null,
+    /// What the wheel and the touchpad did and no area has taken yet.
+    turns: [8]Turn = undefined,
+    turn_len: usize = 0,
     /// When the event happened that this build (or the one it follows up) took.
     cause: ?u64 = null,
     /// Give each click its own build. Consecutive drag updates can be taken together.
@@ -696,6 +705,7 @@ pub const Ui = struct {
                 }
                 ui.rehover();
             },
+            .scroll => |w| if (ui.pointer) |pt| ui.addTurn(pt.x, pt.y, w, at),
             .key => |k| ui.onKey(k, at),
             .window_focus => |in| {
                 if (ui.window_focused != in) ui.needs = true;
@@ -740,6 +750,7 @@ pub const Ui = struct {
     }
 
     fn press(ui: *Ui, x: f32, y: f32, at: ?u64) void {
+        ui.addTurn(x, y, null, at);
         const hit = ui.hitTest(x, y) orelse return;
         const st = ui.shown(hit) orelse return;
         // A disabled widget takes the press (nothing behind it gets it) but does nothing.
@@ -915,10 +926,16 @@ pub const Ui = struct {
     /// the part of each that its clips left visible: the device pixel under the point must be one
     /// the frame could paint it in.
     fn hitTest(ui: *const Ui, x: f32, y: f32) ?Id {
+        return ui.topmost(x, y, false);
+    }
+
+    /// The topmost scroll area, or the topmost of everything else.
+    fn topmost(ui: *const Ui, x: f32, y: f32, areas: bool) ?Id {
         var best: ?Id = null;
         var top: u32 = 0;
         for (ui.states.items) |*st| {
             const h = st.hit orelse continue;
+            if ((h.role == .scroll) != areas) continue;
             if (!h.rect.contains(x, y) or !visible(h.clip, ui.shown_scale, x, y)) continue;
             if (best == null or h.order > top) {
                 best = st.id;
@@ -926,6 +943,38 @@ pub const Ui = struct {
             }
         }
         return best;
+    }
+
+    /// Keeps a turn of the wheel (or a press) for the scroll area at (x, y).
+    fn addTurn(ui: *Ui, x: f32, y: f32, what: ?event_mod.Scroll, at: ?u64) void {
+        const id = ui.topmost(x, y, true) orelse return;
+        if (!(ui.shown(id) orelse return).enabled) return;
+        ui.needs = true;
+        if (ui.turn_len == ui.turns.len) {
+            // A very slow frame: the last ones count as one, so no way is lost.
+            const last = &ui.turns[ui.turn_len - 1];
+            const more = what orelse return;
+            if (last.id == id) if (last.what) |*w| {
+                w.dx += more.dx;
+                w.dy += more.dy;
+                for (&w.notches, more.notches) |*n, m| n.* += m;
+                for (&w.lifted, more.lifted) |*l, m| l.* = m;
+                last.at = at;
+            };
+            return;
+        }
+        ui.turns[ui.turn_len] = .{ .id = id, .at = at, .what = what };
+        ui.turn_len += 1;
+    }
+
+    /// The oldest thing the wheel did to the scroll area `id` (scroll.zig).
+    pub fn nextTurn(ui: *Ui, id: Id) ?Turn {
+        for (ui.turns[0..ui.turn_len], 0..) |t, i| if (t.id == id) {
+            ui.turn_len -= 1;
+            std.mem.copyForwards(Turn, ui.turns[i..ui.turn_len], ui.turns[i + 1 ..][0 .. ui.turn_len - i]);
+            return t;
+        };
+        return null;
     }
 
     /// How the frame on screen shows widget `id`, if it does.
@@ -1108,6 +1157,9 @@ pub const Ui = struct {
                 ui.typing.drop(ui.typing.first().?);
             } else if (ui.click_len > 0) ui.dropClicks(ui.clicks[0].id);
         }
+
+        // An area that was built has taken its own.
+        ui.turn_len = 0;
 
         // Each widget's clip, from the clip commands drawn before it, as replay meets them.
         ui.clipMarks(.whole(buffer[0], buffer[1]));
@@ -1831,6 +1883,21 @@ pub const Ui = struct {
         return slider_mod.slider(ui, words, value, options);
     }
 
+    /// Makes `rect` something the wheel and the touchpad scroll, known by `key` in the current scope, and
+    /// works out `Scroll.offset` for this frame. Call it before drawing what scrolls. It draws nothing and
+    /// takes no press, but one there stops what rolls. As for `handle`, only its visible part counts, and in a
+    /// flexible region it goes into a `custom`. See scroll.zig.
+    pub fn scrollArea(ui: *Ui, key: []const u8, rect: draw.Rect, axes: scroll_mod.Axes) void {
+        scroll_mod.area(ui, key, rect, axes);
+    }
+
+    /// The bar of the area `rect` whose content is `content` high (or wide, for a bar across), drawn over it.
+    /// Dragging it or a press beside its thumb scrolls. It sets `Scroll.most`, so call it once the content's
+    /// height is known, also when all of it fits: then it draws nothing.
+    pub fn scrollBar(ui: *Ui, key: []const u8, rect: draw.Rect, s: *scroll_mod.Scroll, content: f32, look: scroll_mod.Bar) void {
+        scroll_mod.bar(ui, key, rect, s, content, look);
+    }
+
     /// Minimize, maximize and close at the right end of the app's own title bar, over whatever is there. Returns the one
     /// that was clicked, once. See window_buttons.zig.
     pub fn windowButtons(ui: *Ui, where: window_buttons_mod.WindowButtons, style: window_buttons_mod.Style) ?window_buttons_mod.Button {
@@ -2006,7 +2073,7 @@ fn feels(role: Role) bool {
     return switch (role) {
         .button, .toggle, .segment => true,
         // A slider stays lit off its rail while it is held: it sees to that itself.
-        .handle, .text, .segmented, .slider => false,
+        .handle, .text, .segmented, .slider, .scroll => false,
     };
 }
 

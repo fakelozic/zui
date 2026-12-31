@@ -219,6 +219,21 @@ pub const Harness = struct {
         _ = h.send(.{ .pointer_release = .{ .x = x, .y = y } });
     }
 
+    /// The wheel turns by `notches` clicks where the pointer is; down is positive.
+    pub fn wheel(h: *Harness, notches: f32) void {
+        _ = h.send(.{ .scroll = .{ .dy = notches * 15, .notches = .{ 0, notches } } });
+    }
+
+    /// Fingers on the touchpad scroll by `distance` logical pixels where the pointer is; down is positive.
+    pub fn swipe(h: *Harness, distance: f32) void {
+        _ = h.send(.{ .scroll = .{ .dy = distance } });
+    }
+
+    /// The fingers are lifted.
+    pub fn lift(h: *Harness) void {
+        _ = h.send(.{ .scroll = .{ .lifted = .{ false, true } } });
+    }
+
     /// A key goes down (or up).
     pub fn key(h: *Harness, k: event.Key, down: bool, mods: event.Mods) void {
         _ = h.send(.{ .key = .{ .key = k, .down = down, .mods = mods } });
@@ -301,6 +316,11 @@ pub const Harness = struct {
     /// Clicks the choice labelled `label` of the segmented control labelled `group`.
     pub fn clickChoice(h: *Harness, group: []const u8, label: []const u8) Error!void {
         h.clickNode(try h.choice(group, label));
+    }
+
+    /// The scroll area `key` in the frame on screen.
+    pub fn scrollArea(h: *Harness, key_name: []const u8) Error!ui_mod.Node {
+        return h.ui.find(.scroll, key_name) orelse error.NotFound;
     }
 
     /// The handle `key` in the frame on screen.

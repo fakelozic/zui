@@ -321,7 +321,7 @@ pub fn stampMs(ms: u32, now: u64) u64 {
 pub const stamp_window: u64 = 250 * std.time.ns_per_ms;
 
 /// The most `ui.Event`s one input event becomes.
-pub const max_events = 2 * input.pointer.max_frame_buttons + 4;
+pub const max_events = 2 * input.pointer.max_frame_buttons + 5;
 
 /// What one seat event means for the window `window` (a `wl_surface` id), as `ui.Event`s in
 /// order, written into `out`. A pointer frame's buttons come at their own positions, before
@@ -344,6 +344,13 @@ pub fn translate(ev: input.Event, window: u32, out: *[max_events]ui.Event) []ui.
             }
             if (f.cancelled) push(out, &n, .pointer_cancel);
             if (f.entered or f.moved) push(out, &n, .{ .pointer_move = .{ .x = f.x, .y = f.y } });
+            const s = &f.scroll;
+            if (s.any()) push(out, &n, .{ .scroll = .{
+                .dx = s.dx,
+                .dy = s.dy,
+                .notches = .{ @as(f32, @floatFromInt(s.steps120[0])) / 120, @as(f32, @floatFromInt(s.steps120[1])) / 120 },
+                .lifted = s.stopped,
+            } });
         },
         .key => |k| {
             if (k.surface != window) return out[0..0];

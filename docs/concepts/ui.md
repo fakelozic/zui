@@ -376,9 +376,9 @@ drag off, Tab, Enter, Space, Escape, and 10 s idle with no CPU ticks and no wake
 
 ## Not yet
 
-- Text fields, scrolling, menus, icon buttons and round buttons. A field you draw
+- Text fields, menus, icon buttons and round buttons. A field you draw
   yourself can already receive text through a text target.
-- A grid, scrolling regions, and a size of a widget's own in a flexible region
+- A grid, a [scroll area](scrolling.md) that lays out widgets by itself, and a size of a widget's own in a flexible region
   ([layout](layout.md#limits)).
 - Window decorations where the compositor draws none (Mutter): the counter's window has no title
   bar there yet.

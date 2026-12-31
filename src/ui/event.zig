@@ -87,6 +87,18 @@ pub const Press = struct {
     button: Button = .left,
 };
 
+/// The wheel turned, or fingers moved on a touchpad. Index 0 is across, 1 down; positive is right and down.
+pub const Scroll = struct {
+    /// How far to scroll across, logical pixels. Where `notches` says something, that counts.
+    dx: f32 = 0,
+    /// How far to scroll down.
+    dy: f32 = 0,
+    /// Clicks of a wheel, in parts too.
+    notches: [2]f32 = .{ 0, 0 },
+    /// The fingers were lifted.
+    lifted: [2]bool = .{ false, false },
+};
+
 /// One thing that happened to the window.
 pub const Event = union(enum) {
     /// The pointer is over the window at this position (it moved there, or entered there).
@@ -101,6 +113,8 @@ pub const Event = union(enum) {
     /// A held press will never be released (the compositor took it for a window move, a grab,
     /// or the mouse went away): the press is cancelled, nothing activates.
     pointer_cancel,
+    /// The wheel or the touchpad, with the pointer where it was last.
+    scroll: Scroll,
     /// A key went down or up while the window had keyboard focus.
     key: KeyEvent,
     /// The window gained (true) or lost keyboard focus. Losing it cancels a held Space and hides

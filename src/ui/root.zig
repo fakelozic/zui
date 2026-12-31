@@ -17,6 +17,7 @@
 //!
 //! - Motion: `Ui.animate`, `follow`, `progress` and `request` show `zui.motion`'s tracks and
 //!   timelines in a view; `Ui.handle` and `dragged` are for dragging (drag.zig).
+//! - Scrolling: `Ui.scrollArea` and `scrollBar` with a `Scroll` the app keeps (scroll.zig).
 //! - Typing: `Ui.textTarget` and `typed` take text and editing keys for a field the app draws,
 //!   `Ui.inputText` what the platform committed (typing.zig).
 //!
@@ -52,6 +53,8 @@ pub const toggle = @import("toggle.zig");
 pub const segmented = @import("segmented.zig");
 /// The slider.
 pub const slider = @import("slider.zig");
+/// Scrolling with the wheel, the touchpad and a bar.
+pub const scroll = @import("scroll.zig");
 /// Minimize, maximize and close, for an app that draws its own title bar without a `Ui`.
 pub const window_buttons = @import("window_buttons.zig");
 /// The faces zui ships (Inter).
@@ -113,6 +116,10 @@ pub const WindowButtons = window_buttons.WindowButtons;
 pub const SegmentedOptions = segmented.Options;
 /// How a slider is made.
 pub const SliderOptions = slider.Options;
+/// How far one direction of something is scrolled (`Ui.scrollArea`).
+pub const Scroll = scroll.Scroll;
+/// How a scroll bar looks (`Ui.scrollBar`).
+pub const ScrollBar = scroll.Bar;
 
 test {
     std.testing.refAllDecls(@This());
@@ -129,5 +136,6 @@ test {
     _ = @import("contrast_test.zig");
     _ = @import("slider_model.zig");
     _ = @import("slider_test.zig");
+    _ = @import("scroll_test.zig");
     _ = window_buttons;
 }

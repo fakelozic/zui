@@ -171,6 +171,8 @@ value in pixels; from version 8 the compositor sends 120ths (`axis_value120`) in
 reads those. At any version, a frame with wheel steps but no `axis` value (some compositors
 send that) scrolls 15 pixels a click.
 
+With `Ui`, [scrolling](scrolling.md) does all of this.
+
 ## Keys by position, or by layout
 
 zui reads keys in one of two **modes**:

@@ -5,6 +5,11 @@ Every change an app might notice, newest first. Breaking changes say how to migr
 
 ## 0.2.0-dev (unreleased)
 
+- `Ui.scrollArea`, `Ui.scrollBar` and `Scroll`: a list or a page scrolls the same way in every app. The wheel glides, the touchpad
+  moves the content with the fingers and lets it roll on, and the bar is dragged. `Scroll.rows` says which rows of a long list
+  are in sight. `Harness.wheel`, `swipe` and `lift` are for tests. See docs/concepts/scrolling.md and the `list` example.
+  **Migration** — an app that switches over every `ui.Event` or `ui.Role` has one more: `.scroll`. One that hands `run.translate`
+  a buffer of its own keeps it `run.max_events` long, which is one more.
 - `Ui.slider`: a number between two ends, dragged along a rail or set with the arrows, Home and End. The app keeps the number;
   steps, the value in words and the width are options. `Harness.slider` and `Harness.slide` are for tests, `Node.value` and
   `Node.fraction` say where it is, and a theme has `slider_width`, `slider_rail` and `slider_thumb`. See

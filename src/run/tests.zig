@@ -56,6 +56,15 @@ test "a drag's release outside the window still comes; other surfaces' frames do
     try testing.expectEqual(@as(usize, 0), translated(.{ .pointer = .{ .surface = 99, .moved = true } }).len);
 }
 
+test "the wheel and the touchpad come after the pointer's place, both ways in one" {
+    var f: input.Frame = .{ .surface = window, .x = 5, .y = 6, .moved = true };
+    f.scroll = .{ .dx = 2, .dy = 22.5, .steps120 = .{ 0, 180 }, .stopped = .{ true, false } };
+    const got = translated(.{ .pointer = f });
+    try testing.expectEqual(@as(usize, 2), got.len);
+    try testing.expectEqual(ui.Event{ .pointer_move = .{ .x = 5, .y = 6 } }, got[0]);
+    try testing.expectEqual(ui.Event{ .scroll = .{ .dx = 2, .dy = 22.5, .notches = .{ 0, 1.5 }, .lifted = .{ true, false } } }, got[1]);
+}
+
 test "a leave with buttons held cancels the press, then leaves" {
     const got = translated(.{ .pointer = .{ .left = window, .cancelled = true } });
     try testing.expectEqual(@as(usize, 2), got.len);
