@@ -306,24 +306,21 @@ fn rowEnd(shape: *const Shape, per: i64, buffer: [2]u32, y: i64, c0: i64, c1: i6
     switch (kind) {
         .blur => {
             const ys = within(centred(y, y + 1, per), buffer[1]);
-            const xs = within(centred(c0, c1, per), buffer[0]);
-            // From the least blur to the most; only a smaller sum moves the edge.
-            var best: i64 = if (left) c1 else c0;
-            var least = std.math.inf(f64);
-            var i: i64 = 0;
-            while (i <= c1 - c0) : (i += 1) {
-                const e = if (left) c1 - i else c0 + i;
-                var sum: f64 = 0;
+            // From the least blur to the most, a logical pixel at a time: what goes wrong with it blurred, less what
+            // went wrong without. Only a smaller sum moves the edge.
+            var e: i64 = if (left) c1 else c0;
+            var best = e;
+            var sum: f64 = 0;
+            var least: f64 = 0;
+            while (if (left) e > c0 else e < c1) {
+                const c = if (left) e - 1 else e;
+                const xs = within(centred(c, c + 1, per), buffer[0]);
                 var dy = ys[0];
                 while (dy < ys[1]) : (dy += 1) {
                     var dx = xs[0];
-                    while (dx < xs[1]) : (dx += 1) {
-                        const c: f64 = coverAt(shape, dx, dy);
-                        // Pixel dx's centre is (2 dx + 1) / 2 device px, e × per / 120 is the edge.
-                        const blurred = if (left) (2 * dx + 1) * 60 >= e * per else (2 * dx + 1) * 60 < e * per;
-                        sum += if (blurred) 1 - c else c;
-                    }
+                    while (dx < xs[1]) : (dx += 1) sum += 1 - 2 * @as(f64, coverAt(shape, dx, dy));
                 }
+                e = if (left) e - 1 else e + 1;
                 if (sum < least) {
                     least = sum;
                     best = e;

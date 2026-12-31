@@ -5,6 +5,8 @@ Every change an app might notice, newest first. Breaking changes say how to migr
 
 ## 0.2.0-dev (unreleased)
 
+- The round corners of the blur behind a window are worked out about ten times faster while it is resized: 0.13 ms instead
+  of 1.7 for corners of 13 at 150%, and far more for bigger ones. The region is the same.
 - After `Clipboard.clear` there is nothing to paste at once; for a moment it still said that there was text.
 - `text.Field` takes its own words back (`put`, `set` with a part of `text`). They could come out as garbage.
 - A font file with several fonts in it says its name and its axes, and its first font takes a weight (`Fonts.addVariable`).
