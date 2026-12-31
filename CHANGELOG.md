@@ -5,6 +5,10 @@ Every change an app might notice, newest first. Breaking changes say how to migr
 
 ## 0.2.0-dev (unreleased)
 
+- The `strips` example: a list that the desktop scrolls, for large windows. At 4K a step takes 2.3 ms of processor time instead
+  of 11 to 13 in ryo-cage, and less memory. zui itself is as before. See docs/research-2026-12-31-strips.md.
+- `surface.testing.Compositor` knows subsurfaces: with `screens` it puts a window together from them, so that a test can
+  compare every pixel.
 - On RyOS, which rounds every window and draws its edge itself, `surface.Chrome` cuts no corners and draws no outline: the
   two curves never quite met. **Migration** — none for apps that use `Chrome`. One that cuts its own corners asks
   `Display.frames`.

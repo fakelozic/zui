@@ -133,6 +133,15 @@ with `suspended` at once, and the buffer it isn't showing is already released. R
 KWin script), `suspended` goes. What `Options.reclaim_hidden_ns` needs, in each of 100 rounds at
 1001×701 and at 1200×700 (2026-12-13). Mutter releases every buffer at once (see above).
 
+### KWin rounds no surface under the window's own
+
+KWin 6.8.4 rounds the lower corners of a window that has its title bar, with the subsurfaces in it. For a subsurface *under*
+the window's own surface it leaves the height of the title bar out when it works out where the corner is
+(`ItemRendererOpenGL::createRenderNode`), so those stay square and stick out. Over the window's own surface they are rounded.
+Mutter wants the opposite: it sends no frame callbacks for a surface that is wholly covered.
+[The strips example](../examples/strips/strips.zig) puts its surfaces over the window's own on KWin and under it elsewhere
+(seen in a sandbox, 2026-12-31).
+
 ### Headless Mutter drops each virtual device's first event
 
 In a sandbox, headless Mutter's remote desktop drops the first event of each virtual input

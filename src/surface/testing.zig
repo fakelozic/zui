@@ -12,6 +12,10 @@
 //! version doesn't have (`set_layer` before version 2, `on_demand` focus before 4). Each is
 //! recorded in `problems`; a test asserts there are none.
 //!
+//! **Subsurfaces** (`offer_subsurfaces`): with `screens`, it puts a window and the surfaces under it together at each of
+//! the window's commits, from only the pixels the client said it damaged, so a test can compare `screen` with the
+//! picture that is meant.
+//!
 //! **Double-buffered state is applied at the commit**, as a real compositor does: buffer scale,
 //! viewport destination, input and blur regions, window geometry, minimum and maximum size, and
 //! every layer-surface setting are kept as pending until the next `wl_surface.commit`. A test
@@ -77,6 +81,8 @@ pub const Pending = struct {
     buffer_scale: ?i32 = null,
     /// `wp_viewport.set_destination`.
     destination: ?[2]i32 = null,
+    /// `wp_viewport.set_source`, in 256ths of a pixel.
+    source: ?[4]i32 = null,
     /// `wl_surface.set_input_region`: rectangles (-1: whole surface) and bounds.
     input: ?struct { rects: i32, bounds: [4]i32 } = null,
     /// `wl_surface.set_opaque_region`: rectangles (-1: none) and the pixels in them.
@@ -148,6 +154,18 @@ pub const SurfaceState = struct {
     buffer_scale: i32 = 1,
     /// See `buffer_scale`.
     destination: [2]i32 = .{ -1, -1 },
+    /// The viewport source the last commit applied, in 256ths of a pixel (0 wide: the whole buffer).
+    source: [4]i32 = .{ 0, 0, 0, 0 },
+    /// A subsurface: its object, the surface it belongs to, its place there and its depth among the others.
+    sub: u32 = 0,
+    /// See `sub`.
+    parent: u32 = 0,
+    /// See `sub`.
+    place: [2]i32 = .{ 0, 0 },
+    /// See `sub`; below 0 is under the parent.
+    depth: i32 = 0,
+    /// What the client showed the compositor of its buffers so far (`screens`).
+    copy: Picture = .{},
     /// The window geometry, min and max size the last commit applied.
     geometry: [4]i32 = .{ 0, 0, 0, 0 },
     /// See `geometry`.
@@ -202,6 +220,23 @@ pub const SurfaceState = struct {
     }
 };
 
+/// Pixels with a size (`Compositor.screens`).
+pub const Picture = struct {
+    /// Row after row.
+    pixels: []u32 = &.{},
+    /// In pixels.
+    width: usize = 0,
+
+    /// Makes room for another size, filled with a colour no test draws; the same size keeps what is there.
+    fn fit(pic: *Picture, gpa: std.mem.Allocator, width: usize, height: usize) !void {
+        if (pic.width == width and pic.pixels.len == width * height) return;
+        gpa.free(pic.pixels);
+        pic.* = .{};
+        pic.* = .{ .pixels = try gpa.alloc(u32, width * height), .width = width };
+        @memset(pic.pixels, 0xffff00ff);
+    }
+};
+
 const Pool = struct {
     id: u32 = 0,
     memory: []align(std.heap.page_size_min) u8 = &.{},
@@ -242,6 +277,14 @@ pub const Compositor = struct {
     fractional_scale: u32 = 0,
     /// Offer viewporter and fractional scaling.
     offer_fractional: bool = true,
+    /// Offer pictures in the card's memory, as a compositor that draws with a graphics card does (only the name).
+    card: bool = false,
+    /// Offer subsurfaces.
+    offer_subsurfaces: bool = false,
+    /// Puts each window together with the surfaces under it when it commits, with memory from here (`screen`).
+    screens: ?std.mem.Allocator = null,
+    /// The last window that committed, as it looks at `fractional_scale`.
+    screen: Picture = .{},
     /// Offer xdg-decoration (Mutter doesn't).
     offer_decorations: bool = true,
     /// Offer the background effect, and whether it says blur works.
@@ -325,6 +368,7 @@ pub const Compositor = struct {
             add(comp, &n, &P.wp_viewporter.interface, 1);
             add(comp, &n, &P.wp_fractional_scale_manager_v1.interface, 1);
         }
+        if (comp.offer_subsurfaces) add(comp, &n, &P.wl_subcompositor.interface, 1);
         add(comp, &n, &P.zwlr_layer_shell_v1.interface, comp.layer_shell_version);
         add(comp, &n, &P.ext_session_lock_manager_v1.interface, 1);
         add(comp, &n, &P.zxdg_output_manager_v1.interface, 3);
@@ -332,6 +376,7 @@ pub const Compositor = struct {
         // Any interface the client doesn't bind does as a stand-in for KWin's own globals; only
         // its name is compared.
         if (comp.kwin) add(comp, &n, &kwin_marker, 1);
+        if (comp.card) add(comp, &n, &card_marker, 5);
         for (comp.outputs[0..comp.output_count]) |*o| {
             o.global = @intCast(n + 1);
             add(comp, &n, &P.wl_output.interface, o.version);
@@ -344,6 +389,10 @@ pub const Compositor = struct {
     /// Waits for the fake to stop (close the client's connection first), unmaps the pools, and
     /// returns what stopped the fake, if that was an error.
     pub fn join(comp: *Compositor) !void {
+        defer if (comp.screens) |gpa| {
+            for (&comp.surfaces) |*s| gpa.free(s.copy.pixels);
+            gpa.free(comp.screen.pixels);
+        };
         defer for (&comp.pools) |*pool| {
             os.sys.unmap(pool.memory);
             pool.* = .{};
@@ -772,6 +821,23 @@ pub const Compositor = struct {
             if (comp.surface(args[1].object)) |s| s.viewport = args[0].new_id;
             return false;
         }
+        if (m.is(p.wl_subcompositor) and eq(name, "get_subsurface")) {
+            const s = comp.surface(args[1].object) orelse return false;
+            s.sub = args[0].new_id;
+            s.parent = args[2].object;
+            s.depth = 1 + comp.depths(s.parent)[1];
+            return false;
+        }
+        if (m.is(p.wl_subsurface)) {
+            const s = comp.surfaceBy("sub", m.id) orelse return false;
+            if (eq(name, "set_position")) s.place = .{ args[0].int, args[1].int };
+            if (eq(name, "place_below")) comp.placeBelow(s, args[0].object);
+            return false;
+        }
+        if (m.is(p.wp_viewport) and eq(name, "set_source")) {
+            if (comp.surfaceBy("viewport", m.id)) |s| s.pending.source = .{ @backingInt(args[0].fixed), @backingInt(args[1].fixed), @backingInt(args[2].fixed), @backingInt(args[3].fixed) };
+            return false;
+        }
         if (m.is(p.wp_viewport) and eq(name, "set_destination")) {
             if (comp.surfaceBy("viewport", m.id)) |s| s.pending.destination = .{ args[0].int, args[1].int };
             return false;
@@ -885,6 +951,7 @@ pub const Compositor = struct {
             const r = [4]i32{ args[0].int, args[1].int, args[0].int + args[2].int, args[1].int + args[3].int };
             s.pending_damage = if (s.pending_damage_count == 0) r else .{ @min(s.pending_damage[0], r[0]), @min(s.pending_damage[1], r[1]), @max(s.pending_damage[2], r[2]), @max(s.pending_damage[3], r[3]) };
             s.pending_damage_count += 1;
+            if (comp.screens) |gpa| try comp.take(gpa, s, r);
         } else if (eq(name, "set_buffer_scale")) {
             s.pending.buffer_scale = args[0].int;
         } else if (eq(name, "set_input_region")) {
@@ -905,12 +972,85 @@ pub const Compositor = struct {
         return false;
     }
 
+    /// The least and greatest depth among the subsurfaces of `parent`, and its own 0.
+    fn depths(comp: *const Compositor, parent: u32) [2]i32 {
+        var out = [2]i32{ 0, 0 };
+        for (comp.surfaces[0..comp.surface_count]) |*s| if (s.parent == parent and s.sub != 0 and !s.destroyed) {
+            out = .{ @min(out[0], s.depth), @max(out[1], s.depth) };
+        };
+        return out;
+    }
+
+    /// Puts `s` right under `other`, its parent or one of the parent's subsurfaces.
+    fn placeBelow(comp: *Compositor, s: *SurfaceState, other: u32) void {
+        const at = if (other == s.parent) 0 else if (comp.surface(other)) |o| o.depth else return;
+        // Over the parent the others make room upwards, under it downwards.
+        for (comp.surfaces[0..comp.surface_count]) |*o| if (o != s and o.parent == s.parent and o.sub != 0) {
+            if (at > 0 and o.depth >= at) o.depth += 1;
+            if (at <= 0 and o.depth < at) o.depth -= 1;
+        };
+        s.depth = if (at > 0) at else at - 1;
+    }
+
+    /// Copies what the client says it damaged, as a compositor that keeps its own copy does.
+    fn take(comp: *Compositor, gpa: std.mem.Allocator, s: *SurfaceState, r: [4]i32) !void {
+        const b = comp.bufferOf(s.pending_buffer) orelse return;
+        const w: usize = @intCast(b.width);
+        try s.copy.fit(gpa, w, @intCast(b.height));
+        const from: [*]const u32 = @ptrCast(@alignCast(comp.pools[b.pool].memory[b.offset..].ptr));
+        const x0: usize = @intCast(std.math.clamp(r[0], 0, b.width));
+        const x1: usize = @intCast(std.math.clamp(r[2], 0, b.width));
+        var y: usize = @intCast(std.math.clamp(r[1], 0, b.height));
+        while (y < @min(r[3], b.height)) : (y += 1) @memcpy(s.copy.pixels[y * w ..][x0..x1], from[y * w ..][x0..x1]);
+    }
+
+    /// Whether `b` has what the compositor's copy has: a compositor may take all of a buffer, not only what is damaged.
+    fn honest(comp: *const Compositor, s: *const SurfaceState, b: *const Buffer) bool {
+        const n = @as(usize, @intCast(b.width)) * @as(usize, @intCast(b.height)) * 4;
+        return std.mem.eql(u8, std.mem.sliceAsBytes(s.copy.pixels), comp.pools[b.pool].memory[b.offset..][0..n]);
+    }
+
+    /// The window's own surface and those under and over it, deepest first, each where it is said to be, by the nearest pixel.
+    fn compose(comp: *Compositor, gpa: std.mem.Allocator, window: *SurfaceState) !void {
+        const per120: usize = if (comp.fractional_scale > 0) comp.fractional_scale else 120;
+        const logical = if (window.destination[0] > 0) window.destination else [2]i32{ @intCast(window.copy.width), @intCast(window.copy.pixels.len / @max(window.copy.width, 1)) };
+        const w = (@as(usize, @intCast(logical[0])) * per120 + 60) / 120;
+        const h = (@as(usize, @intCast(logical[1])) * per120 + 60) / 120;
+        try comp.screen.fit(gpa, w, h);
+        @memset(comp.screen.pixels, 0xffff00ff);
+        var depth, const highest = comp.depths(window.id);
+        while (depth <= highest) : (depth += 1) {
+            const s = if (depth == 0) window else for (comp.surfaces[0..comp.surface_count]) |*s| {
+                if (s.parent == window.id and s.depth == depth and s.sub != 0 and !s.destroyed) break s;
+            } else continue;
+            if (s.buffer == 0 or s.copy.width == 0) continue;
+            const size: [2]usize = if (s.destination[0] > 0) .{ @intCast(s.destination[0]), @intCast(s.destination[1]) } else .{ w * 120 / per120, h * 120 / per120 };
+            const x0 = @as(usize, @intCast(s.place[0])) * per120;
+            const y0 = @as(usize, @intCast(s.place[1])) * per120;
+            if (s != window and (x0 % 120 != 0 or y0 % 120 != 0)) comp.note("surface {d}: at {d},{d}, between pixels", .{ s.id, s.place[0], s.place[1] });
+            const high = s.copy.pixels.len / s.copy.width;
+            const src: [4]f64 = if (s.source[2] > 0) .{ @as(f64, @floatFromInt(s.source[0])) / 256, @as(f64, @floatFromInt(s.source[1])) / 256, @as(f64, @floatFromInt(s.source[2])) / 256, @as(f64, @floatFromInt(s.source[3])) / 256 } else .{ 0, 0, @floatFromInt(s.copy.width), @floatFromInt(high) };
+            if (src[0] + src[2] > @as(f64, @floatFromInt(s.copy.width)) or src[1] + src[3] > @as(f64, @floatFromInt(high))) comp.note("surface {d}: shows more than its buffer has", .{s.id});
+            // An edge within a pixel goes to a whole one, as on a real desktop.
+            const wide: f64 = @round(@as(f64, @floatFromInt(size[0] * per120)) / 120);
+            const tall: f64 = @round(@as(f64, @floatFromInt(size[1] * per120)) / 120);
+            if (s != window and (src[2] != wide or src[3] != tall)) comp.note("surface {d}: {d}x{d} stretched to {d}x{d}", .{ s.id, src[2], src[3], wide, tall });
+            for (0..@min(h -| y0 / 120, @as(usize, @trunc(tall)))) |y| for (0..@min(w -| x0 / 120, @as(usize, @trunc(wide)))) |x| {
+                const sx: usize = @trunc(src[0] + (@as(f64, @floatFromInt(x)) + 0.5) * src[2] / wide);
+                const sy: usize = @trunc(src[1] + (@as(f64, @floatFromInt(y)) + 0.5) * src[3] / tall);
+                const px = s.copy.pixels[@min(sy, high - 1) * s.copy.width + @min(sx, s.copy.width - 1)];
+                if (px >> 24 != 0) comp.screen.pixels[(y0 / 120 + y) * w + x0 / 120 + x] = px;
+            };
+        }
+    }
+
     /// Applies the double-buffered state set since the last commit.
     fn apply(s: *SurfaceState) void {
         const n = s.pending;
         s.pending = .{};
         if (n.buffer_scale) |v| s.buffer_scale = v;
         if (n.destination) |v| s.destination = v;
+        if (n.source) |v| s.source = v;
         if (n.input) |v| {
             s.input_rects = v.rects;
             s.input_bounds = v.bounds;
@@ -960,12 +1100,13 @@ pub const Compositor = struct {
                 };
                 if (b.busy and next != before) comp.note("surface {d}: buffer {d} attached while busy", .{ s.id, next });
                 if (b.busy and next == before) comp.note("surface {d}: the shown buffer {d} attached again", .{ s.id, next });
-                if (s.acked_serial == 0) comp.note("surface {d}: a buffer before the first configure was acked", .{s.id});
+                if (s.sub == 0 and s.acked_serial == 0) comp.note("surface {d}: a buffer before the first configure was acked", .{s.id});
                 if (@rem(b.width, s.buffer_scale) != 0 or @rem(b.height, s.buffer_scale) != 0) comp.note("surface {d}: buffer {d}x{d} not divisible by scale {d}", .{ s.id, b.width, b.height, s.buffer_scale });
                 if (s.role == .lock) {
                     const logical = if (s.destination[0] > 0) s.destination else [2]i32{ @divTrunc(b.width, s.buffer_scale), @divTrunc(b.height, s.buffer_scale) };
                     if (logical[0] != s.configured_size[0] or logical[1] != s.configured_size[1]) comp.note("lock surface {d}: {d}x{d}, configured {d}x{d}", .{ s.id, logical[0], logical[1], s.configured_size[0], s.configured_size[1] });
                 }
+                if (comp.screens != null and !comp.honest(s, b)) comp.note("surface {d}: pixels changed that it didn't say", .{s.id});
                 b.busy = true;
                 s.buffer_commits += 1;
                 comp.frames_seen += 1;
@@ -992,6 +1133,7 @@ pub const Compositor = struct {
             if (g[0] < 0 or g[1] < 0 or g[0] + g[2] > logical[0] or g[1] + g[3] > logical[1])
                 comp.note("surface {d}: window geometry {d},{d} {d}x{d} past the {d}x{d} surface", .{ s.id, g[0], g[1], g[2], g[3], logical[0], logical[1] });
         };
+        if (comp.screens) |gpa| if (s.role == .toplevel and s.buffer != 0) try comp.compose(gpa, s);
         // The callbacks of this commit now wait for a frame.
         for (&s.requested) |*cb| if (cb.* != 0) {
             for (&s.waiting) |*w| if (w.* == 0) {
@@ -1027,6 +1169,7 @@ pub const Compositor = struct {
 
 /// Stands in for one of KWin's own globals: only the name matters.
 const kwin_marker: wl.Interface = .{ .name = "org_kde_plasma_shell", .version = 1, .requests = &.{}, .events = &.{} };
+const card_marker: wl.Interface = .{ .name = "zwp_linux_dmabuf_v1", .version = 1, .requests = &.{}, .events = &.{} };
 
 fn nothing(_: *Compositor) anyerror!void {}
 

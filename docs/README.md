@@ -108,6 +108,7 @@ One short page per big decision: the context, what was decided, and what follows
 - [Blur, 2026-12-24](research-2026-12-24-blur.md) says who blurs what lies behind a window, and when glass can be read.
 - [Contrast, 2026-12-24](research-2026-12-24-contrast.md) measures the controls of both palettes in every state.
 - [Colour in zui, 2026-12-24](research-2026-12-24-zui-color.md) follows a colour from the theme to the screen.
+- [A list the desktop scrolls, 2026-12-31](research-2026-12-31-strips.md) says how a 4K window scrolls at 120 Hz, and what it saves.
 - [Colour across displays, 2026-12-24](research-2026-12-24-digital-color.md) explains why two screens differ, and how to check a palette on both.
 - [Shadows, 2026-12-24](research-2026-12-24-shadows.md) reviews how shadows are drawn, with the faults found then.
 - [Small icons, 2026-12-24](research-2026-12-24-icon-rendering.md) is about keeping them sharp at every size.
