@@ -23,6 +23,7 @@ const ui_mod = @import("ui.zig");
 const theme_mod = @import("theme.zig");
 const event = @import("event.zig");
 const slider_model = @import("slider_model.zig");
+const menu_mod = @import("menu.zig");
 const fonts_mod = @import("fonts.zig");
 
 const Ui = ui_mod.Ui;
@@ -92,6 +93,8 @@ pub const Harness = struct {
     damage_total: draw.Region = .{},
     /// The clipboard: what a text field copied last, or what the test put there, for the next one that pastes.
     clipboard: std.ArrayList(u8) = .empty,
+    /// The menu that is open, if one is: `pick` goes through it.
+    menu: ?*menu_mod.Open = null,
 
     /// Sets up in place (the renderer points into it): don't move it afterwards.
     pub fn init(h: *Harness, gpa: std.mem.Allocator, options: Options) !void {
@@ -122,6 +125,7 @@ pub const Harness = struct {
 
     /// Frees everything.
     pub fn deinit(h: *Harness) void {
+        if (h.menu) |o| o.destroy();
         h.ui.deinit();
         h.clipboard.deinit(h.gpa);
         h.cache.deinit();
@@ -177,6 +181,10 @@ pub const Harness = struct {
             .copy => |words| try h.setClipboard(words),
             .paste => h.ui.paste(h.clipboard.items),
         };
+        if (h.ui.takeMenu()) |o| {
+            if (h.menu) |old| old.destroy();
+            h.menu = o;
+        }
         return out;
     }
 
@@ -354,6 +362,28 @@ pub const Harness = struct {
     pub fn setClipboard(h: *Harness, words: []const u8) !void {
         h.clipboard.clearRetainingCapacity();
         try h.clipboard.appendSlice(h.gpa, words);
+    }
+
+    /// Picks the row that says `words` in the menu that is open (the last one of several), or opens that row's own menu.
+    /// The app has it in the next frame.
+    pub fn pick(h: *Harness, words: []const u8) Error!void {
+        const o = h.menu orelse return error.NotFound;
+        const l = &o.levels[o.len - 1];
+        for (l.items, 0..) |*i, n| if (i.kind == .row and i.enabled and std.mem.eql(u8, i.words, words)) {
+            l.lit = n;
+            o.key(.{ .key = .enter, .down = true }, h.now);
+            return h.endMenu();
+        };
+        return error.NotFound;
+    }
+
+    /// Closes the menu that is open, if its `result` is there (after telling it something directly).
+    pub fn endMenu(h: *Harness) void {
+        const o = h.menu orelse return;
+        if (o.result == null) return;
+        h.menu = null;
+        h.ui.menuEnded(o, h.now);
+        o.destroy();
     }
 
     /// The buffer as a PNG file's bytes. The caller frees them.

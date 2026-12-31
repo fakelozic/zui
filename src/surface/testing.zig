@@ -110,15 +110,44 @@ pub const Pending = struct {
     layer: ?u32 = null,
 };
 
+/// An `xdg_positioner`: where a popup goes.
+pub const Rules = struct {
+    /// The client's id (0: none).
+    id: u32 = 0,
+    /// The popup's size.
+    size: [2]i32 = .{ 0, 0 },
+    /// What it is next to.
+    by: [4]i32 = .{ 0, 0, 0, 0 },
+    /// `xdg_positioner.Anchor`.
+    anchor: u32 = 0,
+    /// `xdg_positioner.Gravity`.
+    gravity: u32 = 0,
+    /// `xdg_positioner.ConstraintAdjustment`.
+    fit: u32 = 0,
+    /// See `set_offset`.
+    offset: [2]i32 = .{ 0, 0 },
+    /// `set_reactive`.
+    reactive: bool = false,
+
+    /// Where the popup goes when there is room for it, from the corner of the window it belongs to.
+    pub fn place(r: *const Rules) [2]i32 {
+        // Left, middle, right; and top, middle, bottom.
+        const sides = [9][2]i32{ .{ 1, 1 }, .{ 1, 0 }, .{ 1, 2 }, .{ 0, 1 }, .{ 2, 1 }, .{ 0, 0 }, .{ 0, 2 }, .{ 2, 0 }, .{ 2, 2 } };
+        var out: [2]i32 = undefined;
+        for (&out, 0..) |*v, i| v.* = r.by[i] + @divTrunc(r.by[i + 2] * sides[r.anchor][i], 2) - @divTrunc(r.size[i] * (2 - sides[r.gravity][i]), 2) + r.offset[i];
+        return out;
+    }
+};
+
 /// What the compositor knows of one `wl_surface`.
 pub const SurfaceState = struct {
     /// The client's id.
     id: u32 = 0,
     /// Its role.
-    role: enum { none, toplevel, layer, lock } = .none,
-    /// The role object (`xdg_toplevel`, layer surface, lock surface).
+    role: enum { none, toplevel, layer, lock, popup } = .none,
+    /// The role object (`xdg_toplevel`, `xdg_popup`, layer surface, lock surface).
     role_id: u32 = 0,
-    /// Its `xdg_surface`, for a toplevel.
+    /// Its `xdg_surface`, for a toplevel or a popup.
     xdg_surface: u32 = 0,
     /// Its viewport and fractional-scale objects.
     viewport: u32 = 0,
@@ -164,6 +193,12 @@ pub const SurfaceState = struct {
     place: [2]i32 = .{ 0, 0 },
     /// See `sub`; below 0 is under the parent.
     depth: i32 = 0,
+    /// A popup's rules, as it was made with or last moved by. `parent` is the surface it belongs to.
+    rules: Rules = .{},
+    /// The serial a popup grabbed with, or 0.
+    grabbed: u32 = 0,
+    /// The moves (`xdg_popup.reposition`) a popup asked for.
+    moves: u32 = 0,
     /// What the client showed the compositor of its buffers so far (`screens`).
     copy: Picture = .{},
     /// The window geometry, min and max size the last commit applied.
@@ -261,6 +296,9 @@ pub const Compositor = struct {
     fake: Fake = .{},
     /// The size proposed in a toplevel's first configure (0 leaves it to the client).
     toplevel_size: [2]i32 = .{ 0, 0 },
+    /// Where every popup goes first (x, y, w, h), or null: where it asks to be.
+    popup_place: ?[4]i32 = null,
+    rules: [8]Rules = @splat(.{}),
     /// States sent in every toplevel configure (`xdg_toplevel.State` values).
     states: [4]u32 = @splat(0),
     /// How many of `states` are sent.
@@ -494,6 +532,42 @@ pub const Compositor = struct {
         try comp.fake.post(p.xdg_surface, s.xdg_surface, .{ .configure = .{ .serial = s.sent_serial } });
     }
 
+    /// Configures popup `id`: at `at` and `size` (a compositor's own choice), or with null as its rules say.
+    pub fn configurePopup(comp: *Compositor, id: u32, where: ?[4]i32) anyerror!void {
+        try comp.configurePopupState(comp.surface(id) orelse return error.NoSurface, where);
+    }
+
+    fn configurePopupState(comp: *Compositor, s: *SurfaceState, where: ?[4]i32) !void {
+        const at = s.rules.place();
+        const w = where orelse [4]i32{ at[0], at[1], s.rules.size[0], s.rules.size[1] };
+        try comp.fake.post(p.xdg_popup, s.role_id, .{ .configure = .{ .x = w[0], .y = w[1], .width = w[2], .height = w[3] } });
+        s.sent_serial = comp.fake.nextSerial();
+        s.configures += 1;
+        try comp.fake.post(p.xdg_surface, s.xdg_surface, .{ .configure = .{ .serial = s.sent_serial } });
+    }
+
+    /// Closes popup `id`, as a click elsewhere does.
+    pub fn closePopup(comp: *Compositor, id: u32) anyerror!void {
+        const s = comp.surface(id) orelse return error.NoSurface;
+        try comp.fake.post(p.xdg_popup, s.role_id, .{ .popup_done = .{} });
+    }
+
+    fn rulesOf(comp: *Compositor, id: u32) ?*Rules {
+        for (&comp.rules) |*r| if (r.id == id and id != 0) return r;
+        return null;
+    }
+
+    /// A popup's rules, checked as a compositor does.
+    fn takeRules(comp: *Compositor, s: *SurfaceState, id: u32) !void {
+        const r = comp.rulesOf(id) orelse return comp.note("popup {d} without rules", .{s.id});
+        if (r.size[0] <= 0 or r.by[2] <= 0 or r.by[3] <= 0) comp.note("popup {d}: its rules lack a size or a place", .{s.id});
+        s.rules = r.*;
+        const above = comp.surface(s.parent) orelse return;
+        const g = above.geometry;
+        if (g[2] > 0 and (r.by[0] < 0 or r.by[1] < 0 or r.by[0] + r.by[2] > g[2] or r.by[1] + r.by[3] > g[3]))
+            comp.note("popup {d} is next to something outside its window", .{s.id});
+    }
+
     /// Sends a layer or lock surface configure of `width` × `height` to surface `id`.
     pub fn configureSized(comp: *Compositor, id: u32, width: u32, height: u32) anyerror!void {
         try comp.configureSizedState(comp.surface(id) orelse return error.NoSurface, width, height);
@@ -648,7 +722,12 @@ pub const Compositor = struct {
 
     fn surfaceBy(comp: *Compositor, comptime field: []const u8, id: u32) ?*SurfaceState {
         if (id == 0) return null;
-        for (comp.surfaces[0..comp.surface_count]) |*s| if (@field(s, field) == id) return s;
+        // The newest, as in `surface`.
+        var i = comp.surface_count;
+        while (i > 0) {
+            i -= 1;
+            if (@field(comp.surfaces[i], field) == id) return &comp.surfaces[i];
+        }
         return null;
     }
 
@@ -777,11 +856,62 @@ pub const Compositor = struct {
             if (comp.surface(args[1].object)) |s| s.xdg_surface = args[0].new_id;
             return false;
         }
+        if (m.is(p.xdg_wm_base) and eq(name, "create_positioner")) {
+            for (&comp.rules) |*r| if (r.id == 0) {
+                r.* = .{ .id = args[0].new_id };
+                return false;
+            };
+            comp.note("more than {d} positioners", .{comp.rules.len});
+            return false;
+        }
+        if (m.is(p.xdg_positioner)) {
+            const r = comp.rulesOf(m.id) orelse return false;
+            if (eq(name, "destroy")) r.id = 0;
+            if (eq(name, "set_size")) {
+                r.size = .{ args[0].int, args[1].int };
+                if (r.size[0] <= 0 or r.size[1] <= 0) comp.note("a popup of {d}x{d}", .{ r.size[0], r.size[1] });
+            }
+            if (eq(name, "set_anchor_rect")) r.by = .{ args[0].int, args[1].int, args[2].int, args[3].int };
+            if (eq(name, "set_anchor")) r.anchor = args[0].uint;
+            if (eq(name, "set_gravity")) r.gravity = args[0].uint;
+            if (eq(name, "set_constraint_adjustment")) r.fit = args[0].uint;
+            if (eq(name, "set_offset")) r.offset = .{ args[0].int, args[1].int };
+            if (eq(name, "set_reactive")) r.reactive = true;
+            return false;
+        }
+        if (m.is(p.xdg_popup)) {
+            const s = comp.surfaceBy("role_id", m.id) orelse return false;
+            if (eq(name, "grab")) {
+                if (s.buffer != 0) comp.note("popup {d} grabs after it is up", .{s.id});
+                if (comp.surface(s.parent)) |above| if (above.role == .popup and above.grabbed == 0) comp.note("popup {d} grabs, and the one it belongs to doesn't", .{s.id});
+                s.grabbed = args[1].uint;
+            }
+            if (eq(name, "reposition")) {
+                try comp.takeRules(s, args[0].object);
+                s.moves += 1;
+                try f.post(p.xdg_popup, m.id, .{ .repositioned = .{ .token = args[1].uint } });
+                try comp.configurePopupState(s, null);
+            }
+            if (eq(name, "destroy")) {
+                for (&comp.surfaces) |*o| if (o.role == .popup and !o.destroyed and o.id != 0 and o.parent == s.id) comp.note("popup {d} destroyed before {d}, which belongs to it", .{ s.id, o.id });
+                s.destroyed = true;
+            }
+            return false;
+        }
         if (m.is(p.xdg_surface)) {
             const s = comp.surfaceBy("xdg_surface", m.id) orelse return false;
             if (eq(name, "get_toplevel")) {
                 s.role = .toplevel;
                 s.role_id = args[0].new_id;
+            } else if (eq(name, "get_popup")) {
+                s.role = .popup;
+                s.role_id = args[0].new_id;
+                if (args[1].object != 0) {
+                    const above = comp.surfaceBy("xdg_surface", args[1].object) orelse return false;
+                    if (above.buffer == 0) comp.note("popup {d} belongs to a window that isn't up", .{s.id});
+                    s.parent = above.id;
+                }
+                try comp.takeRules(s, args[2].object);
             } else if (eq(name, "ack_configure")) {
                 // An older serial is fine (several configures, each acked in turn); one never sent isn't.
                 if (args[0].uint > s.sent_serial or args[0].uint <= s.acked_serial) comp.note("ack of serial {d}, last sent {d}, last acked {d}", .{ args[0].uint, s.sent_serial, s.acked_serial });
@@ -873,6 +1003,12 @@ pub const Compositor = struct {
             const s = comp.surfaceBy("role_id", m.id) orelse return false;
             // The version the client's object has: requests newer than it are protocol errors.
             const version = f.conn.version(m.id);
+            if (eq(name, "get_popup")) {
+                const o = comp.surfaceBy("role_id", args[0].object) orelse return false;
+                if (s.buffer == 0) comp.note("popup {d} belongs to a panel that isn't up", .{o.id});
+                o.parent = s.id;
+                return false;
+            }
             if (eq(name, "set_size")) s.pending.layer_size = .{ args[0].uint, args[1].uint };
             if (eq(name, "set_anchor")) s.pending.anchor = args[0].uint;
             if (eq(name, "set_margin")) s.pending.margin = .{ args[0].int, args[1].int, args[2].int, args[3].int };
@@ -1127,7 +1263,7 @@ pub const Compositor = struct {
         // xdg-shell clamps the window geometry to the surface (`xdg-shell.xml` 541-543): a
         // geometry past the surface's edge makes a smaller window than the client meant (zui
         // review 2026-12-11, ZUI-01).
-        if (s.role == .toplevel and s.geometry[2] > 0) if (comp.bufferOf(s.buffer)) |b| {
+        if ((s.role == .toplevel or s.role == .popup) and s.geometry[2] > 0) if (comp.bufferOf(s.buffer)) |b| {
             const logical = if (s.destination[0] > 0) s.destination else [2]i32{ @divTrunc(b.width, s.buffer_scale), @divTrunc(b.height, s.buffer_scale) };
             const g = s.geometry;
             if (g[0] < 0 or g[1] < 0 or g[0] + g[2] > logical[0] or g[1] + g[3] > logical[1])
@@ -1148,6 +1284,7 @@ pub const Compositor = struct {
             .toplevel => if (comp.configure_after_sync) {
                 comp.held_configure = s.id;
             } else try comp.configureToplevelState(s, comp.toplevel_size[0], comp.toplevel_size[1]),
+            .popup => try comp.configurePopupState(s, comp.popup_place),
             .layer => {
                 const out = comp.outputSpec(s.output) orelse &comp.outputs[0];
                 const w = if (s.layer_size[0] > 0) s.layer_size[0] else @as(u32, @intCast(out.size[0]));

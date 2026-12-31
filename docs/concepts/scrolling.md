@@ -82,7 +82,8 @@ instead of drawing them again ([Drawing](drawing.md#scrolling)).
 `.across` scrolls left and right, with or without `.down`. A wheel over an area that only goes sideways scrolls it too.
 
 The topmost area under the pointer takes the wheel. An area inside another one stops at its own ends: the rest isn't
-handed on. A menu over an area doesn't hide it from the wheel: give it `.enabled = false` while one is open.
+handed on. While one of zui's [menus](menus.md) is open the wheel is the menu's. A menu the app draws itself over an area
+doesn't hide it from the wheel: give the area `.enabled = false` meanwhile.
 
 ## Testing
 

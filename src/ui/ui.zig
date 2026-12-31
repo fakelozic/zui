@@ -61,6 +61,7 @@ const scroll_mod = @import("scroll.zig");
 const window_buttons_mod = @import("window_buttons.zig");
 const anim_mod = @import("anim.zig");
 const drag_mod = @import("drag.zig");
+const menu_mod = @import("menu.zig");
 const typing_mod = @import("typing.zig");
 const motion_mod = @import("motion");
 const layout = @import("layout.zig");
@@ -137,6 +138,10 @@ pub const Role = enum {
     slider,
     /// What the wheel and the touchpad scroll (`Ui.scrollArea`): `Node.value` is how far. It takes no press.
     scroll,
+    /// Where the right button opens a menu (`Ui.menuArea`). It takes no other press.
+    menu_area,
+    /// A row of an open menu.
+    item,
 };
 
 /// How a `Ui` starts.
@@ -324,6 +329,7 @@ pub const Hit = struct {
     group: ?Id = null,
     tab_stop: bool = true,
     drags: bool = false,
+    at_press: bool = false,
     value: f32 = 0,
     fraction: f32 = 0,
 };
@@ -357,6 +363,8 @@ pub const WidgetState = struct {
     tab_stop: bool = true,
     /// A text target that asks for its drags too (`Ui.textField`). Set each build.
     drags: bool = false,
+    /// A button that does what it does when pressed, not when let go (`button.Options.at_press`). Set each build.
+    at_press: bool = false,
     /// A slider's value, and where its thumb is, 0 to 1. Set each build.
     value: f32 = 0,
     fraction: f32 = 0,
@@ -549,6 +557,8 @@ pub const Ui = struct {
     mods: event_mod.Mods = .{},
     /// What a text field wants of the clipboard, and what came from there.
     clip: text_field_mod.Clip = .{},
+    /// Its menus and tips.
+    menus: menu_mod.Desk = .{},
     /// When the event happened that this build (or the one it follows up) took.
     cause: ?u64 = null,
     /// Give each click its own build. Consecutive drag updates can be taken together.
@@ -599,6 +609,8 @@ pub const Ui = struct {
         ui.marks.deinit(ui.gpa);
         ui.region.deinit(ui.gpa);
         ui.clip.deinit(ui.gpa);
+        if (ui.menus.wish) |o| o.destroy();
+        ui.menus.tip.words.deinit(ui.gpa);
         ui.* = undefined;
     }
 
@@ -685,11 +697,17 @@ pub const Ui = struct {
         switch (ev) {
             .pointer_move => |pt| {
                 ui.movePointer(pt);
+                menu_mod.stirTip(ui, .moved, at);
                 if (ui.drags.move(pt.x, pt.y, at)) ui.needs = true;
             },
             .pointer_press => |pr| {
                 ui.movePointer(.{ .x = pr.x, .y = pr.y });
+                menu_mod.stirTip(ui, .acted, at);
                 if (pr.button == .left) ui.press(pr.x, pr.y, at);
+                if (pr.button == .right) if (ui.topmost(pr.x, pr.y, .menu_area)) |id| {
+                    ui.menus.second = .{ .of = id, .x = pr.x, .y = pr.y, .at = at };
+                    ui.needs = true;
+                };
             },
             .pointer_release => |pr| {
                 if (pr.button == .left) if (ui.active) |a| {
@@ -714,8 +732,14 @@ pub const Ui = struct {
                 }
                 ui.rehover();
             },
-            .scroll => |w| if (ui.pointer) |pt| ui.addTurn(pt.x, pt.y, w, at),
-            .key => |k| ui.onKey(k, at),
+            .scroll => |w| if (ui.pointer) |pt| {
+                menu_mod.stirTip(ui, .acted, at);
+                ui.addTurn(pt.x, pt.y, w, at);
+            },
+            .key => |k| {
+                if (k.down) menu_mod.stirTip(ui, .acted, at);
+                ui.onKey(k, at);
+            },
             .modifiers => |m| ui.mods = m,
             .window_focus => |in| {
                 if (!in) ui.mods = .{};
@@ -766,6 +790,11 @@ pub const Ui = struct {
         const st = ui.shown(hit) orelse return;
         // A disabled widget takes the press (nothing behind it gets it) but does nothing.
         if (!st.enabled) return;
+        if (st.at_press) {
+            ui.focus = hit;
+            ui.focus_visible = false;
+            return ui.addClick(hit, at);
+        }
         ui.active = hit;
         ui.armed = null;
         if (st.role == .handle or st.role == .slider or st.drags) {
@@ -978,16 +1007,16 @@ pub const Ui = struct {
     /// the part of each that its clips left visible: the device pixel under the point must be one
     /// the frame could paint it in.
     fn hitTest(ui: *const Ui, x: f32, y: f32) ?Id {
-        return ui.topmost(x, y, false);
+        return ui.topmost(x, y, null);
     }
 
-    /// The topmost scroll area, or the topmost of everything else.
-    fn topmost(ui: *const Ui, x: f32, y: f32, areas: bool) ?Id {
+    /// The topmost of the areas of one role (`.scroll`, `.menu_area`), or of everything else.
+    fn topmost(ui: *const Ui, x: f32, y: f32, areas: ?Role) ?Id {
         var best: ?Id = null;
         var top: u32 = 0;
         for (ui.states.items) |*st| {
             const h = st.hit orelse continue;
-            if ((h.role == .scroll) != areas) continue;
+            if ((if (h.role == .scroll or h.role == .menu_area) h.role else null) != areas) continue;
             if (!h.rect.contains(x, y) or !visible(h.clip, ui.shown_scale, x, y)) continue;
             if (best == null or h.order > top) {
                 best = st.id;
@@ -999,7 +1028,7 @@ pub const Ui = struct {
 
     /// Keeps a turn of the wheel (or a press) for the scroll area at (x, y).
     fn addTurn(ui: *Ui, x: f32, y: f32, what: ?event_mod.Scroll, at: ?u64) void {
-        const id = ui.topmost(x, y, true) orelse return;
+        const id = ui.topmost(x, y, .scroll) orelse return;
         if (!(ui.shown(id) orelse return).enabled) return;
         ui.needs = true;
         if (ui.turn_len == ui.turns.len) {
@@ -1138,6 +1167,7 @@ pub const Ui = struct {
         ui.took = .none;
         ui.typing.compact();
         ui.clip.begin(ui.gpa);
+        ui.menus.last = null;
         ui.asked = .rest;
         ui.err = null;
         ui.next_order = 0;
@@ -1216,6 +1246,13 @@ pub const Ui = struct {
             ui.needs = true;
         };
 
+        // The same for what was picked in a menu, and for a press of the right button.
+        if (ui.took == .none) {
+            ui.menus.picked = null;
+            ui.menus.second = null;
+        } else if (ui.menus.picked != null or ui.menus.second != null) ui.needs = true;
+        menu_mod.endTip(ui);
+
         // An area that was built has taken its own.
         ui.turn_len = 0;
 
@@ -1261,6 +1298,7 @@ pub const Ui = struct {
                     .group = st.group,
                     .tab_stop = st.tab_stop,
                     .drags = st.drags,
+                    .at_press = st.at_press,
                     .value = st.value,
                     .fraction = st.fraction,
                 };
@@ -2035,6 +2073,7 @@ pub const Ui = struct {
         st.group = null;
         st.tab_stop = true;
         st.drags = false;
+        st.at_press = false;
         st.clip = everywhere;
         st.role = role;
         st.label_hash = std.hash.Wyhash.hash(0, visible_label);
@@ -2042,6 +2081,7 @@ pub const Ui = struct {
         st.order = ui.next_order;
         ui.next_order += 1;
         ui.hint = index + 1;
+        if (role != .segment) ui.menus.last = id;
         return st;
     }
 
@@ -2055,6 +2095,98 @@ pub const Ui = struct {
         const index = (@intFromPtr(st) - @intFromPtr(ui.states.items.ptr)) / @sizeOf(WidgetState);
         ui.marks.append(ui.gpa, .{ .state = @intCast(index), .cmd = @intCast(ui.list.commands.items.len) }) catch
             ui.fail(error.OutOfMemory);
+    }
+
+    // ── menus and tips ───────────────────────────────────────────────────────────────────────
+
+    /// A button that opens a menu with `items` below it when it is pressed. Gives the `MenuItem.id` of the row that was
+    /// picked, once. The menu is in a window of its own (`zui.run`, or `runner.Popups` in an app with its own loop).
+    pub fn menuButton(ui: *Ui, words: []const u8, items: []const menu_mod.Item, options: button_mod.Options) ?u32 {
+        const id = id_mod.of(ui.scopeId(), options.key orelse words);
+        var o = options;
+        o.at_press = true;
+        o.held = options.held or ui.menus.open == id;
+        if (button_mod.button(ui, words, o)) if (ui.shown(id)) |h| menu_mod.open(ui, id, .{ .below = h.rect }, items, ui.focus_visible);
+        return ui.takePicked(id);
+    }
+
+    /// Opens a menu with `items` where the right button is pressed in `rect`. Gives the id of the row that was picked, once.
+    /// Widgets in `rect` go on as they are. The topmost area under the pointer counts.
+    pub fn contextMenu(ui: *Ui, key: []const u8, rect: draw.Rect, items: []const menu_mod.Item) ?u32 {
+        if (ui.menuArea(key, rect)) |p| ui.openMenu(key, .{ .point = p }, items);
+        return ui.pickedIn(key);
+    }
+
+    /// Where the right button was just pressed in `rect`, for a menu that depends on what is there: give it to
+    /// `openMenu` in the same build.
+    pub fn menuArea(ui: *Ui, key: []const u8, rect: draw.Rect) ?[2]f32 {
+        const last = ui.menus.last;
+        defer ui.menus.last = last;
+        const id = menuId(ui, key);
+        const st = ui.claim(id, .menu_area, key) orelse return null;
+        st.rect = rect;
+        ui.drawn(st);
+        const s = ui.menus.second orelse return null;
+        if (s.of != id or ui.took != .none or ui.click_len > 0) return null;
+        ui.menus.second = null;
+        ui.caused(.click, s.at);
+        return .{ s.x, s.y };
+    }
+
+    /// Opens a menu with a copy of `items`; what is picked comes out of `pickedIn` with the same key.
+    pub fn openMenu(ui: *Ui, key: []const u8, at: menu_mod.At, items: []const menu_mod.Item) void {
+        menu_mod.open(ui, menuId(ui, key), at, items, false);
+    }
+
+    /// The id of the row that was picked in the menu `openMenu` opened with this key, once.
+    pub fn pickedIn(ui: *Ui, key: []const u8) ?u32 {
+        return ui.takePicked(menuId(ui, key));
+    }
+
+    /// Whether the menu with this key is open (`openMenu`, `contextMenu`).
+    pub fn menuOpen(ui: *Ui, key: []const u8) bool {
+        return ui.menus.open == menuId(ui, key);
+    }
+
+    fn menuId(ui: *const Ui, key: []const u8) Id {
+        return id_mod.of(ui.scopeId(), key) ^ 0x6d65_6e75_0000_0002;
+    }
+
+    fn takePicked(ui: *Ui, id: Id) ?u32 {
+        const p = ui.menus.picked orelse return null;
+        if (p.of != id or ui.took != .none or ui.click_len > 0) return null;
+        ui.menus.picked = null;
+        ui.caused(.click, p.at);
+        return p.id;
+    }
+
+    /// Words for the widget made just before this: they show when the pointer rests on it, and go when it leaves or
+    /// something is pressed. For a button with only a symbol, or one whose shortcut is worth knowing.
+    pub fn tip(ui: *Ui, words: []const u8) void {
+        menu_mod.tip(ui, words);
+    }
+
+    /// The tip to show now, for the platform, after `endFrame`. Good until the next `beginFrame`.
+    pub fn tipNow(ui: *const Ui) ?menu_mod.Tip {
+        const s = &ui.menus.tip;
+        return if (s.out) .{ .words = s.words.items, .by = s.by } else null;
+    }
+
+    /// A menu the view wants open, once: for the platform, after `endFrame`. It is the platform's then: it shows
+    /// it, tells it what the person does, and gives its result to `menuEnded` before it destroys it.
+    pub fn takeMenu(ui: *Ui) ?*menu_mod.Open {
+        const o = ui.menus.wish orelse return null;
+        ui.menus.wish = null;
+        return o;
+    }
+
+    /// The menu from `takeMenu` is over, at `at` (as `inputAt`).
+    pub fn menuEnded(ui: *Ui, o: *const menu_mod.Open, at: ?u64) void {
+        if (ui.menus.open == o.of) ui.menus.open = null;
+        if (o.result) |r| if (r == .picked) {
+            ui.menus.picked = .{ .of = o.of, .id = r.picked, .at = at };
+        };
+        ui.needs = true;
     }
 
     /// What the pointer and Space hold now: `ui.holds().on(id, enabled)` is what they do to the
@@ -2149,7 +2281,7 @@ fn feels(role: Role) bool {
     return switch (role) {
         .button, .toggle, .segment => true,
         // A slider stays lit off its rail while it is held: it sees to that itself.
-        .handle, .text, .segmented, .slider, .scroll => false,
+        .handle, .text, .segmented, .slider, .scroll, .menu_area, .item => false,
     };
 }
 

@@ -1126,3 +1126,169 @@ test "a text field's clipboard: another app's text comes when it is ready, and o
     done = true;
     try k.finish();
 }
+
+const Listed = struct {
+    got: u32 = 0,
+    count: u32 = 0,
+
+    const more = [_]ui.MenuItem{ .{ .words = "Name", .id = 11 }, .{ .words = "Size", .id = 12 } };
+    const items = [_]ui.MenuItem{ .{ .words = "Open", .id = 1 }, .line, .{ .words = "Sort by", .items = &more }, .{ .words = "Delete", .id = 2 } };
+
+    fn view(u: *ui.Ui, s: *Listed) void {
+        u.row(.{ .pad = 16, .gap = 10 });
+        defer u.end();
+        if (u.menuButton("File", &items, .{})) |id| s.got = id;
+        if (u.button("Count", .{})) s.count += 1;
+        u.tip("Adds one");
+        if (u.contextMenu("page", .{ .x = 0, .y = 100, .w = 240, .h = 60 }, &items)) |id| s.got = 100 + id;
+    }
+};
+
+fn pointed(surface_id: u32, p: [2]f32, press: ?bool, code: u32) input.Event {
+    var f: input.Frame = .{ .surface = surface_id, .x = p[0], .y = p[1], .moved = true };
+    if (press) |down| {
+        f.buttons_buf[0] = .{ .code = code, .pressed = down, .serial = 1, .x = p[0], .y = p[1] };
+        f.button_count = 1;
+        f.capture = surface_id;
+    }
+    return .{ .pointer = f };
+}
+
+test "a menu has windows of its own: opened, picked from, closed by a press outside, and nothing stays" {
+    const gpa = testing.allocator;
+    const left = input.pointer.button.left;
+    const right = input.pointer.button.right;
+    var comp: Compositor = .{ .watchdog_ns = 20 * std.time.ns_per_s };
+    var display: surface.Display = undefined;
+    const conn = try comp.start();
+    display.initConn(conn) catch |err| {
+        comp.join() catch {};
+        return err;
+    };
+    var state: Listed = .{};
+    var r: run.Runner(Listed) = undefined;
+    {
+        errdefer {
+            display.deinit();
+            comp.join() catch {};
+        }
+        try r.init(gpa, &display, &state, .{ .size = .{ 240, 160 }, .view = Listed.view, .motion = false }, &ui.Theme.dark);
+        defer r.deinit();
+        var loop = surface.Loop.init(&display.conn);
+        const win = r.window.surface.id;
+        try runTurns(&r, &comp, &loop, 6);
+        const b = r.ui.find(.button, "File").?;
+        r.feed(pointed(win, b.center(), true, left));
+        try runTurns(&r, &comp, &loop, 6);
+        const first = r.popups.sheets[0].?;
+        const id = first.popup.surface.id;
+        try testing.expectEqual([2]i32{ @intFromFloat(b.rect.x), @intFromFloat(b.rect.bottom() + 4) }, first.popup.at);
+        try testing.expect(first.drawn);
+        try testing.expectEqual(@as(?u32, ui.Theme.dark.menu.colors.fill.pixel()), comp.pixel(id, @intCast(first.popup.margin.left + 60), @intCast(first.popup.margin.top + 3)));
+        // Open and still, it asks for nothing.
+        loop.deadline = null;
+        try r.update(&loop);
+        try testing.expect(loop.deadline == null and !first.popup.wantsFrame() and !r.ui.needsFrame());
+
+        // Its own menu, by the pointer: after a moment, and beside it.
+        r.feed(pointed(win, b.center(), false, left));
+        const corner: [2]f32 = .{ @floatFromInt(first.popup.margin.left), @floatFromInt(first.popup.margin.top) };
+        r.feed(pointed(id, .{ corner[0] + 30, corner[1] + 15 }, null, 0));
+        r.feed(pointed(id, .{ corner[0] + 30, corner[1] + 50 }, null, 0));
+        try testing.expectEqual(@as(?usize, 2), r.popups.menu.?.levels[0].lit);
+        r.popups.menu.?.update(os.sys.monoNs() + std.time.ns_per_s);
+        try runTurns(&r, &comp, &loop, 6);
+        const second = r.popups.sheets[1].?;
+        try testing.expect(second.drawn);
+        // Over the first one's edge, where the lit row ends; the row reaches over to it.
+        const pad: u32 = @intFromFloat(r.ui.theme.menu.pad);
+        try testing.expectEqual(@as(i32, @intCast(first.popup.window[0] - pad)), second.popup.at[0]);
+        const y: usize = @intCast(first.popup.margin.top + 5 + 26 + 5 + 2 + 12);
+        const edge: usize = @intCast(first.popup.margin.left + first.popup.window[0] - pad);
+        try testing.expectEqual(comp.pixel(id, first.popup.margin.left + pad + 5, y), comp.pixel(id, edge + 1, y));
+        try testing.expect(comp.pixel(id, edge + 1, y).? != ui.Theme.dark.menu.colors.fill.pixel());
+        const l = r.popups.menu.?.levels[1].box.?;
+        try testing.expectEqual(r.popups.menu.?.levels[0].box.?.y + @as(f32, @floatFromInt(second.popup.at[1])), l.y);
+        // Nothing of it reaches the window, not the keyboard's leave either.
+        r.feed(.{ .focus = .{ .surface = win, .in = false, .serial = 1 } });
+        try testing.expect(r.ui.window_focused and r.ui.pointer == null);
+        const inside: [2]f32 = .{ corner[0] + 20, corner[1] + 15 + 26 };
+        r.feed(pointed(second.popup.surface.id, inside, true, left));
+        r.feed(pointed(second.popup.surface.id, inside, false, left));
+        try runTurns(&r, &comp, &loop, 6);
+        try testing.expectEqual(12, state.got);
+        try testing.expect(!r.popups.isOpen() and r.popups.sheets[0] == null and r.popups.sheets[1] == null);
+        try testing.expect(r.ui.window_focused);
+
+        // A press outside closes it and does nothing else; the right button opens another where it is.
+        state.got = 0;
+        const c = r.ui.find(.button, "Count").?.center();
+        r.feed(pointed(win, b.center(), true, left));
+        try runTurns(&r, &comp, &loop, 6);
+        try testing.expect(r.popups.sheets[0].?.drawn);
+        for ([_]bool{ true, false }) |down| r.feed(pointed(win, c, down, left));
+        try runTurns(&r, &comp, &loop, 4);
+        try testing.expect(!r.popups.isOpen() and state.count == 0 and state.got == 0);
+        for ([_][2]f32{ .{ 50, 120 }, .{ 40, 110 } }) |p| {
+            for ([_]bool{ true, false }) |down| r.feed(pointed(win, p, down, right));
+            try runTurns(&r, &comp, &loop, 6);
+            try testing.expectEqual([2]i32{ @intFromFloat(p[0]), @intFromFloat(p[1]) }, r.popups.sheets[0].?.popup.at);
+        }
+        // Keys go to it, whichever window has them.
+        for ([_]input.Key{ .end, .enter }) |k| r.feed(.{ .key = .{ .key = k, .state = .pressed, .surface = win } });
+        try runTurns(&r, &comp, &loop, 4);
+        try testing.expectEqual(102, state.got);
+
+        // The compositor closes one: the click was in another app, and the keyboard is there now.
+        r.feed(pointed(win, b.center(), true, left));
+        try runTurns(&r, &comp, &loop, 6);
+        r.feed(.{ .focus = .{ .surface = win, .in = false, .serial = 1 } });
+        try comp.send(&display.conn, Compositor.closePopup, .{r.popups.sheets[0].?.popup.surface.id});
+        try runTurns(&r, &comp, &loop, 4);
+        try testing.expect(!r.popups.isOpen() and !r.ui.window_focused);
+    }
+    display.deinit();
+    try comp.join();
+    for (0..comp.problem_count) |i| std.debug.print("compositor: {s}\n", .{comp.problem(i)});
+    try testing.expectEqual(@as(usize, 0), comp.problem_count);
+}
+
+test "a tip comes in a window of its own below its button, and goes when the pointer does" {
+    var comp: Compositor = .{ .watchdog_ns = 20 * std.time.ns_per_s };
+    var display: surface.Display = undefined;
+    const conn = try comp.start();
+    display.initConn(conn) catch |err| {
+        comp.join() catch {};
+        return err;
+    };
+    var state: Listed = .{};
+    var r: run.Runner(Listed) = undefined;
+    {
+        errdefer {
+            display.deinit();
+            comp.join() catch {};
+        }
+        try r.init(testing.allocator, &display, &state, .{ .size = .{ 240, 160 }, .view = Listed.view, .motion = false }, &ui.Theme.dark);
+        defer r.deinit();
+        var loop = surface.Loop.init(&display.conn);
+        const win = r.window.surface.id;
+        try runTurns(&r, &comp, &loop, 6);
+        const b = r.ui.find(.button, "Count").?;
+        r.feed(pointed(win, b.center(), null, 0));
+        try runTurns(&r, &comp, &loop, 3);
+        try testing.expect(r.popups.tip == null);
+        r.ui.menus.tip.due = 1; // half a second later
+        r.ui.refresh();
+        try runTurns(&r, &comp, &loop, 6);
+        const t = r.popups.tip.?;
+        try testing.expect(t.drawn);
+        try testing.expectEqual(@as(i32, @intFromFloat(b.rect.bottom())) + 6, t.popup.at[1]);
+        r.feed(pointed(win, .{ 230, 5 }, null, 0));
+        try runTurns(&r, &comp, &loop, 3);
+        try testing.expect(r.popups.tip == null);
+    }
+    display.deinit();
+    try comp.join();
+    for (0..comp.problem_count) |i| std.debug.print("compositor: {s}\n", .{comp.problem(i)});
+    try testing.expectEqual(@as(usize, 0), comp.problem_count);
+}

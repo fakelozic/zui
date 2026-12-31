@@ -1,0 +1,742 @@
+//! Menus and tips: what is in them, how they answer the pointer and the keys, and how they look. The windows they
+//! are shown in are the platform's (`zui.runner.Popups`).
+//!
+//! ```zig
+//! const file = [_]ui.MenuItem{
+//!     .{ .words = "Open", .hint = "Ctrl+O", .id = 1 },
+//!     .line,
+//!     .{ .words = "Sort by", .items = &sorts },
+//! };
+//! if (ui.menuButton("File", &file, .{})) |id| state.do(id);
+//! if (ui.contextMenu("page", page, &file)) |id| state.do(id);
+//! ```
+//!
+//! - `Item`: a row, a line between rows or a heading. A row with `items` of its own opens a menu beside it.
+//! - `Open`: a menu that is open, with those that opened from it. A platform or a test tells it what the person does,
+//!   shows its `levels` and reads its `result`.
+//! - `Tip`: the words that come when the pointer rests on something (`Ui.tip`).
+//!
+//! **The pointer.** The row under it is lit. A row with a menu of its own opens it after a moment, or at once when
+//! pressed. On the way over to that menu the pointer may cross other rows. A menu can also be used in one go: press,
+//! drag to a row and let go there.
+//!
+//! **The keys.** Up and Down, Home and End, Enter or Space to pick, Right and Left into and out of a row's own menu, Escape
+//! to go back. First letters go to the next row that starts with them, where the platform reads letters
+//! (`run.Options.text`).
+
+const std = @import("std");
+const draw = @import("draw");
+const text = @import("text");
+const id_mod = @import("id.zig");
+const theme_mod = @import("theme.zig");
+const event_mod = @import("event.zig");
+const scroll_mod = @import("scroll.zig");
+const ui_mod = @import("ui.zig");
+
+const Ui = ui_mod.Ui;
+const Id = id_mod.Id;
+const Theme = theme_mod.Theme;
+const Rect = draw.Rect;
+
+const ms = std.time.ns_per_ms;
+
+/// How many menus can be open at once, each opened from the one before.
+pub const most_levels = 6;
+/// The pointer rests this long on a row before the row's own menu opens.
+pub const open_after_ns = 100 * ms;
+/// On its way to that menu the pointer may stop this long on another row.
+pub const cross_ns = 300 * ms;
+/// Letters typed closer together than this are one word.
+pub const letters_ns = 1000 * ms;
+
+/// The colours a `Symbol` is drawn in.
+pub const Inks = struct {
+    /// Its lines.
+    line: draw.Color,
+    /// For the one part that may stand out.
+    accent: draw.Color,
+};
+
+/// A small picture in front of a row, drawn by the app.
+pub const Symbol = struct {
+    /// Given to `paint`: which symbol. What it points to must stay while the menu is open.
+    what: ?*const anyopaque = null,
+    /// Draws it into `box`, which is as wide as it is high.
+    paint: *const fn (what: ?*const anyopaque, list: *draw.List, box: Rect, inks: Inks) error{OutOfMemory}!void,
+};
+
+/// One row of a menu.
+pub const Item = struct {
+    /// What it says.
+    words: []const u8 = "",
+    /// What the app gets when it is picked.
+    id: u32 = 0,
+    /// Its shortcut, at the right end. Only shown: the app sees to the keys.
+    hint: []const u8 = "",
+    /// In front of the words. Rows without one keep the place free when another has one.
+    symbol: ?Symbol = null,
+    /// False: pale, and it can't be picked.
+    enabled: bool = true,
+    /// It is what is chosen now, or on: a line in the accent colour in front of it.
+    chosen: bool = false,
+    /// A menu of its own, which opens beside it.
+    items: []const Item = &.{},
+    /// A row to pick, or something between them.
+    kind: enum { row, line, heading } = .row,
+
+    /// A thin line between two groups of rows.
+    pub const line: Item = .{ .kind = .line };
+
+    /// Quiet words over a group of rows.
+    pub fn heading(words: []const u8) Item {
+        return .{ .words = words, .kind = .heading };
+    }
+
+    fn pickable(i: *const Item) bool {
+        return i.kind == .row and i.enabled;
+    }
+    fn height(i: *const Item, m: *const theme_mod.Menu) f32 {
+        return switch (i.kind) {
+            .row, .heading => m.row,
+            .line => 5,
+        };
+    }
+};
+
+/// Where a menu opens.
+pub const At = union(enum) {
+    /// Below this, or above it: a button.
+    below: Rect,
+    /// At this point: a click.
+    point: [2]f32,
+};
+
+/// One menu of those that are open.
+pub const Level = struct {
+    items: []const Item,
+    /// How large it is where there is room.
+    size: [2]f32,
+    /// Where the platform put it, in the window's own logical pixels; null until it has. It may be lower than
+    /// `size`: then its rows scroll.
+    box: ?Rect = null,
+    /// The row that stands out.
+    lit: ?usize = null,
+    /// The row whose menu is the next level.
+    sub: ?usize = null,
+    /// How far it is scrolled.
+    scroll: scroll_mod.Scroll = .{},
+    /// Tells one menu of this depth from the next.
+    serial: u32 = 0,
+    /// Something of it looks different from when `Open.paint` last drew it.
+    changed: bool = true,
+
+    fn light(l: *Level, row: ?usize) void {
+        if (l.lit != row) l.changed = true;
+        l.lit = row;
+    }
+};
+
+/// How a menu ended.
+pub const Result = union(enum) {
+    /// Nothing was picked.
+    closed,
+    /// The `Item.id` of the row that was picked.
+    picked: u32,
+};
+
+/// A menu that is open, and those opened from it. Points are in the window's logical pixels, times in monotonic ns.
+pub const Open = struct {
+    gpa: std.mem.Allocator,
+    arena: std.heap.ArenaAllocator,
+    /// The widget it was opened for (`Ui.openMenu`).
+    of: Id,
+    /// Where it was opened.
+    at: At,
+    fonts: *const text.Fonts,
+    theme: *const Theme,
+    /// The menus: the first, then each opened from the one before. The first `len` count.
+    levels: [most_levels]Level = undefined,
+    /// See `levels`.
+    len: usize = 0,
+    /// It is over, and how. Then destroy it.
+    result: ?Result = null,
+    serial: u32 = 0,
+    /// Where the pointer was first seen: until it moves it lights nothing.
+    start: ?[2]f32 = null,
+    /// Letting go of the button picks. Not when it is let go right where the menu was opened.
+    ready: bool = false,
+    /// The last place of the pointer on the row whose menu is open.
+    apex: [2]f32 = .{ 0, 0 },
+    last: [2]f32 = .{ 0, 0 },
+    /// The row the pointer is waiting on, and until when.
+    rest: ?struct { level: usize, row: ?usize, until: u64 } = null,
+    letters: [32]u8 = undefined,
+    letters_len: usize = 0,
+    letters_at: u64 = 0,
+
+    /// Opens a menu with a copy of `items`: they needn't stay. With `by_key` its first row is lit.
+    pub fn create(gpa: std.mem.Allocator, of: Id, at: At, items: []const Item, by_key: bool, fonts: *const text.Fonts, theme: *const Theme) error{OutOfMemory}!*Open {
+        const o = try gpa.create(Open);
+        errdefer gpa.destroy(o);
+        o.* = .{ .gpa = gpa, .arena = .init(gpa), .of = of, .at = at, .fonts = fonts, .theme = theme };
+        errdefer o.arena.deinit();
+        o.push(try copy(o.arena.allocator(), items, 0), by_key);
+        return o;
+    }
+
+    /// Frees it.
+    pub fn destroy(o: *Open) void {
+        o.arena.deinit();
+        o.gpa.destroy(o);
+    }
+
+    fn copy(a: std.mem.Allocator, items: []const Item, depth: usize) error{OutOfMemory}![]const Item {
+        const out = try a.dupe(Item, items);
+        for (out) |*i| {
+            i.words = try a.dupe(u8, i.words);
+            i.hint = try a.dupe(u8, i.hint);
+            // Deeper than they can be opened.
+            i.items = if (depth + 1 < most_levels) try copy(a, i.items, depth + 1) else &.{};
+        }
+        return out;
+    }
+
+    fn push(o: *Open, items: []const Item, light: bool) void {
+        o.serial += 1;
+        o.levels[o.len] = .{ .items = items, .size = measure(o.fonts, o.theme, items), .serial = o.serial };
+        o.len += 1;
+        if (light) o.go(.home, 0);
+    }
+
+    fn top(o: *Open) *Level {
+        return &o.levels[o.len - 1];
+    }
+
+    /// Closes all that were opened from `level`.
+    fn cut(o: *Open, level: usize) void {
+        o.len = level + 1;
+        o.levels[level].sub = null;
+        o.rest = null;
+    }
+
+    fn openRow(o: *Open, level: usize, row: usize, light: bool) void {
+        const l = &o.levels[level];
+        o.rest = null;
+        if (l.sub == row) {
+            if (light and o.levels[level + 1].lit == null) o.go(.home, 0);
+            return;
+        }
+        o.cut(level);
+        if (o.len == most_levels) return;
+        l.light(row);
+        l.sub = row;
+        o.apex = o.last;
+        o.push(l.items[row].items, light);
+    }
+
+    /// Which level is at a point, and which of its rows.
+    fn find(o: *const Open, p: [2]f32) ?struct { level: usize, row: ?usize } {
+        var i = o.len;
+        while (i > 0) {
+            i -= 1;
+            const l = &o.levels[i];
+            const box = l.box orelse continue;
+            if (!box.contains(p[0], p[1])) continue;
+            const m = &o.theme.menu;
+            const y = p[1] - box.y + l.scroll.offset;
+            var at = m.pad;
+            for (l.items, 0..) |*item, n| {
+                const h = item.height(m);
+                // The space between two rows is half the one's and half the other's.
+                if (y >= at - m.gap / 2 and y < at + h + m.gap / 2) return .{ .level = i, .row = if (item.pickable()) n else null };
+                at += h + m.gap;
+            }
+            return .{ .level = i, .row = null };
+        }
+        return null;
+    }
+
+    /// The pointer is here.
+    pub fn pointer(o: *Open, x: f32, y: f32, at: u64) void {
+        const p: [2]f32 = .{ x, y };
+        const start = o.start orelse {
+            // A menu that comes up under a still pointer isn't pointed at.
+            o.start = p;
+            o.last = p;
+            return;
+        };
+        if (std.meta.eql(p, o.last)) return;
+        const before = o.last;
+        o.last = p;
+        if (@abs(x - start[0]) + @abs(y - start[1]) > 4) o.ready = true;
+        const hit = o.find(p) orelse return o.leave();
+        const l = &o.levels[hit.level];
+        if (l.sub) |sub| {
+            if (hit.row == sub) {
+                o.apex = p;
+                o.rest = null;
+                l.light(sub);
+                // Back on the row: nothing in its menu is pointed at any more.
+                o.cutBelow(hit.level + 1);
+                return;
+            }
+            const to = o.levels[hit.level + 1].box orelse return;
+            if (crossing(o.apex, p, to)) {
+                const nearer = @abs(p[0] - edge(p, to)) < @abs(before[0] - edge(p, to));
+                if (nearer or o.rest == null) o.rest = .{ .level = hit.level, .row = hit.row, .until = at +| cross_ns } else o.rest.?.row = hit.row;
+                return;
+            }
+        }
+        o.settle(hit.level, hit.row, at);
+    }
+
+    fn cutBelow(o: *Open, level: usize) void {
+        if (o.levels[level].sub != null) o.cut(level);
+        o.levels[level].light(null);
+    }
+
+    fn settle(o: *Open, level: usize, row: ?usize, at: u64) void {
+        const l = &o.levels[level];
+        const same = l.lit == row and o.len == level + 1;
+        if (same) if (o.rest) |r| if (r.level == level and r.row == row) return;
+        o.cut(level);
+        l.light(row);
+        if (row) |r| if (l.items[r].items.len > 0) {
+            o.rest = .{ .level = level, .row = row, .until = at +| open_after_ns };
+        };
+    }
+
+    /// The side of `to` that faces `p`.
+    fn edge(p: [2]f32, to: Rect) f32 {
+        return if (to.x + to.w / 2 > p[0]) to.x else to.right();
+    }
+
+    /// Whether `p` is in the triangle from where the pointer left the row to the facing side of the row's menu.
+    fn crossing(from: [2]f32, p: [2]f32, to: Rect) bool {
+        const way = edge(p, to) - from[0];
+        const gone = p[0] - from[0];
+        if (way == 0 or gone / way < 0 or gone / way > 1) return false;
+        const part = gone / way;
+        const slack = 4;
+        return p[1] >= from[1] + (to.y - from[1]) * part - slack and p[1] <= from[1] + (to.bottom() - from[1]) * part + slack;
+    }
+
+    /// The pointer is over none of them.
+    pub fn leave(o: *Open) void {
+        // The row whose menu is open stays lit: it is where that one belongs.
+        o.top().light(null);
+        if (o.rest) |r| if (r.level == o.len - 1) {
+            o.rest = null;
+        };
+    }
+
+    /// A button went down. False when it was outside: then the menu is closed.
+    pub fn press(o: *Open, x: f32, y: f32) bool {
+        const hit = o.find(.{ x, y }) orelse {
+            o.result = .closed;
+            return false;
+        };
+        o.start = .{ x, y };
+        o.last = .{ x, y };
+        o.ready = true;
+        const row = hit.row orelse return true;
+        const l = &o.levels[hit.level];
+        if (l.items[row].items.len > 0) o.openRow(hit.level, row, false) else {
+            o.cut(hit.level);
+            l.light(row);
+        }
+        return true;
+    }
+
+    /// A button was let go.
+    pub fn release(o: *Open, x: f32, y: f32) void {
+        if (!o.ready) return;
+        const hit = o.find(.{ x, y }) orelse return;
+        const row = hit.row orelse return;
+        const item = &o.levels[hit.level].items[row];
+        if (item.items.len == 0) o.result = .{ .picked = item.id };
+    }
+
+    /// A key went down.
+    pub fn key(o: *Open, k: event_mod.KeyEvent, at: u64) void {
+        if (!k.down or k.mods.ctrl or k.mods.alt or k.mods.super) return;
+        o.rest = null;
+        const l = o.top();
+        switch (k.key) {
+            .up, .down, .home, .end => o.go(k.key, at),
+            .enter, .space, .right => {
+                const row = l.lit orelse return if (k.key == .right and !k.repeat) o.go(.home, at);
+                const item = &l.items[row];
+                if (!item.pickable()) return;
+                if (item.items.len > 0) {
+                    if (!k.repeat) o.openRow(o.len - 1, row, true);
+                } else if (k.key != .right and !k.repeat) o.result = .{ .picked = item.id };
+            },
+            .left => if (o.len > 1) o.cut(o.len - 2),
+            .escape => if (o.len > 1) o.cut(o.len - 2) else {
+                o.result = .closed;
+            },
+            else => {},
+        }
+    }
+
+    /// Lights the next row that can be picked, in the last level.
+    fn go(o: *Open, k: event_mod.Key, at: u64) void {
+        const l = o.top();
+        const n = l.items.len;
+        if (n == 0) return;
+        const back = k == .up or k == .end;
+        var i: usize = if (k == .up or k == .down) l.lit orelse (if (back) 0 else n - 1) else if (back) 0 else n - 1;
+        for (0..n) |_| {
+            i = if (back) (i + n - 1) % n else (i + 1) % n;
+            if (l.items[i].pickable()) return o.show(i, at);
+        }
+    }
+
+    fn show(o: *Open, row: usize, at: u64) void {
+        const l = o.top();
+        l.light(row);
+        const m = &o.theme.menu;
+        const y = topOf(m, l.items, row);
+        const room = if (l.box) |b| b.h else l.size[1];
+        // With its padding, so that the ends of the menu show too.
+        l.scroll.limit(l.size[1] - room);
+        l.scroll.show(y - m.pad, y + m.row + m.pad, room, at);
+    }
+
+    /// Letters were typed: to the next row that starts with them.
+    pub fn typed(o: *Open, letters: []const u8, at: u64) void {
+        if (at -| o.letters_at > letters_ns) o.letters_len = 0;
+        // Space picks; it is a letter only inside a word.
+        if (letters.len == 0 or o.letters_len == 0 and letters[0] == ' ') return;
+        if (o.letters_len + letters.len > o.letters.len) return;
+        @memcpy(o.letters[o.letters_len..][0..letters.len], letters);
+        o.letters_len += letters.len;
+        o.letters_at = at;
+        o.rest = null;
+        // The same letter again goes on to the next one.
+        var word = o.letters[0..o.letters_len];
+        const same = for (word) |c| {
+            if (c != word[0]) break false;
+        } else true;
+        if (same) word = word[0..1];
+        const l = o.top();
+        const n = l.items.len;
+        const from = if (l.lit) |i| (if (same) i + 1 else i) else 0;
+        for (0..n) |k| {
+            const i = (from + k) % n;
+            if (l.items[i].pickable() and std.ascii.startsWithIgnoreCase(l.items[i].words, word)) return o.show(i, at);
+        }
+    }
+
+    /// What was waited for, if its time has come.
+    pub fn update(o: *Open, now: u64) void {
+        const r = o.rest orelse return;
+        if (now < r.until) return;
+        o.rest = null;
+        o.settle(r.level, r.row, now);
+        o.rest = null;
+        if (r.row) |row| if (o.levels[r.level].items[row].items.len > 0) o.openRow(r.level, row, false);
+    }
+
+    /// When to call `update`, or null.
+    pub fn deadline(o: *const Open) ?u64 {
+        return if (o.rest) |r| r.until else null;
+    }
+
+    /// The row that `level` was opened from, in the box of the one before: `level` opens beside it, over that one's edge,
+    /// so that the row and its menu touch. It is moved up so far that both first rows are level. `level` isn't the first.
+    pub fn rowOf(o: *const Open, level: usize) Rect {
+        const l = &o.levels[level - 1];
+        const m = &o.theme.menu;
+        return .{ .x = m.pad, .y = topOf(m, l.items, l.sub.?) - m.pad - l.scroll.offset, .w = (l.box orelse Rect{ .w = l.size[0] }).w - 2 * m.pad, .h = m.row };
+    }
+
+    /// The platform says where it put `level`, in the window's own logical pixels.
+    pub fn placed(o: *Open, level: usize, box: Rect) void {
+        const l = &o.levels[level];
+        if (l.box) |old| if (std.meta.eql(old, box)) return;
+        l.box = box;
+        // The row it belongs to reaches over to it.
+        if (level > 0) o.levels[level - 1].changed = true;
+    }
+
+    /// The lit row `r` of `level`, on to its own menu where that is open beside it: as if one came out of the other.
+    fn joined(o: *const Open, level: usize, r: Rect) Rect {
+        if (level + 1 >= o.len) return r;
+        const from = o.levels[level].box orelse return r;
+        const to = o.levels[level + 1].box orelse return r;
+        // Past the edge, where its round corners are cut off.
+        const more = o.theme.menu.pad + o.theme.menu.radius;
+        const pad = o.theme.menu.pad;
+        if (@abs(to.x - (from.right() - pad)) <= 1) return .{ .x = r.x, .y = r.y, .w = r.w + more, .h = r.h };
+        if (@abs(to.right() - (from.x + pad)) <= 1) return .{ .x = r.x - more, .y = r.y, .w = r.w + more, .h = r.h };
+        return r;
+    }
+
+    /// Draws `level` in its own window: `box` is where the menu is in it. Between `Ui.beginFrame` and `endFrame`.
+    pub fn paint(o: *Open, ui: *Ui, level: usize, box: Rect) void {
+        o.levels[level].changed = false;
+        o.put(ui, level, box) catch ui.fail(error.OutOfMemory);
+    }
+
+    fn put(o: *Open, ui: *Ui, level: usize, box: Rect) error{OutOfMemory}!void {
+        const l = &o.levels[level];
+        const t = o.theme;
+        const m = &t.menu;
+        const list = &ui.list;
+        try panel(ui, box, m.radius);
+        l.scroll.limit(l.size[1] - box.h);
+        if (l.scroll.most > 0) ui.scrollArea("rows", box, .{ .down = &l.scroll }) else l.scroll.offset = 0;
+        const symbols = for (l.items) |*i| {
+            if (i.symbol != null) break true;
+        } else false;
+        const accent = accentOf(t);
+        const words = wordStyle(o.fonts, m.words);
+        const small = wordStyle(o.fonts, m.hint);
+        const inner = box.inset(1);
+        try list.element(rows_domain);
+        try list.pushClip(inner);
+        var y = box.y + m.pad - l.scroll.offset;
+        for (l.items, 0..) |*item, n| {
+            const h = item.height(m);
+            const r: Rect = .{ .x = box.x + m.pad, .y = y, .w = box.w - 2 * m.pad, .h = h };
+            y += h + m.gap;
+            if (r.bottom() < inner.y or r.y > inner.bottom()) continue;
+            const row_id = id_mod.of(id_mod.root ^ level, "row") +% n *% 0x9e37_79b9;
+            if (item.kind == .row) if (ui.claim(row_id, .item, item.words)) |st| {
+                st.rect = r;
+                st.enabled = item.enabled;
+                st.checked = item.chosen;
+                ui.drawn(st);
+            };
+            try list.element(row_id ^ rows_domain);
+            if (item.kind == .line) {
+                try list.box(.{ .x = r.x + 6, .y = r.y + 2, .w = r.w - 12, .h = 1 }, .{ .fill = m.colors.border }, null);
+                continue;
+            }
+            if (l.lit == n) try list.box(if (l.sub == n) o.joined(level, r) else r, .{ .radius = @max(m.radius - m.pad, 0), .exponent = t.exponent, .fill = m.colors.hover }, null);
+            const middle = r.y + r.h / 2;
+            if (item.chosen) try list.box(.{ .x = r.x + 2, .y = middle - 6, .w = 2, .h = 12 }, .{ .radius = 1, .exponent = draw.circle_exponent, .fill = accent }, null);
+            const quiet = if (item.enabled) t.dim else t.disabled_text;
+            var x = r.x + m.side;
+            if (symbols) {
+                if (item.symbol) |s| try s.paint(s.what, list, .{ .x = x, .y = middle - m.symbol / 2, .w = m.symbol, .h = m.symbol }, .{ .line = quiet, .accent = if (item.enabled) accent else quiet });
+                if (item.kind == .row) x += m.symbol + m.side;
+            }
+            var end = r.right() - m.side;
+            if (item.items.len > 0) {
+                try list.svg(.{ .x = end - 10, .y = middle - 6, .w = 12, .h = 12 }, .{ 24, 24 }, "M9 5l7 7-7 7", .{ .stroke = quiet, .stroke_width = 1.5 });
+                end -= 18;
+            }
+            if (item.hint.len > 0) {
+                const w = text.measure(o.fonts, small, item.hint);
+                end -= w;
+                _ = try line(ui, small, end, middle, quiet, item.hint, w, null);
+                end -= 2 * m.side;
+            }
+            const color = if (item.kind == .heading) t.dim else if (item.enabled) m.colors.text else t.disabled_text;
+            const style = if (item.kind == .heading) small else words;
+            _ = try line(ui, style, x, middle, color, item.words, text.measure(o.fonts, style, item.words), end - x + 0.5);
+        }
+        try list.element(rows_domain +% 1);
+        try list.popClip();
+        if (l.scroll.most > 0) ui.scrollBar("bar", box, &l.scroll, l.size[1], .{});
+    }
+};
+
+/// Keys of what a menu draws.
+const rows_domain: u64 = 0x6d65_6e75_0000_0001;
+
+fn accentOf(t: *const Theme) draw.Color {
+    return if (t.chosen_edge.isClear()) t.primary.fill else t.chosen_edge;
+}
+
+fn wordStyle(fonts: *const text.Fonts, s: theme_mod.TextStyle) text.Style {
+    return .{ .face = fonts.byWeight(s.weight), .size = s.size };
+}
+
+fn line(ui: *Ui, style: text.Style, x: f32, middle: f32, color: draw.Color, words: []const u8, w: f32, most: ?f32) error{OutOfMemory}!f32 {
+    return text.render.addMeasured(&ui.list, ui.fonts, style, x, middle - ui.fonts.get(style.face).lineHeight(style.size) / 2, color, words, w, most);
+}
+
+/// What menus and tips are drawn on.
+fn panel(ui: *Ui, box: Rect, radius: f32) error{OutOfMemory}!void {
+    const m = &ui.theme.menu;
+    try ui.list.element(rows_domain +% 2);
+    try ui.list.box(box, .{
+        .radius = radius,
+        .exponent = ui.theme.exponent,
+        .fill = m.colors.fill,
+        .border = .{ .width = if (m.colors.border.isClear()) 0 else 1, .color = m.colors.border },
+    }, if (m.colors.shadow.isClear()) null else .{ .dy = m.shadow_dy, .blur = m.shadow_blur, .color = m.colors.shadow });
+}
+
+/// How far the shadow goes past a menu or tip: left, top, right, bottom.
+pub fn shadowRoom(t: *const Theme) [4]f32 {
+    const m = &t.menu;
+    if (m.colors.shadow.isClear()) return @splat(0);
+    const r = @ceil(m.shadow_blur * 1.25);
+    return .{ r, @max(r - m.shadow_dy, 0), r, r + m.shadow_dy };
+}
+
+fn topOf(m: *const theme_mod.Menu, items: []const Item, row: usize) f32 {
+    var y = m.pad;
+    for (items[0..row]) |*i| y += i.height(m) + m.gap;
+    return y;
+}
+
+/// How large a menu with these rows is, in whole logical pixels.
+pub fn measure(fonts: *const text.Fonts, t: *const Theme, items: []const Item) [2]f32 {
+    const m = &t.menu;
+    var widest: f32 = 0;
+    var symbols = false;
+    for (items) |*i| {
+        if (i.symbol != null) symbols = true;
+        const heading = i.kind == .heading;
+        var w = text.measure(fonts, wordStyle(fonts, if (heading) m.hint else m.words), i.words);
+        if (i.hint.len > 0) w += 2 * m.side + text.measure(fonts, wordStyle(fonts, m.hint), i.hint);
+        if (i.items.len > 0) w += 18;
+        widest = @max(widest, w);
+    }
+    if (symbols) widest += m.symbol + m.side;
+    const h = topOf(m, items, items.len) - (if (items.len > 0) m.gap else 0) + m.pad;
+    return .{ std.math.clamp(@ceil(widest + 2 * (m.side + m.pad)), m.narrowest, @max(m.narrowest, m.widest)), @ceil(h) };
+}
+
+/// The words that show beside something the pointer rests on.
+pub const Tip = struct {
+    words: []const u8,
+    /// What it is about, in the window's logical pixels: the tip goes below it.
+    by: Rect,
+
+    /// How large it is, in whole logical pixels.
+    pub fn size(it: Tip, fonts: *const text.Fonts, t: *const Theme) [2]f32 {
+        const style = wordStyle(fonts, t.menu.hint);
+        const most = t.menu.widest;
+        return .{ @min(@ceil(text.measure(fonts, style, it.words)) + 16, most), @ceil(fonts.get(style.face).lineHeight(style.size)) + 8 };
+    }
+
+    /// Draws it in its own window, in `box`. Between `Ui.beginFrame` and `endFrame`.
+    pub fn paint(it: Tip, ui: *Ui, box: Rect) void {
+        it.put(ui, box) catch ui.fail(error.OutOfMemory);
+    }
+
+    fn put(it: Tip, ui: *Ui, box: Rect) error{OutOfMemory}!void {
+        try panel(ui, box, @min(7, box.h / 2));
+        const style = wordStyle(ui.fonts, ui.theme.menu.hint);
+        _ = try line(ui, style, box.x + 8, box.y + box.h / 2, ui.theme.menu.colors.text, it.words, text.measure(ui.fonts, style, it.words), box.w - 15.5);
+    }
+};
+
+/// What a `Ui` keeps of its menus and tips. All of it is empty while none is open.
+pub const Desk = struct {
+    /// A menu to open, until the platform takes it.
+    wish: ?*Open = null,
+    /// Whose menu is open.
+    open: ?Id = null,
+    /// What was picked, for the widget that opened it.
+    picked: ?struct { of: Id, id: u32, at: ?u64 } = null,
+    /// The right button went down over an area that has a menu.
+    second: ?struct { of: Id, x: f32, y: f32, at: ?u64 } = null,
+    /// The widget made last, for `Ui.tip`.
+    last: ?Id = null,
+    tip: TipState = .{},
+};
+
+/// When a tip comes and goes.
+pub const TipState = struct {
+    /// What the pointer rests on, if that has a tip.
+    of: ?Id = null,
+    /// When it comes, or came.
+    due: u64 = 0,
+    out: bool = false,
+    /// The frame it was last asked for in.
+    seen: u64 = 0,
+    /// When the last one went.
+    left: ?u64 = null,
+    /// A press or a key sent it away; it doesn't come again until the pointer has been elsewhere.
+    away: ?Id = null,
+    by: Rect = .{},
+    words: std.ArrayList(u8) = .empty,
+
+    /// The pointer rests this long.
+    pub const rest_ns = 500 * ms;
+    /// When another one was out only just now, it comes at once.
+    pub const again_ns = 300 * ms;
+
+    fn hide(s: *TipState, at: u64) void {
+        if (s.out) s.left = at;
+        s.of = null;
+        s.out = false;
+    }
+};
+
+/// What `Ui.tip` does.
+pub fn tip(ui: *Ui, words: []const u8) void {
+    const s = &ui.menus.tip;
+    const id = ui.menus.last orelse return;
+    const over = ui.hot == id or groupOf(ui, ui.hot) == id;
+    if (!over or words.len == 0) return;
+    if (ui.active != null or ui.menus.open != null or s.away == id) return;
+    const now = ui.info.now;
+    if (s.of != id) {
+        // One is out already, or was just now: the person is reading them.
+        const reading = s.out or (if (s.left) |l| now -| l < TipState.again_ns else false);
+        s.of = id;
+        s.out = false;
+        s.due = if (reading) now else now +| TipState.rest_ns;
+    }
+    s.seen = ui.frame_no;
+    if (now < s.due) return ui.request(.{ .at = s.due });
+    if (!s.out or !std.mem.eql(u8, s.words.items, words)) {
+        s.words.clearRetainingCapacity();
+        s.words.appendSlice(ui.gpa, words) catch return ui.fail(error.OutOfMemory);
+    }
+    s.out = true;
+    for (ui.states.items) |*st| if (st.id == id) if (st.hit) |h| {
+        s.by = h.rect;
+    };
+}
+
+fn groupOf(ui: *const Ui, id: ?Id) ?Id {
+    const i = id orelse return null;
+    for (ui.states.items) |*st| if (st.id == i) return if (st.hit) |h| h.group else null;
+    return null;
+}
+
+/// The end of a frame: a tip nobody asked for any more goes.
+pub fn endTip(ui: *Ui) void {
+    const s = &ui.menus.tip;
+    if (s.of != null and s.seen != ui.frame_no) s.hide(ui.info.now);
+}
+
+/// The pointer moved, or something was pressed or typed.
+pub fn stirTip(ui: *Ui, what: enum { moved, acted }, at: ?u64) void {
+    const s = &ui.menus.tip;
+    switch (what) {
+        .moved => {
+            if (s.away != null and ui.hot != s.away) s.away = null;
+            // It waits until the pointer rests.
+            if (s.of != null and !s.out) if (at) |t| {
+                s.due = t +| TipState.rest_ns;
+            };
+        },
+        .acted => {
+            s.away = s.of orelse ui.hot;
+            if (s.out) ui.needs = true;
+            s.of = null;
+            s.out = false;
+            s.left = null;
+        },
+    }
+}
+
+/// What `Ui.openMenu` does.
+pub fn open(ui: *Ui, of: Id, at: At, items: []const Item, by_key: bool) void {
+    if (items.len == 0) return;
+    const o = Open.create(ui.gpa, of, at, items, by_key, ui.fonts, ui.theme) catch return ui.fail(error.OutOfMemory);
+    if (ui.menus.wish) |old| old.destroy();
+    ui.menus.wish = o;
+    ui.menus.open = of;
+}

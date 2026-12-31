@@ -39,6 +39,36 @@ pub const ButtonColors = struct {
     shadow: Color = .transparent,
 };
 
+/// How menus and tips look (menu.zig).
+pub const Menu = struct {
+    /// What they are drawn on (`fill`), the row that is lit (`hover`), their words, edge and shadow.
+    colors: ButtonColors,
+    /// Their corners. A lit row's follow them.
+    radius: f32 = 11,
+    /// Space between the edge and the rows.
+    pad: f32 = 5,
+    /// How high a row is.
+    row: f32 = 24,
+    /// Space between two rows.
+    gap: f32 = 2,
+    /// Space between a row's edge, its symbol and its words.
+    side: f32 = 8,
+    /// How wide and high a row's symbol is.
+    symbol: f32 = 16,
+    /// The narrowest a menu gets, and the widest: longer words are cut.
+    narrowest: f32 = 120,
+    /// See `narrowest`.
+    widest: f32 = 480,
+    /// A row's words.
+    words: TextStyle = .{ .size = 13, .weight = 500 },
+    /// Shortcuts, headings and tips.
+    hint: TextStyle = .{ .size = 12, .weight = 500 },
+    /// How far the shadow is moved down, and how soft it is.
+    shadow_dy: f32 = 4,
+    /// See `shadow_dy`.
+    shadow_blur: f32 = 14,
+};
+
 /// The look of an app's widgets.
 pub const Theme = struct {
     /// The window behind everything (what each dirty rectangle is cleared to).
@@ -104,6 +134,9 @@ pub const Theme = struct {
     /// Space between a text field's edge and its words.
     field_pad: f32 = 10,
 
+    /// Menus and tips. The default is the dark theme's.
+    menu: Menu = .{ .colors = dark_menu },
+
     /// Ordinary text.
     body: TextStyle = .{ .size = 14, .weight = 500 },
     /// A heading.
@@ -155,7 +188,7 @@ pub const Theme = struct {
         const edge = t.track.border.mix(t.text, 0.4);
         s.dim = t.dim.mix(t.text, 0.5);
         s.disabled_text = t.disabled_text.mix(t.text, 0.5);
-        for ([_]*ButtonColors{ &s.normal, &s.plain, &s.track }) |b| b.border = edge;
+        for ([_]*ButtonColors{ &s.normal, &s.plain, &s.track, &s.menu.colors }) |b| b.border = edge;
         s.primary.border = t.primary.fill.mix(t.text, 0.5);
         s.chosen_edge = t.primary.fill.mix(t.text, 0.7);
         s.focus_width = t.focus_width + 1;
@@ -200,6 +233,11 @@ pub const Theme = struct {
                     if (b[1] == &t.track) f.see(.knob, t.thumb, fill, 3);
                 };
             }
+            const menu = t.menu.colors.fill.on(window);
+            for ([_]Color{ menu, t.menu.colors.hover.on(menu) }) |under| {
+                f.see(.menu_label, t.menu.colors.text, under, 4.5);
+                f.see(.quiet_words, t.dim, under, 4.5);
+            }
             // What is on or chosen is told by its fill or by its edge.
             for ([_]Color{ window, t.track.fill.on(window) }) |under| {
                 const by_edge = !t.chosen_edge.isClear() and contrast(t.chosen_edge.on(under), under) > contrast(t.primary.fill.on(under), under);
@@ -215,6 +253,15 @@ pub const Theme = struct {
         .pressed = .hex(0x434854),
         .text = .hex(0xf2f3f5),
         .border = .hex(0x6b7280),
+    };
+
+    const dark_menu: ButtonColors = .{
+        .fill = .hex(0x262a32),
+        .hover = .hexAlpha(0xf2f3f5, 0.10),
+        .pressed = .hexAlpha(0xf2f3f5, 0.14),
+        .text = .hex(0xf2f3f5),
+        .border = .hex(0x434955),
+        .shadow = .hexAlpha(0x000000, 0.40),
     };
 
     /// zui's dark theme.
@@ -282,6 +329,14 @@ pub const Theme = struct {
             .border = .hex(0x858b97),
         },
         .thumb = .hex(0x5f6572),
+        .menu = .{ .colors = .{
+            .fill = .hex(0xffffff),
+            .hover = .hexAlpha(0x1b1e24, 0.08),
+            .pressed = .hexAlpha(0x1b1e24, 0.12),
+            .text = .hex(0x1b1e24),
+            .border = .hex(0xcdd2da),
+            .shadow = .hexAlpha(0x1b1e24, 0.20),
+        } },
     };
 };
 
@@ -296,7 +351,7 @@ pub const Fault = struct {
     least: f32,
 
     /// Which two colours: the letters or the part named here, and what is under it.
-    pub const What = enum { words, quiet_words, focus_ring, track_edge, primary_label, normal_label, plain_label, track_label, knob, chosen };
+    pub const What = enum { words, quiet_words, focus_ring, track_edge, primary_label, normal_label, plain_label, track_label, menu_label, knob, chosen };
 
     /// `primary_label: #ffffff on #ff8000 is 2.52, needs 4.5`.
     pub fn format(f: Fault, w: *std.Io.Writer) std.Io.Writer.Error!void {
@@ -392,6 +447,7 @@ fn spoiled(what: Fault.What) Theme {
         .normal_label => t.normal.hover = .white,
         .plain_label => t.plain.pressed = .hexAlpha(0xffffff, 0.6),
         .track_label => t.track.text = .hex(0x6b7280),
+        .menu_label => t.menu.colors.text = near,
         .knob => t.thumb = .hex(0x6b7280),
         .chosen => t.chosen_edge = .transparent,
     }
@@ -406,7 +462,7 @@ test "each fault of a theme is found and named" {
     }
     // A little too close is a fault too: 4.4 where 4.5 is needed.
     var nearly = Theme.dark;
-    nearly.dim = .hex(0x7e8491);
+    nearly.dim = .hex(0xa0a6b3); // on a lit row of a menu
     const close = nearly.faults();
     try std.testing.expect(close.len == 1 and close.slice()[0].ratio > 4.35 and close.slice()[0].ratio < 4.5);
     // White on orange can't be read, and more contrast doesn't cure it: the fills stay.

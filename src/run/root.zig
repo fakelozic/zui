@@ -118,6 +118,10 @@ pub fn runOn(gpa: std.mem.Allocator, display: *surface.Display, comptime State: 
     try loop.run(&r);
 }
 
+/// The menus and tips of a window, in windows of their own (popups.zig).
+pub const Popups = popups_mod.Popups;
+const popups_mod = @import("popups.zig");
+
 /// One window, its seat and its UI, as `run` drives them. Exposed for tests and for an app that
 /// wants `run`'s behaviour inside its own loop: call `handle` for every message and `update`
 /// after them.
@@ -135,6 +139,8 @@ pub fn Runner(comptime State: type) type {
         ui: ui.Ui,
         /// The clipboard, for text fields: with `Options.text`.
         clipboard: ?FieldClipboard = null,
+        /// Its menus and tips.
+        popups: Popups,
         /// The pointer is a caret now.
         over_text: bool = false,
         /// The app's fonts, or `shipped`.
@@ -166,6 +172,7 @@ pub fn Runner(comptime State: type) type {
                 .window = undefined,
                 .seat = undefined,
                 .ui = undefined,
+                .popups = undefined,
                 .fonts = options.fonts orelse &r.shipped,
                 .shipped = if (options.fonts == null) ui.fonts.inter() else .{},
                 .cache = try .init(gpa, .{ .grid = options.grid }),
@@ -179,6 +186,7 @@ pub fn Runner(comptime State: type) type {
             r.renderer = .{ .fonts = r.fonts, .cache = &r.cache };
             r.ui = .init(gpa, .{ .fonts = r.fonts, .theme = options.theme orelse theme, .motion = options.motion });
             errdefer r.ui.deinit();
+            r.popups = .{ .gpa = gpa, .display = display, .text = r.renderer.textRenderer(), .tone = options.tone };
             // Keys by position are all buttons and focus need (Tab, Enter, Space, Escape), so
             // libxkbcommon is loaded only for typing.
             try r.seat.init(&display.conn, &display.globals, .{
@@ -200,6 +208,7 @@ pub fn Runner(comptime State: type) type {
 
         /// Closes the window and frees everything.
         pub fn deinit(r: *Self) void {
+            r.popups.deinit();
             r.window.deinit();
             if (r.clipboard) |*c| c.deinit();
             r.seat.deinit();
@@ -217,15 +226,18 @@ pub fn Runner(comptime State: type) type {
                 else => {},
             };
             if (r.clipboard) |*c| try c.handle(m);
+            try r.popups.handle(m);
             if (try r.seat.handle(m)) |ev| r.feed(ev);
             r.feedText(os.sys.monoNs());
         }
 
-        fn feed(r: *Self, ev: input.Event) void {
+        /// Takes an event of the seat: for an open menu, else for the window.
+        pub fn feed(r: *Self, ev: input.Event) void {
+            const at = stamp(ev, os.sys.monoNs());
+            if (r.popups.feed(ev, &r.ui, at)) return;
             var buf: [max_events]ui.Event = undefined;
             const events = translate(ev, r.window.surface.id, &buf);
             if (events.len == 0) return;
-            const at = stamp(ev, os.sys.monoNs());
             for (events) |e| _ = r.ui.inputAt(e, at);
         }
 
@@ -233,6 +245,7 @@ pub fn Runner(comptime State: type) type {
         /// can't wait for another surface's next key).
         fn feedText(r: *Self, now: u64) void {
             const c = r.seat.takeCommit() orelse return;
+            if (r.popups.typed(c.text(), now)) return;
             if (c.surface != r.window.surface.id) return;
             _ = r.ui.inputText(c.text(), stampMs(c.time, now));
         }
@@ -247,6 +260,7 @@ pub fn Runner(comptime State: type) type {
             while (r.seat.repeat(now)) |ev| r.feed(ev);
             r.feedText(now); // the key that ended a dead-key sequence repeats as text alone
             if (r.clipboard) |*c| try c.update(&r.ui, loop, now);
+            r.popups.update(&r.ui, now);
             _ = r.window.surface.check(now);
             const s = &r.window.surface;
             const size = r.window.size();
@@ -280,6 +294,7 @@ pub fn Runner(comptime State: type) type {
                 meter.finish(.commit, commit_timer);
                 r.presents += 1;
             };
+            try r.popups.show(.{ .toplevel = &r.window }, &r.ui, &r.seat, loop, now);
             if (r.clipboard) |*c| try c.wait(loop);
             loop.wakeAt(s.deadline());
             loop.wakeAt(r.seat.deadline());

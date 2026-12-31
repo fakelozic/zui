@@ -16,6 +16,7 @@ The [changelog](../CHANGELOG.md) lists API changes and migration steps.
 | Let people type something in | [Text fields](concepts/text-field.md) |
 | Add a search box | [Text fields](concepts/text-field.md) and [search](concepts/find.md) |
 | Let people take back what they did | [Undo](concepts/undo.md) |
+| Open a menu, or say what a button does | [Menus and tips](concepts/menus.md) |
 | Test a view without a display | [Headless harness](concepts/ui.md#testing-a-view-without-a-window) and [motion replay](concepts/motion.md) |
 | Keep my event loop | [Porting an app](porting.md), [surfaces](concepts/surfaces.md) and [event loop](concepts/loop.md) |
 | Make an Android app | [zui-roid](https://github.com/fakelozic/zui-roid), a package of its own. zui is for Linux: see [Platforms](../README.md#platforms) |
@@ -40,6 +41,7 @@ The [changelog](../CHANGELOG.md) lists API changes and migration steps.
 | [Controls](concepts/controls.md) | Toggles, segmented choices and sliders, keyboard navigation, disabled states, sizing and testing |
 | [Text fields](concepts/text-field.md) | A line people type in: picking with the pointer, the clipboard, undo, long text |
 | [Scrolling](concepts/scrolling.md) | A list or page scrolled by the wheel, the touchpad and a bar, and long lists |
+| [Menus and tips](concepts/menus.md) | Menus in windows of their own, menus in menus, the right button, tips, what they cost |
 | [Motion](concepts/motion.md) | Springs that turn round, flings, sequences, transforms, the event's time, reduced motion, replaying one instant, debugging, what it costs |
 | [Layout](concepts/layout.md) | Immediate and flexible layout, minimum sizes, alignment, baselines, clipping, hit testing and custom drawing |
 | [The GPU painter](concepts/gpu.md) | Experimental: painting on the card through one locked process, and `os.confine` |

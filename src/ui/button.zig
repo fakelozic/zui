@@ -52,6 +52,10 @@ pub const Options = struct {
     key: ?[]const u8 = null,
     /// False: drawn faded, and it never activates.
     enabled: bool = true,
+    /// It does what it does when it is pressed, not when it is let go: for one that opens something.
+    at_press: bool = false,
+    /// It looks pressed: what it opened is open.
+    held: bool = false,
 };
 
 /// Ids of button elements in the draw list are the widget's id mixed with this, so they don't
@@ -90,7 +94,10 @@ pub fn button(ui: *Ui, label: []const u8, options: Options) bool {
         const took = ui.clicked(id);
         if (options.enabled) {
             clicked = took;
-            st.feel.update(ui.holds().on(id, true), .of(t, ui.motion), now);
+            var on = ui.holds().on(id, true);
+            on.held = on.held or options.held;
+            st.at_press = options.at_press;
+            st.feel.update(on, .of(t, ui.motion), now);
             ring = ui.focus == id and ui.focus_visible and ui.window_focused;
         } else {
             st.feel = .{};

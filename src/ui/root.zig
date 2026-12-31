@@ -18,6 +18,7 @@
 //! - Motion: `Ui.animate`, `follow`, `progress` and `request` show `zui.motion`'s tracks and
 //!   timelines in a view; `Ui.handle` and `dragged` are for dragging (drag.zig).
 //! - Scrolling: `Ui.scrollArea` and `scrollBar` with a `Scroll` the app keeps (scroll.zig).
+//! - Menus: `Ui.menuButton` and `contextMenu` open one, `Ui.tip` says what a widget is for (menu.zig).
 //! - Typing: `Ui.textTarget` and `typed` take text and editing keys for a field the app draws,
 //!   `Ui.inputText` what the platform committed (typing.zig).
 //!
@@ -55,6 +56,8 @@ pub const segmented = @import("segmented.zig");
 pub const slider = @import("slider.zig");
 /// The text field.
 pub const text_field = @import("text_field.zig");
+/// Menus and tips.
+pub const menu = @import("menu.zig");
 /// Scrolling with the wheel, the touchpad and a bar.
 pub const scroll = @import("scroll.zig");
 /// Minimize, maximize and close, for an app that draws its own title bar without a `Ui`.
@@ -124,6 +127,8 @@ pub const TextField = text_field.TextField;
 pub const TextFieldOptions = text_field.Options;
 /// How far one direction of something is scrolled (`Ui.scrollArea`).
 pub const Scroll = scroll.Scroll;
+/// A row of a menu (`Ui.menuButton`, `Ui.contextMenu`).
+pub const MenuItem = menu.Item;
 /// How a scroll bar looks (`Ui.scrollBar`).
 pub const ScrollBar = scroll.Bar;
 
@@ -144,5 +149,6 @@ test {
     _ = @import("slider_test.zig");
     _ = @import("scroll_test.zig");
     _ = @import("text_field_test.zig");
+    _ = @import("menu_test.zig");
     _ = window_buttons;
 }

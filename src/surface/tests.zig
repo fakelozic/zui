@@ -3478,3 +3478,169 @@ test "a buffer prepared in a quiet moment shows the right picture, and the chang
         try h.expectNoProblems();
     };
 }
+
+const Popup = root.Popup;
+const popup_mod = root.popup;
+
+fn drawPopup(o: *Popup, color: u32) !root.Frame {
+    const f = (try o.begin()) orelse return error.NoFrame;
+    @memset(f.pixels, color);
+    try o.present(&f);
+    return f;
+}
+
+/// A window that is up, to open popups on.
+fn openWindow(h: *Harness, t: *Toplevel, options: root.toplevel.Options) !void {
+    try t.init(&h.display, options);
+    _ = try h.pump(t);
+    _ = try drawFrame(t, 0xff202020);
+    _ = try h.pump(t);
+}
+
+test "a popup goes where it is told, at the window's scale, and only it takes clicks, not its shadow" {
+    var h: Harness = .{};
+    try h.start();
+    defer h.finish() catch {};
+    var t: Toplevel = undefined;
+    try openWindow(&h, &t, .{ .size = .{ 400, 300 }, .margin = .all(20) });
+    defer t.deinit();
+    try h.send(Compositor.sendScale, .{ t.surface.id, 180 });
+    _ = try h.pump(&t);
+
+    var o: Popup = undefined;
+    try o.init(.{ .toplevel = &t }, .{
+        .place = .below(.{ 30, 40, 100, 24 }, .{ 200, 120 }),
+        .margin = .{ .left = 8, .top = 4, .right = 8, .bottom = 12 },
+        .grab = .{ .seat = 1, .serial = 77 },
+    });
+    defer o.deinit();
+    try testing.expect(!o.wantsFrame() and try o.begin() == null);
+    const events = try h.pump(&o);
+    try testing.expectEqual(1, events.count(.configure));
+    // Below the button, their left edges in line.
+    try testing.expectEqual([2]i32{ 30, 64 }, o.at);
+    try testing.expectEqual([2]u32{ 216, 136 }, o.size());
+    const f = try drawPopup(&o, 0xff404040);
+    // Its first picture is as sharp as the window, not drawn at 1 and then again.
+    try testing.expectEqual(180, f.scale.per120);
+    try testing.expectEqual([2]u32{ 324, 204 }, .{ f.width, f.height });
+    _ = try h.pump(&o);
+    const s = h.comp.surface(o.surface.id).?;
+    try testing.expectEqual([4]i32{ 8, 4, 200, 120 }, s.geometry);
+    try testing.expectEqual([4]i32{ 8, 4, 208, 124 }, s.input_bounds); // its edges
+    try testing.expectEqual(77, s.grabbed);
+    try testing.expectEqual(t.surface.id, s.parent);
+    try testing.expect(s.rules.reactive and s.rules.fit == 1 | 2 | 4 | 8 | 32);
+    // The rules were only needed once.
+    for (h.comp.rules) |r| try testing.expectEqual(0, r.id);
+
+    // The compositor turned it over, and it had to be lower.
+    try h.send(Compositor.configurePopup, .{ o.surface.id, .{ 30, -50, 200, 90 } });
+    _ = try h.pump(&o);
+    try testing.expectEqual([2]i32{ 30, -50 }, o.at);
+    try testing.expectEqual([4]i32{ 8, 4, 200, 90 }, o.windowRect());
+    _ = try drawPopup(&o, 0xff404040);
+    _ = try h.pump(&o);
+    try testing.expectEqual([4]i32{ 8, 4, 200, 90 }, h.comp.surface(o.surface.id).?.geometry);
+}
+
+test "a click elsewhere closes a popup, once, and nothing is drawn on it any more" {
+    var h: Harness = .{};
+    try h.start();
+    defer h.finish() catch {};
+    var t: Toplevel = undefined;
+    try openWindow(&h, &t, .{ .size = .{ 400, 300 } });
+    defer t.deinit();
+    var o: Popup = undefined;
+    try o.init(.{ .toplevel = &t }, .{ .place = .at(.{ 399, 299 }, .{ 80, 60 }), .grab = .{ .seat = 1, .serial = 5 } });
+    defer o.deinit();
+    _ = try h.pump(&o);
+    _ = try drawPopup(&o, 0xff404040);
+    try h.send(Compositor.closePopup, .{o.surface.id});
+    try h.send(Compositor.closePopup, .{o.surface.id});
+    const events = try h.pump(&o);
+    try testing.expectEqual(1, events.count(.closed));
+    o.surface.damageAll();
+    try testing.expect(o.closed and !o.wantsFrame() and try o.begin() == null);
+    try testing.expect(!try o.move(.{ .toplevel = &t }, .at(.{ 1, 1 }, .{ 80, 60 })));
+}
+
+test "a menu opens from a menu, moves and grows while it is open, and the last one closes first" {
+    var h: Harness = .{};
+    try h.start();
+    defer h.finish() catch {};
+    var t: Toplevel = undefined;
+    try openWindow(&h, &t, .{ .size = .{ 400, 300 } });
+    defer t.deinit();
+    var first: Popup = undefined;
+    try first.init(.{ .toplevel = &t }, .{ .place = .at(.{ 50, 60 }, .{ 120, 100 }), .grab = .{ .seat = 1, .serial = 5 } });
+    defer first.deinit();
+    _ = try h.pump(&first);
+    try testing.expectEqual([2]i32{ 50, 60 }, first.at);
+    _ = try drawPopup(&first, 0xff404040);
+    _ = try h.pump(&first);
+    var second: Popup = undefined;
+    try second.init(.{ .popup = &first }, .{ .place = .beside(.{ 0, 24, 120, 24 }, .{ 90, 70 }), .grab = .{ .seat = 1, .serial = 6 } });
+    defer second.deinit();
+    _ = try h.pump(&second);
+    try testing.expectEqual([2]i32{ 120, 24 }, second.at);
+    _ = try drawPopup(&second, 0xff404040);
+    _ = try h.pump(&second);
+    try testing.expectEqual(first.surface.id, h.comp.surface(second.surface.id).?.parent);
+
+    // To another row, with more in it. Until the compositor has answered it stays as it is.
+    try testing.expect(try second.move(.{ .popup = &first }, .beside(.{ 0, 72, 120, 24 }, .{ 100, 80 })));
+    try testing.expectEqual([2]u32{ 90, 70 }, second.window);
+    _ = try h.pump(&second);
+    try testing.expectEqual([2]i32{ 120, 72 }, second.at);
+    const f = try drawPopup(&second, 0xff404040);
+    try testing.expectEqual([2]u32{ 100, 80 }, .{ f.width, f.height });
+    _ = try h.pump(&second);
+    try testing.expectEqual(1, h.comp.surface(second.surface.id).?.moves);
+}
+
+test "a tip lets the pointer through, and blur behind a popup is where KWin takes it from" {
+    inline for (.{ false, true }) |kwin| {
+        var h: Harness = .{};
+        h.comp.kwin = kwin;
+        try h.start();
+        defer h.finish() catch {};
+        var t: Toplevel = undefined;
+        try openWindow(&h, &t, .{ .size = .{ 400, 300 } });
+        defer t.deinit();
+        var o: Popup = undefined;
+        try o.init(.{ .toplevel = &t }, .{ .place = .{ .by = .{ 10, 10, 60, 20 }, .size = .{ 90, 24 }, .from = .bottom, .to = .bottom, .offset = .{ 0, 6 } }, .margin = .all(12), .pointer = false });
+        defer o.deinit();
+        _ = try h.pump(&o);
+        // Under the middle of the button.
+        try testing.expectEqual([2]i32{ 40 - 45, 30 + 6 }, o.at);
+        try o.setBlur(&.{.{ 12, 12, 90, 24 }});
+        _ = try drawPopup(&o, 0xc0404040);
+        _ = try h.pump(&o);
+        const s = h.comp.surface(o.surface.id).?;
+        try testing.expectEqual(0, s.input_rects);
+        try testing.expectEqual(0, s.grabbed);
+        try testing.expectEqual([4]i32{ if (kwin) 0 else 12, if (kwin) 0 else 12, 90, 24 }, s.blur_first);
+        try h.finish();
+    }
+}
+
+test "a panel's popup belongs to the panel" {
+    var h: Harness = .{};
+    try h.start();
+    defer h.finish() catch {};
+    var l: LayerSurface = undefined;
+    try l.init(&h.display, .{ .layer = .top, .size = .{ 0, 32 }, .anchor = .{ .top = true, .left = true, .right = true } });
+    defer l.deinit();
+    _ = try h.pump(&l);
+    _ = try drawLayer(&l, 0xff202020);
+    _ = try h.pump(&l);
+    var o: Popup = undefined;
+    try o.init(.{ .layer = &l }, .{ .place = .below(.{ 200, 0, 40, 32 }, .{ 160, 90 }), .grab = .{ .seat = 1, .serial = 9 } });
+    defer o.deinit();
+    _ = try h.pump(&o);
+    try testing.expectEqual([2]i32{ 200, 32 }, o.at);
+    _ = try drawPopup(&o, 0xff404040);
+    _ = try h.pump(&o);
+    try testing.expectEqual(l.surface.id, h.comp.surface(o.surface.id).?.parent);
+}

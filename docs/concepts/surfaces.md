@@ -17,6 +17,7 @@ around it runs is on its own page: [The loop](loop.md).
 - **`LayerSurface`** is a panel, wallpaper or overlay (`wlr-layer-shell`). **`layer.Set`** puts
   one on every output, and **`Catcher`** is an invisible one that only takes input.
 - **`Chrome`** is the frame of a window without a title bar: round corners, blur, resizing edges.
+- **`Popup`** is a small window that belongs to another: a menu or a tip ([below](#popups)).
 - **`Lock`** is the session lock, with a **`LockSurface`** on every output.
 - **`shm.Pool`** is a few buffers in one shared-memory pool, with release tracking and buffer
   age.
@@ -660,6 +661,21 @@ no memory (a full-size buffer would be 8 MB at 1080p). Without a viewporter it f
 full-size buffer it never writes: untouched shared-memory pages stay zero, so clear, and take
 memory only once the compositor reads them. An empty region catches nothing, so every click goes to what is below; `null` catches
 everywhere.
+
+## Popups
+
+`Popup` is a small window that belongs to a `Toplevel`, a `LayerSurface` or another `Popup` (`xdg_popup`). It may reach
+past the edges of the window it belongs to. [Menus and tips](menus.md) are made of it, and most apps need only those.
+
+- **Its place** is a `Place`: next to a rectangle of the window it belongs to. `Place.below` is for a button, `at` for a
+  click, `beside` for a row of a menu. Where the screen ends the compositor turns it to the other side, then moves it, then
+  makes it lower: `Place.fit` says which of these it may do. `Popup.at` and `Popup.window` say what it became.
+- **`grab`** is for a menu: the compositor closes it on a click elsewhere, and its keys come to the popup. It needs the
+  serial of the press or key that opened it (`Seat.lastSerial`). A tip has none.
+- **`margin`** is room for its shadow, as with a window. Clicks there go to what is below.
+- **`.closed`** means that nothing of it is on the screen any more: destroy it. The last one opened goes first; another
+  order ends the connection.
+- It starts at the scale of the window it belongs to, so its first picture is sharp.
 
 ## Locking the screen
 

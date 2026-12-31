@@ -5,6 +5,7 @@
 //!
 //! - `Display`: the connection plus the globals every surface needs, and the outputs (monitors).
 //! - `Toplevel`: a window.
+//! - `Popup`: a small window that belongs to another one: a menu, a tip.
 //! - `Chrome`: the frame of a window without a title bar: round corners, blur, resizing edges.
 //! - `LayerSurface`, `layer.Set` (one per output, following hot-plug) and `Catcher`.
 //! - `Lock`: the session lock, with a `LockSurface` on every output.
@@ -28,6 +29,8 @@ pub const display = @import("display.zig");
 pub const surface = @import("surface.zig");
 /// Toplevel windows.
 pub const toplevel = @import("toplevel.zig");
+/// Small windows that belong to another one: menus and tips.
+pub const popup = @import("popup.zig");
 /// A window's own frame: round corners, blur, resizing from the edges.
 pub const chrome = @import("chrome.zig");
 /// Layer surfaces: panels, overlays, one per output, the catcher.
@@ -57,6 +60,8 @@ pub const Options = surface.Options;
 pub const Toplevel = toplevel.Toplevel;
 /// Room around a toplevel window for its shadow.
 pub const Margin = toplevel.Margin;
+/// A small window that belongs to another one: a menu, a tip.
+pub const Popup = popup.Popup;
 /// The frame of a window without a title bar.
 pub const Chrome = chrome.Chrome;
 /// A layer surface (`wlr-layer-shell`).
@@ -76,6 +81,7 @@ test {
     std.testing.refAllDecls(Display);
     std.testing.refAllDecls(Surface);
     std.testing.refAllDecls(Toplevel);
+    std.testing.refAllDecls(Popup);
     std.testing.refAllDecls(Chrome);
     std.testing.refAllDecls(LayerSurface);
     std.testing.refAllDecls(layer.Set);

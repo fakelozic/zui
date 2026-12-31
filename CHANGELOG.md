@@ -5,6 +5,14 @@ Every change an app might notice, newest first. Breaking changes say how to migr
 
 ## 0.2.0-dev (unreleased)
 
+- Menus and tips, each in a window of its own, so that they go past the edges of the app's window. `Ui.menuButton`,
+  `Ui.contextMenu` and `Ui.tip` are all most apps need; `Ui.menuArea`, `openMenu`, `pickedIn` and `menuOpen` are for menus that
+  depend on what is there. Rows have symbols, shortcuts and menus of their own; the pointer, the keys and first letters work.
+  `Harness.pick` is for tests. `zui.run` shows them; an app with its own loop has `runner.Popups`. See docs/concepts/menus.md
+  and the `menus` example. **Migration** — an app with a light theme of its own sets `Theme.menu.colors`, whose default is for a
+  dark one. One that switches over every `ui.Role` or `Theme.Fault.What` has more of them: `.menu_area`, `.item` and `.menu_label`.
+- `surface.Popup`: a small window that belongs to another (`xdg_popup`), placed by the compositor. See docs/concepts/surfaces.md.
+- `ButtonOptions.at_press` lets a button act when it is pressed instead of when it is let go, and `held` shows it pressed.
 - `List.circle`: a dot drawn exactly where it is, not on the nearest whole pixels. Dots around one point sit in each other's
   middle now. `Canvas.circle` does the same. See docs/concepts/drawing.md. **Migration** — an app that draws dots as a `box` with
   `circle_exponent` changes them to `List.circle`; round buttons stay boxes.

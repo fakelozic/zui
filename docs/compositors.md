@@ -148,10 +148,19 @@ In a sandbox, headless Mutter's remote desktop drops the first event of each vir
 device while it creates it. A test should spend one move and one key first. Seen in lull's
 desktop tests.
 
+### Popups
+
+Menus and tips (`surface.Popup`) were tried on KWin 6.8.4, Mutter 51.1 and ryo-cage in a sandbox (2027-01-01). All three
+turn a menu to the other side at the screen's edge, close it on a click elsewhere, and place it by its window geometry
+without its shadow. What differs:
+
+- KWin fades a closed menu out by itself, Mutter and ryo-cage don't.
+- ryo-cage from before 2026-12-26 took no notice of a popup's window geometry, and put it off by the width of its shadow.
+- A popup that wants the keyboard must name a click or key press the compositor remembers. Without one zui opens the menu
+  without asking for the keyboard, since the compositor would close it at once.
+
 ## Not known yet
 
-- `xdg_popup` placement (flip and slide) differs most between compositors; it comes with popups
-  later, and its cases will be listed here.
 - What zui has run on: a KDE Plasma desktop, through the apps built on it (lull, and ryos's file
   manager, picture viewer and calculator), and headless KWin 6.8.4 and Mutter 51.1 in the
   sandbox. In the sandbox, the probe's window (both), layer bar and catcher (KWin) were configured
