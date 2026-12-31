@@ -38,6 +38,18 @@ class Measurements(unittest.TestCase):
                 else:
                     self.assertNotIn("view_us", first)
 
+    def test_sizes_and_scrolling(self):
+        for scene in report.MORE:
+            if scene != "blur":
+                last = report.invoke(EXE, scene, 240, 3, 60, (1920, 1080))[-1]
+                self.assertEqual((last["width_px"], last["height_px"]), (3840, 2160), scene)
+        few, all_rows = (report.invoke(EXE, s, 120, 40, 60) for s in ("scroll", "long"))
+        self.assertLess(max(r["commands"] for r in few), 100)
+        self.assertGreater(all_rows[-1]["commands"], 4096 * 3)
+        # The same pictures: they differ only in what is built outside the list's area.
+        self.assertEqual([r["damage_pixels"] for r in few], [r["damage_pixels"] for r in all_rows])
+        self.assertTrue(any(r["damage_pixels"] for r in few[1:]))
+
     def test_first_only(self):
         args = SimpleNamespace(exe=EXE, frames=0, warmup=0, runs=2, hz=60)
         raw = io.StringIO()

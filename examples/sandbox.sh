@@ -5,7 +5,7 @@
 #
 # Usage: examples/sandbox.sh mutter|kwin|ryo-cage OUT_DIR COMMAND [ARGS...]
 #   The repo is read-only at /zui inside; OUT_DIR (on disk, created if missing) is /out, and the
-#   compositor's log lands there. ZUI_MUTTER_MONITOR selects a mode such as 1280x800@144, for Mutter and ryo-cage.
+#   compositor's log lands there. ZUI_MUTTER_MONITOR selects a mode such as 1280x800@144. KWin takes the size only.
 #   ryo-cage is RyOS's own window program (github.com/fakelozic/ryokenstein). RYO_CAGE says where it is; without it
 #   the one built in a `ryokenstein` folder beside this repo is taken.
 #   WAYLAND_DISPLAY is set for COMMAND. KWin runs without its lock

@@ -15,10 +15,17 @@ import sys
 import tempfile
 import time
 
-CPU = "unchanged partial click motion full resize text icons pictures shadows blur".split()
+CPU = "unchanged partial click motion scroll full resize text icons pictures shadows blur".split()
+# Not in the default suite: `long` is what `scroll` costs when all rows are built.
+MORE = CPU + ["long"]
+SMALL = (480, 460)
 # Compositors nobody sees, in examples/sandbox.sh.
 PRIVATE = ("mutter", "kwin", "ryo-cage")
 LIVE = (*PRIVATE, "desktop")
+# What happens in a live window: a click right after each picture, one at any moment, or a list that is dragged.
+DO = {"click": "live", "anytime": "anytime", "drag": "drag"}
+# A frame that takes longer than one refresh is seen as a stutter.
+SCREENS = (60, 120, 144)
 PROCESS = "user_cpu_us system_cpu_us peak_rss_kib rss_kib private_anon_kib minor_faults major_faults voluntary_switches involuntary_switches".split()
 SCHEMA = 1
 
@@ -43,14 +50,15 @@ def command(*args):
         return None
 
 
-def invoke(exe, scene, scale, count, hz):
-    args = [str(exe), "live" if scene in LIVE else scene, str(count), str(scale)]
+def invoke(exe, scene, scale, count, hz, size=SMALL, do="click"):
+    args = [str(exe), DO[do] if scene in LIVE else scene, str(count), str(scale), *map(str, size)]
+    Path(".zig-cache").mkdir(exist_ok=True)  # missing when the build cache is elsewhere
     with tempfile.TemporaryDirectory(dir=".zig-cache") as tmp:
         env = os.environ.copy()
         if scene in PRIVATE:
             shutil.copy2(exe, Path(tmp) / "probe")
             # Start the timer inside the sandbox, after the compositor has started.
-            env["ZUI_MUTTER_MONITOR"] = f"1280x800@{hz}"
+            env["ZUI_MUTTER_MONITOR"] = f"{max(1280, size[0])}x{max(800, size[1])}@{hz}"
             # As they draw on a real desktop. KWin says when a picture was shown only with the card.
             env["CARD"] = "0" if scene == "mutter" else "1"
             launcher = ("import subprocess,sys,time; sys.exit(subprocess.call("
@@ -66,7 +74,7 @@ def invoke(exe, scene, scale, count, hz):
         rows = [json.loads(line) for line in p.stdout.splitlines()]
     if [r["sample"] for r in rows] != list(range(count)):
         raise ValueError("Incomplete frame stream")
-    if scene in (*LIVE, "click") and rows[-1]["click_count"] != count - 1:
+    if (scene in LIVE and do != "drag" or scene == "click") and rows[-1]["click_count"] != count - 1:
         raise ValueError("Lost input")
     if scene == "unchanged" and any(r["damage_pixels"] for r in rows[1:]):
         raise ValueError("Unchanged frame caused damage")
@@ -84,14 +92,14 @@ def invoke(exe, scene, scale, count, hz):
     return rows
 
 
-def measure(a, scene, scale, raw):
+def measure(a, scene, scale, raw, size=SMALL, do="click"):
     startup, steady, resources = [], [], []
     for repeat in range(a.runs):
-        rows = invoke(a.exe, scene, scale, a.frames + a.warmup + 1, a.hz)
+        rows = invoke(a.exe, scene, scale, a.frames + a.warmup + 1, a.hz, size, do)
         for row in rows:
             index = row["sample"]
             part = "first" if not index else "warmup" if index <= a.warmup else "steady"
-            raw.write(json.dumps(dict(scene=scene, scale=scale, run=repeat, part=part, **row)) + "\n")
+            raw.write(json.dumps(dict(scene=scene, scale=scale, size=size, do=do, run=repeat, part=part, **row)) + "\n")
         raw.flush()
         resources.append({k: rows[-1].pop(k) for k in PROCESS if k in rows[-1]})
         startup.append(rows[0])
@@ -100,7 +108,8 @@ def measure(a, scene, scale, raw):
     result = dict(first=summarize(startup), steady=summarize(steady),
                   process=summarize(resources), detail=startup[0]["detail"],
                   budget_us=round(1e6 / a.hz, 3),
-                  over_budget=sum(t > 1e6 / a.hz for t in work))
+                  over_budget=sum(t > 1e6 / a.hz for t in work),
+                  late={str(hz): sum(t > 1e6 / hz for t in work) for hz in SCREENS})
     if scene in LIVE:
         result["presentation"] = dict(
             missing=sum("presented_us" not in r and not r.get("discarded") for r in steady),
@@ -162,13 +171,13 @@ def trace(out):
         dest.write("[")
         for line in src:
             row = json.loads(line)
-            key = (row["scene"], row["scale"], row["run"])
+            key = (row["scene"], row["scale"], "x".join(map(str, row["size"])), row["do"], row["run"])
             if key not in ids:
                 if ids:
                     dest.write(",")
                 ids[key] = len(ids) + 1
                 json.dump(dict(name="process_name", ph="M", pid=ids[key], tid=0,
-                               args={"name": "%s @%d run %d" % key}), dest)
+                               args={"name": "%s @%d %s %s run %d" % key}), dest)
             def emit(**event):
                 dest.write(",")
                 json.dump(dict(pid=ids[key], args={"sample": row["sample"]}, **event), dest)
@@ -187,6 +196,8 @@ def main():
     parser.add_argument("--cases", default=",".join(CPU), help="Comma-separated scenes, including gpu, mutter, kwin, ryo-cage or desktop")
     parser.add_argument("--all", action="store_true", help="All CPU scenes, GPU and private Mutter")
     parser.add_argument("--scales", default="120", help="Units per 120, e.g. 120,150,240")
+    parser.add_argument("--sizes", default="480x460", help="Of the window, e.g. 480x460,1920x1080. At scale 240 the second is 4K")
+    parser.add_argument("--do", default="click", help="In a live window: click, anytime, drag")
     parser.add_argument("--frames", type=int, default=120)
     parser.add_argument("--startup-only", action="store_true",
                         help="One sample per fresh process, with no follow-up input or warm-up")
@@ -205,7 +216,15 @@ def main():
         scales = list(dict.fromkeys(int(i) for i in a.scales.split(",")))
     except ValueError:
         parser.error("Expected integer scales")
-    if any(s not in CPU + ["gpu", *LIVE] for s in scenes):
+    try:
+        sizes = list(dict.fromkeys(tuple(int(n) for n in s.split("x")) for s in a.sizes.split(",")))
+        ok = all(480 <= w <= 4096 and 460 <= h <= 4096 for w, h in sizes)
+    except ValueError:
+        ok = False
+    if not ok:
+        parser.error("Use sizes from 480x460 to 4096x4096")
+    does = list(dict.fromkeys(a.do.split(",")))
+    if any(s not in MORE + ["gpu", *LIVE] for s in scenes) or any(d not in DO for d in does):
         parser.error("Unknown case")
     if (not all(120 <= i <= 240 for i in scales) or min(a.frames, a.runs, a.hz) < 1
             or a.warmup < 0 or a.frames+a.warmup >= 10000):
@@ -233,29 +252,32 @@ def main():
         cpu=next((v.split(":", 1)[1].strip() for v in Path("/proc/cpuinfo").read_text().splitlines()
                   if v.startswith("model name")), platform.machine()), cpus=sorted(os.sched_getaffinity(0))))
     print("First-sample work only. No simulated clicks." if a.startup_only else "Steady work. Launch columns use first samples.")
-    print("Scene                   work p50    p95    p99   first CPU row   first presented   (µs)")
+    print("Scene                          work p50      p95      p99      max   first CPU row   first presented   (µs)")
+    cases = [(scene, scale, size, do) for scene in scenes for scale in (scales if scene in MORE else [120])
+             for size in (sizes if scene not in ("gpu", "blur") else [SMALL]) for do in (does if scene in LIVE else ["click"])]
     with (out / "frames.jsonl").open("w") as raw:
-        for scene in scenes:
-            for scale in scales if scene in CPU else [120]:
-                name = f"{scene}@{scale}" if scene in CPU else scene
-                try:
-                    case = measure(a, scene, scale, raw)
-                    data["cases"][name] = case
-                    w = case["first" if a.startup_only else "steady"]["work_us"]
-                    def first(k):
-                        return case["first"].get(k, {}).get("p50", "—")
-                    print(f"{name:22} {w['p50']:8.2f} {w['p95']:7.2f} {w['p99']:7.2f}"
-                          f" {first('launch_to_first_row_us'):>14} {first('launch_to_first_presented_us'):>17}", flush=True)
-                    if scene in LIVE and case["first"].get("first_presented_us", {}).get("n", 0) < a.runs:
-                        print(f"{name} — some launches have no confirmed presentation. "
-                              "See first.discarded, first.feedback_timeout and first.clock_id.")
-                    if scene in LIVE and a.require_presentation and (
-                            case["presentation"]["timed"] != a.runs*a.frames or
-                            case["first"].get("first_presented_us", {}).get("n") != a.runs):
-                        data["errors"][name] = "Incomplete presentation times"
-                except (OSError, subprocess.TimeoutExpired, ValueError, RuntimeError, KeyError) as e:
-                    data["errors"][name] = str(e)
-                    print(f"{name} failed — {e}", file=sys.stderr)
+        for scene, scale, size, do in cases:
+            # The plain names are those of older reports, so that they can be compared.
+            name = "-".join([f"{scene}@{scale}" if scene in MORE else scene,
+                             *([do] if do != "click" else []), *(["%dx%d" % size] if size != SMALL else [])])
+            try:
+                case = measure(a, scene, scale, raw, size, do)
+                data["cases"][name] = case
+                w = case["first" if a.startup_only else "steady"]["work_us"]
+                def first(k):
+                    return case["first"].get(k, {}).get("p50", "—")
+                print(f"{name:28} {w['p50']:9.2f} {w['p95']:8.2f} {w['p99']:8.2f} {w['max']:8.2f}"
+                      f" {first('launch_to_first_row_us'):>14} {first('launch_to_first_presented_us'):>17}", flush=True)
+                if scene in LIVE and case["first"].get("first_presented_us", {}).get("n", 0) < a.runs:
+                    print(f"{name} — some launches have no confirmed presentation. "
+                          "See first.discarded, first.feedback_timeout and first.clock_id.")
+                if scene in LIVE and a.require_presentation and (
+                        case["presentation"]["timed"] != a.runs*a.frames or
+                        case["first"].get("first_presented_us", {}).get("n") != a.runs):
+                    data["errors"][name] = "Incomplete presentation times"
+            except (OSError, subprocess.TimeoutExpired, ValueError, RuntimeError, KeyError) as e:
+                data["errors"][name] = str(e)
+                print(f"{name} failed — {e}", file=sys.stderr)
     save(out, data)
     if a.trace:
         trace(out)

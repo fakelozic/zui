@@ -12,6 +12,12 @@ zig build measure -Doptimize=ReleaseSafe -- --cases desktop --require-presentati
 # Isolate the first commit with no follow-up input or warm-up
 zig build measure -Doptimize=ReleaseSafe -- --cases desktop,mutter --startup-only --trace
 
+# Large windows (the second at scale 240 is 4K), and a long list with all its rows built
+zig build measure -Doptimize=ReleaseSafe -Dmeasure-detail=false -- --cases scroll,long,full --sizes 480x460,1920x1080 --scales 120,240
+
+# A 4K window at 144 Hz, out of sight: clicked at any moment, and its list dragged
+zig build measure -Doptimize=ReleaseSafe -- --cases ryo-cage --hz 144 --sizes 3840x2160 --do anytime,drag
+
 # Regression experiment, with internal timing hooks compiled out
 zig build measure -Doptimize=ReleaseSafe -Dmeasure-detail=false -- --cases click,full --out zig-out/measure/before
 # Repeat after the change, keeping the same machine and build settings
@@ -33,15 +39,21 @@ zig build measure -Doptimize=ReleaseSafe -- --help
 
 ## What is measured
 
+`--sizes` gives the window's size: what a scene shows grows with it, except the panel of `partial`, `click`, `motion` and `full`. `late` in a report counts the frames that took longer than one refresh at 60, 120 and 144 Hz.
+
+In a live window `--do` says what happens. `click` clicks right after each picture was shown, which is the longest wait there is. `anytime` lets the window rest, then clicks at each part of a refresh equally often, as a person does: its gaps between pictures mean nothing. `drag` pulls the list by 1,200 pixels a second and draws at every refresh: a gap over one and a half refreshes is a picture that came late.
+
 | Cases | Work included |
 |---|---|
 | `unchanged`, `partial`, `full` | A 480 × 460 panel, rebuilt with identical content, one changing label, or forced full invalidation. Unchanged checks damage. A sleeping window would skip this build. |
 | `click`, `motion`, `resize` | Complete synthetic button click and follow-up builds, timed hover transitions, or alternating width between 480 and 380. Headless time advances 16 ms per sample. |
+| `scroll` | A file manager's list of 4,096 rows, of which only those that show are built. One step of the wheel now and then, then a quick spin, each step over 130 ms. |
+| `long` | The same list with every row built. Not in the default suite. |
 | `text`, `icons`, `pictures`, `shadows` | Full repaint of labels, 60 vector paths, a gradient and scaled image, or 60 shadowed rounded boxes. These include the panel header. |
 | `blur` | The standalone alpha blur kernel on a synthetic mask scaled from 240 × 240. Compositor backdrop filtering is outside this kernel. |
 | `gpu` | Opens the real card, makes an offscreen sheet, encodes 120 rounded boxes and text, uploads marks, checks commands, submits, and waits for the completion fence. One final readback checks that a box differs from the background. |
 | `mutter` | Actual ZUI Runner with CPU shared-memory buffers in the existing private compositor sandbox. Requires Mutter, bubblewrap, D-Bus and the dependencies of [sandbox.sh](../../examples/sandbox.sh). |
-| `kwin`, `ryo-cage` | The same in a private KWin, and in RyOS's own [ryo-cage](https://github.com/fakelozic/ryokenstein) (`RYO_CAGE` says where it is; without it, a `ryokenstein` folder beside this one). The three time things differently: compare a scene only with itself. KWin's private screen is always 60 Hz. These two draw with the graphics card, out of sight. |
+| `kwin`, `ryo-cage` | The same in a private KWin, and in RyOS's own [ryo-cage](https://github.com/fakelozic/ryokenstein) (`RYO_CAGE` says where it is; without it, a `ryokenstein` folder beside this one). The three time things differently: compare a scene only with itself. KWin's private screen is always 60 Hz, and Mutter draws with the processor. These two draw with the graphics card, out of sight. |
 | `desktop` | Same instrumented runner on the active Wayland session. Synthetic input goes directly to this test window's UI. Only request this when a window appearing is acceptable. |
 
 The GPU case measures client elapsed time through completion, including driver and scheduling costs. GPU work can overlap submission. There are no shader timestamp queries or shared-painter IPC measurements in this case. Run `zig build test-card -Doptimize=ReleaseSafe` for the separate painter tests. The CPU tests use the headless harness and its single buffer. Live runs use the real runner and surface buffer rotation. A worker, application-specific data load or another app's custom event loop needs its own scenario.

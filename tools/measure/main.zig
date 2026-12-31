@@ -4,8 +4,49 @@ const z = @import("zui");
 pub const zui_metrics = @import("meter.zig");
 const m = zui_metrics;
 const now = m.now;
-const Case = enum { unchanged, click, motion, pictures, partial, full, text, icons, shadows, resize, blur, live, gpu };
-const State = struct { scene: Case, value: u32 = 0, clicks: u32 = 0, checked: bool = false };
+const Case = enum { unchanged, click, motion, pictures, partial, full, text, icons, shadows, resize, scroll, long, blur, live, anytime, drag, gpu };
+pub const State = struct {
+    scene: Case,
+    value: u32 = 0,
+    clicks: u32 = 0,
+    checked: bool = false,
+    /// How far the list is scrolled.
+    top: z.motion.Track = .{},
+};
+
+/// The list of `scroll`, `long` and `drag`: a file manager's rows.
+const list_rows = 4096;
+const row_high = 26;
+
+/// `long` builds every row, the others only those that show.
+fn files(ui: *z.Ui, s: *State) !void {
+    const l = &ui.list;
+    const size = ui.info.size;
+    const area: z.draw.Rect = .{ .x = 12, .y = 150, .w = @as(f32, @floatFromInt(size[0])) - 24, .h = @as(f32, @floatFromInt(size[1])) - 162 };
+    const top = ui.follow(&s.top).value;
+    const first: usize = if (s.scene == .long) 0 else @trunc(top / row_high);
+    const last: usize = if (s.scene == .long) list_rows else @min(list_rows, first + @as(usize, @trunc(area.h / row_high)) + 2);
+    try l.pushClip(area);
+    for (first..last) |i| {
+        const y = area.y + @as(f32, @floatFromInt(i * row_high)) - top;
+        try l.element(1000 + i);
+        if (i % 2 == 0) try l.box(.{ .x = area.x, .y = y, .w = area.w, .h = row_high }, .{ .fill = .hexAlpha(0xffffff, 0.04), .radius = 5 }, null);
+        try l.box(.{ .x = area.x + 8, .y = y + 5, .w = 16, .h = 16 }, .{ .fill = .hex(0x458fff), .radius = 4 }, null);
+        var buf: [64]u8 = undefined;
+        const name = std.fmt.bufPrint(&buf, "Holiday picture {d}.png", .{i * 7919 % 10007}) catch unreachable;
+        _ = try z.text.addText(l, ui.fonts, .{ .face = 0, .size = 13 }, area.x + 34, y + 18, .white, name, area.w / 2);
+        const much = std.fmt.bufPrint(&buf, "{d}.{d} MB", .{ i * 31 % 90, i % 10 }) catch unreachable;
+        _ = try z.text.addText(l, ui.fonts, .{ .face = 0, .size = 13 }, area.x + area.w * 0.72, y + 18, .hex(0x9aa4b2), much, area.w / 4);
+    }
+    try l.popClip();
+    try l.element(999);
+    try l.box(.{ .x = area.right() - 6, .y = area.y + top * (area.h - 60) / (list_rows * row_high - area.h), .w = 5, .h = 60 }, .{ .fill = .hexAlpha(0xffffff, 0.4), .radius = 2.5 }, null);
+}
+
+/// Three rows for a step of the wheel, over 130 ms, as Buzz does it.
+fn wheel(s: *State, at: u64) !void {
+    try s.top.tween(s.top.target + 3 * row_high, 130 * std.time.ns_per_ms, .ease_out, at);
+}
 
 fn view(ui: *z.Ui, s: *State) void {
     ui.column(.{ .pad = 12, .gap = 6 });
@@ -14,21 +55,30 @@ fn view(ui: *z.Ui, s: *State) void {
     ui.label("Updates {d}", .{s.value});
     if (ui.button("Change", .{ .kind = .primary })) s.clicks += 1;
     ui.label("Clicks {d}", .{s.clicks});
+    // What fills a window of 480 x 460 fills a larger one as well.
+    const w: f32 = @floatFromInt(ui.info.size[0]);
+    const h: f32 = @floatFromInt(ui.info.size[1]);
     switch (s.scene) {
+        .scroll, .long, .drag => files(ui, s) catch |e| return ui.fail(e),
         .pictures => {
             const pixels = struct {
                 const data = [_]u32{ 0xff202060, 0xff998855, 0xff118877, 0xffbb2255 };
             };
-            var g: z.draw.canvas.Gradient = .{ .rect = .{ .x = 12, .y = 164, .w = 448, .h = 260 }, .radius = 16, .angle = 40, .stop_count = 2 };
+            var g: z.draw.canvas.Gradient = .{ .rect = .{ .x = 12, .y = 164, .w = w - 32, .h = h - 200 }, .radius = 16, .angle = 40, .stop_count = 2 };
             g.stops[0..2].* = .{ .{ .at = 0, .color = .hex(0x1b4ca0) }, .{ .at = 1, .color = .hex(0xdb8a3b) } };
             ui.list.gradient(g) catch |e| return ui.fail(e);
-            ui.list.image(.{ .rect = .{ .x = 50, .y = 185, .w = 180, .h = 160 }, .image = .{ .pixels = &pixels.data, .width = 2, .height = 2, .id = 9 }, .radius = 16 }) catch |e| return ui.fail(e);
+            ui.list.image(.{ .rect = .{ .x = 50, .y = 185, .w = w - 300, .h = h - 300 }, .image = .{ .pixels = &pixels.data, .width = 2, .height = 2, .id = 9 }, .radius = 16 }) catch |e| return ui.fail(e);
         },
-        .text => for (0..15) |i| ui.label("Row {d}    Window manager and display settings    125%", .{i}),
+        .text => for (0..15 + @as(usize, @trunc((h - 460) / 24))) |i| {
+            const words = "    Window manager and display settings    125%".*;
+            const wide: [10]@TypeOf(words) = @splat(words);
+            ui.label("Row {d}{s}", .{ i, std.mem.sliceAsBytes(wide[0 .. ui.info.size[0] / 400]) });
+        },
         .icons, .shadows => {
             const arrow = [_][2]f32{ .{ 3, 2 }, .{ 13.5, 8 }, .{ 3, 14 }, .{ 6, 8 } };
-            for (0..60) |i| {
-                const rect: z.draw.Rect = .{ .x = 18 + @as(f32, @floatFromInt(i % 10)) * 44, .y = 161 + @as(f32, @floatFromInt(i / 10)) * 43, .w = 26, .h = 26 };
+            const across: usize = @trunc((w - 36) / 44);
+            for (0..across * @as(usize, @trunc((h - 180) / 43))) |i| {
+                const rect: z.draw.Rect = .{ .x = 18 + @as(f32, @floatFromInt(i % across)) * 44, .y = 161 + @as(f32, @floatFromInt(i / across)) * 43, .w = 26, .h = 26 };
                 ui.list.element(1000 + i) catch |e| return ui.fail(e);
                 if (s.scene == .icons) {
                     ui.list.path(rect, .{ 16, 16 }, &.{&arrow}, .{ .fill = .hex(0x458fff), .closed = true }) catch |e| return ui.fail(e);
@@ -44,11 +94,10 @@ fn view(ui: *z.Ui, s: *State) void {
     }
 }
 const A = std.testing.FailingAllocator;
-fn cpu(gpa: std.mem.Allocator, rows: []m.Sample, scene: Case, scale: u32, origin: u64) !void {
+fn cpu(gpa: std.mem.Allocator, rows: []m.Sample, scene: Case, scale: u32, size: [2]u32, origin: u64) !void {
     var alloc = A.init(gpa, .{});
     var h: z.ui.testing.Harness = undefined;
     var state: State = .{ .scene = scene };
-    const size = [2]u32{ 480, 460 };
     for (rows, 0..) |*row, i| {
         const calls = alloc.alloc_index + alloc.resize_index;
         const bytes = alloc.allocated_bytes;
@@ -66,13 +115,15 @@ fn cpu(gpa: std.mem.Allocator, rows: []m.Sample, scene: Case, scale: u32, origin
             .unchanged => {},
             .click => try h.click("Change"),
             .partial => state.value += 1,
+            // A turn of the wheel now and then, then a quick spin.
+            .scroll, .long => if (i % 8 == 1 or (i % 64 > 32 and i % 2 == 1)) try wheel(&state, h.now),
             .motion => if (i % 8 == 1) {
                 const pos = (try h.button("Change")).center();
                 if (i % 16 == 1) h.move(pos[0], pos[1]) else h.move(0, 0);
             },
             .resize => {
                 const before = now();
-                try h.resize(if (i % 2 == 1) .{ 380, 460 } else size);
+                try h.resize(if (i % 2 == 1) .{ size[0] - 100, size[1] } else size);
                 m.finish(.resize, before);
             },
             else => h.ui.invalidate(),
@@ -135,11 +186,13 @@ pub fn main(init: std.process.Init) !void {
     const origin = now();
     const args = try init.minimal.args.toSlice(init.arena.allocator());
     if (args.len == 2 and std.mem.eql(u8, args[1], "mode")) return z.os.sys.writeAll(1, @tagName(@import("builtin").mode));
-    if (args.len != 4 and args.len != 5) return error.ExpectedSceneSamplesScale;
+    if (args.len != 6 and args.len != 7) return error.ExpectedSceneSamplesScaleSize;
     const scene = std.meta.stringToEnum(Case, args[1]) orelse return error.BadScene;
     const n = try std.fmt.parseInt(usize, args[2], 10);
     const scale = try std.fmt.parseInt(u32, args[3], 10);
+    const size = [2]u32{ try std.fmt.parseInt(u32, args[4], 10), try std.fmt.parseInt(u32, args[5], 10) };
     if (n == 0 or n > 10000 or scale < 120 or scale > 240) return error.BadRange;
+    if (size[0] < 480 or size[1] < 460 or size[0] > 4096 or size[1] > 4096) return error.BadSize;
     const rows = try init.gpa.alloc(m.Sample, n);
     defer init.gpa.free(rows);
     rows[0] = .{};
@@ -147,13 +200,13 @@ pub fn main(init: std.process.Init) !void {
     switch (scene) {
         .blur => try blur(init.gpa, rows, scale),
         .gpu => try @import("gpu.zig").run(init.gpa, rows, origin),
-        .live => try @import("live.zig").run(init, rows, origin, State, view),
-        else => try cpu(init.gpa, rows, scene, scale, origin),
+        .live, .anytime, .drag => try @import("live.zig").run(init, rows, origin, size, .{ .scene = scene }, view),
+        else => try cpu(init.gpa, rows, scene, scale, size, origin),
     }
     m.active = &rows[0];
     m.count(.detail, @intFromBool(m.enabled));
-    if (args.len == 5) {
-        const exec = try std.fmt.parseInt(u64, args[4], 10);
+    if (args.len == 7) {
+        const exec = try std.fmt.parseInt(u64, args[6], 10);
         m.count(.launch_to_main_us, origin / 1000 - exec);
     }
     m.active = &rows[rows.len - 1];

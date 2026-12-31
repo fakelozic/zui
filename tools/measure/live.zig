@@ -4,8 +4,9 @@ const z = @import("zui");
 const p = @import("presentation");
 const m = @import("meter.zig");
 const now = m.now;
+const State = @import("main.zig").State;
 
-pub fn run(init: std.process.Init, rows: []m.Sample, origin: u64, comptime State: type, comptime view: fn (*z.Ui, *State) void) !void {
+pub fn run(init: std.process.Init, rows: []m.Sample, origin: u64, window: [2]u32, first_state: State, comptime view: fn (*z.Ui, *State) void) !void {
     const Runner = z.runner.Runner(State);
     const Handler = struct {
         /// `spare`: for a commit without a picture, which may follow or not. `went`: it did.
@@ -109,16 +110,17 @@ pub fn run(init: std.process.Init, rows: []m.Sample, origin: u64, comptime State
     defer display.deinit();
     m.finish(.display, before);
     const presentation = try display.globals.bind(&display.conn, p.wp_presentation, 1);
-    var state: State = .{ .scene = .live };
+    var state = first_state;
     var runner: Runner = undefined;
     const setup = now();
-    try runner.init(init.gpa, &display, &state, .{ .size = .{ 480, 460 }, .view = view, .title = "ZUI measurement", .motion = false }, &z.ui.Theme.dark);
+    try runner.init(init.gpa, &display, &state, .{ .size = window, .view = view, .title = "ZUI measurement", .motion = false }, &z.ui.Theme.dark);
     defer runner.deinit();
     m.finish(.runner, setup);
     var handler: Handler = .{ .runner = &runner, .display = &display, .presentation = presentation };
     var loop = z.surface.Loop.init(&display.conn);
     const s = &runner.window.surface;
     var previous_callback: ?u64 = null;
+    var period: u64 = std.time.ns_per_s / 60;
 
     for (rows, 0..) |*row, i| {
         if (i != 0) row.* = .{};
@@ -128,16 +130,24 @@ pub fn run(init: std.process.Init, rows: []m.Sample, origin: u64, comptime State
         handler.callback = null;
         var committed: ?u64 = null;
         var input: ?u64 = null;
+        // A person clicks at any moment: here at each part of a refresh equally often (steps of the golden
+        // ratio), a whole refresh after the last picture, when the app is at rest.
+        const due = if (state.scene == .anytime and i > 0) now() + period + (i * 618_034 % 1_000_000) * period / 1_000_000 else 0;
         while (true) {
             const dispatch = now();
             try loop.dispatch(&handler);
             m.finish(.dispatch, dispatch);
             if (runner.closing) return error.WindowClosed;
             if (committed != null and handler.callback != null) break;
-            if (committed == null and s.configured) {
+            if (committed == null and s.configured and now() >= due) {
                 if (i == 0) row.stamp(.configure, now());
                 const work = now();
-                if (i > 0) {
+                if (i > 0 and state.scene == .drag) {
+                    // Fingers on a touchpad, 1200 pixels a second.
+                    input = now();
+                    try state.top.jump(@as(f64, @floatFromInt(input.? - origin)) * 1200 / std.time.ns_per_s);
+                    runner.ui.refresh();
+                } else if (i > 0) {
                     const c = (runner.ui.find(.button, "Change") orelse return error.MissingButton).center();
                     const pt: z.ui.event.Press = .{ .x = c[0], .y = c[1] };
                     input = now();
@@ -153,7 +163,7 @@ pub fn run(init: std.process.Init, rows: []m.Sample, origin: u64, comptime State
                 row.commit_at = committed.?;
                 row.input_at = input;
                 m.finish(.work, work);
-                if (runner.presents != i + 1 or state.clicks != i) return error.MissingCommit;
+                if (runner.presents != i + 1 or state.clicks != if (state.scene == .drag) 0 else i) return error.MissingCommit;
                 handler.last = row;
                 try handler.ask(row, true);
                 const size = try s.bufferSize();
@@ -165,7 +175,7 @@ pub fn run(init: std.process.Init, rows: []m.Sample, origin: u64, comptime State
             }
             const wait = now();
             if (wait - row.origin > 3 * std.time.ns_per_s) return error.FrameTimeout;
-            loop.wakeAt(wait + 250 * std.time.ns_per_ms);
+            loop.wakeAt(if (committed == null and due > wait) due else wait + 250 * std.time.ns_per_ms);
             try loop.wait();
             m.finish(.wait, wait);
         }
@@ -174,6 +184,7 @@ pub fn run(init: std.process.Init, rows: []m.Sample, origin: u64, comptime State
         row.stamp(.callback, cb);
         if (previous_callback) |last| row.put(.callback_gap, cb - last);
         previous_callback = cb;
+        if (row.stamps[@backingInt(@as(m.Stamp, .refresh_period))]) |p_ns| period = p_ns;
         if (input) |at| {
             row.put(.input_to_commit, committed.? - at);
             if (row.stamps[@backingInt(@as(m.Stamp, .pixels_ready))]) |v| row.put(.input_to_pixels, row.origin + v - at);

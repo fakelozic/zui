@@ -27,7 +27,8 @@ case $ZUI_COMPOSITOR in
   kwin)
     lockscreen=--no-lockscreen
     [ "${ZUI_KWIN_LOCKSCREEN:-0}" = 1 ] && lockscreen=
-    kwin_wayland --virtual --width 1280 --height 800 --socket zui-wl $lockscreen --no-global-shortcuts > /out/kwin.log 2>&1 & ;;
+    mode=${ZUI_MUTTER_MONITOR%@*}
+    kwin_wayland --virtual --width "${mode%x*}" --height "${mode#*x}" --socket zui-wl $lockscreen --no-global-shortcuts > /out/kwin.log 2>&1 & ;;
   # It ends with its last app, so it is given one that never ends.
   ryo-cage)
     mode=$ZUI_MUTTER_MONITOR
