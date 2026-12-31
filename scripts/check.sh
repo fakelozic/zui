@@ -3,7 +3,8 @@
 # script exits non-zero if any failed. Steps: formatting, every test (the passed count must reach
 # the minimum in scripts/min-tests), a ReleaseSafe build of the tests, the tests under
 # ThreadSanitizer (any race fails the run), a build of zui-painter, the doc-comment check, the docs snippet check, the API
-# index check, the motion evaluations, the same replay twice, a fresh app and the API docs build.
+# index check, the motion evaluations, the same replay twice, a fresh app, the API docs build and the tests of
+# scripts/review (Python 3).
 #
 # Usage: scripts/check.sh            (from anywhere inside the repo)
 #        JOBS=3 scripts/check.sh     (as many compilers at once; a computer short of memory needs few)
@@ -98,6 +99,7 @@ step "api-check" zig build api-check
 step "replay at 73 ms, twice" replays
 step "build the guide's counter from a fresh package" scripts/check-consumer.sh
 step "docs build" zig build docs
+step "the review's own tests" python3 -B scripts/test_review.py
 
 if [ ${#failed[@]} -ne 0 ]; then
     echo "check failed: ${failed[*]}"

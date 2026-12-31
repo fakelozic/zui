@@ -1,0 +1,27 @@
+name: Fault
+description: Something in zui is wrong, slow or too big
+labels: [bug]
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: What is wrong
+      description: What happens, and what should happen. One problem.
+    validations: { required: true }
+  - type: textarea
+    id: see
+    attributes:
+      label: How to see it
+      description: The steps, a test, or a measurement. Say if it was only read in the code and not tried.
+    validations: { required: true }
+  - type: textarea
+    id: done
+    attributes:
+      label: How we know it is fixed
+    validations: { required: true }
+  - type: input
+    id: version
+    attributes:
+      label: Version
+      description: The commit of zui, and the desktop if it matters
+    validations: { required: true }

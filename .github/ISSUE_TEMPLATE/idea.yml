@@ -1,0 +1,14 @@
+name: Idea
+description: Something zui could do
+labels: [enhancement]
+body:
+  - type: textarea
+    id: need
+    attributes:
+      label: What you can't do today
+      description: The need, not yet the solution. Which app needs it?
+    validations: { required: true }
+  - type: textarea
+    id: idea
+    attributes:
+      label: What it could be like
