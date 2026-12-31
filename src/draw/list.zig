@@ -39,7 +39,8 @@ pub const Box = struct {
     rect: Rect,
     style: canvas.BoxStyle,
     shadow: ?canvas.Shadow = null,
-    /// It moves: its edges are drawn between pixels, where they are. `Glide` sets it.
+    /// Its edges are drawn between pixels, where they are, and not on the nearest whole ones: it moves (`Glide` sets it),
+    /// or it is a dot (`List.circle`).
     moving: bool = false,
 };
 
@@ -195,6 +196,16 @@ pub const List = struct {
     /// A box with an optional shadow.
     pub fn box(l: *List, rect: Rect, style: canvas.BoxStyle, shadow: ?canvas.Shadow) error{OutOfMemory}!void {
         try l.add(.{ .box = .{ .rect = rect, .style = style, .shadow = shadow } });
+    }
+
+    /// A dot of `radius` logical pixels around (`cx`, `cy`), drawn exactly there: circles around one point fit into one
+    /// another. A round button is a `box`, whose edges lie on whole pixels as its label does.
+    pub fn circle(l: *List, cx: f32, cy: f32, radius: f32, fill: Color) error{OutOfMemory}!void {
+        try l.add(.{ .box = .{
+            .rect = .{ .x = cx - radius, .y = cy - radius, .w = 2 * radius, .h = 2 * radius },
+            .style = .{ .radius = radius, .exponent = canvas.circle_exponent, .fill = fill },
+            .moving = true,
+        } });
     }
 
     /// A linear gradient inside a box shape.

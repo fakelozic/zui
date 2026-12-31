@@ -355,7 +355,7 @@ test "steady frames allocate nothing" {
 
 /// One thing in a scrolled list of the test below.
 const Item = struct {
-    kind: enum { plain, card, shaded, icon, picture, words, blend, dots },
+    kind: enum { plain, card, shaded, icon, picture, words, blend, dots, dot },
     x: f32,
     y: f32,
     w: f32,
@@ -488,6 +488,7 @@ fn drawItem(l: *List, it: Item, x: f32, y: f32, picture: []const u32) !void {
             g.stops[1] = .{ .at = 1, .color = Color.hex(0x203040).withAlpha(0.8) };
             try l.gradient(g);
         },
+        .dot => try l.circle(rect.x, rect.y, it.h / 2, it.color),
         .dots => try l.dithered(rect, .{ .wipe = .{ .t = 0.4, .under = it.color, .edge = Color.white } }),
     }
 }

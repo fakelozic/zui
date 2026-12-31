@@ -93,6 +93,8 @@ pub const Glide = struct {
                 if (!glides(a, b)) continue;
                 switch (cmd.*) {
                     .box => |*x| {
+                        // A dot is always where it is.
+                        if (x.moving) continue;
                         x.moving = true;
                         const sharp = x.rect.snapped(scale);
                         if (stands(a, b, 0)) {
@@ -215,6 +217,22 @@ test "what is left of a list glides on, however many went at once" {
         for (gone..gone + 128) |i| try card(&l, i + 1, @as(f32, @floatFromInt(i)) * 50 + 0.4);
         g.mark(&l, .one, true);
         for (0..128) |i| try testing.expect(l.commands.items[3 * i].box.moving and l.commands.items[3 * i + 1].text.moving);
+    }
+}
+
+test "a dot stays where it is, moving or not" {
+    var l: List = .init(testing.allocator);
+    defer l.deinit();
+    var g: Glide = .init(testing.allocator);
+    defer g.deinit();
+    for ([_]f32{ 10.3, 10.3, 10.7, 13.7 }) |x| {
+        l.reset();
+        try l.element(1);
+        try l.circle(x, 20.4, 5, .white);
+        const as_drawn = l.commands.items[0].box;
+        g.mark(&l, .one, true);
+        try testing.expectEqual(as_drawn, l.commands.items[0].box);
+        try testing.expect(as_drawn.moving);
     }
 }
 

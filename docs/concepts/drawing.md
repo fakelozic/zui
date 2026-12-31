@@ -58,6 +58,20 @@ Boxes have **squircle** corners by default: a superellipse with exponent 5
 smooth rather than stuck on. Set `BoxStyle.exponent = draw.canvas.circle_exponent` (2) for a
 plain round corner. Any value from 1 to 20 works.
 
+## Dots
+
+A box lies on whole pixels, and so does a round button: that keeps its edges and its label sharp. A dot is different. It
+marks a place, and moved to whole pixels it is up to half a pixel off; two of them around one point don't sit in each
+other's middle. `List.circle` draws a dot exactly where it is:
+
+```zig
+// A mark on a graph: a white dot with a coloured one in its middle.
+try list.circle(20.5, 20.4, 5, .white);
+try list.circle(20.5, 20.4, 3.2, .hex(0x3060ff));
+```
+
+A small one takes under 1 µs, a box of that size less than half of that. For a large disc or a button, use a `box`.
+
 ## Curves
 
 A shape is as smooth as the curve you give it. A circle cut into 24 lines looks round at 24 pixels, and at 240 you see
@@ -372,7 +386,8 @@ that ends the movement. `Ui` does this by itself; `Ui.Options.glide = false` tur
 - Square plain boxes never glide: panes that touch would let a line through between them. Nor do
   pictures and gradients. Paths always were drawn where they are.
 - Its shadow glides with it, and rests when it does.
-- A gliding button costs 20 µs instead of 7, a whole 1440p list that glides 0.1 ms more.
+- A dot is always where it is, moving or not ([Dots](#dots)).
+- A gliding button of 90 × 32 costs 4 to 5 µs instead of 1 to 2, a whole 1440p list that glides 0.1 ms more.
 
 ## What the canvas doesn't do
 

@@ -5,6 +5,12 @@ Every change an app might notice, newest first. Breaking changes say how to migr
 
 ## 0.2.0-dev (unreleased)
 
+- `List.circle`: a dot drawn exactly where it is, not on the nearest whole pixels. Dots around one point sit in each other's
+  middle now. `Canvas.circle` does the same. See docs/concepts/drawing.md. **Migration** — an app that draws dots as a `box` with
+  `circle_exponent` changes them to `List.circle`; round buttons stay boxes.
+- Corners with any exponent are worked out many pixels at a time, not only those with 2, 4 and 5: a button with 3.3 that moves
+  takes 5 µs instead of 16. A few edge pixels may differ by one step.
+- The round corners of pictures and gradients too: a picture of 200 × 150 with corners of 11 takes 25 µs instead of 33.
 - Letters the app's font doesn't have come from the desktop's fonts, with one line:
   `fonts.others = zui.text.desktop.others(environ)`. Chinese, Japanese, Korean, Thai, symbols and more are drawn instead of boxes,
   bold where the text is bold; `text.Others` takes fonts of the app's own. Without the line all is as before. Arabic, Hebrew and

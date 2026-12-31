@@ -179,6 +179,13 @@ pub const Mark = struct {
                 }
                 b.rect.y = 0;
                 b.rect.h = @floatFromInt(at.height());
+            } else if (b.shadow == null and b.style.border.width == 0) {
+                // A dot. Its shape is in parts of a pixel that stay exact when whole ones come off.
+                const s: canvas.Shape = .between(b.rect, scale, b.style.radius, b.style.exponent);
+                const top = @floor(s.cy);
+                m.y = geom.toInt(top);
+                b.rect.y = s.cy - top;
+                b.rect.h = s.hh;
             },
             .text => |*t| if (!t.moving) {
                 m.y = geom.toInt(scale.snap(t.baseline));
