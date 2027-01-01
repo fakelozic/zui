@@ -219,6 +219,15 @@ test "a line at the edge of what a shape can say stays home, and so does a patte
     try testing.expect(d.maker.canvas.capacity * 4 <= 16 << 20);
 }
 
+test "a scale of nothing goes to the processor" {
+    const d = try testing.allocator.create(Desk);
+    defer testing.allocator.destroy(d);
+    try d.init();
+    defer d.deinit();
+    try d.page(0);
+    try testing.expectEqual(.cannot, try d.maker.make(d.room(), &d.list, .{ .per120 = 0 }, .{ 320, 180 }, .whole(320, 180), &d.words, .black));
+}
+
 test "no steady frame allocates" {
     const d = try testing.allocator.create(Desk);
     defer testing.allocator.destroy(d);

@@ -127,7 +127,7 @@ pub const Maker = struct {
     /// Writes what `l` draws inside `area` of a window of `size` device pixels, over `background`, into `into`: `shapes`,
     /// `marks` and `bytes` then say how much of it.
     pub fn make(m: *Maker, into: Room, l: *const draw.List, scale: draw.Scale, size: [2]u32, area: draw.DeviceRect, words: *text.Renderer, background: draw.Color) error{OutOfMemory}!Made {
-        if (size[0] > Limits.window or size[1] > Limits.window) return .cannot;
+        if (size[0] > Limits.window or size[1] > Limits.window or scale.per120 == 0) return .cannot;
         m.shapes = .initBuffer(into.shapes[0..@min(into.shapes.len, Limits.shapes)]);
         m.marks = .initBuffer(into.marks[0..@min(into.marks.len, Limits.marks)]);
         m.bytes = .initBuffer(into.bytes[0..@min(into.bytes.len, Limits.bytes)]);

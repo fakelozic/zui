@@ -241,8 +241,9 @@ pub const Desk = struct {
 
     /// The app's view of one it was handed.
     pub fn open(fd: sys.fd_t) sys.Error!Desk {
-        // A shorter one would end this process at the first touch past its end.
-        if ((try sys.fstat(fd)).size < size) return error.Failed;
+        // A shorter one would end this process at the first touch past its end, and so would one that gets shorter later.
+        const seals = try sys.check(linux.fcntl(fd, linux.F.GET_SEALS, 0));
+        if (seals & linux.F.SEAL_SHRINK == 0 or (try sys.fstat(fd)).size < size) return error.Failed;
         return .{ .memory = try sys.mapShared(fd, size) };
     }
 
@@ -321,6 +322,16 @@ test "messages arrive whole, files only one way" {
     var count: u64 = 0;
     _ = try sys.read(file, std.mem.asBytes(&count));
     try testing.expectEqual(1, count);
+}
+
+test "a desk that could get shorter isn't opened" {
+    const fd: sys.fd_t = @intCast(try sys.check(linux.memfd_create("zui-desk", linux.MFD.CLOEXEC | linux.MFD.ALLOW_SEALING)));
+    defer sys.close(fd);
+    _ = try sys.check(linux.ftruncate(fd, Desk.size));
+    try std.testing.expectError(error.Failed, Desk.open(fd));
+    _ = try sys.check(linux.fcntl(fd, linux.F.ADD_SEALS, linux.F.SEAL_SHRINK));
+    var desk: Desk = try .open(fd);
+    desk.close();
 }
 
 test "a desk keeps its size, whatever the app does to it" {
