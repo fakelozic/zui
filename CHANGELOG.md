@@ -6,6 +6,10 @@ After the preview v0.0.1 comes 0.5.0.
 
 ## 0.5.0-dev (unreleased)
 
+- **Cards side by side:** `zui.parts.grid` and `zui.parts.card`, as many in a row as the window has room for, with the keyboard, and only
+  those in sight are built. The bricks under it: `Ui.pressArea` is something the app draws that is pressed as a button is, `Ui.keyArea`
+  has the arrow keys without being typed into, and `Ui.columnAt` is a column at a place of your own. See docs/concepts/cards.md and the
+  `cards` example. **Migration** — a `switch` over every `ui.Role` has one more, `.keys`.
 - **A text field with several lines:** `Ui.textArea`, for a note, a message or a comment. Long lines go on below, Enter begins a new one or
   sends, it grows as more is written and then scrolls. Under it: `text.Field.lines`, and `text.Breaks` says where text that is being written
   breaks. Undo in every text field keeps what changed instead of whole copies, so it goes back 200 steps and not 32. See

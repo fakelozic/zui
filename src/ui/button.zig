@@ -111,7 +111,7 @@ pub fn button(ui: *Ui, name: []const u8, options: Options) bool {
     var state: ?u32 = null;
     if (ui.claim(id, options.role, name)) |st| {
         key = id ^ paint_domain;
-        state = @intCast((@intFromPtr(st) - @intFromPtr(ui.states.items.ptr)) / @sizeOf(ui_mod.WidgetState));
+        state = ui.indexOf(st);
         if (!flexible) {
             st.rect = rect;
             ui.drawn(st);
@@ -173,14 +173,7 @@ pub fn button(ui: *Ui, name: []const u8, options: Options) bool {
 
 /// Draws a button of a flexible region in the box it got: from here on input finds it there.
 fn paintPlaced(ui: *Ui, rect: draw.Rect, b: *const flex_mod.Button) void {
-    if (b.state) |i| {
-        const st = &ui.states.items[i];
-        st.rect = rect;
-        // Its place in drawing order: what is on top, and Tab's order.
-        st.order = ui.next_order;
-        ui.next_order += 1;
-        ui.drawn(st);
-    }
+    ui.placeState(b.state, rect);
     ui.list.element(b.key) catch return ui.fail(error.OutOfMemory);
     paint(ui, rect, ui.region.bytesOf(b.label), b.label_w, .{ .kind = b.kind, .enabled = b.enabled, .arrow = b.arrow, .symbol = b.symbol }, b.shown, b.ring) catch
         ui.fail(error.OutOfMemory);

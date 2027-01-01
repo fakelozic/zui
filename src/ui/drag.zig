@@ -58,6 +58,27 @@ pub const Drag = struct {
     };
 };
 
+/// Presses that follow each other in the same place: two are a double click, and the fourth is a first one again.
+pub const Clicks = struct {
+    /// 1 to 3; 0 before any.
+    count: u8 = 0,
+    /// When and where the last one went down.
+    at: u64 = 0,
+    from: [2]f32 = .{ 0, 0 },
+
+    /// So close to each other in time and place they belong together: what GTK and Qt take.
+    pub const near_ns: u64 = 400 * std.time.ns_per_ms;
+    /// See `near_ns`: logical pixels, across and down.
+    pub const near_px: f32 = 5;
+
+    /// With one more, a `.grab`. With Shift it is always a first one: it picks up to there.
+    pub fn with(c: Clicks, d: *const Drag) Clicks {
+        const again = d.timed and c.count > 0 and !d.mods.shift and d.at -| c.at <= near_ns and
+            @abs(d.x - c.from[0]) <= near_px and @abs(d.y - c.from[1]) <= near_px;
+        return .{ .count = if (again) c.count % 3 + 1 else 1, .at = d.at, .from = .{ d.x, d.y } };
+    }
+};
+
 /// The drag going on in a window, and what the view hasn't taken yet.
 pub const Drags = struct {
     id: Id = 0,

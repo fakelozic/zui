@@ -196,4 +196,4 @@ Steady frames allocate nothing in either layout. The region keeps its storage be
   widest word sets the minimum width.
 - Inside a region, `available()` is the region's width: an upper bound, not the box's.
 - A widget takes no size of its own yet: a button is its label's width, a label its text's.
-- No grid. No scrolling in a region ([scrolling](scrolling.md) is for content you place): `overflow` is visible or clip.
+- No grid in a region ([cards](cards.md) have a place of their own). No scrolling in one ([scrolling](scrolling.md) is for content you place): `overflow` is visible or clip.

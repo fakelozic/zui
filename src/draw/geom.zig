@@ -53,6 +53,11 @@ pub const Scale = struct {
         return @floatCast(@round(s.device(at)));
     }
 
+    /// A logical coordinate moved onto the nearest device pixel edge: what is drawn there has a sharp side.
+    pub fn onPixel(s: Scale, at: f32) f32 {
+        return s.fromDevice(@intFromFloat(@round(s.device(at))));
+    }
+
     /// A line or border width in whole device pixels: 0 stays 0, anything thicker is at least 1, so
     /// a 1 px border is one sharp device pixel at 1.25× rather than a grey blur over two.
     pub fn line(s: Scale, width: f32) f32 {

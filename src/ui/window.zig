@@ -7,7 +7,7 @@ const std = @import("std");
 const Ui = @import("ui.zig").Ui;
 const Rect = @import("draw").Rect;
 const buttons = @import("window_buttons.zig");
-const text_field = @import("text_field.zig");
+const drag_mod = @import("drag.zig");
 
 /// How a window is now.
 pub const Window = struct {
@@ -55,9 +55,7 @@ pub const Hold = struct {
     ask: ?Ask = null,
     /// The grip: where and when it was pressed, and whether it still is.
     held: bool = false,
-    clicked: bool = false,
-    at: u64 = 0,
-    from: [2]f32 = .{ 0, 0 },
+    clicks: drag_mod.Clicks = .{},
 
     /// See `Ui.setWindow`.
     pub fn set(h: *Hold, now: Window) bool {
@@ -72,16 +70,18 @@ pub fn grip(ui: *Ui, key: []const u8, rect: Rect) void {
     const g = &ui.holding;
     const h = ui.handle(key, rect);
     while (ui.dragged(h)) |d| {
-        const off = @max(@abs(d.x - g.from[0]), @abs(d.y - g.from[1]));
         switch (d.phase) {
             .grab => {
-                const again = g.clicked and d.timed and d.at -| g.at <= text_field.double_ns and off <= text_field.double_px;
-                g.* = .{ .now = g.now, .ask = g.ask, .held = !again, .clicked = !again, .at = d.at, .from = .{ d.x, d.y } };
-                if (again) ui.askWindow(.maximize);
+                g.clicks = g.clicks.with(&d);
+                g.held = g.clicks.count == 1;
+                if (!g.held) {
+                    g.clicks = .{};
+                    ui.askWindow(.maximize);
+                }
             },
-            .move => if (g.held and off > slack) {
+            .move => if (g.held and @max(@abs(d.x - g.clicks.from[0]), @abs(d.y - g.clicks.from[1])) > slack) {
                 g.held = false;
-                g.clicked = false;
+                g.clicks = .{};
                 ui.askWindow(.move);
             },
             .release, .cancel => g.held = false,

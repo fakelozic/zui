@@ -18,6 +18,8 @@
 //! - Motion: `Ui.animate`, `follow`, `progress` and `request` show `zui.motion`'s tracks and
 //!   timelines in a view; `Ui.handle` and `dragged` are for dragging (drag.zig).
 //! - Scrolling: `Ui.scrollArea` and `scrollBar` with a `Scroll` the app keeps (scroll.zig).
+//! - For what the app draws itself: `Ui.handle`, `Ui.pressArea`, `Ui.keyArea`, `Ui.textTarget`, and `Ui.columnAt` for a column at a
+//!   place of its own (areas.zig).
 //! - Over the rest: `Ui.layer`, and `Ui.modal` for one that has the window to itself until it goes.
 //! - Menus: `Ui.menuButton` and `contextMenu` open one, `Ui.tip` says what a widget is for (menu.zig).
 //! - Typing: `Ui.textTarget` and `typed` take text and editing keys for a field the app draws,
@@ -61,6 +63,8 @@ pub const progress = @import("progress.zig");
 pub const text_field = @import("text_field.zig");
 /// The text field with several lines.
 pub const text_area = @import("text_area.zig");
+/// Places an app draws itself: one that is pressed, one that has the arrow keys.
+pub const areas = @import("areas.zig");
 /// Menus and tips.
 pub const menu = @import("menu.zig");
 /// Scrolling with the wheel, the touchpad and a bar.
@@ -88,6 +92,10 @@ pub const Output = ui.Output;
 pub const Error = ui.Error;
 /// How a column or row places its children.
 pub const Container = ui.Container;
+/// How a column in a place of the app's own is made (`Ui.columnAt`).
+pub const ColumnAt = ui.ColumnAt;
+/// An area that is pressed, as `Ui.pressArea` made it this frame.
+pub const Pressed = areas.Pressed;
 /// A box of a flexible region (`Ui.flex`).
 pub const Flex = ui.Flex;
 /// How one axis of a flexible box or a `custom` leaf is sized.

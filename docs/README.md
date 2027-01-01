@@ -14,6 +14,7 @@ The [changelog](../CHANGELOG.md) lists API changes and migration steps.
 | Support keyboard layouts and Compose | [Text targets](concepts/ui.md#typing-into-a-text-target) and [typed input](concepts/input.md#typed-text-dead-keys-and-compose) |
 | Transfer files or text between apps | [Clipboard](concepts/input.md#the-clipboard), [drag out](concepts/input.md#dragging-files-and-text-into-other-apps) and [accept drops](concepts/input.md#files-and-text-dragged-in) |
 | Scroll a list or a page | [Scrolling](concepts/scrolling.md) |
+| Show pictures or apps side by side | [Cards](concepts/cards.md) |
 | Let people type something in | [Text fields](concepts/text-field.md) |
 | Add a search box | [Text fields](concepts/text-field.md) and [search](concepts/find.md) |
 | Let people take back what they did | [Undo](concepts/undo.md) |
@@ -46,6 +47,7 @@ The [changelog](../CHANGELOG.md) lists API changes and migration steps.
 | [A settings page](concepts/settings-page.md) | Rows with a name, a note and a control, wide and narrow; dropdowns |
 | [Icons](concepts/icons.md) | Small symbols, app icons and the desktop's icon theme, sharp at every size |
 | [Text fields](concepts/text-field.md) | A line people type in, or several: picking with the pointer, the clipboard, undo, long text |
+| [Cards](concepts/cards.md) | Cards side by side, as many as fit, with the keyboard; and the bricks for a board of your own |
 | [Scrolling](concepts/scrolling.md) | A list or page scrolled by the wheel, the touchpad and a bar, and long lists |
 | [Menus and tips](concepts/menus.md) | Menus in windows of their own, menus in menus, the right button, tips, what they cost |
 | [Motion](concepts/motion.md) | Springs that turn round, flings, sequences, transforms, the event's time, reduced motion, replaying one instant, debugging, what it costs |

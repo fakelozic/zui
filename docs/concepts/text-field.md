@@ -245,4 +245,3 @@ a click. `h.clipboard` is the clipboard; `h.setClipboard` puts something there, 
 
 - Typing Chinese, Japanese and Korean: that needs an input method (`text-input-v3`).
 - Text that runs from the right starts at the field's left edge all the same.
-- Password fields, and text of several lines.

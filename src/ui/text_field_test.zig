@@ -953,7 +953,7 @@ test "the pointer finds the place between two dots, and a double click picks all
             h.press(x + off * step, y);
             h.release(x + off * step, y);
             _ = try h.settle(Login.view, &s);
-            h.advance(text_field.double_ns * 2);
+            h.advance(root.drag.Clicks.near_ns * 2);
             try testing.expectEqual(at, s.password.field.caret);
         }
     }

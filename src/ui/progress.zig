@@ -51,7 +51,7 @@ pub fn progressBar(ui: *Ui, name: []const u8, done: ?f32, options: Options) void
     var p: flex_mod.Progress = .{ .paint = paintPlaced, .key = ui.placeKey(), .from = 0, .to = known orelse 0, .enabled = options.enabled, .state = null };
     if (ui.claim(id, .progress, name)) |st| {
         p.key = id ^ paint_domain;
-        p.state = @intCast((@intFromPtr(st) - @intFromPtr(ui.states.items.ptr)) / @sizeOf(ui_mod.WidgetState));
+        p.state = ui.indexOf(st);
         st.enabled = options.enabled;
         st.focusable = false;
         st.value = known orelse -1;
@@ -104,10 +104,7 @@ fn ease(v: f32) f32 {
 }
 
 fn paintPlaced(ui: *Ui, rect: draw.Rect, p: *const flex_mod.Progress) void {
-    if (p.state) |i| {
-        ui.states.items[i].order = ui.next_order;
-        ui.next_order += 1;
-    }
+    ui.raiseState(p.state);
     show(ui, rect, p);
 }
 

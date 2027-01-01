@@ -12,12 +12,14 @@
 //! - `setting`: a name, a note and a control in one row (setting.zig).
 //! - `dialog`: a question over the whole window (dialog.zig).
 //! - `toast`: a short message that goes by itself, with a button to undo (toast.zig).
+//! - `grid` and `card`: cards side by side, as many in a row as fit (grid.zig).
 //! - `windowBar`: the bar on top of the window, with its name and its buttons (window_bar.zig).
 //!
 //! What is a brick, what is a part, and what is neither: docs/what-zui-is.md.
 
 const dialog_file = @import("dialog.zig");
 const dropdown_file = @import("dropdown.zig");
+const grid_file = @import("grid.zig");
 const setting_file = @import("setting.zig");
 const toast_file = @import("toast.zig");
 const window_bar_file = @import("window_bar.zig");
@@ -26,6 +28,18 @@ const window_bar_file = @import("window_bar.zig");
 pub const dropdown = dropdown_file.dropdown;
 /// How a dropdown is made.
 pub const DropdownOptions = dropdown_file.Options;
+/// Opens a grid of cards; close it with `Ui.end`.
+pub const grid = grid_file.grid;
+/// A grid of cards, as the app keeps it.
+pub const Grid = grid_file.Grid;
+/// How a grid is made.
+pub const GridOptions = grid_file.Options;
+/// Opens a card of a grid; close it with `Ui.end`.
+pub const card = grid_file.card;
+/// How a card is made.
+pub const CardOptions = grid_file.CardOptions;
+/// A card in this frame.
+pub const Card = grid_file.Card;
 /// Opens a row of a settings page; close it with `Ui.end`.
 pub const setting = setting_file.setting;
 /// How a row of a settings page is made.
@@ -52,4 +66,5 @@ pub const WindowBarOptions = window_bar_file.Options;
 test {
     @import("std").testing.refAllDecls(@This());
     _ = @import("tests.zig");
+    _ = @import("grid_test.zig");
 }

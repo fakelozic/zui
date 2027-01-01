@@ -148,7 +148,7 @@ pub fn segmented(ui: *Ui, label: []const u8, index: *usize, choices: []const Cho
     var group: ?u32 = null;
     if (ui.claim(gid, .segmented, label)) |st| {
         key = gid ^ paint_domain;
-        group = indexOf(ui, st);
+        group = ui.indexOf(st);
         st.enabled = options.enabled;
         st.focusable = false;
         st.tab_stop = false;
@@ -158,7 +158,7 @@ pub fn segmented(ui: *Ui, label: []const u8, index: *usize, choices: []const Cho
         const seg = &r.segments.items[seg_start + i];
         const sid = id_mod.of(gid, c.key orelse c.label);
         const st = ui.claim(sid, .segment, c.label) orelse continue;
-        seg.state = indexOf(ui, st);
+        seg.state = ui.indexOf(st);
         // Taken even when disabled, so a click made before it was disabled doesn't wait forever.
         if (ui.clicked(sid) and seg.enabled and index.* != i) {
             index.* = i;
@@ -244,10 +244,6 @@ pub fn segmented(ui: *Ui, label: []const u8, index: *usize, choices: []const Cho
     return changed;
 }
 
-fn indexOf(ui: *const Ui, st: *const ui_mod.WidgetState) u32 {
-    return @intCast((@intFromPtr(st) - @intFromPtr(ui.states.items.ptr)) / @sizeOf(ui_mod.WidgetState));
-}
-
 /// Draws a segmented control of a flexible region in the box it got: from here on input finds
 /// it and its choices there.
 fn paintPlaced(ui: *Ui, rect: draw.Rect, sg: *const flex_mod.Segmented) void {
@@ -263,20 +259,14 @@ fn mark(ui: *Ui, rect: draw.Rect, sg: *const flex_mod.Segmented, reorder: bool) 
     if (sg.state) |gi| {
         const st = &ui.states.items[gi];
         st.rect = rect;
-        if (reorder) {
-            st.order = ui.next_order;
-            ui.next_order += 1;
-        }
+        if (reorder) ui.raiseState(gi);
         ui.drawn(st);
     }
     for (ui.region.segments.items[sg.choices.start..][0..sg.choices.len], 0..) |seg, i| {
         const si = seg.state orelse continue;
         const st = &ui.states.items[si];
         st.rect = if (sg.look == .tabs) tabAt(ui.theme, rect, ui.region.segments.items[sg.choices.start..][0..sg.choices.len], i) else a.slice(i);
-        if (reorder) {
-            st.order = ui.next_order;
-            ui.next_order += 1;
-        }
+        if (reorder) ui.raiseState(si);
         ui.drawn(st);
     }
 }

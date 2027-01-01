@@ -58,6 +58,9 @@ const slider_mod = @import("slider.zig");
 const progress_mod = @import("progress.zig");
 const text_field_mod = @import("text_field.zig");
 const text_area_mod = @import("text_area.zig");
+const areas_mod = @import("areas.zig");
+const clip_mod = @import("clip.zig");
+const writing_mod = @import("writing.zig");
 const slider_model = @import("slider_model.zig");
 const scroll_mod = @import("scroll.zig");
 const window_buttons_mod = @import("window_buttons.zig");
@@ -159,6 +162,8 @@ pub const Role = enum {
     /// A progress bar (`Ui.progressBar`): `Node.value` is how far it is, 0 to 1, or -1 while nobody knows. The pointer goes
     /// through it.
     progress,
+    /// Something that has the arrow keys, Enter and Space while the keyboard is on it, and isn't typed into (`Ui.keyArea`).
+    keys,
 };
 
 /// How a `Ui` starts.
@@ -453,6 +458,18 @@ const Taken = enum { none, click, drag, typing };
 /// The wheel turned over the area `id`, or (null) it was pressed there.
 const Turn = struct { id: Id, at: ?u64, what: ?event_mod.Scroll };
 
+/// How `Ui.columnAt` places its children.
+pub const ColumnAt = struct {
+    /// Space inside its edges, logical pixels.
+    pad: f32 = 0,
+    /// Space between children.
+    gap: f32 = 0,
+    /// Where children sit across it.
+    @"align": Align = .start,
+    /// What sticks out of it is cut away, for drawing and for input alike.
+    clip: bool = false,
+};
+
 const Open = struct {
     /// `flex`: a box of the region being recorded. `cell`: a `custom` leaf being painted, which
     /// places its children as a column from its top-left. `layer`: a column as big as the window.
@@ -472,6 +489,10 @@ const Open = struct {
     cross: f32 = 0,
     count: u32 = 0,
     style: Container = .{},
+    /// How far down it goes in the window, if it has a place of its own. Without one, to the window's bottom.
+    bottom: ?f32 = null,
+    /// For `layer`: its end takes the clip away that it came with.
+    clip: bool = false,
     /// For `flex`: its node in the region's tree, and whether it is the region's outermost box.
     node: u32 = 0,
     root: bool = false,
@@ -634,7 +655,7 @@ pub const Ui = struct {
     /// The modifiers held now.
     mods: event_mod.Mods = .{},
     /// What a text field wants of the clipboard, and what came from there.
-    clip: text_field_mod.Clip = .{},
+    clip: clip_mod.Clip = .{},
     /// The window as `window()` gives it, and what it is asked (window.zig).
     holding: window_mod.Hold = .{},
     /// Widgets before this place in the order stay usable under a modal (`keepUsable`), in this build and on the screen.
@@ -813,7 +834,7 @@ pub const Ui = struct {
             .pointer_release => |pr| {
                 if (pr.button == .left) if (ui.active) |a| {
                     // A text target is pressed to focus it, not clicked.
-                    if (!ui.drags.release(pr.x, pr.y, at) and ui.hitTest(pr.x, pr.y) == a and !ui.isText(a)) ui.addClick(a, at);
+                    if (!ui.drags.release(pr.x, pr.y, at) and ui.hitTest(pr.x, pr.y) == a and !ui.isText(a) and ui.shown(a).?.role != .keys) ui.addClick(a, at);
                     ui.active = null;
                     ui.needs = true;
                 };
@@ -926,6 +947,16 @@ pub const Ui = struct {
             },
             .space => return,
             .tab, .other => {},
+        };
+        if (ui.focusedKeys()) |f| switch (k.key) {
+            .left, .right, .up, .down, .home, .end, .page_up, .page_down, .enter, .space => if (!k.mods.alt and !k.mods.super) {
+                if (!k.down) return;
+                if (!ui.focus_visible) ui.needs = true;
+                ui.focus_visible = true;
+                if (ui.typing.addKey(f, k, ui.drags.last_click, at)) ui.needs = true;
+                return;
+            },
+            else => {},
         };
         if (ui.focusedSlider()) |s| switch (k.key) {
             .left, .right, .up, .down, .home, .end => return if (k.down and plain and !k.mods.shift) ui.slideKey(s, k, at),
@@ -1044,6 +1075,13 @@ pub const Ui = struct {
         return if (ui.isText(f)) f else null;
     }
 
+    /// What has the keys and isn't typed into, with focus in the frame on screen.
+    fn focusedKeys(ui: *const Ui) ?Id {
+        const f = ui.focusedEnabled() orelse return null;
+        const h = ui.shown(f) orelse return null;
+        return if (h.role == .keys) f else null;
+    }
+
     /// The slider with focus in the frame on screen.
     fn focusedSlider(ui: *const Ui) ?Id {
         const f = ui.focusedEnabled() orelse return null;
@@ -1107,7 +1145,7 @@ pub const Ui = struct {
 
     /// What a text field wants of the clipboard, once: for the platform, after `endFrame` (`zui.run` does it).
     /// The words to copy are good until the next `beginFrame`. Nobody asking, it is forgotten there.
-    pub fn takeClip(ui: *Ui) ?text_field_mod.Clip.Wish {
+    pub fn takeClip(ui: *Ui) ?clip_mod.Clip.Wish {
         return ui.clip.take();
     }
 
@@ -1124,8 +1162,8 @@ pub const Ui = struct {
         return h.role == .text and h.enabled;
     }
 
-    /// Lets go of the slider `id`: what waits for it goes.
-    pub fn forgetSlider(ui: *Ui, id: Id) void {
+    /// Lets go of `id`, a slider or something typed into: what waits for it goes.
+    pub fn letGo(ui: *Ui, id: Id) void {
         if (ui.sliding) |s| if (s.id == id) {
             ui.sliding = null;
         };
@@ -1449,7 +1487,7 @@ pub const Ui = struct {
             if (st.seen != frame) {
                 st.hit = null;
                 ui.dropClicks(st.id);
-                ui.forgetSlider(st.id);
+                ui.letGo(st.id);
                 if (st.seen + keep_frames < frame) {
                     _ = ui.states.swapRemove(i);
                     continue;
@@ -1751,6 +1789,24 @@ pub const Ui = struct {
         return got.typed;
     }
 
+    /// Makes `rect` something that is pressed, as a button is, and that the app draws: a card, a row of a list. Known by `key` in the
+    /// current scope. It draws nothing and takes no place in the layout, and what is built after it lies over it. See areas.zig.
+    ///
+    /// ```zig
+    /// const p = ui.pressArea("card", rect, .{});
+    /// if (p.clicked) s.open(app);
+    /// ```
+    pub fn pressArea(ui: *Ui, key: []const u8, rect: draw.Rect, options: areas_mod.PressOptions) areas_mod.Pressed {
+        return areas_mod.pressArea(ui, key, rect, options);
+    }
+
+    /// Makes `rect` something the keyboard can be on and that isn't typed into: a grid, a board. A press on it or Tab brings the
+    /// keyboard there, and then it has the arrows, Home, End, Page Up, Page Down, Enter and Space: take them with `typed`. It draws
+    /// nothing and takes no place in the layout. See areas.zig.
+    pub fn keyArea(ui: *Ui, key: []const u8, rect: draw.Rect) typing_mod.Target {
+        return areas_mod.keyArea(ui, key, rect);
+    }
+
     // ── layout ───────────────────────────────────────────────────────────────────────────────
 
     /// Opens a column: children go one under the other. Close it with `end`. Inside a `flex`, it is a
@@ -1812,7 +1868,7 @@ pub const Ui = struct {
         if (!ui.push()) return;
         r.reset();
         r.recording = true;
-        r.area = .{ .x = at[0], .y = at[1], .w = at[2], .h = @max(@as(f32, @floatFromInt(ui.info.size[1])) - at[1], 0) };
+        r.area = .{ .x = at[0], .y = at[1], .w = at[2], .h = @max((parent.bottom orelse @as(f32, @floatFromInt(ui.info.size[1]))) - at[1], 0) };
         _ = r.open(ui.gpa, style.node(), .{ .key = key, .what = what });
         ui.stack[ui.depth - 1] = .{ .kind = .flex, .scope = ui.stack[ui.depth - 2].scope, .key = key, .node = 0, .root = true };
     }
@@ -1965,6 +2021,41 @@ pub const Ui = struct {
         ui.stack[ui.depth - 1] = .{ .kind = .layer, .scope = id, .key = id ^ layer_domain, .avail = @floatFromInt(ui.info.size[0]) };
     }
 
+    /// Opens a column in `rect`, a place of your own: it takes no room in the layout, and a `flex` in it can be as high as it is.
+    /// Widgets in it have an id scope of their own, named `key`: a string, or a plain value such as a row's id. Close it with `end`.
+    /// Not inside a `flex`; in the `paint` of a `custom` it works, and then a `flex` in it doesn't.
+    ///
+    /// ```zig
+    /// ui.columnAt(file.id, rect, .{ .pad = 12, .gap = 4, .clip = true });
+    /// defer ui.end();
+    /// ui.label("{s}", .{file.name});
+    /// ```
+    pub fn columnAt(ui: *Ui, key: anytype, rect: draw.Rect, style: ColumnAt) void {
+        if (ui.region.recording) {
+            // A scope keeps `end` balanced.
+            ui.fail(error.BadLayout);
+            return ui.scope(key);
+        }
+        if (!ui.push()) return;
+        const id = id_mod.ofValue(ui.stack[ui.depth - 2].scope, key);
+        const pad = @max(style.pad, 0);
+        const clip = style.clip and if (ui.list.pushClip(rect)) |_| true else |e| blk: {
+            ui.fail(e);
+            break :blk false;
+        };
+        ui.stack[ui.depth - 1] = .{
+            .kind = .layer,
+            .scope = id,
+            .key = id ^ layer_domain,
+            .x = rect.x + pad,
+            .y = rect.y + pad,
+            .avail = @max(rect.w - 2 * pad, 0),
+            .bottom = rect.bottom() - pad,
+            .clip = clip,
+            .style = .{ .gap = @max(style.gap, 0), .@"align" = style.@"align" },
+        };
+    }
+
     /// A `layer` that has the window to itself as long as it is built: what was built before it takes no press, no wheel, no
     /// hover and no key. Tab stays in it. The keyboard is on nothing in it until Tab or `focusOn`; when it goes, the keyboard
     /// is back where it was. Close it with `end`. `zui.parts.dialog` is made with it.
@@ -2030,7 +2121,11 @@ pub const Ui = struct {
         if (done.kind == .cell) return ui.fail(error.Unbalanced);
         ui.depth -= 1;
         switch (done.kind) {
-            .scope, .layer => return,
+            .scope => return,
+            .layer => {
+                if (done.clip) ui.list.popClip() catch ui.fail(error.OutOfMemory);
+                return;
+            },
             .flex => {
                 ui.region.close(done.node);
                 if (done.root) ui.finishRegion();
@@ -2062,6 +2157,7 @@ pub const Ui = struct {
             .x = at[0] + pad,
             .y = at[1] + pad,
             .avail = @max(at[2] - 2 * pad, 0),
+            .bottom = if (parent.bottom) |b| b - pad else null,
             .style = .{ .pad = pad, .gap = @max(style.gap, 0), .@"align" = style.@"align" },
         };
     }
@@ -2370,12 +2466,12 @@ pub const Ui = struct {
     /// ```zig
     /// if (ui.textField("Search", &s.search, .{ .hint = "Search" }).changed) s.find();
     /// ```
-    pub fn textField(ui: *Ui, words: []const u8, state: *text_field_mod.TextField, options: text_field_mod.Options) text_field_mod.Said {
+    pub fn textField(ui: *Ui, words: []const u8, state: *text_field_mod.TextField, options: text_field_mod.Options) writing_mod.Said {
         return text_field_mod.textField(ui, words, state, options);
     }
 
     /// `textField` in `rect`, taking no place in the layout: for an app that places its own things.
-    pub fn textFieldAt(ui: *Ui, words: []const u8, rect: draw.Rect, state: *text_field_mod.TextField, options: text_field_mod.Options) text_field_mod.Said {
+    pub fn textFieldAt(ui: *Ui, words: []const u8, rect: draw.Rect, state: *text_field_mod.TextField, options: text_field_mod.Options) writing_mod.Said {
         return text_field_mod.textFieldAt(ui, words, rect, state, options);
     }
 
@@ -2385,12 +2481,12 @@ pub const Ui = struct {
     /// ```zig
     /// if (ui.textArea("Note", &s.note, .{ .rows = 6, .width = .grow }).changed) s.saveLater();
     /// ```
-    pub fn textArea(ui: *Ui, words: []const u8, state: *text_area_mod.TextArea, options: text_area_mod.Options) text_field_mod.Said {
+    pub fn textArea(ui: *Ui, words: []const u8, state: *text_area_mod.TextArea, options: text_area_mod.Options) writing_mod.Said {
         return text_area_mod.textArea(ui, words, state, options);
     }
 
     /// `textArea` in `rect`, taking no place in the layout.
-    pub fn textAreaAt(ui: *Ui, words: []const u8, rect: draw.Rect, state: *text_area_mod.TextArea, options: text_area_mod.Options) text_field_mod.Said {
+    pub fn textAreaAt(ui: *Ui, words: []const u8, rect: draw.Rect, state: *text_area_mod.TextArea, options: text_area_mod.Options) writing_mod.Said {
         return text_area_mod.textAreaAt(ui, words, rect, state, options);
     }
 
@@ -2526,9 +2622,27 @@ pub const Ui = struct {
     pub fn drawn(ui: *Ui, st: *const WidgetState) void {
         // During recording neither the position nor the clip of this region is known.
         if (ui.region.recording) return ui.fail(error.BadLayout);
-        const index = (@intFromPtr(st) - @intFromPtr(ui.states.items.ptr)) / @sizeOf(WidgetState);
-        ui.marks.append(ui.gpa, .{ .state = @intCast(index), .cmd = @intCast(ui.list.commands.items.len) }) catch
+        ui.marks.append(ui.gpa, .{ .state = ui.indexOf(st), .cmd = @intCast(ui.list.commands.items.len) }) catch
             ui.fail(error.OutOfMemory);
+    }
+
+    /// The place of `st` among the states, for what is drawn later: the states may have moved by then.
+    pub fn indexOf(ui: *const Ui, st: *const WidgetState) u32 {
+        return @intCast((@intFromPtr(st) - @intFromPtr(ui.states.items.ptr)) / @sizeOf(WidgetState));
+    }
+
+    /// The widget `index` (`indexOf`), claimed earlier, is at `rect` and drawn from here on, over what was drawn before.
+    pub fn placeState(ui: *Ui, index: ?u32, rect: draw.Rect) void {
+        const st = &ui.states.items[index orelse return];
+        st.rect = rect;
+        ui.raiseState(index);
+        ui.drawn(st);
+    }
+
+    /// The widget `index` lies over what was drawn before it, and Tab comes to it after that.
+    pub fn raiseState(ui: *Ui, index: ?u32) void {
+        ui.states.items[index orelse return].order = ui.next_order;
+        ui.next_order += 1;
     }
 
     // ── menus ────────────────────────────────────────────────────────────────────────────────
@@ -2761,7 +2875,7 @@ fn feels(role: Role) bool {
     return switch (role) {
         .button, .toggle, .segment, .dropdown => true,
         // A slider stays lit off its rail while it is held: it sees to that itself.
-        .handle, .text, .segmented, .slider, .scroll, .menu_area, .item, .progress => false,
+        .handle, .text, .segmented, .slider, .scroll, .menu_area, .item, .progress, .keys => false,
     };
 }
 

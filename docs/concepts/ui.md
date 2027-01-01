@@ -382,11 +382,8 @@ drag off, Tab, Enter, Space, Escape, and 10 s idle with no CPU ticks and no wake
 
 ## Not yet
 
-- Icon buttons and round buttons.
-- A grid, a [scroll area](scrolling.md) that lays out widgets by itself, and a size of a widget's own in a flexible region
+- Icon buttons and round buttons as bricks: until then `Ui.pressArea` with a `zui.icon` in it.
+- A [scroll area](scrolling.md) that lays out widgets by itself, and a size of a widget's own in a flexible region
   ([layout](layout.md#limits)).
-- Window decorations where the compositor draws none (Mutter): the counter's window has no title
-  bar there yet.
-- The desktop's light or dark setting and accent colour from the portal; input methods
-  (`text-input-v3`, preedit); pointer cursor shapes over buttons.
-- Accessibility (AT-SPI). The ids and roles it will need are already there.
+- Input methods, for typing Chinese, Japanese and Korean (`text-input-v3`).
+- Screen readers (AT-SPI). The ids and roles they will need are already there.

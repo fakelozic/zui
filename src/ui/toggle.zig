@@ -73,7 +73,7 @@ pub fn toggle(ui: *Ui, name: []const u8, value: *bool, options: Options) bool {
     var knob: f32 = if (value.*) 1 else 0;
     if (ui.claim(id, .toggle, name)) |st| {
         key = id ^ paint_domain;
-        state = @intCast((@intFromPtr(st) - @intFromPtr(ui.states.items.ptr)) / @sizeOf(ui_mod.WidgetState));
+        state = ui.indexOf(st);
         if (!flexible) {
             st.rect = rect;
             ui.drawn(st);
@@ -135,13 +135,7 @@ pub fn toggle(ui: *Ui, name: []const u8, value: *bool, options: Options) bool {
 
 /// Draws a toggle of a flexible region in the box it got: from here on input finds it there.
 fn paintPlaced(ui: *Ui, rect: draw.Rect, tg: *const flex_mod.Toggle) void {
-    if (tg.state) |i| {
-        const st = &ui.states.items[i];
-        st.rect = rect;
-        st.order = ui.next_order;
-        ui.next_order += 1;
-        ui.drawn(st);
-    }
+    ui.placeState(tg.state, rect);
     ui.list.element(tg.key) catch return ui.fail(error.OutOfMemory);
     paint(ui, rect, ui.region.bytesOf(tg.label), tg.label_w, tg.knob, tg.enabled, tg.shown, tg.ring) catch
         ui.fail(error.OutOfMemory);

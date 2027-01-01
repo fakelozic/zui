@@ -36,13 +36,15 @@ const event = @import("event.zig");
 const flex_mod = @import("flex.zig");
 const layout = @import("layout.zig");
 const scroll = @import("scroll.zig");
-const line = @import("text_field.zig");
+const drag_mod = @import("drag.zig");
+const writing = @import("writing.zig");
 
 const Ui = ui_mod.Ui;
 const Words = text.Field;
 const Id = id_mod.Id;
-const Said = line.Said;
-const sharp = line.sharp;
+const Said = writing.Said;
+const Look = writing.Look;
+const Press = writing.Press;
 
 /// The lines people type in, as the app keeps them. `.{}` is an empty one.
 pub const TextArea = struct {
@@ -81,13 +83,6 @@ pub const TextArea = struct {
         return std.math.clamp(@as(u32, @intCast(f.flow.rows.items.len)), f.plan.rows[0], f.plan.rows[1]);
     }
 
-    /// The words changed where the caret is.
-    fn moved(f: *TextArea) void {
-        f.follow = true;
-        f.upper = false;
-        f.goal = null;
-    }
-
     /// Puts other words there, seen from their start, with the caret before them. There is nothing to undo then.
     pub fn set(f: *TextArea, gpa: std.mem.Allocator, words: []const u8) void {
         f.field.set(gpa, words, 0);
@@ -97,21 +92,6 @@ pub const TextArea = struct {
     }
 };
 
-/// What the pointer does in it.
-const Press = struct {
-    held: bool = false,
-    /// 1 to 3: letters, words, a line.
-    clicks: u8 = 0,
-    at: u64 = 0,
-    from: [2]f32 = .{ 0, 0 },
-    /// Where the pointer is now.
-    now: [2]f32 = .{ 0, 0 },
-    /// What two clicks or three picked.
-    first: [2]usize = .{ 0, 0 },
-    /// The last frame it pulled the text along; 0: it doesn't.
-    pulled: u64 = 0,
-};
-
 /// What it is painted from, once it has its place.
 const Plan = struct {
     id: Id = 0,
@@ -119,11 +99,12 @@ const Plan = struct {
     enabled: bool = true,
     style: text.Style = .{},
     pad: f32 = 0,
-    look: line.Look = .{},
+    look: Look = .{},
     /// How high a row is, on whole device pixels, and the space above the first and below the last.
     row: f32 = 1,
     over: f32 = 0,
     rows: [2]u16 = .{ 1, 1 },
+    enter: Enter = .line,
     /// So many rows it was given room for.
     given: u32 = 0,
     hint: union(enum) { now: []const u8, later: flex_mod.Span } = .{ .now = "" },
@@ -161,8 +142,8 @@ pub const Options = struct {
     style: ?text.Style = null,
     /// Space between its sides and the words; null for the theme's.
     pad: ?f32 = null,
-    /// Its colours and corners; null for the theme's. Start from `ui.text_field.Look.of(ui.theme)`.
-    look: ?line.Look = null,
+    /// Its colours and corners; null for the theme's. Start from `ui.text_field.Look.of(ui.theme)`, which is the same.
+    look: ?Look = null,
 };
 
 /// Where each row starts, as the words are broken at a width.
@@ -325,67 +306,70 @@ const Area = struct {
         return r.start + text.caret.under(a.ui.fonts, r.style, r.words, a.f.press.now[0] - from);
     }
 
-    fn drag(a: Area, d: @import("drag.zig").Drag) void {
+    /// See `writing.Turn.serve`, like those below.
+    pub fn drag(a: Area, d: drag_mod.Drag) void {
         const f = a.f;
         const p = &f.press;
         p.now = .{ d.x, d.y };
         f.goal = null;
         switch (d.phase) {
-            .grab => {
-                const again = d.timed and p.clicks > 0 and !d.mods.shift and d.at -| p.at <= line.double_ns and
-                    @abs(d.x - p.from[0]) <= line.double_px and @abs(d.y - p.from[1]) <= line.double_px;
-                p.* = .{ .held = true, .clicks = if (again) p.clicks % 3 + 1 else 1, .at = d.at, .from = p.now, .now = p.now };
-                if (p.clicks == 1) return a.place(a.rowAt(d.y), d.x, d.mods.shift);
-                p.first = a.piece();
+            .grab => if (p.grab(&d) == 1) {
+                a.place(a.rowAt(d.y), d.x, d.mods.shift);
+            } else {
                 f.upper = false;
-                f.field.place(p.first[0], false);
-                f.field.place(p.first[1], true);
+                p.take(&f.field, a.piece());
             },
             .move => if (p.held) a.reach(),
             .release, .cancel => p.held = false,
         }
     }
+    pub fn key(a: Area, k: event.KeyEvent) bool {
+        if (!a.edit(k)) return false;
+        a.f.follow = true;
+        return true;
+    }
+    pub fn aim(a: Area, at: [2]f32) void {
+        a.place(a.rowAt(at[1]), at[0], false);
+    }
+    pub fn wrote(a: Area) void {
+        a.f.follow = true;
+        a.f.upper = false;
+        a.f.goal = null;
+    }
+    pub fn settle(a: Area) error{OutOfMemory}!void {
+        try a.f.flow.update(a.ui, &a.f.field, a.f.plan.style, a.f.flow.wide);
+    }
 
     /// The word under the pointer, or after three clicks its whole line with the break.
     fn piece(a: Area) [2]usize {
         const words = a.f.text();
-        if (a.f.press.clicks == 2) return a.f.field.wordAt(a.under());
+        if (a.f.press.clicks.count == 2) return a.f.field.wordAt(a.under());
         const at = a.row(a.rowAt(a.f.press.now[1])).start;
         return .{ text.field.lineStart(words, at), if (std.mem.findScalarPos(u8, words, at, '\n')) |n| n + 1 else words.len };
     }
 
     /// Picks up to the pointer.
     fn reach(a: Area) void {
-        const f = a.f;
-        const p = &f.press;
-        if (p.clicks == 1) return a.place(a.rowAt(p.now[1]), p.now[0], true);
-        const now = a.piece();
-        const back = now[0] < p.first[0];
-        f.upper = false;
-        f.field.place(if (back) p.first[1] else p.first[0], false);
-        f.field.place(if (back) now[0] else @max(now[1], p.first[1]), true);
+        const p = &a.f.press;
+        if (p.clicks.count == 1) return a.place(a.rowAt(p.now[1]), p.now[0], true);
+        a.f.upper = false;
+        p.stretch(&a.f.field, a.piece());
     }
 
     /// Moves the text along while the pointer is held above or below it with more to see there.
-    fn pullAlong(a: Area) void {
-        const f = a.f;
-        const p = &f.press;
+    pub fn pullAlong(a: Area) void {
+        const p = &a.f.press;
         const over = if (p.now[1] < a.rect.y) p.now[1] - a.rect.y else @max(p.now[1] - a.rect.bottom(), 0);
-        const s = &f.scroll;
+        const s = &a.f.scroll;
         if (!p.held or over == 0 or (if (over < 0) s.offset <= 0 else s.offset >= s.most)) {
             p.pulled = 0;
             return;
         }
-        const now = a.ui.info.now;
-        if (p.pulled != 0) {
-            // After a frame that took long it goes on, and doesn't jump.
-            const t = @as(f32, @floatFromInt(@min(now -| p.pulled, 50 * std.time.ns_per_ms))) / std.time.ns_per_s;
-            s.jump(s.track.state(now).value + std.math.copysign(@max(@abs(over) * line.pull, line.pull_least), over) * t);
-            _ = s.frame(now, a.ui.info.scale);
-            a.reach();
-        }
-        p.pulled = now;
-        a.ui.request(.frame);
+        const by = p.pullBy(a.ui, over);
+        if (by == 0) return;
+        s.jump(s.track.state(a.ui.info.now).value + by);
+        _ = s.frame(a.ui.info.now, a.ui.info.scale);
+        a.reach();
     }
 
     /// Up, Down and the keys for a page.
@@ -404,7 +388,7 @@ const Area = struct {
     }
 
     /// Whether the key was for the words.
-    fn key(a: Area, k: event.KeyEvent, options: *const Options) bool {
+    fn edit(a: Area, k: event.KeyEvent) bool {
         const f = a.f;
         if (!k.down or k.mods.alt or k.mods.super) return false;
         const page: isize = @intFromFloat(@max(@floor((a.rect.h - a.f.plan.over) / a.f.plan.row) - 1, 1));
@@ -419,36 +403,25 @@ const Area = struct {
                 f.goal = null;
                 if (k.mods.ctrl) {
                     f.upper = false;
-                    return line.editLine(&f.field, a.ui.gpa, k, false);
+                    return writing.editLine(&f.field, a.ui.gpa, k, false);
                 }
                 const r = a.row(a.caretRow());
                 a.to(&r, if (k.key == .home) r.start else r.end(), k.mods.shift);
             },
             .enter => {
-                if (k.mods.ctrl or (options.enter == .app and !k.mods.shift)) return false;
+                if (k.mods.ctrl or (f.plan.enter == .app and !k.mods.shift)) return false;
                 f.goal = null;
                 f.upper = false;
                 f.field.put(a.ui.gpa, "\n");
             },
             else => {
                 const r = a.row(a.caretRow());
-                if (!line.editLine(&f.field, a.ui.gpa, k, r.rtl)) return false;
+                if (!writing.editLine(&f.field, a.ui.gpa, k, r.rtl)) return false;
                 f.goal = null;
                 f.upper = false;
             },
         }
         return true;
-    }
-
-    /// `Line.hand` of a text field: what was picked goes to the middle button, once the picking is over.
-    fn hand(a: Area) void {
-        const clip = &a.ui.clip;
-        if (!a.f.fresh or a.f.press.held or clip.wants != .nothing) return;
-        clip.later = a.ui.mods.shift;
-        if (clip.later) return;
-        a.f.fresh = false;
-        const words = a.f.field.picked();
-        if (words.len > 0 and clip.middle) _ = clip.copy(a.ui.gpa, words, .pick);
     }
 };
 
@@ -462,15 +435,9 @@ pub fn textArea(ui: *Ui, name: []const u8, f: *TextArea, options: Options) Said 
     const h = @as(f32, @floatFromInt(p.given)) * p.row + 2 * p.over;
     const t = ui.theme;
     if (!ui.flexible()) {
-        const room = ui.available();
-        const wide = switch (options.width.rule) {
-            .fit => @min(t.field_width, room),
-            .grow => room,
-            .fixed => |v| v,
-            .percent => |part| part * room,
-        };
+        const wide = writing.widthIn(ui, options.width);
         const place_key = ui.placeKey();
-        paint(f, ui, .{ .rect = ui.place(@min(@max(wide, options.width.min), options.width.max), h), .key = place_key });
+        paint(f, ui, .{ .rect = ui.place(wide, h), .key = place_key });
         return said;
     }
     // Read before it is written over.
@@ -516,14 +483,15 @@ fn act(ui: *Ui, name: []const u8, f: *TextArea, options: *const Options) error{O
         .style = style,
         .pad = options.pad orelse ui.theme.field_pad,
         .look = options.look orelse .of(ui.theme),
-        .row = @max(sharp(ui.info.scale, high), ui.info.scale.fromDevice(1)),
+        .row = @max(ui.info.scale.onPixel(high), ui.info.scale.fromDevice(1)),
         .over = @max((ui.theme.control_height - high) / 2, 0),
         .rows = .{ @max(options.rows, 1), @max(options.most_rows, options.rows, 1) },
+        .enter = options.enter,
         .hint = .{ .now = options.hint },
     };
     f.plan.given = f.plan.rows[0];
     const st = ui.claim(id, .text, name) orelse return .{};
-    f.plan.state = @intCast((@intFromPtr(st) - @intFromPtr(ui.states.items.ptr)) / @sizeOf(ui_mod.WidgetState));
+    f.plan.state = ui.indexOf(st);
     st.enabled = options.enabled;
     st.focusable = options.enabled;
     st.drags = options.enabled;
@@ -542,8 +510,11 @@ fn act(ui: *Ui, name: []const u8, f: *TextArea, options: *const Options) error{O
         f.on = ui.focus == id;
         said.focused = f.on;
         // Before it was ever painted there is nothing to aim at.
-        if (f.flow.rows.items.len > 0) try work(ui, id, f, options, &said, if (st.hit) |h| h.rect else .{});
-    } else ui.forgetSlider(id);
+        if (f.flow.rows.items.len > 0) {
+            const turn: writing.Turn = .{ .ui = ui, .id = id, .field = &f.field, .press = &f.press, .fresh = &f.fresh };
+            said.key = try turn.serve(Area{ .ui = ui, .f = f, .rect = if (st.hit) |h| h.rect else .{} });
+        }
+    } else ui.letGo(id);
     said.changed = f.field.changes != before;
     if (f.flow.rows.items.len > 0) {
         try f.flow.update(ui, &f.field, style, f.flow.wide);
@@ -552,78 +523,12 @@ fn act(ui: *Ui, name: []const u8, f: *TextArea, options: *const Options) error{O
     return said;
 }
 
-fn work(ui: *Ui, id: Id, f: *TextArea, options: *const Options, said: *Said, rect: draw.Rect) error{OutOfMemory}!void {
-    const a: Area = .{ .ui = ui, .f = f, .rect = rect };
-    const style = f.plan.style;
-    try f.flow.update(ui, &f.field, style, f.flow.wide);
-    if (ui.takePasted(id)) |words| {
-        f.field.paste(ui.gpa, words);
-        f.moved();
-        try f.flow.update(ui, &f.field, style, f.flow.wide);
-    }
-    // One wish at a time, so that each finds the clipboard as the last one left it.
-    while (ui.clip.wants == .nothing) {
-        switch (ui.fieldInput(id) orelse break) {
-            .drag => |d| {
-                a.drag(d);
-                if (d.phase == .release) f.fresh = true;
-                a.hand();
-            },
-            .typed => |typed| {
-                // Two clicks with something typed in between are two.
-                if (!f.press.held) f.press.clicks = 0;
-                switch (typed) {
-                    .text => |words| {
-                        f.field.put(ui.gpa, words);
-                        f.moved();
-                    },
-                    .key => |k| if (a.key(k, options)) {
-                        f.follow = true;
-                        if (k.mods.shift or k.key == .select_all) f.fresh = true;
-                    } else switch (k.key) {
-                        .copy, .cut => if (f.field.picked().len > 0) {
-                            if (ui.clip.copy(ui.gpa, f.field.picked(), .copy) and k.key == .cut) {
-                                f.field.put(ui.gpa, "");
-                                f.moved();
-                            }
-                        },
-                        .paste => {
-                            ui.clip.wants = .paste;
-                            ui.clip.field = id;
-                        },
-                        else => {
-                            said.key = k;
-                            break;
-                        },
-                    },
-                }
-            },
-        }
-        // The next one is for the words as they are now.
-        try f.flow.update(ui, &f.field, style, f.flow.wide);
-    }
-    a.hand();
-    if (ui.middlePress(id)) |at| {
-        f.press = .{ .now = at };
-        a.place(a.rowAt(at[1]), at[0], false);
-        ui.clip.wants = .paste_picked;
-        ui.clip.field = id;
-    }
-    a.pullAlong();
-}
-
 /// Rows are painted under the widget's paint key mixed with this and their number.
 const rows_domain: u64 = 0x7465_7874_0000_0003;
 
 /// Draws it in its place: from here on input finds it there.
 fn paint(f: *TextArea, ui: *Ui, area: ui_mod.Area) void {
-    if (f.plan.state) |i| {
-        const st = &ui.states.items[i];
-        st.rect = area.rect;
-        st.order = ui.next_order;
-        ui.next_order += 1;
-        ui.drawn(st);
-    }
+    ui.placeState(f.plan.state, area.rect);
     paintAll(f, ui, area) catch ui.fail(error.OutOfMemory);
 }
 
@@ -637,7 +542,7 @@ fn paintAll(f: *TextArea, ui: *Ui, area: ui_mod.Area) error{OutOfMemory}!void {
     const typing = f.on and ui.window_focused;
     const ink = if (p.enabled) l.text else ui.theme.disabled_text;
 
-    try f.flow.update(ui, &f.field, p.style, @max(rect.w - 2 * p.pad - line.caret_width, 1));
+    try f.flow.update(ui, &f.field, p.style, @max(rect.w - 2 * p.pad - writing.caret_width, 1));
     // The next build gives it the room it needs at this width.
     if (f.wanted() != p.given) {
         p.given = f.wanted();
@@ -661,16 +566,13 @@ fn paintAll(f: *TextArea, ui: *Ui, area: ui_mod.Area) error{OutOfMemory}!void {
     ui.scrollArea("rows", rect, .{ .down = &f.scroll });
 
     try list.element(area.key);
-    var edge = if (typing) l.edge_on else l.edge;
-    edge.color = edge.color.fade(shows);
-    if (!l.fill.isClear() or edge.width > 0)
-        try list.box(rect, .{ .radius = l.radius, .exponent = l.exponent, .fill = l.fill.fade(shows), .border = edge }, null);
+    try writing.box(list, rect, l, typing, shows);
 
     const inside = rect.inset(l.edge.width);
     const picked = f.field.range();
     const face = ui.fonts.get(p.style.face);
     const high = face.lineHeight(p.style.size);
-    const above = sharp(scale, rect.y + p.over) - f.scroll.offset;
+    const above = scale.onPixel(rect.y + p.over) - f.scroll.offset;
     {
         try list.pushClip(.{ .x = a.left() - 1, .y = inside.y, .w = @max(rect.w - 2 * p.pad + 2, 0), .h = inside.h });
         defer list.popClip() catch ui.fail(error.OutOfMemory);
@@ -695,10 +597,9 @@ fn paintAll(f: *TextArea, ui: *Ui, area: ui_mod.Area) error{OutOfMemory}!void {
             if (r.words.len > 0) _ = try text.render.addMeasured(list, ui.fonts, r.style, start, top + (p.row - high) / 2, ink, r.words, width, null);
             if (i == caret_row and typing and picked[0] == picked[1]) {
                 // A blank that sticks out takes the caret along to the edge, and no further.
-                const x = std.math.clamp(a.caretX(&r), a.left(), @max(rect.right() - p.pad - line.caret_width, a.left()));
-                const at = sharp(scale, x);
+                const x = std.math.clamp(a.caretX(&r), a.left(), @max(rect.right() - p.pad - writing.caret_width, a.left()));
                 try list.element(area.key ^ rows_domain << 2);
-                try list.box(.fromCorners(at, top, at + scale.fromDevice(@intFromFloat(scale.line(line.caret_width))), top + p.row), .{ .fill = l.text }, null);
+                try writing.caret(list, scale, x, top, top + p.row, l.text);
             }
         }
     }
@@ -714,9 +615,9 @@ fn mark(a: Area, r: *const Row, start: f32, width: f32, top: f32, picked: [2]usi
     const style: draw.BoxStyle = .{ .fill = back };
     var marks: text.caret.Marks = .init(ui.fonts, r.style, r.words, .{ picked[0] -| r.start, @min(picked[1] - r.start, r.words.len) });
     while (marks.next()) |m|
-        try ui.list.box(.fromCorners(sharp(scale, start + m[0]), top, sharp(scale, start + m[1]), top + p.row), style, null);
+        try ui.list.box(.fromCorners(scale.onPixel(start + m[0]), top, scale.onPixel(start + m[1]), top + p.row), style, null);
     if (!r.hard or picked[1] <= r.end()) return;
     const stub = p.style.size * 0.4;
     const from = if (r.rtl) start - stub else start + width;
-    try ui.list.box(.fromCorners(sharp(scale, from), top, sharp(scale, from + stub), top + p.row), style, null);
+    try ui.list.box(.fromCorners(scale.onPixel(from), top, scale.onPixel(from + stub), top + p.row), style, null);
 }

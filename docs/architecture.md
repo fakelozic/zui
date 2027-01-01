@@ -12,7 +12,7 @@ A Wayland app can keep its own event loop, or use `zui.run` to manage a single w
 | Responsibility | Entry points |
 |---|---|
 | Present a view | `zui.run` on Wayland, [zui-roid](https://github.com/fakelozic/zui-roid)'s `exportActivity` on Android |
-| Use a ready part | `zui.parts` for a dropdown, a row of a settings page, a dialog or a short message |
+| Use a ready part | `zui.parts` for a dropdown, a row of a settings page, a dialog, a short message or cards side by side |
 | Describe the interface | `zui.Ui` for layout, controls, focus and damage tracking |
 | Animate and draw | `zui.motion` for time-based values, `zui.draw` for the CPU canvas and `zui.text` for fonts |
 | Manage a Wayland connection | `zui.wl` for protocols, `zui.surface` for windows and buffers, `zui.input` for input and transfers |
@@ -39,7 +39,7 @@ integration and GPU rendering.
 | `gpu` | `src/gpu/root.zig` | `os`, `draw`, `text` | Experimental, and used by nothing else yet: `Maker` (a draw list as shapes), `Gate` (the check on them), `Card` (EGL and GLES, loaded at run time), `Painter` and `Link` (the process that paints for every app, and an app's line to it). `tools/painter.zig` is that process |
 | `motion` | `src/motion/root.zig` | (none) | `Track` (springs, flings, tweens), `Part`, `Timeline`, `Keyframes`, `Clock`, `mix`, `Transform` and `Pose`, `Grip`. Pure functions of state and time: no clock, no memory, no drawing |
 | `ui` | `src/ui/root.zig` | `draw`, `text`, `motion` | `Ui` (frames, input, focus, ids and scopes, layout, damage), labels, paragraphs, toggles, segmented controls, tabs, sliders, progress bars, layers and modals, scrolling, menus and tips, buttons (including standalone behaviour in `feel.zig`, for apps with their own renderer), the theme, fades, motion in a view (`Ui.animate` and the rest), drags, the embedded Inter fonts, the headless test harness with `Replay`. No window or platform code, so it ports as it is |
-| `parts` | `src/parts/root.zig` | `draw`, `text`, `ui` | Ready parts made from public bricks: `dropdown`, `setting`, `dialog`, `toast`, `windowBar`. Nothing imports it ([what zui is](what-zui-is.md#two-boxes)) |
+| `parts` | `src/parts/root.zig` | `draw`, `text`, `ui` | Ready parts made from public bricks: `dropdown`, `setting`, `dialog`, `toast`, `grid`, `windowBar`. Nothing imports it ([what zui is](what-zui-is.md#two-boxes)) |
 | `run` | `src/run/root.zig` | `os`, `wl`, `draw`, `text`, `surface`, `input`, `motion`, `ui`, `dbus` | `zui.run`: the Wayland adapter that feeds a `Ui` from the seat and presents its frames, and `Popups`, which shows its menus and tips |
 | `zui` | `src/zui.zig` | all of the above | re-exports each layer: `zui.os`, `zui.wl`, ..., `zui.ui`, `zui.Ui`, `zui.parts`, `zui.run` |
 

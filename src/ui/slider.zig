@@ -107,7 +107,7 @@ pub fn slider(ui: *Ui, label: []const u8, value: *f32, options: Options) bool {
     var state: ?u32 = null;
     if (ui.claim(id, .slider, label)) |st| {
         key = id ^ paint_domain;
-        state = @intCast((@intFromPtr(st) - @intFromPtr(ui.states.items.ptr)) / @sizeOf(ui_mod.WidgetState));
+        state = ui.indexOf(st);
         st.enabled = options.enabled;
         st.focusable = options.enabled;
         changed = act(ui, id, st, m, value);
@@ -192,7 +192,7 @@ fn act(ui: *Ui, id: id_mod.Id, st: *const ui_mod.WidgetState, m: model.Model, va
     var changed = false;
     if (!m.enabled) {
         if (heldBy(ui, id)) |g| changed = g.cancel(value);
-        ui.forgetSlider(id);
+        ui.letGo(id);
         return changed;
     }
     const at: draw.Rect = if (st.hit) |h| h.rect else .{};
@@ -306,10 +306,7 @@ pub fn arrange(t: *const theme_mod.Theme, rect: draw.Rect, label_w: f32, label_m
 
 /// Draws a slider of a flexible region in the box it got: from here on input finds it there.
 fn paintPlaced(ui: *Ui, rect: draw.Rect, sl: *const flex_mod.Slider) void {
-    if (sl.state) |i| {
-        ui.states.items[i].order = ui.next_order;
-        ui.next_order += 1;
-    }
+    ui.raiseState(sl.state);
     show(ui, rect, sl.key, sl.state, .{
         .label = ui.region.bytesOf(sl.label),
         .label_w = sl.label_w,

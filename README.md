@@ -38,7 +38,7 @@ takes over your app. [What zui is](docs/what-zui-is.md) says what goes in and wh
 
 - **Bricks:** windows, drawing, letters, motion, buttons, switches, sliders, text fields, menus, tabs, progress bars, scrolling. Take all of
   them as `zui`, or [one layer alone](docs/what-zui-is.md#one-brick-alone).
-- **Ready parts**, in `zui.parts`: a dropdown, a row of a settings page, a dialog, a short message with Undo, the bar of a window. They are made only from bricks your app
+- **Ready parts**, in `zui.parts`: a dropdown, a row of a settings page, a dialog, a short message with Undo, cards side by side, the bar of a window. They are made only from bricks your app
   has too, so you can copy one and change it.
 
 ## Version
@@ -61,6 +61,7 @@ After `zig build examples`, run an example from `zig-out/bin/`.
 | [album](examples/album/main.zig) | Add pictures, choose a folder, save a list, each in the desktop's own window: [open and save](docs/concepts/open-and-save.md). |
 | [settings](examples/settings/main.zig) | Make a [settings page](docs/concepts/settings-page.md) narrow, and choose a font from a menu. |
 | [list](examples/list/main.zig) | Scroll ten thousand lines with the [wheel, the touchpad or the bar](docs/concepts/scrolling.md). |
+| [cards](examples/cards/main.zig) | Look through a thousand albums [side by side](docs/concepts/cards.md), in a wide window and a narrow one. |
 | [files](examples/files/main.zig) | Click in a list while [new files come in above](docs/concepts/scrolling.md#rows-that-change-places). |
 | [form](examples/form/main.zig) | Type, pick words with the pointer, copy and paste in a [text field](docs/concepts/text-field.md). |
 | [login](examples/login/main.zig) | Type a [password](docs/concepts/text-field.md#passwords), show it with the eye, and try to copy it. |
