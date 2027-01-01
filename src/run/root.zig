@@ -188,6 +188,8 @@ pub const FileWindow = @import("files.zig").FileWindow;
 /// The menus and tips of a window, in windows of their own (popups.zig).
 pub const Popups = popups_mod.Popups;
 const popups_mod = @import("popups.zig");
+/// How many threads paint a window: one, and more only while one comes too late.
+pub const Sharing = @import("sharing.zig").Sharing;
 
 /// One window, its seat and its UI, as `run` drives them. Exposed for tests and for an app that
 /// wants `run`'s behaviour inside its own loop: call `handle` for every message and `update`
@@ -230,6 +232,9 @@ pub fn Runner(comptime State: type) type {
         tone: draw.Tone,
         /// Big pictures at the small size they are shown at.
         smaller: draw.Smaller,
+        /// Helpers for large pictures that would come late, and when they are called.
+        crew: os.Crew = .{ .most = 1, .ended = draw.replay_mod.giveBack },
+        sharing: Sharing = .{},
         state: *State,
         view: *const fn (*ui.Ui, *State) void,
         /// The desktop's look, its place in the loop, and what of it doesn't count: `follow`.
@@ -303,6 +308,7 @@ pub fn Runner(comptime State: type) type {
             r.ui.deinit();
             r.cache.deinit();
             r.smaller.deinit();
+            r.crew.deinit();
             r.* = undefined;
         }
 
@@ -460,12 +466,17 @@ pub fn Runner(comptime State: type) type {
                 }
                 var canvas = frame.canvas();
                 canvas.tone = r.tone;
+                const pixels = frame.redraw.area();
+                const from = os.sys.monoNs();
+                r.crew.most = r.sharing.threads(pixels, from);
                 draw.replay(&canvas, &r.ui.list, frame.redraw.items(), .{
                     // Opaque, as the window is, also with a theme for glass.
                     .background = r.ui.theme.background.withAlpha(1),
                     .text = r.renderer.textRenderer(),
                     .smaller = &r.smaller,
+                    .helpers = .of(&r.crew),
                 });
+                r.sharing.painted(pixels, from, os.sys.monoNs(), s.beat());
                 if (r.framing()) r.chrome.finish(&r.window, frame.pixels, frame.width, frame.height, frame.scale, frame.redraw.items());
                 const commit_timer = meter.start();
                 try r.window.present(&frame);

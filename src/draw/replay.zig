@@ -149,9 +149,29 @@ fn placesOf(l: *const List, c: *const Canvas, buf: []DeviceRect) []const DeviceR
     return out;
 }
 
-/// Path scratch for the helpers: untouched pages cost nothing. One repaint at a time has it.
-var strip_scratch: [Helpers.max - 1]canvas_mod.Scratch = @splat(.{});
-var strip_scratch_taken: std.atomic.Mutex = .unlocked;
+// What a shared repaint needs. Untouched pages cost nothing, and one repaint at a time has it.
+var shared_taken: std.atomic.Mutex = .unlocked;
+/// Path scratch for the helpers.
+var shared_scratch: [Helpers.max - 1]canvas_mod.Scratch = @splat(.{});
+/// Where each command lands (`placesOf`), worked out once for all strips. A longer list each strip walks for itself.
+var shared_places: [16 * 1024]DeviceRect = undefined;
+
+/// Gives back what shared repaints used, up to 2 MB for each helper that drew large shapes. For when the helpers are gone
+/// (`os.Crew.ended`). Any thread may call it: while a repaint is being shared, it does nothing.
+pub fn giveBack() void {
+    if (!shared_taken.tryLock()) return;
+    defer shared_taken.unlock();
+    const page = std.heap.pageSize();
+    for ([_][]u8{ std.mem.asBytes(&shared_scratch), std.mem.asBytes(&shared_places) }) |all| {
+        const from = std.mem.alignForward(usize, @intFromPtr(all.ptr), page);
+        const to = std.mem.alignBackward(usize, @intFromPtr(all.ptr) + all.len, page);
+        // Zeros afterwards: nothing in it is kept from one repaint to the next.
+        if (to > from) _ = std.os.linux.madvise(@ptrFromInt(from), to - from, std.os.linux.MADV.DONTNEED);
+    }
+}
+
+/// After this many repaints in a row that had to be done again (`PaintCache.missed`), the next 250 aren't shared.
+const most_missed = 4;
 
 /// A repaint shared between threads: rows of the picture, each strip painted by whoever is free.
 const Strips = struct {
@@ -159,6 +179,7 @@ const Strips = struct {
     l: *const List,
     area: DeviceRect,
     opts: Options,
+    lands: ?[]const DeviceRect,
     rows: u32,
     missed: std.atomic.Value(bool) = .init(false),
     corners: canvas_mod.PaintCache.Wanted = .{},
@@ -167,12 +188,12 @@ const Strips = struct {
         const s: *Strips = @ptrCast(@alignCast(ctx));
         if (s.missed.load(.monotonic)) return;
         var c = s.c.*;
-        if (who > 0) c.scratch = &strip_scratch[who - 1];
+        if (who > 0) c.scratch = &shared_scratch[who - 1];
         c.split = .{ .missed = &s.missed, .corners = &s.corners, .clip = s.area };
         var strip = s.area;
         strip.y0 += @intCast(part * s.rows);
         strip.y1 = @min(strip.y1, strip.y0 + @as(i32, @intCast(s.rows)));
-        paintArea(&c, s.l, strip, s.opts, null);
+        paintArea(&c, s.l, strip, s.opts, s.lands);
     }
 };
 
@@ -187,18 +208,28 @@ fn paintSplit(c: *Canvas, l: *const List, area: DeviceRect, opts: Options, helpe
     const parts = @min(@max(workers * 4, area.area() / strip_area), area.height() / 32);
     if (parts < 2) return false;
     if (opts.text) |t| if (t.drawKnown == null) for (l.commands.items) |*cmd| if (cmd.* == .text) return false;
-    if (!strip_scratch_taken.tryLock()) return false;
-    defer strip_scratch_taken.unlock();
+    if (!shared_taken.tryLock()) return false;
+    defer shared_taken.unlock();
     if (c.cache) |cache| {
         if (!cache.busy.tryLock()) return false;
+        if (cache.missed >= most_missed) {
+            cache.missed +%= 1;
+            cache.busy.unlock();
+            return false;
+        }
         cache.shadows.draws += 1;
     }
     defer if (c.cache) |cache| cache.busy.unlock();
     const rows = std.math.divCeil(u32, area.height(), @intCast(parts)) catch unreachable;
-    var strips: Strips = .{ .c = c, .l = l, .area = area, .opts = opts, .rows = rows };
+    const lands = if (l.commands.items.len <= shared_places.len) placesOf(l, c, &shared_places) else null;
+    var strips: Strips = .{ .c = c, .l = l, .area = area, .opts = opts, .lands = lands, .rows = rows };
     helpers.each(helpers.ctx, std.math.divCeil(u32, area.height(), rows) catch unreachable, &strips, Strips.work);
-    if (c.cache) |cache| cache.addCorners(&strips.corners);
-    return !strips.missed.load(.monotonic);
+    const whole = !strips.missed.load(.monotonic);
+    if (c.cache) |cache| {
+        cache.addCorners(&strips.corners);
+        cache.missed = if (whole) 0 else cache.missed + 1;
+    }
+    return whole;
 }
 
 fn canBand(c: *const Canvas, l: *const List) bool {
@@ -241,12 +272,26 @@ fn lastCover(l: *const List, area: DeviceRect, scale: geom.Scale, whole: DeviceR
     return last;
 }
 
+/// `lastCover` when it is known where each command lands: what fills `area` and lands on all of it is cut by no clip.
+fn lastCoverAt(l: *const List, area: DeviceRect, scale: geom.Scale, lands: []const DeviceRect) ?usize {
+    var i = l.commands.items.len;
+    while (i > 0) {
+        i -= 1;
+        const cmd = &l.commands.items[i];
+        switch (cmd.*) {
+            .box, .gradient => if (lands[i].holds(area) and covers(cmd, area, scale)) return i,
+            else => {},
+        }
+    }
+    return null;
+}
+
 /// `lands` is `placesOf` the list, when it is known.
 fn paintArea(c: *Canvas, l: *const List, area: DeviceRect, opts: Options, lands: ?[]const DeviceRect) void {
     c.clip = area;
     // For a strip, the area it is part of.
     const split_whole = if (c.split) |split| split.clip else area;
-    const cover = lastCover(l, area, c.scale, c.whole());
+    const cover = if (lands) |all| lastCoverAt(l, area, c.scale, all) else lastCover(l, area, c.scale, c.whole());
     if (cover == null) {
         const clear_timer = meter.start();
         c.clear(area, opts.background);

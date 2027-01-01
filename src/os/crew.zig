@@ -11,6 +11,7 @@ const std = @import("std");
 const builtin = @import("builtin");
 const sync = @import("sync.zig");
 const sys = @import("sys.zig");
+const signals = @import("signals.zig");
 const linux = std.os.linux;
 
 /// The calling thread and its helpers. `.{}` is ready to use. Threads point into it: don't move it
@@ -21,10 +22,13 @@ pub const Crew = struct {
     pub const max = 3;
 
     /// How many may work at once, the caller's included: at most `max`, and never more than the
-    /// processor has. 1 never starts a thread.
+    /// processor has. 1 never starts a thread. Like `rest_ns` it may be changed at any time by the thread that calls `each`, and counts
+    /// from the next piece of work on.
     most: u8 = max,
     /// How long a helper waits for more work before it ends.
     rest_ns: u64 = std.time.ns_per_s,
+    /// Called on the last helper as it ends, for memory that was only used with helpers (`draw.replay_mod.giveBack`).
+    ended: ?*const fn () void = null,
 
     /// Guards everything below but the two words threads sleep on, which change under it too.
     mutex: sync.Mutex = .{},
@@ -37,6 +41,10 @@ pub const Crew = struct {
     work: Work = undefined,
     ctx: *anyopaque = undefined,
     quit: bool = false,
+    /// `rest_ns` as the helpers read it.
+    rest: u64 = 0,
+    /// The process the helpers are in: a copy of it made with `fork` has none of them.
+    home: linux.pid_t = 0,
     hands: [max - 1]Hand = @splat(.{}),
     /// What the processor has, once asked.
     cores: u8 = 0,
@@ -55,7 +63,10 @@ pub const Crew = struct {
             for (0..parts) |i| work(ctx, 0, i);
             return;
         }
+        crew.leaveBehind();
         crew.mutex.lock();
+        crew.home = linux.getpid();
+        crew.rest = crew.rest_ns;
         crew.work = work;
         crew.ctx = ctx;
         crew.next = 0;
@@ -69,7 +80,7 @@ pub const Crew = struct {
                 h.* = .{};
             }
             // Without a helper the others do its share.
-            if (h.thread == null) h.thread = std.Thread.spawn(.{ .stack_size = 1 << 20 }, help, .{ crew, who }) catch break;
+            if (h.thread == null) h.thread = signals.thread(.{ .stack_size = 1 << 20 }, help, .{ crew, who }) catch break;
         }
         crew.mutex.unlock();
         wake(&crew.round, @intCast(helpers));
@@ -93,13 +104,23 @@ pub const Crew = struct {
 
     /// Ends the helpers and waits for them. The crew is as new afterwards.
     pub fn deinit(crew: *Crew) void {
+        crew.leaveBehind();
         crew.mutex.lock();
         crew.quit = true;
         @atomicStore(u32, &crew.round, crew.round +% 1, .release);
         crew.mutex.unlock();
         wake(&crew.round, max);
         for (&crew.hands) |*h| if (h.thread) |t| t.join();
-        crew.* = .{ .most = crew.most, .rest_ns = crew.rest_ns, .cores = crew.cores };
+        crew.renew();
+    }
+
+    /// In a process made with `fork` the helpers stayed in the other one, and waiting for them would never end.
+    fn leaveBehind(crew: *Crew) void {
+        if (crew.home != 0 and crew.home != linux.getpid()) crew.renew();
+    }
+
+    fn renew(crew: *Crew) void {
+        crew.* = .{ .most = crew.most, .rest_ns = crew.rest_ns, .ended = crew.ended, .cores = crew.cores };
     }
 
     /// How many can work at once, the caller's thread included.
@@ -132,14 +153,19 @@ pub const Crew = struct {
             }
             if (crew.quit) break;
             const seen = crew.round;
-            const rest = crew.rest_ns;
+            const rest = crew.rest;
             crew.mutex.unlock();
             const slept_out = !sleep(&crew.round, seen, rest);
             crew.mutex.lock();
             if (slept_out and crew.round == seen) break;
         }
         crew.hands[who - 1].gone = true;
+        const last = for (crew.hands) |h| {
+            if (h.thread != null and !h.gone) break false;
+        } else true;
+        const ended = crew.ended;
         crew.mutex.unlock();
+        if (last) if (ended) |f| f();
         releaseStack();
     }
 
@@ -297,4 +323,38 @@ test "one worker is the caller alone" {
     crew.each(9, &t, Tally.work);
     for (t.who[0..9]) |who| try testing.expectEqual(0, who);
     for (crew.hands) |h| try testing.expect(h.thread == null);
+}
+
+test "in a copy of the process the helpers aren't waited for, and new ones come" {
+    // It can't start threads in a copy of a process that had some.
+    if (comptime builtin.sanitize_thread) return error.SkipZigTest;
+    var crew: Crew = .{};
+    defer crew.deinit();
+    if (crew.workers() < 2) return error.SkipZigTest;
+    var t: Tally = .{};
+    crew.each(40, &t, Tally.work);
+    const copy: linux.pid_t = @intCast(try sys.check(linux.fork()));
+    if (copy == 0) {
+        // Waiting for ever would end it too.
+        _ = linux.syscall1(.alarm, 10);
+        t = .{};
+        crew.each(40, &t, Tally.work);
+        crew.deinit();
+        linux.exit_group(@intFromBool(!std.mem.allEqual(u32, t.counts[0..40], 1)));
+    }
+    var status: i32 = 0;
+    _ = try sys.check(linux.waitpid(copy, &status, 0));
+    try testing.expectEqual(0, status);
+}
+
+test "how many work and how long they stay may change while they live" {
+    var crew: Crew = .{};
+    defer crew.deinit();
+    for (0..200) |i| {
+        crew.most = @intCast(1 + i % Crew.max);
+        crew.rest_ns = i * 1000;
+        var t: Tally = .{};
+        crew.each(20, &t, Tally.work);
+        for (t.who[0..20]) |who| try testing.expect(who < Crew.max);
+    }
 }

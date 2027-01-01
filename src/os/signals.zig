@@ -48,11 +48,55 @@ pub fn unblockForChild() void {
     _ = linux.sigprocmask(linux.SIG.SETMASK, &none, null);
 }
 
+/// A thread that no signal is ever given to, for work nobody outside knows of: what asks the app to end goes to its main thread,
+/// also when `block` is only called later. Its own faults still end the app as they should.
+pub fn thread(config: std.Thread.SpawnConfig, comptime work: anytype, args: anytype) std.Thread.SpawnError!std.Thread {
+    // It begins with what is blocked here, so there is no moment without.
+    var old: linux.sigset_t = undefined;
+    const all = deaf();
+    _ = linux.sigprocmask(linux.SIG.BLOCK, &all, &old);
+    defer _ = linux.sigprocmask(linux.SIG.SETMASK, &old, null);
+    return std.Thread.spawn(config, work, args);
+}
+
+/// All but what a thread does to itself. Those above 31 are the C library's and the app's own.
+fn deaf() linux.sigset_t {
+    var s = linux.sigemptyset();
+    for (1..32) |n| {
+        const sig: linux.SIG = @fromBackingInt(@intCast(n));
+        switch (sig) {
+            .SEGV, .BUS, .FPE, .ILL, .TRAP, .ABRT, .SYS => {},
+            else => linux.sigaddset(&s, sig),
+        }
+    }
+    return s;
+}
+
 /// A peer that hangs up mid-write must not kill the process: the write fails with EPIPE instead.
 /// Rust and Go runtimes do the same before `main`.
 pub fn ignorePipe() void {
     const ignore: linux.Sigaction = .{ .handler = .{ .handler = linux.SIG.IGN }, .mask = linux.sigemptyset(), .flags = 0 };
     _ = linux.sigaction(.PIPE, &ignore, null);
+}
+
+test "a thread of zui's own takes no signal, and the one that started it still does" {
+    const T = struct {
+        fn run(got: *linux.sigset_t) void {
+            _ = linux.sigprocmask(linux.SIG.BLOCK, null, got);
+        }
+    };
+    var before: linux.sigset_t = undefined;
+    _ = linux.sigprocmask(linux.SIG.BLOCK, null, &before);
+    var inside: linux.sigset_t = undefined;
+    (try thread(.{}, T.run, .{&inside})).join();
+    for (watched) |sig| try std.testing.expect(linux.sigismember(&inside, sig));
+    try std.testing.expect(!linux.sigismember(&inside, .SEGV));
+    var after: linux.sigset_t = undefined;
+    _ = linux.sigprocmask(linux.SIG.BLOCK, null, &after);
+    for (1..32) |n| {
+        const sig: linux.SIG = @fromBackingInt(@intCast(n));
+        try std.testing.expectEqual(linux.sigismember(&before, sig), linux.sigismember(&after, sig));
+    }
 }
 
 test "a blocked stop signal is read from the descriptor, once" {

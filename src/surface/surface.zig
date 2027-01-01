@@ -343,6 +343,15 @@ pub const Surface = struct {
         return null;
     }
 
+    /// How long the fastest screen it is on shows one picture, in ns. Null when no screen says.
+    pub fn beat(s: *const Surface) ?u64 {
+        var most: i32 = 0;
+        for (s.entered[0..s.entered_len]) |id| if (s.display.output(id)) |o| {
+            most = @max(most, o.refresh);
+        };
+        return if (most > 0) 1000 * std.time.ns_per_s / @as(u64, @intCast(most)) else null;
+    }
+
     /// Whether the compositor says a preferred whole scale per surface (`wl_compositor` v6).
     /// Without it, the outputs the surface is on decide.
     pub fn saysScale(s: *const Surface) bool {

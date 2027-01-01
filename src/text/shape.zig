@@ -386,23 +386,38 @@ fn keyOf(a: *const Ask, w: *const Word) u64 {
     return h.final() & ~@as(u64, 0xff) | w.len;
 }
 
-/// The word that starts at `a.start`, laid out. Null when it isn't one for here (`scan`), or no font has it.
-pub fn word(a: *const Ask) ?Laid {
+/// The word that starts at `a.start`, laid out, and its first glyphs in `out`, as many as there are and have room. Null when it
+/// isn't one for here (`scan`), or no font has it.
+pub fn word(a: *const Ask, out: []Glyph) ?Laid {
     const w = scan(a.text, a.start) orelse return null;
     const key = keyOf(a, &w);
-    lock.lock();
-    defer lock.unlock();
-    const e = find(key) orelse lay(a, &w, key) orelse return null;
+    const e = take(a, &w, key, 0, out) orelse return null;
     return .{ .key = key, .len = e.len, .glyphs = e.count, .other = e.other, .joined = w.joined };
 }
 
-/// Glyph `i` of a word that `word` gave for the same `a`.
-pub fn glyph(a: *const Ask, laid: *const Laid, i: u32) Glyph {
+/// The glyphs from `from` on of a word that `word` gave for the same `a`.
+pub fn more(a: *const Ask, laid: *const Laid, from: u32, out: []Glyph) void {
+    // Meanwhile others may have taken its place. Laid out again it is the same.
+    _ = take(a, &scan(a.text, a.start).?, laid.key, from, out).?;
+}
+
+/// Finds the word, or lays it out, and copies its glyphs: the lock is taken once for all of them.
+fn take(a: *const Ask, w: *const Word, key: u64, from: u32, out: []Glyph) ?Entry {
+    {
+        lock.lock();
+        defer lock.unlock();
+        if (find(key)) |e| return copied(e, from, out);
+    }
+    // Looking for a font may take a program's answer, and nobody else should wait for that.
+    const chosen = choose(a, a.text[a.start..][0..w.len]) orelse return null;
     lock.lock();
     defer lock.unlock();
-    // Meanwhile others may have taken its place. Laid out again it is the same.
-    const e = find(laid.key) orelse lay(a, &scan(a.text, a.start).?, laid.key).?;
-    return glyphs[@intCast((e.at + i) % most_glyphs)];
+    return copied(find(key) orelse lay(a, w, key, chosen), from, out);
+}
+
+fn copied(e: *const Entry, from: u32, out: []Glyph) Entry {
+    for (out[0..@min(out.len, e.count - from)], e.at + from..) |*g, at| g.* = glyphs[@intCast(at % most_glyphs)];
+    return e.*;
 }
 
 fn places(key: u64) [2]*Entry {
@@ -417,10 +432,10 @@ fn find(key: u64) ?*const Entry {
     return null;
 }
 
-/// Chooses the font, lays the word out and remembers it.
-fn lay(a: *const Ask, w: *const Word, key: u64) ?*const Entry {
+/// Lays the word out in the font chosen for it and remembers it. Called with the lock.
+fn lay(a: *const Ask, w: *const Word, key: u64, chosen: Chosen) *const Entry {
     const text = a.text[a.start..][0..w.len];
-    const other, const face, const len = choose(a, text) orelse return null;
+    const other, const face, const len = chosen;
     var made: [most_of_one]Glyph = undefined;
     const got = shaped(a, w, face, len, &made) orelse plain(face, text[0..len], &made);
     if (builtin.is_test) laid_in_tests += 1;
@@ -434,9 +449,12 @@ fn lay(a: *const Ask, w: *const Word, key: u64) ?*const Entry {
     return e;
 }
 
+/// Which font it is (`Laid.other`), its face, and how many bytes it has.
+const Chosen = struct { u8, *const Face, usize };
+
 /// The font for `text`, and how much of it that font has. The app's own first. What a reader sees as one character is
 /// never of two.
-fn choose(a: *const Ask, text: []const u8) ?struct { u8, *const Face, usize } {
+fn choose(a: *const Ask, text: []const u8) ?Chosen {
     var codes: [8]u21 = undefined;
     var at: usize = 0;
     const first = cluster(text, &at, &codes);

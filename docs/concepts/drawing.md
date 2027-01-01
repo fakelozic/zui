@@ -417,26 +417,36 @@ A repaint of 524,288 pixels or more (900 × 600) can be shared: give `draw.repla
 picture is cut into strips and up to three threads paint them, the calling one included. The
 pixels are the same with and without.
 
-**Measure before you use it.** `zui.run` doesn't, and no app of ours does. It helps when large
-repaints follow each other with hardly a pause. At a screen's own pace the processor slows down
-between frames, the threads gain little, and more frames come late. A whole
-2560 × 1440 window of cards and text at 144 frames a second, with a video playing beside it
-(i5-12400F, ReleaseSafe, 2026-12-23, the range over several runs):
+**`zui.run` does it by itself, and only when it must.** One thread is the rule. A processor lowers its clock
+while little is asked of it, and a window that is painted whole then takes up to five times as long. At 120
+pictures a second that is too late; the app waits for the next beat, asks even less of the processor, and
+the window sticks at half the rate. So after a large picture that took longer than there was time for, one
+thread more paints the next ones, three at most, until there were none for a second. An app with its own loop
+has the rule in `zui.runner.Sharing`, with the screen's pace from `Surface.beat`.
 
-| | Median | Median at 4/3 scale | Frames over 5 ms |
-|---|---:|---:|---:|
-| zui before 2026-12-22 | 4.8 to 5.4 ms | 12.1 to 12.7 ms | |
-| One thread | 3.3 to 3.5 ms | 3.2 to 3.6 ms | 3 to 11% |
-| Three threads | 3.0 to 3.2 ms | 3.3 to 3.8 ms | 14 to 26% |
+A settings page painted whole for every picture, in a real window of ryo-cage with the graphics card (i5-12400F,
+ReleaseSafe, 2027-01-01, the mean of four runs of 300 pictures; lower is better):
 
-With only 1 ms between frames, three threads took 1.2 ms instead of 2.7.
+| | Late, one thread | Late, with the rule |
+|---|---:|---:|
+| 1920 × 1080 at 120 Hz | 61% | 3.5% |
+| 1920 × 1080 at 144 Hz | 67% | 7% |
+| 2560 × 1440 at 120 Hz | 33% | 0.2% |
+| 3840 × 2160 at 60 Hz | 82% | 8% |
+
+Runs differ a lot, as the clock settles high or low: one thread was never late in some. What is left
+comes at the lowest clock. All threads together take about a tenth more clock steps than one.
 
 - **Small updates don't use it**, and most are small: damage keeps a hover or a blinking caret to
   a few thousand pixels.
 - **The threads come and go.** The first large repaint starts them. They sleep between frames and
   end after a second without work.
 - **While they work, nothing is remembered.** They look letters and shadows up and add none. When
-  one is missing, all of the area is painted again on the calling thread, which adds it.
+  one is missing, all of the area is painted again on the calling thread, which adds it. After four such
+  repaints in a row the next 250 aren't shared.
+- **A strip does its own rows only**, of large shapes too, and where things land is worked out once for all
+  strips. So no scene known to us is slower with a helper.
+- **Their memory goes back** when they end: give the crew `.ended = zui.draw.replay_mod.giveBack`.
 - A text renderer of your own is called from several threads only if it has `drawKnown`. Without
   it, a list with text is painted on one thread.
 

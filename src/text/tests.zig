@@ -387,6 +387,11 @@ test "helpers paint the same pixels as one thread: cold, warm, clipped, with too
         try t.expectEqual(plain_glyphs.rasterised, glyphs.rasterised);
         try t.expect(b.cache.?.busy.tryLock());
         b.cache.?.busy.unlock();
+        // What they used went back, and it is all there again when it is needed.
+        draw.replay_mod.giveBack();
+        draw.replay(&b, &l, &.{b.whole()}, .{ .background = bg, .text = shared.textRenderer(), .helpers = .of(&crew) });
+        draw.replay(&a, &l, &.{a.whole()}, .{ .background = bg, .text = plain.textRenderer() });
+        try t.expect(std.mem.eql(u32, want, got));
     };
 }
 

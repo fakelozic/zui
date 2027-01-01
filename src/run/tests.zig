@@ -482,6 +482,59 @@ test "a theme the view changes is the one the window is cleared to, and then not
     try comp.join();
 }
 
+test "a window whose last large picture took too long is painted with a helper, and small changes never are" {
+    const Wide = struct {
+        fn view(u: *ui.Ui, _: *@This()) void {
+            u.column(.{ .pad = 8 });
+            defer u.end();
+            u.label("Hafen, Möwe", .{});
+            _ = u.button("A button", .{});
+        }
+    };
+    var comp: Compositor = .{ .watchdog_ns = 20 * std.time.ns_per_s };
+    var display: surface.Display = undefined;
+    display.initConn(try comp.start()) catch |err| {
+        comp.join() catch {};
+        return err;
+    };
+    var state: Wide = .{};
+    {
+        errdefer {
+            display.deinit();
+            comp.join() catch {};
+        }
+        var r: run.Runner(Wide) = undefined;
+        try r.init(testing.allocator, &display, &state, .{ .size = .{ 1000, 700 }, .view = Wide.view }, &ui.Theme.dark);
+        defer r.deinit();
+        var loop = surface.Loop.init(&display.conn);
+        try runTurns(&r, &comp, &loop, 8);
+        try testing.expect(r.sharing.last > 0);
+        const id = r.window.surface.id;
+        // As if one had been late, or none: a debug build on a busy computer may have been.
+        for ([_]u8{ 1, 2 }) |n| {
+            r.crew.deinit();
+            r.crew.cores = 4;
+            r.sharing = .{ .count = n, .last = os.sys.monoNs() };
+            const presents = r.presents;
+            r.window.surface.damageAll();
+            while (r.presents == presents) try runTurns(&r, &comp, &loop, 1);
+            try testing.expectEqual(n > 1, r.crew.hands[0].thread != null);
+            try comp.sync(&display.conn);
+            try testing.expectEqual(@as(?u32, ui.Theme.dark.background.pixel()), comp.pixel(id, 990, 690));
+        }
+        // The button lights up and goes out again. The first time the other buffer still catches up on the whole window.
+        for ([_]f32{ 45, 400 }) |y| {
+            r.crew.deinit();
+            _ = r.ui.input(.{ .pointer_move = .{ .x = 30, .y = y } });
+            const presents = r.presents;
+            while (r.presents == presents) try runTurns(&r, &comp, &loop, 1);
+            try testing.expectEqual(y == 45, r.crew.hands[0].thread != null);
+        }
+    }
+    display.deinit();
+    try comp.join();
+}
+
 test "the window looks as the desktop does while it is open, but for what is settled" {
     const Follow = @import("dbus").look.Follow;
     const dir = try os.private_file.testing_dir.make("zui-run-look");

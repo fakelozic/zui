@@ -20,6 +20,7 @@ const builtin = @import("builtin");
 const linux = std.os.linux;
 const sys = @import("sys.zig");
 const sync = @import("sync.zig");
+const signals = @import("signals.zig");
 const record = @import("log/record.zig");
 const Files = @import("log/files.zig").Files;
 const Limit = @import("log/limit.zig").Limit;
@@ -68,7 +69,7 @@ const Log = struct {
 var log: ?Log = null;
 /// The app's name, for file names and stderr; empty before `setApp` or `start`.
 var app_buf: [record.prefix_limit]u8 = undefined;
-var app_len: usize = 0;
+var app_len: std.atomic.Value(usize) = .init(0);
 /// Lines come from more than one thread.
 var mutex: sync.Mutex = .{};
 var limit: Limit = .{};
@@ -81,16 +82,35 @@ threadlocal var writing = false;
 /// Names the app on stderr (`name: ...`) before `start` can run: an app that must first find its
 /// folders, or a command that keeps no log. Call it first thing in `main`. `start` sets its own.
 pub fn setApp(name: []const u8) void {
-    app_len = @min(name.len, app_buf.len);
-    @memcpy(app_buf[0..app_len], name[0..app_len]);
+    mutex.lock();
+    defer mutex.unlock();
+    setAppLocked(name);
+}
+
+fn setAppLocked(name: []const u8) void {
+    const new = name[0..@min(name.len, app_buf.len)];
+    // The thread that writes stderr reads it without the lock, and most often it is the same name again.
+    if (std.mem.eql(u8, new, app_buf[0..app_len.load(.monotonic)])) return;
+    @memcpy(app_buf[0..new.len], new);
+    app_len.store(new.len, .release);
 }
 
 /// Starts logging. Call once, first thing, before other threads log. If the folder can't be
 /// used, logging carries on to stderr alone. Nothing is allocated; the options are copied.
 pub fn start(options: Options) void {
-    if (log != null) return;
-    setApp(options.app);
-    const files = Files.open(options.folder, app_buf[0..app_len]);
+    const problem = problem: {
+        mutex.lock();
+        defer mutex.unlock();
+        if (log != null) return;
+        break :problem startLocked(options);
+    };
+    if (problem) |e| warn("log.unavailable", sys.describe(e));
+}
+
+/// Why the files can't be had, if they can't.
+fn startLocked(options: Options) ?anyerror {
+    setAppLocked(options.app);
+    const files = Files.open(options.folder, app_buf[0..app_len.load(.monotonic)]);
     log = .{
         .writer = .{ .process = "", .run = "", .pid = std.os.linux.getpid(), .home = "" },
         .files = files catch null,
@@ -109,7 +129,7 @@ pub fn start(options: Options) void {
     l.writer.process = l.process[0..process.len];
     l.writer.home = l.home.slice();
     if (l.echo) echo.start();
-    if (files) |_| {} else |problem| warn("log.unavailable", sys.describe(problem));
+    return if (files) |_| null else |problem| problem;
 }
 
 /// Whether `start` was called (before it, lines only go to stderr).
@@ -300,7 +320,7 @@ const echo = struct {
         const spawned = if (builtin.is_test and refuse)
             error.SystemResources
         else
-            std.Thread.spawn(.{ .stack_size = 512 * 1024 }, loop, .{});
+            signals.thread(.{ .stack_size = 512 * 1024 }, loop, .{});
         const thread = spawned catch {
             lines.wake_fd = -1;
             wake_fd = -1;
@@ -383,8 +403,9 @@ const echo = struct {
         // The line's own end comes below.
         const text = if (std.mem.endsWith(u8, words, "\n")) words[0 .. words.len - 1] else words;
         const clear = if (terminal) "\r\x1b[K" else "";
-        const sep = if (app_len > 0) ": " else "";
-        const head = try std.fmt.bufPrint(out, "{s}{s}{s}", .{ clear, app_buf[0..app_len], sep });
+        const name = app_buf[0..app_len.load(.acquire)];
+        const sep = if (name.len > 0) ": " else "";
+        const head = try std.fmt.bufPrint(out, "{s}{s}{s}", .{ clear, name, sep });
         // A file's name or a program's output may hold escape sequences, which a terminal would obey (the
         // second set of control characters too, U+0080 to U+009F), or a line break and a made-up line.
         for (head[clear.len..]) |*c| if (std.ascii.isControl(c.*)) {
@@ -451,13 +472,13 @@ fn openFds() !usize {
 
 test "lines before start carry the app's name once it is set" {
     const old = app_buf;
-    const old_len = app_len;
+    const old_len = app_len.raw;
     defer {
         app_buf = old;
-        app_len = old_len;
+        app_len.raw = old_len;
     }
     var out: [echo.printed]u8 = undefined;
-    app_len = 0;
+    app_len.raw = 0;
     try std.testing.expectEqualStrings("odd\n", try echo.shown(&out, false, "odd"));
     try std.testing.expectEqualStrings("odd\n", try echo.shown(&out, false, "odd\n"));
     setApp("tape");
@@ -466,7 +487,7 @@ test "lines before start carry the app's name once it is set" {
     // The other escape (U+009B), alone and as a byte that isn't UTF-8, and a line that isn't ours.
     try std.testing.expectEqualStrings("tape: é?2J?\n  tape: all is well\n", (try echo.shown(&out, true, "é\u{9b}2J\x9b\ntape: all is well"))[4..]);
     setApp(&@as([record.prefix_limit + 5]u8, @splat('x')));
-    try std.testing.expectEqual(record.prefix_limit, app_len);
+    try std.testing.expectEqual(record.prefix_limit, app_len.raw);
     _ = try echo.shown(&out, true, &@as([echo.width]u8, @splat('y')));
 }
 
@@ -484,7 +505,7 @@ test "lines land in today's file as JSON, with the home folder hidden" {
     start(.{ .app = "zuitest", .process = "window", .run = "abc", .folder = folder.slice(), .home = "/home/someone/" });
     defer {
         log = null;
-        app_len = 0;
+        app_len.raw = 0;
     }
     try std.testing.expect(started());
     note("test.note", "at /home/someone/x");

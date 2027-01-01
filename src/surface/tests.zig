@@ -1119,6 +1119,11 @@ test "an output pulled out without a leave no longer decides the scale, nor does
     try h.send(Compositor.sendEnter, .{ t.surface.id, 1 });
     var ev = try h.pump(&t);
     try testing.expectEqual(240, (ev.find(.scale) orelse return error.NoScale).scale.per120);
+    // The fake's screens all say 60 Hz. The layer surface is on none yet.
+    try testing.expectEqual(1000 * std.time.ns_per_s / 60000, t.surface.beat());
+    h.display.outputNamed("OUT-2").?.refresh = 144000;
+    try testing.expectEqual(1000 * std.time.ns_per_s / 144000, t.surface.beat());
+    try testing.expectEqual(null, l.surface.beat());
     try h.send(Compositor.sendEnter, .{ l.surface.id, 1 });
     _ = try h.pump(&l);
     const gone = h.display.outputNamed("OUT-2").?.id;

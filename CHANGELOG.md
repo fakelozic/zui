@@ -6,6 +6,15 @@ After the preview v0.0.1 comes 0.5.0.
 
 ## 0.5.0-dev (unreleased)
 
+- **Large windows come in time at 120 Hz and more.** When a window is painted whole and that took too long, `zui.run` shares the next
+  pictures between two or three threads, and goes back to one when it is quiet. See docs/concepts/drawing.md, "Several threads".
+  New: `zui.runner.Sharing`, `Surface.beat`, `Output.refresh`, `os.Crew.ended`, `draw.replay_mod.giveBack`.
+- **Fixed:** with helpers, large shapes and very long lists were slower than without (20 ms instead of 11, now 5). Partly redrawn large
+  shapes are cheaper on one thread too.
+- **Fixed:** words in Arabic, Hindi and such took a lock for every letter, and while a font was looked for, every other thread waited.
+- **Fixed:** a thread zui starts itself could take the signal that asks the app to end, if it was started before `os.signals.block`.
+  `os.signals.thread` starts one that never does. An `os.Crew` in a copy of the process made with `fork` no longer waits for ever, and
+  its settings may be changed while helpers live. `log.setApp` and `log.start` take the log's lock.
 - **Cards side by side:** `zui.parts.grid` and `zui.parts.card`, as many in a row as the window has room for, with the keyboard, and only
   those in sight are built. The bricks under it: `Ui.pressArea` is something the app draws that is pressed as a button is, `Ui.keyArea`
   has the arrow keys without being typed into, and `Ui.columnAt` is a column at a place of your own. See docs/concepts/cards.md and the

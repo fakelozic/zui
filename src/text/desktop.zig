@@ -494,7 +494,7 @@ fn collect(pid: linux.pid_t) void {
             _ = spawn.wait(p) catch {};
         }
     }.wait;
-    (std.Thread.spawn(.{}, wait, .{pid}) catch return).detach();
+    (os.signals.thread(.{}, wait, .{pid}) catch return).detach();
 }
 
 /// The font a kept answer names, if its file is still the one it was.

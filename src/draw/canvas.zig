@@ -339,6 +339,8 @@ pub const PaintCache = struct {
     busy: std.atomic.Mutex = .unlocked,
     shadows: ShadowTiles = .{},
     corners: Corners = .{},
+    /// How often in a row a shared repaint lacked something, such as with more shadows than are kept, and all was painted again.
+    missed: u8 = 0,
 
     /// The corners that strips of a picture lacked (`Canvas.Split.corners`).
     pub const Wanted = struct {
@@ -1140,7 +1142,7 @@ pub const Canvas = struct {
     fn fillMapped(c: *Canvas, full: DeviceRect, m: Mapping, points: []const [2]f32, ends: []const u32, fill: Color) void {
         const p = fill.premultiplied();
         if (p.a == 0) return;
-        // Rasterise the whole path, not only the clipped part, so a clipped redraw gives the
+        // Rasterise from the whole path's corner, not the clipped part's, so a clipped redraw gives the
         // same coverage as a full one.
         const area = c.bounds(full);
         if (area.isEmpty()) return;
@@ -1162,16 +1164,18 @@ pub const Canvas = struct {
         }
     }
 
-    /// The part `area` of a filled path, rasterised for the square `tile`. The points are mapped from `full`'s corner.
+    /// The part `area` of a filled path, rasterised for the square `tile`, though only its rows that are needed. The points are
+    /// mapped from `full`'s corner.
     fn fillTile(c: *Canvas, full: DeviceRect, tile: DeviceRect, area: DeviceRect, m: Mapping, points: []const [2]f32, ends: []const u32, ink: *const Ink) void {
         if (area.isEmpty()) return;
         const off: [2]f32 = .{ @floatFromInt(tile.x0 - full.x0), @floatFromInt(tile.y0 - full.y0) };
         const w: usize = tile.width();
         const h: usize = tile.height();
+        const rows: [2]usize = .{ @intCast(area.y0 - tile.y0), @intCast(area.y1 - tile.y0) };
         const cov = c.scratch.mask[0 .. w * h];
-        @memset(cov, 0);
+        @memset(cov[w * rows[0] .. w * rows[1]], 0);
         // The contours of an icon can lie over each other, or meet: counted finely, where there is room for it.
-        var r: raster.Raster = if (ends.len > 1 and @max(w, h) <= Scratch.fine_side) .initFine(&c.scratch.acc, w, h) else .init(&c.scratch.acc, w, h);
+        var r: raster.Raster = .initRows(&c.scratch.acc, w, h, ends.len > 1 and @max(w, h) <= Scratch.fine_side, rows);
         var start: usize = 0;
         for (ends) |end_raw| {
             const end = @min(end_raw, points.len);

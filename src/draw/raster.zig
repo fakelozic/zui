@@ -56,6 +56,8 @@ pub const Raster = struct {
     bottom: usize = 0,
     /// Counts in cells of a quarter pixel. See `initFine`.
     fine: bool = false,
+    /// The rows of pixels it works on (`initRows`): from the first, up to but not the second.
+    rows: [2]usize,
 
     /// How many cells a pixel has each way when they are fine.
     const cells_a_side = 4;
@@ -79,10 +81,15 @@ pub const Raster = struct {
     }
 
     fn begin(acc: []f32, width: usize, height: usize, fine: bool) Raster {
-        const cells = cellsFor(width, height, fine);
-        std.debug.assert(acc.len >= cells);
-        @memset(acc[0..cells], 0);
-        return .{ .acc = acc, .width = width, .height = height, .fine = fine };
+        return initRows(acc, width, height, fine, .{ 0, height });
+    }
+
+    /// A raster that works only on some rows of pixels, from `rows[0]` up to but not `rows[1]`, for a shape of which a part is redrawn.
+    /// Those come out as they do with all the others, and the others stay as they are.
+    pub fn initRows(acc: []f32, width: usize, height: usize, fine: bool, rows: [2]usize) Raster {
+        std.debug.assert(acc.len >= cellsFor(width, height, fine) and rows[0] <= rows[1] and rows[1] <= height);
+        @memset(acc[cellsFor(width, rows[0], fine)..cellsFor(width, rows[1], fine)], 0);
+        return .{ .acc = acc, .width = width, .height = height, .fine = fine, .rows = rows };
     }
 
     /// The rows of pixels any edge has touched: from the first, up to but not the second.
@@ -181,7 +188,7 @@ pub const Raster = struct {
 
     /// Whether nothing between two heights is in any row.
     fn misses(r: *const Raster, least: f32, most: f32) bool {
-        return most <= 0 or least >= @as(f32, @floatFromInt(r.height));
+        return most <= @as(f32, @floatFromInt(r.rows[0])) or least >= @as(f32, @floatFromInt(r.rows[1]));
     }
 
     fn segments(v: f32) usize {
@@ -208,9 +215,9 @@ pub const Raster = struct {
         if (@abs(a[1] - b[1]) <= std.math.floatEps(f32)) return;
         const dir: f32, const p0, const p1 = if (a[1] < b[1]) .{ 1, a, b } else .{ -1, b, a };
         if (p1[1] <= 0) return;
-        const y0: usize = if (p0[1] < 0) 0 else @intFromFloat(p0[1]);
         const k: usize = if (r.fine) cells_a_side else 1;
-        const y_end: usize = @min(r.height * k, @as(usize, @intFromFloat(@ceil(p1[1]))));
+        const y0: usize = @max(r.rows[0] * k, if (p0[1] < 0) 0 else @as(usize, @intFromFloat(p0[1])));
+        const y_end: usize = @min(r.rows[1] * k, @as(usize, @intFromFloat(@ceil(p1[1]))));
         if (y0 >= y_end) return;
         r.top = @min(r.top, y0);
         r.bottom = @max(r.bottom, y_end);
@@ -230,8 +237,9 @@ pub const Raster = struct {
     fn walk(comptime clear: bool, cells: []f32, stride: usize, dir: f32, p0: [2]f32, p1: [2]f32, y0: usize, y_end: usize) void {
         const Cell = if (clear) i32 else i64;
         const dxdy = (p1[0] - p0[0]) / (p1[1] - p0[1]);
-        var x = p0[0];
-        if (p0[1] < 0) x -= p0[1] * dxdy;
+        // Where it begins above the first row, as the row before that would have left it.
+        const top: f32 = @floatFromInt(y0);
+        var x = if (p0[1] < top) p0[0] + dxdy * (top - p0[1]) else p0[0];
         // Each row's end is worked out from the edge's start: steps added up drift, 2 pixels in 4096 rows
         // (zui review 2026-12-24, D-1).
         const right: i64 = @intCast(stride);
@@ -485,4 +493,33 @@ test "a cubic quarter circle covers about a quarter of the disc" {
     var total: f32 = 0;
     for (mask) |m| total += m;
     try std.testing.expectApproxEqAbs(@as(f32, std.math.pi * 32 * 32 / 4.0), total, 2);
+}
+
+test "some rows of a shape are the same as with all of them, and the others stay as they were" {
+    const w = 31;
+    const h = 24;
+    var acc: [Raster.cellsFor(w, h, true)]f32 = undefined;
+    var random: std.Random.DefaultPrng = .init(3);
+    const r = random.random();
+    for (0..400) |i| {
+        const fine = i % 2 == 0;
+        // Out of the picture on every side, too.
+        var at: [5][2]f32 = undefined;
+        for (&at) |*p| p.* = .{ r.float(f32) * 50 - 10, r.float(f32) * 44 - 10 };
+        const first = r.uintAtMost(usize, h);
+        const rows: [2]usize = .{ first, r.intRangeAtMost(usize, first, h) };
+        var all: [w * h]f32 = @splat(0);
+        var some: [w * h]f32 = @splat(0);
+        for ([_]*[w * h]f32{ &all, &some }, [_][2]usize{ .{ 0, h }, rows }) |mask, part| {
+            // Nothing of what was there before may be counted.
+            @memset(&acc, 1000);
+            var a: Raster = .initRows(&acc, w, h, fine, part);
+            a.line(at[0], at[1]);
+            a.quad(at[1], at[2], at[3]);
+            a.cubic(at[3], at[4], at[2], at[0]);
+            a.finish(mask);
+        }
+        try std.testing.expectEqualSlices(f32, all[rows[0] * w .. rows[1] * w], some[rows[0] * w .. rows[1] * w]);
+        try std.testing.expect(std.mem.allEqual(f32, some[0 .. rows[0] * w], 0) and std.mem.allEqual(f32, some[rows[1] * w ..], 0));
+    }
 }

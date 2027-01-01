@@ -43,6 +43,8 @@ pub const Output = struct {
     height: i32 = 0,
     /// The current mode, in device pixels.
     mode: [2]i32 = .{ 0, 0 },
+    /// How many pictures it shows in 1000 seconds: 60000 for 60 Hz. 0 when nobody says.
+    refresh: i32 = 0,
     /// The whole-number scale the output announces.
     scale: i32 = 1,
     /// All of its first description has arrived (`wl_output.done`).
@@ -319,6 +321,7 @@ pub const Display = struct {
                 },
                 .mode => |e| if (e.flags & p.wl_output.Mode.current != 0) {
                     o.mode = .{ e.width, e.height };
+                    o.refresh = e.refresh;
                 },
                 .scale => |e| o.scale = e.factor,
                 .name => |e| o.setName(e.name),

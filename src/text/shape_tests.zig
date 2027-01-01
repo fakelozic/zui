@@ -333,26 +333,29 @@ test "what was laid out is remembered, and is the same when it had to be laid ou
     };
     try testing.expectEqual(before, shape.laid_in_tests);
     // More words than there is room for, with a pen on one of them all the while.
-    var pen: layout.Pen = .init(&k.fonts, style, facts.hindi[3].text);
-    var ids: [40]u16 = undefined;
-    var n: usize = 0;
-    while (pen.next()) |p| : (n += 1) {
-        ids[n] = p.glyph;
-        var i: u32 = 0;
-        while (i < 1500) : (i += 1) {
-            // Letters in the order the number says.
-            var word: [24]u8 = undefined;
-            var v = i;
-            for (0..12) |at| {
-                const c: [2]u8 = (if (v & 1 == 0) "ש" else "ל").*;
-                word[2 * at ..][0..2].* = c;
-                v >>= 1;
+    // The second has more glyphs than a pen keeps.
+    for ([_][]const u8{ facts.hindi[3].text, comptime times("س", 40) }) |words| {
+        var pen: layout.Pen = .init(&k.fonts, style, words);
+        var ids: [40]u16 = undefined;
+        var n: usize = 0;
+        while (pen.next()) |p| : (n += 1) {
+            ids[n] = p.glyph;
+            var i: u32 = 0;
+            while (i < 1500) : (i += 1) {
+                // Letters in the order the number says.
+                var word: [24]u8 = undefined;
+                var v = i;
+                for (0..12) |at| {
+                    const c: [2]u8 = (if (v & 1 == 0) "ש" else "ל").*;
+                    word[2 * at ..][0..2].* = c;
+                    v >>= 1;
+                }
+                _ = layout.measure(&k.fonts, style, &word);
             }
-            _ = layout.measure(&k.fonts, style, &word);
         }
+        pen = .init(&k.fonts, style, words);
+        for (ids[0..n]) |id| try testing.expectEqual(id, pen.next().?.glyph);
     }
-    pen = .init(&k.fonts, style, facts.hindi[3].text);
-    for (ids[0..n]) |id| try testing.expectEqual(id, pen.next().?.glyph);
     for (facts.arabic, wide) |w, want| try testing.expectEqual(want, layout.measure(&k.fonts, style, w.text));
 }
 
@@ -380,6 +383,38 @@ test "several threads lay out the same words, each right" {
     Job.run(&k.fonts, 9, &wrong);
     for (threads) |t| t.join();
     try testing.expectEqual(0, wrong.load(.monotonic));
+}
+
+test "while one thread waits for a font to be found, another has the words that are known" {
+    const Slow = struct {
+        var asked: std.atomic.Value(bool) = .init(false);
+        var go: std.atomic.Value(bool) = .init(false);
+
+        /// Like a program that is asked and takes its time.
+        fn ask(_: u21, _: bool, nth: usize) ?@import("others.zig").File {
+            if (nth > 0) return null;
+            asked.store(true, .release);
+            while (!go.load(.acquire)) std.Thread.yield() catch {};
+            return .{ .data = hindi };
+        }
+        fn run(fonts: *const layout.Fonts, wide: *f32) void {
+            wide.* = layout.measure(fonts, .{}, facts.hindi[0].text);
+        }
+    };
+    var k: Kit = undefined;
+    try k.init();
+    k.others.files = &.{arabic};
+    k.others.ask = Slow.ask;
+    const known = layout.measure(&k.fonts, .{}, facts.arabic[0].text);
+    var wide: f32 = 0;
+    const t: std.Thread = try .spawn(.{}, Slow.run, .{ &k.fonts, &wide });
+    while (!Slow.asked.load(.acquire)) std.Thread.yield() catch {};
+    // Were the lock held meanwhile, this would never come back.
+    const again = layout.measure(&k.fonts, .{}, facts.arabic[0].text);
+    Slow.go.store(true, .release);
+    t.join();
+    try testing.expectEqual(known, again);
+    try testing.expect(wide > 0);
 }
 
 test "without HarfBuzz the letters are there unjoined, in the right order and with their places" {

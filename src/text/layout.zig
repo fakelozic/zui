@@ -335,6 +335,8 @@ pub const Pen = struct {
     word: shape.Laid = undefined,
     word_start: usize = undefined,
     word_glyph: u32 = undefined,
+    /// Some of its glyphs, among them the next: most words have fewer.
+    word_some: [16]shape.Glyph = undefined,
     word_x: f32 = undefined,
 
     /// A pen at the start of `words`.
@@ -406,12 +408,14 @@ pub const Pen = struct {
     noinline fn spell(p: *Pen, code: u21, start: usize) ?Move {
         const ask: shape.Ask = .{ .face = p.face, .others = p.others, .text = p.chars.bytes, .start = if (start < p.word_end) p.word_start else start };
         if (start >= p.word_end) {
-            p.word = shape.word(&ask) orelse return null;
+            p.word = shape.word(&ask, &p.word_some) orelse return null;
             p.word_start = start;
             p.word_end = start + p.word.len;
             p.word_glyph = 0;
         }
-        const g = shape.glyph(&ask, &p.word, p.word_glyph);
+        const nth = p.word_glyph % p.word_some.len;
+        if (nth == 0 and p.word_glyph > 0) shape.more(&ask, &p.word, p.word_glyph, &p.word_some);
+        const g = p.word_some[nth];
         p.word_glyph += 1;
         var placed: Placed = .{
             .glyph = g.id,
