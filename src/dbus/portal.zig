@@ -1,5 +1,5 @@
 //! The desktop's appearance from the freedesktop portal: `org.freedesktop.appearance`'s
-//! `color-scheme`, `accent-color` and `contrast`, read through
+//! `color-scheme`, `accent-color`, `contrast` and `reduced-motion`, read through
 //! `org.freedesktop.portal.Settings` and followed through its `SettingChanged` signal
 //! (PLAN.md §4.9).
 //!
@@ -32,6 +32,8 @@ pub const settings_interface = "org.freedesktop.portal.Settings";
 pub const appearance_namespace = "org.freedesktop.appearance";
 /// The namespace RyOS tells its own apps the colours it is drawn with in (`Colors`). No other desktop has it.
 pub const ryokenstein_namespace = "org.ryokenstein.appearance";
+/// GNOME's own settings, which its portal and GTK's pass on under their own names. Only `enable-animations` is read here.
+pub const gnome_namespace = "org.gnome.desktop.interface";
 /// The portal's error for a setting it doesn't have.
 pub const not_found = "org.freedesktop.portal.Error.NotFound";
 
@@ -95,12 +97,14 @@ pub const Changed = struct {
     accent: bool = false,
     /// `contrast` changed.
     contrast: bool = false,
+    /// `still` changed.
+    still: bool = false,
     /// `colors` changed.
     colors: bool = false,
 
     /// True if anything changed: the app redraws with its new theme.
     pub fn any(c: Changed) bool {
-        return c.color_scheme or c.accent or c.contrast or c.colors;
+        return c.color_scheme or c.accent or c.contrast or c.still or c.colors;
     }
 };
 
@@ -112,6 +116,10 @@ pub const Key = enum {
     accent,
     /// `contrast`.
     contrast,
+    /// `reduced-motion`.
+    still,
+    /// GNOME's `enable-animations`, which says the same the other way round. Where only GTK's portal answers, nothing else does.
+    animations,
     /// `colors`, RyOS's own.
     colors,
 
@@ -121,13 +129,19 @@ pub const Key = enum {
             .color_scheme => "color-scheme",
             .accent => "accent-color",
             .contrast => "contrast",
+            .still => "reduced-motion",
+            .animations => "enable-animations",
             .colors => "colors",
         };
     }
 
     /// The namespace it lives in.
     pub fn namespace(k: Key) []const u8 {
-        return if (k == .colors) ryokenstein_namespace else appearance_namespace;
+        return switch (k) {
+            .colors => ryokenstein_namespace,
+            .animations => gnome_namespace,
+            else => appearance_namespace,
+        };
     }
 
     fn of(space: []const u8, text: []const u8) ?Key {
@@ -153,6 +167,10 @@ pub const Appearance = struct {
     accent: ?Rgb = null,
     /// The contrast preference.
     contrast: Contrast = .normal,
+    /// The user asked for less motion, or switched animations off.
+    still: bool = false,
+    less_motion: bool = false,
+    no_animations: bool = false,
     /// RyOS's own colours; null on any other desktop. Asked for only with `with_colors`.
     colors: ?Colors = null,
     /// Set it before `start` to ask for `colors` too.
@@ -166,6 +184,7 @@ pub const Appearance = struct {
     /// Subscribes to changes and asks for the current values. False if a message didn't fit.
     pub fn start(a: *Appearance, c: *Conn) bool {
         var ok = bus.addMatch(c, .{ .sender = portal_name, .path = portal_path, .interface = settings_interface, .member = "SettingChanged", .arg0 = appearance_namespace }) != null;
+        ok = bus.addMatch(c, .{ .sender = portal_name, .path = portal_path, .interface = settings_interface, .member = "SettingChanged", .arg0 = gnome_namespace }) != null and ok;
         if (a.with_colors) ok = bus.addMatch(c, .{ .sender = portal_name, .path = portal_path, .interface = settings_interface, .member = "SettingChanged", .arg0 = ryokenstein_namespace }) != null and ok;
         ok = bus.addMatch(c, .{ .sender = bus.bus_name, .interface = bus.bus_name, .member = "NameOwnerChanged", .arg0 = portal_name }) != null and ok;
         ok = a.pending.expectFromBus(bus.getNameOwner(c, portal_name), .owner) and ok;
@@ -263,6 +282,15 @@ pub const Appearance = struct {
         a.owner_len = n;
     }
 
+    /// Keeps the two ways to ask for less motion. True if `still` changed.
+    fn calm(a: *Appearance, less_motion: bool, no_animations: bool) bool {
+        a.less_motion = less_motion;
+        a.no_animations = no_animations;
+        const was = a.still;
+        a.still = less_motion or no_animations;
+        return was != a.still;
+    }
+
     /// Puts the key back to its default.
     fn reset(a: *Appearance, k: Key) Changed {
         var changed: Changed = .{};
@@ -275,6 +303,8 @@ pub const Appearance = struct {
                 changed.contrast = a.contrast != .normal;
                 a.contrast = .normal;
             },
+            .still => changed.still = a.calm(false, a.no_animations),
+            .animations => changed.still = a.calm(a.less_motion, false),
             .accent => {
                 changed.accent = a.accent != null;
                 a.accent = null;
@@ -308,6 +338,16 @@ pub const Appearance = struct {
                 const next: Contrast = if (raw <= 1) @fromBackingInt(raw) else .normal;
                 changed.contrast = next != a.contrast;
                 a.contrast = next;
+            },
+            .still => {
+                const raw = readCount(r, sig) orelse return .{};
+                a.known = true;
+                changed.still = a.calm(raw == 1, a.no_animations);
+            },
+            .animations => {
+                if (!std.mem.eql(u8, sig, "b")) return .{};
+                const on = r.boolean() catch return .{};
+                changed.still = a.calm(a.less_motion, !on);
             },
             .accent => {
                 if (!std.mem.eql(u8, sig, "(ddd)")) return .{};

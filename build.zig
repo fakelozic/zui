@@ -161,6 +161,7 @@ pub fn build(b: *std.Build) void {
         .{ .name = "input", .module = input },
         .{ .name = "motion", .module = motion },
         .{ .name = "ui", .module = ui },
+        .{ .name = "dbus", .module = dbus },
     });
 
     // ── zui: the one module apps import ──────────────────────────────────────────────────────────

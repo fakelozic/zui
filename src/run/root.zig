@@ -39,6 +39,7 @@ const text = @import("text");
 const surface = @import("surface");
 const input = @import("input");
 const ui = @import("ui");
+const Follow = @import("dbus").look.Follow;
 
 /// How `run` opens its window.
 pub fn Options(comptime State: type) type {
@@ -53,7 +54,8 @@ pub fn Options(comptime State: type) type {
         min_size: ?[2]u32 = null,
         /// Draws the screen from the app's state. Called once per build; it must not block.
         view: *const fn (*ui.Ui, *State) void,
-        /// The look; null takes `ZUI_THEME` from the environment (`light` or `dark`), else dark.
+        /// The look. Null follows the desktop, also while the app runs: dark or light, and more contrast. `ZUI_THEME`
+        /// (`light` or `dark`) and `ZUI_CONTRAST` (`more` or `normal`) in the environment say otherwise.
         theme: ?*const ui.Theme = null,
         /// The fonts; null uses the faces zui ships (Inter Medium and Bold). Borrowed, not copied:
         /// they must outlive the window, and the view may move a variable face to another weight
@@ -64,8 +66,8 @@ pub fn Options(comptime State: type) type {
         /// How the edges of letters, symbols and round corners are mixed with what is under them.
         /// `.plain`: as most toolkits do, a little thin for light words on dark.
         tone: draw.Tone = .{},
-        /// Motion and fades (false: reduced motion). The view can change it with `Ui.setMotion`.
-        motion: bool = true,
+        /// Motion and fades (false: reduced motion). Null follows the desktop. The view can change it with `Ui.setMotion`.
+        motion: ?bool = null,
         /// Typing for text targets (`Ui.textTarget`): libxkbcommon is loaded for the person's layout,
         /// dead keys and Compose (`input.Options.compose`), and what they type goes to `Ui.inputText`. Text
         /// fields (`Ui.textField`) need it: it brings them the clipboard too. False (buttons only): keys by position, and the library is never loaded.
@@ -90,22 +92,61 @@ pub const Error = surface.loop.Error || surface.toplevel.Error || input.seat.Err
 /// `state` is the app's own; `options.view` draws it.
 pub fn run(init: std.process.Init, comptime State: type, state: *State, options: Options(State)) !void {
     const environ: os.Environ = .of(init.minimal.environ);
+    const wish: Wish = .of(environ, options.theme != null, options.motion);
+    // Asked first: the desktop answers while the window is made.
+    var desk: Follow = if (wish.whole()) .{} else .init(init.gpa, environ);
+    defer desk.deinit();
     var display: surface.Display = undefined;
     try display.init(environ);
     defer display.deinit();
-    const theme = options.theme orelse themeFrom(environ);
     var with_locale = options;
     if (options.text and options.compose == null) with_locale.compose = .of(environ);
-    try runOn(init.gpa, &display, State, state, with_locale, theme);
+    var r: Runner(State) = undefined;
+    try r.init(init.gpa, &display, state, with_locale, themeFrom(environ));
+    defer r.deinit();
+    desk.settle(@import("dbus").look.limit_ns);
+    r.follow(&desk, wish);
+    var loop = surface.Loop.init(&display.conn);
+    try loop.run(&r);
 }
+
+/// What of the look is settled, whatever the desktop says. What is null follows the desktop.
+pub const Wish = struct {
+    /// The app has a theme of its own.
+    own: bool = false,
+    /// Light, or dark.
+    light: ?bool = null,
+    /// More contrast, or not.
+    strong: ?bool = null,
+    /// Things move, or not.
+    motion: ?bool = null,
+
+    /// What the environment says (`ZUI_THEME`, `ZUI_CONTRAST`), for an app that has its own theme or not.
+    pub fn of(environ: os.Environ, own: bool, motion: ?bool) Wish {
+        return .{
+            .own = own,
+            .light = which(environ.get("ZUI_THEME"), "light", "dark"),
+            .strong = which(environ.get("ZUI_CONTRAST"), "more", "normal"),
+            .motion = motion,
+        };
+    }
+
+    fn which(said: ?[]const u8, yes: []const u8, no: []const u8) ?bool {
+        const s = said orelse return null;
+        return if (std.mem.eql(u8, s, yes)) true else if (std.mem.eql(u8, s, no)) false else null;
+    }
+
+    /// Nothing is left to ask the desktop.
+    pub fn whole(w: Wish) bool {
+        return (w.own or (w.light != null and w.strong != null)) and w.motion != null;
+    }
+};
 
 /// The theme the environment asks for: `ZUI_THEME=light`, or dark for anything else, and `ZUI_CONTRAST=more` for
 /// the stronger one of it.
 pub fn themeFrom(environ: os.Environ) *const ui.Theme {
-    return .of(.{
-        .light = std.mem.eql(u8, environ.get("ZUI_THEME") orelse "", "light"),
-        .strong = std.mem.eql(u8, environ.get("ZUI_CONTRAST") orelse "", "more"),
-    });
+    const w: Wish = .of(environ, false, null);
+    return .of(.{ .light = w.light orelse false, .strong = w.strong orelse false });
 }
 
 /// `run` on a display you already have (the scripted compositor's, in tests), with `theme`
@@ -155,6 +196,8 @@ pub fn Runner(comptime State: type) type {
         smaller: draw.Smaller,
         state: *State,
         view: *const fn (*ui.Ui, *State) void,
+        /// The desktop's look, its place in the loop, and what of it doesn't count: `follow`.
+        desk: ?struct { it: *Follow, slot: ?usize = null, wish: Wish } = null,
         /// The window was asked to close.
         closing: bool = false,
         /// The size and scale the last build was for.
@@ -184,7 +227,7 @@ pub fn Runner(comptime State: type) type {
             };
             errdefer r.cache.deinit();
             r.renderer = .{ .fonts = r.fonts, .cache = &r.cache };
-            r.ui = .init(gpa, .{ .fonts = r.fonts, .theme = options.theme orelse theme, .motion = options.motion });
+            r.ui = .init(gpa, .{ .fonts = r.fonts, .theme = options.theme orelse theme, .motion = options.motion orelse true });
             errdefer r.ui.deinit();
             r.popups = .{ .gpa = gpa, .display = display, .text = r.renderer.textRenderer(), .tone = options.tone };
             // Keys by position are all buttons and focus need (Tab, Enter, Space, Escape), so
@@ -216,6 +259,20 @@ pub fn Runner(comptime State: type) type {
             r.cache.deinit();
             r.smaller.deinit();
             r.* = undefined;
+        }
+
+        /// Looks as the desktop does from now on, but for what is settled in `wish`. `desk` stays where it is, and
+        /// outlives this. `run` does it; an app with its own loop can.
+        pub fn follow(r: *Self, desk: *Follow, wish: Wish) void {
+            r.desk = .{ .it = desk, .wish = wish };
+            r.dress();
+        }
+
+        fn dress(r: *Self) void {
+            const d = &(r.desk orelse return);
+            const now = d.it.now;
+            if (!d.wish.own) r.ui.setTheme(.of(.{ .light = d.wish.light orelse !now.dark, .strong = d.wish.strong orelse now.strong }));
+            r.ui.setMotion(d.wish.motion orelse !now.still);
         }
 
         /// Takes every Wayland message: the display's, the window's, the seat's.
@@ -257,6 +314,11 @@ pub fn Runner(comptime State: type) type {
             defer meter.finish(.update, timer);
             if (r.closing) return loop.stop();
             const now = os.sys.monoNs();
+            if (r.desk) |*d| if (d.it.fd >= 0) {
+                if (d.slot) |i| {
+                    if (loop.ready(i) != 0 and d.it.again()) r.dress();
+                } else d.slot = try loop.add(d.it.fd, std.os.linux.POLL.IN);
+            };
             while (r.seat.repeat(now)) |ev| r.feed(ev);
             r.feedText(now); // the key that ended a dead-key sequence repeats as text alone
             if (r.clipboard) |*c| try c.update(&r.ui, loop, now);

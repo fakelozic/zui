@@ -242,8 +242,17 @@ caret. The shortcuts of a text field come as keys too (`.select_all`, `.copy`, `
 ## Theme
 
 `Theme.dark` (the default) and `Theme.light` give every colour, per kind and per state, plus
-sizes, radii and timings. `zui.run` takes `.theme`; without one it uses `ZUI_THEME=light` or the
-dark theme, and with `ZUI_CONTRAST=more` the stronger one of it.
+sizes, radii and timings. `zui.run` takes `.theme`; without one it follows the desktop, also while the app runs:
+dark or light, and more contrast. So do motion and fades without `.motion`.
+
+| Desktop | Dark or light | Less motion | More contrast |
+|---|---|---|---|
+| KDE | its colour scheme | animation speed at "instant" | it has no such switch |
+| GNOME, and others with a settings portal | the portal's `color-scheme`; light when nobody chose | `reduced-motion`, or GNOME's `enable-animations` off | `contrast` |
+| RyOS | Settings | not yet | Settings |
+
+`ZUI_THEME=light` or `dark`, and `ZUI_CONTRAST=more` or `normal`, in the environment are stronger than the desktop.
+An app that has `.theme` and `.motion` doesn't ask it at all. Glass goes with more contrast: no desktop has a switch for it alone.
 
 `Theme.of` picks by three separate questions, light or dark, more contrast or not, and glass or not, and
 `Ui.setTheme` changes to another theme while the app runs:
@@ -292,8 +301,8 @@ fn themed(ui: *Ui, look: *const Look) void {
   with a line of the background next to it, so it is always seen. For a control you draw yourself, call
   `ui.focusRing(rect, radius)` last.
 
-`zui.run` doesn't ask the desktop itself: `dbus.portal.Appearance` has its colour scheme and contrast
-([D-Bus](dbus.md#following-the-desktops-theme)).
+An app with its own loop follows the desktop with `dbus.look.Follow`, as `zui.run` does
+([D-Bus](dbus.md#looking-like-the-desktop-whichever-it-is)).
 
 Text comes from `.fonts`, or Inter Medium and Bold without it. The fonts are borrowed: keep them
 as long as the window. A theme's `body`, `button` and `heading` each ask for a size and a weight,

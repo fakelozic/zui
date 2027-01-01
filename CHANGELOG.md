@@ -5,6 +5,13 @@ Every change an app might notice, newest first. Breaking changes say how to migr
 
 ## 0.2.0-dev (unreleased)
 
+- The oldest Linux zui promises to run on is 7.0, the one Ubuntu 26.04 came with. It was 6.0. **Migration** — on Debian 13, take the
+  newer kernel from its backports.
+- Apps look as the desktop does, also while they are open: `zui.run` follows dark or light, less motion and more contrast on KDE,
+  GNOME, RyOS and others. `dbus.look.Follow`, for an app's own loop, now asks any desktop but KDE over the portal, and has `strong`.
+  `portal.Appearance` has `still`. **Migration** — an app that should stay dark says `.theme = &zui.ui.Theme.dark`, and one that
+  always moves `.motion = true`. On GNOME and others `Follow` said dark on a light desktop; it says light now. A `switch` over every
+  `portal.Key` has two more, `.still` and `.animations`.
 - `Scroll.shift` keeps what is in sight where it is when rows come in above, and `motion.Track.shift` moves a track with what it
   is counted from. The `files` example shows a list whose rows change places, and how a click always gets the right one. See
   docs/concepts/scrolling.md, "Rows that change places".

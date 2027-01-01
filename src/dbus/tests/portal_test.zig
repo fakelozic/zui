@@ -33,6 +33,7 @@ fn pump(c: *Conn, a: *portal.Appearance) !portal.Changed {
         all.color_scheme = all.color_scheme or ch.color_scheme;
         all.accent = all.accent or ch.accent;
         all.contrast = all.contrast or ch.contrast;
+        all.still = all.still or ch.still;
     }
     return all;
 }
@@ -44,7 +45,8 @@ fn expectRead(member: []const u8, key: []const u8) !wire.Message {
     try testing.expectEqualStrings(portal.portal_name, m.destination);
     try testing.expectEqualStrings(portal.portal_path, m.path);
     var r = m.body();
-    try testing.expectEqualStrings(portal.appearance_namespace, try r.string());
+    const gnome = std.mem.eql(u8, key, "enable-animations");
+    try testing.expectEqualStrings(if (gnome) portal.gnome_namespace else portal.appearance_namespace, try r.string());
     try testing.expectEqualStrings(key, try r.string());
     return m;
 }
@@ -57,6 +59,14 @@ fn replyCount(m: *const wire.Message, value: u32, wrapped: bool) void {
     fake.send(&w);
 }
 
+fn replyAnimations(m: *const wire.Message, on: bool, wrapped: bool) void {
+    var w = fake.replyFrom(portal_owner, m, "v");
+    if (wrapped) w.variant("v");
+    w.variant("b");
+    w.boolean(on);
+    fake.send(&w);
+}
+
 fn replyAccent(m: *const wire.Message, rgb: [3]f64, wrapped: bool) void {
     var w = fake.replyFrom(portal_owner, m, "v");
     if (wrapped) w.variant("v");
@@ -66,7 +76,7 @@ fn replyAccent(m: *const wire.Message, rgb: [3]f64, wrapped: bool) void {
     fake.send(&w);
 }
 
-test "ReadOne gives the scheme, accent and contrast; the rules ask only for the portal" {
+test "ReadOne gives the scheme, accent, contrast and less motion; the rules ask only for the portal" {
     var c: Conn = undefined;
     try start(&c);
     defer fake.stop(&c);
@@ -79,15 +89,20 @@ test "ReadOne gives the scheme, accent and contrast; the rules ask only for the 
     replyAccent(&m, .{ 0.2, 0.4, 0.8 }, false);
     m = try expectRead("ReadOne", "contrast");
     replyCount(&m, 1, false);
+    m = try expectRead("ReadOne", "reduced-motion");
+    replyCount(&m, 1, false);
+    m = try expectRead("ReadOne", "enable-animations");
+    replyAnimations(&m, true, false);
     const changed = try pump(&c, &a);
-    try testing.expect(changed.color_scheme and changed.accent and changed.contrast and changed.any());
+    try testing.expect(changed.color_scheme and changed.accent and changed.contrast and changed.any() and a.still);
     try testing.expect(a.known);
     try testing.expect(a.prefersDark());
     try testing.expectEqual(portal.Contrast.high, a.contrast);
     try testing.expectEqual(@as(f64, 0.4), a.accent.?.g);
     try testing.expectEqualStrings(portal_owner, a.owner().?);
     try testing.expectEqualStrings("type='signal',sender='org.freedesktop.portal.Desktop',interface='org.freedesktop.portal.Settings',member='SettingChanged',path='/org/freedesktop/portal/desktop',arg0='org.freedesktop.appearance'", fake.match(0));
-    try testing.expectEqualStrings("type='signal',sender='org.freedesktop.DBus',interface='org.freedesktop.DBus',member='NameOwnerChanged',arg0='org.freedesktop.portal.Desktop'", fake.match(1));
+    try testing.expectEqualStrings("type='signal',sender='org.freedesktop.portal.Desktop',interface='org.freedesktop.portal.Settings',member='SettingChanged',path='/org/freedesktop/portal/desktop',arg0='org.gnome.desktop.interface'", fake.match(1));
+    try testing.expectEqualStrings("type='signal',sender='org.freedesktop.DBus',interface='org.freedesktop.DBus',member='NameOwnerChanged',arg0='org.freedesktop.portal.Desktop'", fake.match(2));
 }
 
 test "an answer that comes before the portal is known isn't believed" {
@@ -103,7 +118,7 @@ test "an answer that comes before the portal is known isn't believed" {
     forged.uint32(1);
     fake.send(&forged);
     var seen = false;
-    for (0..4) |_| {
+    for (0..5) |_| {
         const got = try fake_bus.nextOf(&c);
         if (std.mem.eql(u8, got.sender, ":1.66")) seen = true;
         if (got.kind == .reply and std.mem.eql(u8, got.sender, bus.bus_name) and std.mem.eql(u8, got.signature, "s")) continue; // held back
@@ -124,8 +139,8 @@ test "an older portal without ReadOne is read with Read, whose value comes wrapp
     defer fake.stop(&c);
     var a: portal.Appearance = .{};
     try testing.expect(a.start(&c));
-    var asks: [3]wire.Message = undefined;
-    for (&asks, [_][]const u8{ "color-scheme", "accent-color", "contrast" }) |*ask, key| ask.* = try expectRead("ReadOne", key);
+    var asks: [5]wire.Message = undefined;
+    for (&asks, [_][]const u8{ "color-scheme", "accent-color", "contrast", "reduced-motion", "enable-animations" }) |*ask, key| ask.* = try expectRead("ReadOne", key);
     // The reads are kept in the fake's buffer; answer each with UnknownMethod.
     for (&asks) |*ask| fake.failFrom(portal_owner, ask, bus.errors.unknown_method, "no ReadOne here");
     _ = try pump(&c, &a);
@@ -135,8 +150,12 @@ test "an older portal without ReadOne is read with Read, whose value comes wrapp
     replyAccent(&m, .{ 1, 0, 0 }, true);
     m = try expectRead("Read", "contrast");
     replyCount(&m, 0, false); // unwrapped answers work too
+    m = try expectRead("Read", "reduced-motion");
+    replyCount(&m, 0, true);
+    m = try expectRead("Read", "enable-animations");
+    replyAnimations(&m, false, true);
     const changed = try pump(&c, &a);
-    try testing.expect(changed.color_scheme and changed.accent and !changed.contrast);
+    try testing.expect(changed.color_scheme and changed.accent and !changed.contrast and a.still);
     try testing.expectEqual(portal.ColorScheme.prefer_light, a.color_scheme);
     try testing.expectEqual(@as(f64, 1), a.accent.?.r);
 }
@@ -148,7 +167,7 @@ test "SettingChanged is followed only from the portal, and only for appearance" 
     var a: portal.Appearance = .{};
     try testing.expect(a.start(&c));
     // Settings the portal doesn't have: defaults stay, nothing changes.
-    for ([_][]const u8{ "color-scheme", "accent-color", "contrast" }) |key| {
+    for ([_][]const u8{ "color-scheme", "accent-color", "contrast", "reduced-motion", "enable-animations" }) |key| {
         const m = try expectRead("ReadOne", key);
         fake.failFrom(portal_owner, &m, portal.not_found, "not set");
     }
@@ -160,7 +179,7 @@ test "SettingChanged is followed only from the portal, and only for appearance" 
     for ([_]Case{
         .{ .sender = ":1.66", .namespace = portal.appearance_namespace, .key = "color-scheme", .value = 1, .counts = false },
         .{ .sender = portal_owner, .namespace = "org.gnome.desktop.interface", .key = "color-scheme", .value = 1, .counts = false },
-        .{ .sender = portal_owner, .namespace = portal.appearance_namespace, .key = "reduced-motion", .value = 1, .counts = false },
+        .{ .sender = portal_owner, .namespace = portal.appearance_namespace, .key = "text-size", .value = 1, .counts = false },
         .{ .sender = portal_owner, .namespace = portal.appearance_namespace, .key = "color-scheme", .value = 1, .counts = true },
         .{ .sender = portal_owner, .namespace = portal.appearance_namespace, .key = "color-scheme", .value = 1, .counts = false }, // the same again
         .{ .sender = portal_owner, .namespace = portal.appearance_namespace, .key = "color-scheme", .value = 7, .counts = true }, // unknown: no preference
@@ -198,13 +217,46 @@ test "SettingChanged is followed only from the portal, and only for appearance" 
     try testing.expect(!(try pump(&c, &a)).any());
 }
 
+test "either way to ask for less motion counts, and both have to be over" {
+    var c: Conn = undefined;
+    try start(&c);
+    defer fake.stop(&c);
+    var a: portal.Appearance = .{};
+    try testing.expect(a.start(&c));
+    for ([_][]const u8{ "color-scheme", "accent-color", "contrast", "reduced-motion", "enable-animations" }) |key| {
+        fake.failFrom(portal_owner, &(try expectRead("ReadOne", key)), portal.not_found, "not set");
+    }
+    _ = try pump(&c, &a);
+    for ([_]struct { portal.Key, bool, bool, bool }{
+        .{ .animations, true, true, true },
+        .{ .still, true, true, false },
+        .{ .animations, false, true, false },
+        .{ .still, false, false, true },
+    }) |case| {
+        const key, const less, const still, const news = case;
+        var s = fake.signal(portal_owner, portal.portal_path, portal.settings_interface, "SettingChanged", "ssv");
+        s.string(key.namespace());
+        s.string(key.name());
+        if (key == .still) {
+            s.variant("u");
+            s.uint32(@intFromBool(less));
+        } else {
+            s.variant("b");
+            s.boolean(!less);
+        }
+        fake.send(&s);
+        try testing.expectEqual(news, (try pump(&c, &a)).still);
+        try testing.expectEqual(still, a.still);
+    }
+}
+
 test "a restarted portal is believed under its new name, and read again" {
     var c: Conn = undefined;
     try start(&c);
     defer fake.stop(&c);
     var a: portal.Appearance = .{};
     try testing.expect(a.start(&c));
-    for ([_][]const u8{ "color-scheme", "accent-color", "contrast" }) |key| {
+    for ([_][]const u8{ "color-scheme", "accent-color", "contrast", "reduced-motion", "enable-animations" }) |key| {
         const m = try expectRead("ReadOne", key);
         replyCount(&m, 0, false);
     }
@@ -252,8 +304,10 @@ test "an old portal's late answer can't undo the new one's, and keys it lacks go
     replyAccent(&accent, .{ 0.2, 0.4, 0.8 }, false);
     const contrast = try expectRead("ReadOne", "contrast");
     replyCount(&contrast, 1, false);
+    replyCount(&(try expectRead("ReadOne", "reduced-motion")), 1, false);
+    replyAnimations(&(try expectRead("ReadOne", "enable-animations")), false, false);
     _ = try pump(&c, &a);
-    try testing.expect(a.accent != null and a.contrast == .high);
+    try testing.expect(a.accent != null and a.contrast == .high and a.still);
     // The portal restarts while its answer about the scheme is still on its way (zui review
     // 2026-12-11, ZUI-10).
     var gone = fake.signal(bus.bus_name, bus.bus_path, bus.bus_name, "NameOwnerChanged", "sss");
@@ -267,14 +321,16 @@ test "an old portal's late answer can't undo the new one's, and keys it lacks go
     w.variant("u");
     w.uint32(2);
     fake.send(&w);
-    // The new portal has no accent and no contrast.
+    // The new portal has nothing else.
     fake.failFrom(":1.21", &(try expectRead("ReadOne", "accent-color")), portal.not_found, "no such key");
     fake.failFrom(":1.21", &(try expectRead("ReadOne", "contrast")), portal.not_found, "no such key");
+    fake.failFrom(":1.21", &(try expectRead("ReadOne", "reduced-motion")), portal.not_found, "no such key");
+    fake.failFrom(":1.21", &(try expectRead("ReadOne", "enable-animations")), portal.not_found, "no such key");
     const changed = try pump(&c, &a);
-    try testing.expect(changed.color_scheme and changed.accent and changed.contrast);
+    try testing.expect(changed.color_scheme and changed.accent and changed.contrast and changed.still);
     try testing.expectEqual(portal.ColorScheme.prefer_light, a.color_scheme);
     try testing.expect(a.accent == null);
-    try testing.expectEqual(portal.Contrast.normal, a.contrast);
+    try testing.expect(a.contrast == .normal and !a.still);
     // The old portal's answer arrives late: it changes nothing.
     replyCount(&scheme, 1, false);
     try testing.expect(!(try pump(&c, &a)).any());
@@ -285,4 +341,5 @@ test "keys have their portal names" {
     try testing.expectEqualStrings("color-scheme", portal.Key.color_scheme.name());
     try testing.expectEqualStrings("accent-color", portal.Key.accent.name());
     try testing.expectEqualStrings("contrast", portal.Key.contrast.name());
+    try testing.expectEqualStrings("reduced-motion", portal.Key.still.name());
 }

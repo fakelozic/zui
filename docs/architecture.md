@@ -37,7 +37,7 @@ integration and GPU rendering.
 | `gpu` | `src/gpu/root.zig` | `os`, `draw`, `text` | Experimental, and used by nothing else yet: `Maker` (a draw list as shapes), `Gate` (the check on them), `Card` (EGL and GLES, loaded at run time), `Painter` and `Link` (the process that paints for every app, and an app's line to it). `tools/painter.zig` is that process |
 | `motion` | `src/motion/root.zig` | (none) | `Track` (springs, flings, tweens), `Part`, `Timeline`, `Keyframes`, `Clock`, `mix`, `Transform` and `Pose`, `Grip`. Pure functions of state and time: no clock, no memory, no drawing |
 | `ui` | `src/ui/root.zig` | `draw`, `text`, `motion` | `Ui` (frames, input, focus, ids and scopes, layout, damage), labels, paragraphs, toggles, segmented controls, sliders, scrolling, menus and tips, buttons (including standalone behaviour in `feel.zig`, for apps with their own renderer), the theme, fades, motion in a view (`Ui.animate` and the rest), drags, the embedded Inter fonts, the headless test harness with `Replay`. No window or platform code, so it ports as it is |
-| `run` | `src/run/root.zig` | `os`, `wl`, `draw`, `text`, `surface`, `input`, `motion`, `ui` | `zui.run`: the Wayland adapter that feeds a `Ui` from the seat and presents its frames, and `Popups`, which shows its menus and tips |
+| `run` | `src/run/root.zig` | `os`, `wl`, `draw`, `text`, `surface`, `input`, `motion`, `ui`, `dbus` | `zui.run`: the Wayland adapter that feeds a `Ui` from the seat and presents its frames, and `Popups`, which shows its menus and tips |
 | `zui` | `src/zui.zig` | all of the above | re-exports each layer: `zui.os`, `zui.wl`, ..., `zui.ui`, `zui.Ui`, `zui.run` |
 
 The drawing, text, UI and run modules also share a [compile-time measurement hook](../src/metrics.zig).

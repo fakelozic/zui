@@ -482,6 +482,45 @@ test "a theme the view changes is the one the window is cleared to, and then not
     try comp.join();
 }
 
+test "the window looks as the desktop does while it is open, but for what is settled" {
+    const Follow = @import("dbus").look.Follow;
+    const dir = try os.private_file.testing_dir.make("zui-run-look");
+    defer os.private_file.testing_dir.removeTree(dir.slice()) catch {};
+    const path = try os.sys.Path.join(&.{ dir.slice(), "kdeglobals" });
+    const light_still = "[Colors:Window]\nBackgroundNormal=239,240,241\n[KDE]\nAnimationDurationFactor=0\n";
+    for ([_]run.Wish{ .{}, .{ .light = false, .strong = true }, .{ .motion = true }, .{ .own = true } }) |wish| {
+        try os.private_file.replace(path.slice(), "");
+        var desk: Follow = .in(dir);
+        defer desk.deinit();
+        var l: Live = undefined;
+        try l.start(.{ .watchdog_ns = 10 * std.time.ns_per_s });
+        defer l.stop();
+        l.r.follow(&desk, wish);
+        try testing.expect(l.r.ui.motion);
+        try testing.expectEqual(ui.Theme.of(.{ .strong = wish.strong orelse false }), l.r.ui.theme);
+        try l.turn(3);
+        const builds = l.r.builds;
+        try os.private_file.replace(path.slice(), light_still);
+        l.loop.wakeAt(0);
+        try l.loop.wait();
+        try l.turn(1);
+        const light = !wish.own and wish.light == null;
+        try testing.expectEqual(ui.Theme.of(.{ .light = light, .strong = wish.strong orelse false }), l.r.ui.theme);
+        try testing.expectEqual(wish.motion orelse false, l.r.ui.motion);
+        try testing.expectEqual(light or wish.motion == null, l.r.builds > builds);
+    }
+}
+
+test "what the environment settles, and when the desktop isn't asked at all" {
+    const block = [_:null]?[*:0]const u8{ "ZUI_THEME=dark", "ZUI_CONTRAST=more" };
+    try testing.expectEqual(run.Wish{ .light = false, .strong = true }, run.Wish.of(.{ .block = &block }, false, null));
+    try testing.expect(run.Wish.of(.{ .block = &block }, false, true).whole());
+    const none = [_:null]?[*:0]const u8{"ZUI_THEME=blue"};
+    const wish: run.Wish = .of(.{ .block = &none }, false, null);
+    try testing.expectEqual(run.Wish{}, wish);
+    try testing.expect(!wish.whole() and !run.Wish.of(.{ .block = &none }, true, null).whole() and run.Wish.of(.{ .block = &none }, true, false).whole());
+}
+
 test "a suspended window builds nothing, gives its spare buffer back, and catches up in one build" {
     const suspended = wl.protocol.xdg_toplevel.State.suspended;
     var l: Live = undefined;
