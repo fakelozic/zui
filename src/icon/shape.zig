@@ -93,6 +93,9 @@ pub const Box = struct {
     }
 };
 
+/// Why a path can't be taken: no memory, or longer than any icon's.
+pub const Failure = error{ OutOfMemory, TooMuch };
+
 /// A path, cut into straight lines so finely that nobody sees it. `draw.pen.svg` draws into it.
 pub const Outline = struct {
     gpa: std.mem.Allocator,
@@ -105,11 +108,13 @@ pub const Outline = struct {
     at: Point = .{ 0, 0 },
     start: Point = .{ 0, 0 },
     open: bool = false,
-    failed: bool = false,
+    failed: ?Failure = null,
 
     /// One contour: where its points begin in `Outline.points`, and how many there are.
     pub const Part = struct { from: u32, len: u32, closed: bool };
     const most_lines = 1024;
+    /// How many points a path may have. The longest of 5,288 real icons has 4,181.
+    const most_points = 1 << 20;
 
     /// Frees it.
     pub fn deinit(o: *Outline) void {
@@ -147,6 +152,7 @@ pub const Outline = struct {
 
     /// A curve to `p`: it leaves towards `b` and arrives from `c`.
     pub fn cubicTo(o: *Outline, b: Point, c: Point, p: Point) void {
+        if (o.failed != null) return;
         o.begin();
         const a = o.at;
         const bend = @max(length(.{ a[0] - 2 * b[0] + c[0], a[1] - 2 * b[1] + c[1] }), length(.{ b[0] - 2 * c[0] + p[0], b[1] - 2 * c[1] + p[1] }));
@@ -162,7 +168,7 @@ pub const Outline = struct {
 
     /// A part of an ellipse to `p`, as `draw.Pen.arcTo`.
     pub fn arcTo(o: *Outline, radii: Point, turn: f32, large: bool, clockwise: bool, p: Point) void {
-        if (o.at[0] == p[0] and o.at[1] == p[1]) return;
+        if (o.failed != null or o.at[0] == p[0] and o.at[1] == p[1]) return;
         const arc = draw.pen.Arc.through(o.at, radii, turn, large, clockwise, p) orelse return o.lineTo(p);
         o.begin();
         const cos = @cos(turn);
@@ -213,9 +219,9 @@ pub const Outline = struct {
     }
 
     /// Call it when all of the path is there.
-    pub fn done(o: *Outline) error{OutOfMemory}!void {
+    pub fn done(o: *Outline) Failure!void {
         o.end(false);
-        if (o.failed) return error.OutOfMemory;
+        if (o.failed) |e| return e;
     }
 
     /// Where all of it is.
@@ -231,10 +237,10 @@ pub const Outline = struct {
     }
 
     fn begin(o: *Outline) void {
-        if (o.open) return;
+        if (o.open or o.failed != null) return;
         o.open = true;
-        o.parts.append(o.gpa, .{ .from = @intCast(o.points.items.len), .len = 0, .closed = false }) catch {
-            o.failed = true;
+        o.parts.append(o.gpa, .{ .from = @intCast(o.points.items.len), .len = 0, .closed = false }) catch |e| {
+            o.failed = e;
         };
         o.start = o.at;
         o.push(o.at, false);
@@ -247,19 +253,24 @@ pub const Outline = struct {
     }
 
     fn push(o: *Outline, p: Point, bend: bool) void {
-        o.points.append(o.gpa, p) catch {
-            o.failed = true;
+        if (o.failed != null) return;
+        if (o.points.items.len == most_points) {
+            o.failed = error.TooMuch;
+            return;
+        }
+        o.points.append(o.gpa, p) catch |e| {
+            o.failed = e;
             return;
         };
-        o.bends.append(o.gpa, bend) catch {
-            o.failed = true;
+        o.bends.append(o.gpa, bend) catch |e| {
+            o.failed = e;
         };
     }
 
     fn end(o: *Outline, closed: bool) void {
         if (!o.open) return;
         o.open = false;
-        if (o.failed) return;
+        if (o.failed != null) return;
         const part = &o.parts.items[o.parts.items.len - 1];
         part.closed = closed;
         // The line back to the start comes by itself: a last point there would be a corner of no length.
@@ -303,12 +314,14 @@ pub const Cover = struct {
     to: Matrix = .{},
     /// Then this: where edges move to, to lie between pixels.
     fit: ?Fit = null,
-    failed: bool = false,
+    failed: ?Failure = null,
 
     /// Both ways across, and how many of the pixels here are one of theirs.
     pub const Fit = struct { x: *const fit.Axis, y: *const fit.Axis, fine: f32 };
     const Edge = struct { x: f32, y0: f32, y1: f32, slope: f32, way: i32 };
     const Live = struct { x: f32, edge: u32, way: i32 };
+    /// How many edges a shape may have.
+    const most_edges = 1 << 20;
     /// The longest side of a picture.
     pub const most_side = 16384;
 
@@ -323,7 +336,7 @@ pub const Cover = struct {
     pub fn clear(c: *Cover, to: Matrix) void {
         c.edges.clearRetainingCapacity();
         c.to = to;
-        c.failed = false;
+        c.failed = null;
     }
 
     /// What is inside `o`.
@@ -352,8 +365,13 @@ pub const Cover = struct {
         if (a[1] == b[1]) return;
         const down = a[1] < b[1];
         const p, const q = if (down) .{ a, b } else .{ b, a };
-        c.edges.append(c.gpa, .{ .x = p[0], .y0 = p[1], .y1 = q[1], .slope = (q[0] - p[0]) / (q[1] - p[1]), .way = if (down) 1 else -1 }) catch {
-            c.failed = true;
+        if (c.failed != null) return;
+        if (c.edges.items.len == most_edges) {
+            c.failed = error.TooMuch;
+            return;
+        }
+        c.edges.append(c.gpa, .{ .x = p[0], .y0 = p[1], .y1 = q[1], .slope = (q[0] - p[0]) / (q[1] - p[1]), .way = if (down) 1 else -1 }) catch |e| {
+            c.failed = e;
         };
     }
 
@@ -364,6 +382,7 @@ pub const Cover = struct {
         var all: f32 = 0;
         for (s.dashes) |d| all += d;
         for (o.parts.items) |p| {
+            if (c.failed != null) return;
             const points = o.points.items[p.from..][0..p.len];
             const bends = o.bends.items[p.from..][0..p.len];
             if (s.dashes.len == 0 or !(all > 0)) c.along(points, bends, p.closed, s) else c.dashed(points, bends, p.closed, s, all);
@@ -417,10 +436,10 @@ pub const Cover = struct {
     }
 
     fn finishDash(c: *Cover, part: *Outline, s: Stroke) void {
-        part.done() catch {
-            c.failed = true;
+        part.done() catch |e| {
+            c.failed = e;
         };
-        if (part.parts.items.len > 0 and !part.failed) c.along(part.points.items, part.bends.items, false, s);
+        if (part.parts.items.len > 0 and part.failed == null) c.along(part.points.items, part.bends.items, false, s);
         part.clear(part.slack);
     }
 
@@ -436,6 +455,7 @@ pub const Cover = struct {
         const n = if (closed) points.len else points.len - 1;
         var before: ?Point = if (closed) direction(points[points.len - 1], points[0]) else null;
         for (0..n) |i| {
+            if (c.failed != null) return;
             const a = points[i];
             const b = points[(i + 1) % points.len];
             const d = direction(a, b) orelse continue;
@@ -513,8 +533,8 @@ pub const Cover = struct {
 
     /// Gives each row of a `width` × `height` picture that the shape is in to `put(ctx, y, x, cover)`: how much is covered from the
     /// pixel `x` on, 0 to 1. Each row is cut by `cuts` lines.
-    pub fn rows(c: *Cover, rule: Rule, width: u32, height: u32, cuts: u32, ctx: anytype, comptime put: fn (@TypeOf(ctx), u32, u32, []const f32) void) error{OutOfMemory}!void {
-        if (c.failed) return error.OutOfMemory;
+    pub fn rows(c: *Cover, rule: Rule, width: u32, height: u32, cuts: u32, ctx: anytype, comptime put: fn (@TypeOf(ctx), u32, u32, []const f32) void) Failure!void {
+        if (c.failed) |e| return e;
         if (c.edges.items.len == 0 or width == 0 or height == 0 or width > most_side or height > most_side) return;
         if (c.row.len < width + 2) {
             c.gpa.free(c.row);
@@ -545,17 +565,27 @@ pub const Cover = struct {
                 while (next < edges.len and edges[next].y0 <= at) : (next += 1)
                     if (edges[next].y1 > at) try c.live.append(c.gpa, .{ .x = 0, .edge = @intCast(next), .way = edges[next].way });
                 var n: usize = 0;
+                var moved: usize = 0;
                 for (c.live.items) |l| {
                     const e = &edges[l.edge];
                     if (e.y1 <= at) continue;
                     // They are nearly in order from the line before.
                     const now: Live = .{ .x = e.x + (at - e.y0) * e.slope, .edge = l.edge, .way = l.way };
                     var i = n;
-                    while (i > 0 and c.live.items[i - 1].x > now.x) : (i -= 1) c.live.items[i] = c.live.items[i - 1];
+                    if (moved <= 8 * c.live.items.len) {
+                        while (i > 0 and c.live.items[i - 1].x > now.x) : (i -= 1) c.live.items[i] = c.live.items[i - 1];
+                        moved += n - i;
+                    }
                     c.live.items[i] = now;
                     n += 1;
                 }
                 c.live.items.len = n;
+                // So many changed places that it is quicker to begin anew.
+                if (moved > 8 * n) std.mem.sortUnstable(Live, c.live.items, {}, struct {
+                    fn before(_: void, a: Live, b: Live) bool {
+                        return a.x < b.x;
+                    }
+                }.before);
                 var round: i32 = 0;
                 var from: f32 = 0;
                 for (c.live.items) |l| {
@@ -596,6 +626,15 @@ pub const Cover = struct {
             put(ctx, @intCast(y), x0, row[x0..x1]);
             @memset(row[x0..@min(x1 + 2, row.len)], 0);
         }
+    }
+
+    /// How many times `rows` comes past an edge, about.
+    pub fn steps(c: *const Cover, height: u32, cuts: u32) u64 {
+        const h: f32 = @floatFromInt(height);
+        const k: f32 = @floatFromInt(cuts);
+        var all: u64 = 0;
+        for (c.edges.items) |e| all += 1 + @as(u64, @intFromFloat(@max(0, std.math.clamp(e.y1, 0, h) - std.math.clamp(e.y0, 0, h)) * k));
+        return all;
     }
 
     fn inside(rule: Rule, round: i32) bool {

@@ -100,4 +100,5 @@ On an i7-10700F, in milliseconds (less is better; a screen with 120 pictures a s
 
 For hundreds at once, such as all installed apps, give a thread of your own its own `Icons`, and show each as it comes.
 
-A file can't crash the app or hold it up: what is broken is left out, and what would take too long is no icon.
+A file isn't trusted, because somebody else made it. What is broken in it is left out. And each picture has a budget of work: a file that wants more, as one
+made to do harm does, is no icon (`error.TooMuch`). It is refused after 0.25 s at the longest up to 64 pixels, and after 3 s at 512. The dearest of 5,288 real icons needs half of it.

@@ -12,6 +12,7 @@ const draw = @import("draw");
 const shape = @import("shape.zig");
 const svg = @import("svg.zig");
 const fit = @import("fit.zig");
+const Work = @import("work.zig").Work;
 
 const Color = draw.Color;
 const Matrix = shape.Matrix;
@@ -66,22 +67,37 @@ pub const Error = error{ OutOfMemory, TooMuch };
 /// The largest side of a picture.
 pub const most_side = 4096;
 const most_deep = 48;
-const most_things = 50_000;
 
 /// Paints `d` into `out`, `width` × `height` pixels of ARGB with the colours multiplied by the alpha: what `draw.list.Image` takes. As
 /// large as fits, in the middle, and nothing around it. `gpa` is for the work: nothing of it stays.
 pub fn paint(gpa: std.mem.Allocator, d: *const Drawing, out: []u32, width: u32, height: u32, options: Options) Error!void {
+    if (width > most_side or height > most_side) return error.TooMuch;
+    var work: Work = .{ .left = budget(width, height) };
+    return within(gpa, d, out, width, height, options, &work);
+}
+
+/// What an icon of this size may cost: twice what the dearest of 5,288 real ones does at 512 pixels (Akonadi's, 2 January 2027), and seven
+/// times at 64. So a file made to be slow holds an app up for a quarter of a second at the sizes of a list, and three seconds at 512.
+fn budget(width: u32, height: u32) u64 {
+    const fine = fineness(@max(width, height));
+    return @max(@as(u64, 2000) * width * height * fine * fine, 1 << 27);
+}
+
+/// How many times as fine it is painted. Where a pixel is small beside the whole, seams are as thin, and painting more would only
+/// take longer.
+fn fineness(side: u32) u32 {
+    return if (side <= 32) 4 else if (side <= 512) 2 else 1;
+}
+
+fn within(gpa: std.mem.Allocator, d: *const Drawing, out: []u32, width: u32, height: u32, options: Options, work: *Work) Error!void {
     std.debug.assert(out.len >= @as(usize, width) * height);
     @memset(out[0 .. @as(usize, width) * height], 0);
     if (width == 0 or height == 0) return;
-    if (width > most_side or height > most_side) return error.TooMuch;
     const side = @max(width, height);
-    // Where a pixel is small beside the whole, seams are as thin, and painting more would only take longer.
-    const fine: u32 = if (side <= 32) 4 else if (side <= 512) 2 else 1;
-    var p: Painter = .{ .gpa = gpa, .d = d, .w = width * fine, .h = height * fine, .fine = fine, .options = options, .cover = .{ .gpa = gpa }, .outline = .{ .gpa = gpa } };
+    const fine = fineness(side);
+    var p: Painter = .{ .gpa = gpa, .d = d, .w = width * fine, .h = height * fine, .fine = fine, .work = work, .options = options, .cover = .{ .gpa = gpa }, .outline = .{ .gpa = gpa } };
     defer p.cover.deinit();
     defer p.outline.deinit();
-    p.left = @as(u64, 400) * @max(@as(u64, p.w) * p.h, 1 << 18);
     const whole = if (fine == 1) out[0 .. @as(usize, width) * height] else try p.layer();
     defer if (fine > 1) gpa.free(whole);
     const m = viewport(d.get(0, .preserveAspectRatio), d.view, .{ 0, 0, @floatFromInt(p.w), @floatFromInt(p.h) });
@@ -194,22 +210,24 @@ const Painter = struct {
     cover: shape.Cover,
     outline: shape.Outline,
     root: Matrix = .{},
+    /// How many things were painted, to tell whether one was.
     things: u32 = 0,
-    /// How many pixels may still be touched: a file made to be slow ends here.
-    left: u64 = 0,
+    /// What it may still cost: a file made to be slow ends here.
+    work: *Work,
     /// While the icon is only looked through: where its edges are noted.
     looks: ?*[2]fit.Axis = null,
 
     fn layer(p: *Painter) Error![]u32 {
-        try p.spend(@as(u64, p.w) * p.h);
+        // It is emptied, and later gone through once.
+        try p.work.spend(@as(u64, 2) * p.w * p.h);
         const l = try p.gpa.alloc(u32, @as(usize, p.w) * p.h);
         @memset(l, 0);
         return l;
     }
 
-    fn spend(p: *Painter, n: u64) Error!void {
-        if (n > p.left) return error.TooMuch;
-        p.left -= n;
+    /// Pays for reading what is said about the thing `i`.
+    fn visit(p: *Painter, i: u32) Error!void {
+        try p.work.spend(200 + 2 * @as(u64, p.d.nodes[i].bytes));
     }
 
     // ── what a thing says about its look ─────────────────────────────────────────────────────────
@@ -248,15 +266,16 @@ const Painter = struct {
     }
 
     fn inkOf(p: *const Painter, v: []const u8, was: Ink) Ink {
-        const s = std.mem.trim(u8, v, " \t\r\n");
-        if (std.mem.startsWith(u8, s, "url(")) {
+        var s = std.mem.trim(u8, v, " \t\r\n");
+        while (std.mem.startsWith(u8, s, "url(")) {
             if (p.d.target(s)) |node| switch (p.d.nodes[node].tag) {
                 .linearGradient, .radialGradient => return .{ .from = .{ .node = node } },
                 else => {},
             };
             const end = std.mem.findScalar(u8, s, ')') orelse return .none;
-            const other = std.mem.trim(u8, s[end + 1 ..], " ");
-            return if (other.len == 0) .none else p.inkOf(other, was);
+            // What to do without it.
+            s = std.mem.trim(u8, s[end + 1 ..], " \t\r\n");
+            if (s.len == 0) return .none;
         }
         if (std.mem.eql(u8, s, "none")) return .none;
         if (std.ascii.eqlIgnoreCase(s, "currentColor")) return .current;
@@ -265,15 +284,22 @@ const Painter = struct {
     }
 
     /// The look that the thing `i` has where it stands in the file, whoever points at it.
-    fn styleAt(p: *const Painter, i: u32) Style {
-        var s: Style = .{};
-        var at: u32 = 0;
-        while (true) {
-            s = p.inherit(s, at);
-            if (at == i) return s;
-            at += 1;
-            while (p.d.nodes[at].end <= i) at = p.d.nodes[at].end;
+    fn styleAt(p: *Painter, i: u32) Error!Style {
+        var way: [svg.most_deep + 1]u32 = undefined;
+        var n: usize = 0;
+        var at = i;
+        while (true) : (at = p.d.nodes[at].up) {
+            try p.visit(at);
+            way[n] = at;
+            n += 1;
+            if (at == 0) break;
         }
+        var s: Style = .{};
+        while (n > 0) {
+            n -= 1;
+            s = p.inherit(s, way[n]);
+        }
+        return s;
     }
 
     // ── the tree ─────────────────────────────────────────────────────────────────────────────────
@@ -292,14 +318,15 @@ const Painter = struct {
     fn thing(p: *Painter, i: u32, s: State) Error!void {
         const d = p.d;
         const tag = d.nodes[i].tag;
+        try p.work.spend(1);
         switch (tag) {
             .svg, .g, .a, .@"switch", .use, .path, .rect, .circle, .ellipse, .line, .polyline, .polygon, .image => {},
             else => return,
         }
+        try p.visit(i);
         if (d.get(i, .display)) |v| if (std.mem.eql(u8, v, "none")) return;
         if (s.deep >= most_deep) return;
         p.things += 1;
-        if (p.things > most_things) return error.TooMuch;
         const style = p.inherit(s.style, i);
         const m = if (d.get(i, .transform)) |t| s.m.of(svg.matrixOf(t)) else s.m;
         if (m.back() == null) return;
@@ -313,7 +340,7 @@ const Painter = struct {
         var now = s.with(m, style);
         if (p.looks != null) {
             now.seen *= opacity;
-            if (clip) |c| try p.inside(c, .{ .m = m, .style = p.styleAt(c), .into = &.{}, .only_shape = true, .deep = s.deep + 1, .seen = now.seen / 2 });
+            if (clip) |c| try p.inside(c, .{ .m = m, .style = try p.styleAt(c), .into = &.{}, .only_shape = true, .deep = s.deep + 1, .seen = now.seen / 2 });
             return p.draws(i, now, 1);
         }
         var mine: ?[]u8 = null;
@@ -337,7 +364,7 @@ const Painter = struct {
         on.clip = null;
         try p.draws(i, on, 1);
         if (filter) |f| {
-            p.filtered(f, i, m, sheet, &on.style) catch |e| switch (e) {
+            p.filtered(f, i, m, sheet) catch |e| switch (e) {
                 // What it does isn't known here: the thing itself is better than nothing.
                 error.Unknown => {},
                 else => |known| return known,
@@ -350,7 +377,7 @@ const Painter = struct {
             if (d.get(k, .maskContentUnits)) |u| if (std.mem.eql(u8, u, "objectBoundingBox")) {
                 at = m.of(boxMatrix(try p.boxOf(i, .{}, 0)) orelse return);
             };
-            try p.inside(k, .{ .m = at, .style = p.styleAt(k), .into = hides, .deep = s.deep + 1 });
+            try p.inside(k, .{ .m = at, .style = try p.styleAt(k), .into = hides, .deep = s.deep + 1 });
             const by_alpha = if (d.get(k, .@"mask-type")) |t| std.mem.eql(u8, t, "alpha") else false;
             const area = try p.region(k, .maskUnits, i, m);
             for (sheet, hides, 0..) |*v, h, n| if (v.* != 0) {
@@ -385,7 +412,10 @@ const Painter = struct {
                 if (t <= i and i < d.nodes[t].end) return;
                 const m = s.m.of(.{ .e = d.length(i, .x, d.view[2]) orelse 0, .f = d.length(i, .y, d.view[3]) orelse 0 });
                 switch (d.nodes[t].tag) {
-                    .symbol, .svg => try p.inside(t, s.with(m.of(p.placed(t, i)), p.inherit(s.style, t))),
+                    .symbol, .svg => {
+                        try p.visit(t);
+                        try p.inside(t, s.with(m.of(p.placed(t, i)), p.inherit(s.style, t)));
+                    },
                     else => try p.thing(t, s.with(m, s.style)),
                 }
             },
@@ -419,7 +449,11 @@ const Painter = struct {
         const w = d.view[2];
         const h = d.view[3];
         switch (d.nodes[i].tag) {
-            .path => draw.pen.svg(o, d.get(i, .d) orelse return false) catch {},
+            .path => {
+                const words = d.get(i, .d) orelse return false;
+                try p.work.spend(4 * @as(u64, words.len));
+                draw.pen.svg(o, words) catch {};
+            },
             .rect => {
                 const rw = d.length(i, .width, w) orelse 0;
                 const rh = d.length(i, .height, h) orelse 0;
@@ -440,7 +474,9 @@ const Painter = struct {
                 o.lineTo(.{ d.length(i, .x2, w) orelse 0, d.length(i, .y2, h) orelse 0 });
             },
             .polyline, .polygon => |tag| {
-                var r: draw.pen.Reader = .{ .d = d.get(i, .points) orelse return false };
+                const words = d.get(i, .points) orelse return false;
+                try p.work.spend(4 * @as(u64, words.len));
+                var r: draw.pen.Reader = .{ .d = words };
                 var first = true;
                 while (true) {
                     const x = r.number() catch break;
@@ -453,6 +489,7 @@ const Painter = struct {
             else => return false,
         }
         try o.done();
+        try p.work.spend(8 * o.points.items.len);
         return o.points.items.len > 0;
     }
 
@@ -515,7 +552,7 @@ const Painter = struct {
             const points = o.points.items[part.from..][0..part.len];
             const bends = o.bends.items[part.from..][0..part.len];
             if (points.len < 2) continue;
-            try p.spend(points.len);
+            try p.work.spend(4 * points.len);
             // Which way round it goes says on which side of an edge the shape is.
             var around: f32 = 0;
             if (r == 0) {
@@ -561,9 +598,11 @@ const Painter = struct {
     }
 
     fn runs(p: *Painter, rule: shape.Cover.Rule, brush: *Brush) Error!void {
-        try p.spend(p.cover.edges.items.len);
-        try p.cover.rows(rule, p.w, p.h, @max(16 / p.fine, 4), brush, Brush.put);
-        try p.spend(brush.touched);
+        const cuts = @max(16 / p.fine, 4);
+        // To make them and to put them in order, and then each time a row comes past one.
+        try p.work.spend(64 * p.cover.edges.items.len + 4 * p.cover.steps(p.h, cuts));
+        try p.cover.rows(rule, p.w, p.h, cuts, brush, Brush.put);
+        try p.work.spend(brush.touched);
     }
 
     const Brush = struct {
@@ -730,14 +769,22 @@ const Painter = struct {
 
     fn gradient(p: *Painter, i: u32, m: Matrix, opacity: f32, box: Box) Error!?How {
         const d = p.d;
+        // All it is asked for below is asked of those it builds on too.
+        var base: ?u32 = i;
+        for (0..8) |_| {
+            try p.visit(base orelse break);
+            base = d.target(d.get(base.?, .href) orelse break);
+        }
         var stops: std.ArrayList(struct { f32, Color }) = .empty;
         defer stops.deinit(p.gpa);
         var from = i;
         for (0..8) |_| {
+            try p.work.spend(d.nodes[from].end - from);
             var c = from + 1;
             while (c < d.nodes[from].end) : (c = d.nodes[c].end) if (d.nodes[c].tag == .stop) {
+                try p.visit(c);
                 var color: Color = .black;
-                if (d.get(c, .@"stop-color")) |v| color = svg.colorOf(v) orelse if (std.ascii.eqlIgnoreCase(v, "currentColor")) p.styleAt(c).color orelse p.options.color else .black;
+                if (d.get(c, .@"stop-color")) |v| color = svg.colorOf(v) orelse if (std.ascii.eqlIgnoreCase(v, "currentColor")) (try p.styleAt(c)).color orelse p.options.color else .black;
                 if (d.get(c, .@"stop-opacity")) |v| color.a *= svg.part(v) orelse 1;
                 const before = if (stops.items.len > 0) stops.items[stops.items.len - 1][0] else 0;
                 try stops.append(p.gpa, .{ @max(if (d.get(c, .offset)) |v| svg.part(v) orelse 0 else 0, before), color });
@@ -782,6 +829,7 @@ const Painter = struct {
         }
         const back = to.back() orelse return .{ .plain = .{ .color = fromPx(pxOf(last, opacity)) } };
         g.to = .{ narrow(back.a), narrow(back.b), narrow(back.c), narrow(back.d), narrow(back.e), narrow(back.f) };
+        try p.work.spend(4096);
         const steps = try p.gpa.alloc(u32, 1024);
         var k: usize = 0;
         for (steps, 0..) |*v, n| {
@@ -857,6 +905,7 @@ const Painter = struct {
         const n = base.decode(bytes, data) catch return;
         var pic = draw.png.decodeUpTo(p.gpa, bytes[0..n], 2048) catch |e| return if (e == error.OutOfMemory) error.OutOfMemory else {};
         defer pic.deinit(p.gpa);
+        try p.work.spend(4 * @as(u64, data.len) + @as(u64, pic.width) * pic.height);
         const w: f32 = @floatFromInt(pic.width);
         const h: f32 = @floatFromInt(pic.height);
         const into = viewport(d.get(i, .preserveAspectRatio), .{ 0, 0, w, h }, .{
@@ -872,7 +921,7 @@ const Painter = struct {
         p.cover.fill(&p.outline);
         const to: [6]f32 = .{ narrow(back.a), narrow(back.b), narrow(back.c), narrow(back.d), narrow(back.e), narrow(back.f) };
         const dense: u32 = @intFromFloat(std.math.clamp(@ceil(back.most()), 1, 16));
-        try p.spend(@as(u64, p.w) * p.h * dense * dense / 4);
+        try p.work.spend(@as(u64, p.w) * p.h * dense * dense / 4);
         var brush: Brush = .{ .p = p, .s = &s, .how = if (s.only_shape) .{ .plain = .{ .color = 0xffffffff } } else .{ .picture = .{ .to = to, .pic = &pic, .opacity = opacity, .n = dense } } };
         try p.runs(.any, &brush);
     }
@@ -888,7 +937,7 @@ const Painter = struct {
         if (p.d.get(c, .transform)) |t| at = at.of(svg.matrixOf(t));
         const sheet = try p.layer();
         defer p.gpa.free(sheet);
-        if (deep < most_deep) try p.inside(c, .{ .m = at, .style = p.styleAt(c), .into = sheet, .only_shape = true, .deep = deep + 1 });
+        if (deep < most_deep) try p.inside(c, .{ .m = at, .style = try p.styleAt(c), .into = sheet, .only_shape = true, .deep = deep + 1 });
         var also: ?[]u8 = null;
         defer if (also) |a| p.gpa.free(a);
         if (deep < most_deep) if (p.pointed(c, .@"clip-path", .clipPath)) |k| if (k != c) {
@@ -908,8 +957,7 @@ const Painter = struct {
         var b: Box = .{};
         const d = p.d;
         if (deep >= most_deep) return b;
-        p.things += 1;
-        if (p.things > most_things) return error.TooMuch;
+        try p.visit(i);
         switch (d.nodes[i].tag) {
             .g, .a, .svg, .@"switch", .symbol => {
                 var c = i + 1;
@@ -968,33 +1016,44 @@ const Painter = struct {
     }
 
     /// Does to `sheet` what the filter `f` says.
-    fn filtered(p: *Painter, f: u32, i: u32, m: Matrix, sheet: []u32, style: *const Style) (Error || error{Unknown})!void {
-        _ = style;
+    fn filtered(p: *Painter, f: u32, i: u32, m: Matrix, sheet: []u32) (Error || error{Unknown})!void {
         const d = p.d;
+        try p.work.spend(d.nodes[f].end - f);
         // Everything must be known first: half a filter is worse than none.
         var c = f + 1;
         var count: usize = 0;
         while (c < d.nodes[f].end) : (c = d.nodes[c].end) switch (d.nodes[c].tag) {
-            .feGaussianBlur, .feColorMatrix, .feFlood, .feOffset, .feComposite, .feBlend, .feMerge => count += 1,
+            .feGaussianBlur, .feColorMatrix, .feFlood, .feOffset, .feComposite, .feBlend, .feMerge => {
+                count += 1;
+                if (count > 32) return error.Unknown;
+            },
             else => return error.Unknown,
         };
         if (count == 0) return @memset(sheet, 0);
-        if (count > 32) return error.Unknown;
         const area = try p.region(f, .filterUnits, i, m);
         var arena: std.heap.ArenaAllocator = .init(p.gpa);
         defer arena.deinit();
         const a = arena.allocator();
-        const source = try a.alloc(Px, sheet.len);
-        for (source, sheet, 0..) |*o, v, n| o.* = if (area.holds(n, p.w)) toPx(v) else @splat(0);
+        // All of it happens in the filter's own area: what is outside is nothing, before it and after.
+        const w = area.x1 - @min(area.x0, area.x1);
+        const h = area.y1 - @min(area.y0, area.y1);
+        const size = @as(usize, w) * h;
+        if (size == 0) return @memset(sheet, 0);
+        const source = try a.alloc(Px, size);
+        for (0..h) |y| for (source[y * w ..][0..w], sheet[(area.y0 + y) * p.w + area.x0 ..][0..w]) |*o, v| {
+            o.* = toPx(v);
+        };
+        var alpha: ?[]Px = null;
         var results: [32]struct { []const u8, []Px } = undefined;
         var n: usize = 0;
         c = f + 1;
         while (c < d.nodes[f].end) : (c = d.nodes[c].end) {
-            try p.spend(4 * sheet.len);
+            try p.visit(c);
             const last = if (n > 0) results[n - 1][1] else source;
-            const in = try input(d, a, d.get(c, .in), source, results[0..n], last);
+            const in = try p.input(a, d.get(c, .in), source, &alpha, results[0..n], last);
             const plain = if (d.get(c, .@"color-interpolation-filters") orelse d.get(f, .@"color-interpolation-filters")) |v| std.mem.eql(u8, v, "sRGB") else false;
-            const out = try a.alloc(Px, sheet.len);
+            try p.work.spend(@as(u64, if (plain or d.nodes[c].tag == .feOffset or d.nodes[c].tag == .feFlood) 16 else 64) * size);
+            const out = try a.alloc(Px, size);
             switch (d.nodes[c].tag) {
                 .feFlood => {
                     var color: Color = .black;
@@ -1008,9 +1067,9 @@ const Painter = struct {
                     const dx: i64 = @intFromFloat(@round(o[0] - zero[0]));
                     const dy: i64 = @intFromFloat(@round(o[1] - zero[1]));
                     for (out, 0..) |*v, at| {
-                        const x = @as(i64, @intCast(at % p.w)) - dx;
-                        const y = @as(i64, @intCast(at / p.w)) - dy;
-                        v.* = if (x >= 0 and y >= 0 and x < p.w and y < p.h) in[@intCast(y * p.w + x)] else @splat(0);
+                        const x = @as(i64, @intCast(at % w)) - dx;
+                        const y = @as(i64, @intCast(at / w)) - dy;
+                        v.* = if (x >= 0 and y >= 0 and x < w and y < h) in[@intCast(y * w + x)] else @splat(0);
                     }
                 },
                 .feGaussianBlur => {
@@ -1023,9 +1082,9 @@ const Painter = struct {
                     };
                     const sx = @max(v[0], 0) * narrow(@sqrt(m.a * m.a + m.b * m.b));
                     const sy = @max(v[1], 0) * narrow(@sqrt(m.c * m.c + m.d * m.d));
-                    const line = try a.alloc(Px, @max(p.w, p.h));
-                    if (sx > 0) for (0..p.h) |y| blur(out, y * p.w, 1, p.w, sx, line);
-                    if (sy > 0) for (0..p.w) |x| blur(out, x, p.w, p.h, sy, line);
+                    const line = try a.alloc(Px, @max(w, h));
+                    if (sx > 0) for (0..h) |y| blur(out, y * w, 1, w, sx, line);
+                    if (sy > 0) for (0..w) |x| blur(out, x, w, h, sy, line);
                     if (!plain) for (out) |*o| {
                         o.* = curve(o.*, encoded);
                     };
@@ -1042,7 +1101,7 @@ const Painter = struct {
                     }
                 },
                 .feComposite, .feBlend => |tag| {
-                    const under = try input(d, a, d.get(c, .in2), source, results[0..n], last);
+                    const under = try p.input(a, d.get(c, .in2), source, &alpha, results[0..n], last);
                     const mode: Mode = if (tag == .feBlend) std.meta.stringToEnum(Mode, d.get(c, .mode) orelse "normal") orelse return error.Unknown else .normal;
                     const op: Operator = if (tag == .feComposite) std.meta.stringToEnum(Operator, d.get(c, .operator) orelse "over") orelse return error.Unknown else .over;
                     var k: [4]f32 = undefined;
@@ -1072,7 +1131,9 @@ const Painter = struct {
                     @memset(out, @splat(0));
                     var k = c + 1;
                     while (k < d.nodes[c].end) : (k = d.nodes[k].end) if (d.nodes[k].tag == .feMergeNode) {
-                        for (out, try input(d, a, d.get(k, .in), source, results[0..n], last)) |*o, v| o.* = over(v, o.*);
+                        try p.visit(k);
+                        try p.work.spend(2 * size);
+                        for (out, try p.input(a, d.get(k, .in), source, &alpha, results[0..n], last)) |*o, v| o.* = over(v, o.*);
                     };
                 },
                 else => unreachable,
@@ -1080,16 +1141,22 @@ const Painter = struct {
             results[n] = .{ d.get(c, .result) orelse "", out };
             n += 1;
         }
-        for (sheet, results[n - 1][1], 0..) |*o, v, at| o.* = if (area.holds(at, p.w)) fromPx(v) else 0;
+        @memset(sheet, 0);
+        for (0..h) |y| for (sheet[(area.y0 + y) * p.w + area.x0 ..][0..w], results[n - 1][1][y * w ..][0..w]) |*o, v| {
+            o.* = fromPx(v);
+        };
     }
 
-    fn input(d: *const Drawing, a: std.mem.Allocator, name: ?[]const u8, source: []Px, results: anytype, last: []Px) Error![]Px {
-        _ = d;
+    /// What a step of a filter begins with. `alpha` is the shape alone, made when it is first asked for.
+    fn input(p: *Painter, a: std.mem.Allocator, name: ?[]const u8, source: []Px, alpha: *?[]Px, results: anytype, last: []Px) Error![]Px {
         const want = name orelse return last;
         if (std.mem.eql(u8, want, "SourceGraphic")) return source;
         if (std.mem.eql(u8, want, "SourceAlpha")) {
+            if (alpha.*) |made| return made;
+            try p.work.spend(4 * source.len);
             const out = try a.alloc(Px, source.len);
             for (out, source) |*o, v| o.* = .{ 0, 0, 0, v[3] };
+            alpha.* = out;
             return out;
         }
         var k = results.len;
@@ -1426,6 +1493,74 @@ test "a file made to be slow ends" {
     defer d.deinit();
     var out: [64]u32 = undefined;
     try testing.expectError(error.TooMuch, paint(testing.allocator, &d, &out, 8, 8, .{}));
+}
+
+/// `head`, then `each` so many times, then `tail`.
+fn repeated(head: []const u8, each: []const u8, n: usize, tail: []const u8) ![]u8 {
+    const s = try testing.allocator.alloc(u8, head.len + each.len * n + tail.len);
+    @memcpy(s[0..head.len], head);
+    for (0..n) |i| @memcpy(s[head.len + i * each.len ..][0..each.len], each);
+    @memcpy(s[s.len - tail.len ..], tail);
+    return s;
+}
+
+test "whatever is gone through again is paid for again: small work for one, and a thousand are refused" {
+    const gpa = testing.allocator;
+    const px = try gpa.alloc(u8, 300 * 300 * 4);
+    defer gpa.free(px);
+    @memset(px, 0);
+    const png = try draw.png.encode(gpa, 300, 300, px);
+    defer gpa.free(png);
+    const b64 = try gpa.alloc(u8, std.base64.standard.Encoder.calcSize(png.len));
+    defer gpa.free(b64);
+    _ = std.base64.standard.Encoder.encode(b64, png);
+
+    const use = "<use href='#p'/>";
+    for ([_]struct { []const u8, []const u8, usize, []const u8, []const u8 }{
+        // A long path that paints nothing, one of tall edges, a picture far outside, and a gradient of many colours.
+        .{ "<svg viewBox='0 0 16 16'><defs><path id='p' fill='none' d='M0 0", "h1 ", 800, "'/></defs>", use },
+        .{ "<svg viewBox='0 0 16 16'><defs><path id='p' d='", "M1 0V16M9 0V16", 300, "'/></defs>", use },
+        .{ "<svg viewBox='0 0 16 16'><defs><image id='p' x='99' href='data:image/png;base64,", b64, 1, "'/></defs>", use },
+        .{ "<svg viewBox='0 0 16 16'><linearGradient id='g'>", "<stop offset='.5' stop-color='red'/>", 300, "</linearGradient>", "<path fill='url(#g)' d='M0 0h1v1z'/>" },
+        // The look of what a clip is in, and the words of a thing that isn't shown.
+        .{ "<svg viewBox='0 0 16 16'><g fill='", " ", 3000, "'><clipPath id='c'/></g>", "<g clip-path='url(#c)'/>" },
+        .{ "<svg viewBox='0 0 16 16'><defs><g id='p' display='none' transform='", " ", 3000, "'/></defs>", use },
+    }, 0..) |case, which| {
+        errdefer std.debug.print("case {d}\n", .{which});
+        const head = try repeated(case[0], case[1], case[2], case[3]);
+        defer gpa.free(head);
+        var out: [16 * 16]u32 = undefined;
+        for ([_]usize{ 1, 1000 }) |n| {
+            const text = try repeated(head, case[4], n, "</svg>");
+            defer gpa.free(text);
+            var d: Drawing = try .read(gpa, text);
+            defer d.deinit();
+            var work: Work = .{ .left = 1 << 22 };
+            try testing.expectEqual(if (n == 1) {} else error.TooMuch, within(gpa, &d, &out, 16, 16, .{}, &work));
+        }
+    }
+}
+
+test "a file made to take all memory is refused before it has much" {
+    const gpa = testing.allocator;
+    for ([_]struct { []const u8, []const u8, usize, []const u8 }{
+        .{ "<svg viewBox='0 0 16 16'><path d='M0 0", "c9e5 0 0 9e5 1 1", 2_000, "'/></svg>" },
+        .{ "<svg viewBox='0 0 16 16'><path stroke='red' stroke-width='900' stroke-linecap='round' d='M0 0", "z", 20_000, "'/></svg>" },
+        .{ "<svg viewBox='0 0 16 16'><filter id='f'><feMerge>", "<feMergeNode in='SourceAlpha'/>", 20_000, "</feMerge></filter><path filter='url(#f)' d='M0 0h16v16z'/></svg>" },
+    }) |case| {
+        const text = try repeated(case[0], case[1], case[2], case[3]);
+        defer gpa.free(text);
+        var out: [16 * 16]u32 = undefined;
+        var d: Drawing = try .read(gpa, text);
+        defer d.deinit();
+        try testing.expectError(error.TooMuch, paint(gpa, &d, &out, 16, 16, .{}));
+    }
+}
+
+test "a colour after many that aren't there is found, however many they are" {
+    const text = try repeated("<svg viewBox='0 0 1 1'><path d='M0 0h1v1h-1z' fill='", "url()", 200_000, "red'/></svg>");
+    defer testing.allocator.free(text);
+    try testing.expectEqual(@as(u32, 0xffff0000), (try drawn(1, text, .{}))[0]);
 }
 
 test "no memory at any moment is only an error" {

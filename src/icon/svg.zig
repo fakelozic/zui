@@ -10,6 +10,7 @@ const std = @import("std");
 const draw = @import("draw");
 const xml = @import("xml.zig");
 const shape = @import("shape.zig");
+const Work = @import("work.zig").Work;
 
 const Color = draw.Color;
 const Matrix = shape.Matrix;
@@ -25,9 +26,13 @@ pub const Node = struct {
     tag: Tag,
     /// One past its last descendant.
     end: u32 = 0,
-    /// What is said about it: a part of `Drawing.said`. The last word on a thing counts.
+    /// What it is in. The first thing is in itself.
+    up: u32 = 0,
+    /// What is said about it: a part of `Drawing.said`, each key once.
     from: u32,
     len: u32 = 0,
+    /// How many bytes all of that is: what it costs to go through it.
+    bytes: u32 = 0,
 };
 
 /// What is wrong with a file.
@@ -42,7 +47,8 @@ pub const Error = error{
 /// The largest file that is read.
 pub const most_bytes = 4 << 20;
 const most_nodes = 50_000;
-const most_deep = 200;
+/// How deep things may lie in each other.
+pub const most_deep = 200;
 
 /// An icon's file, read.
 pub const Drawing = struct {
@@ -77,15 +83,10 @@ pub const Drawing = struct {
         d.* = undefined;
     }
 
-    /// The last word on `key` of the thing `i`.
+    /// What the thing `i` says about `key`.
     pub fn get(d: *const Drawing, i: u32, key: Key) ?[]const u8 {
         const n = &d.nodes[i];
-        var k = n.len;
-        while (k > 0) {
-            k -= 1;
-            const s = &d.said[n.from + k];
-            if (s.key == key) return s.value;
-        }
+        for (d.said[n.from..][0..n.len]) |*s| if (s.key == key) return s.value;
         return null;
     }
 
@@ -130,6 +131,8 @@ const Builder = struct {
     r: xml.Reader,
     nodes: std.ArrayList(Node) = .empty,
     said: std.ArrayList(Drawing.Said) = .empty,
+    /// Every byte that is gone through once more than it stands in the file, or kept once more.
+    work: Work = .{ .left = 4 * most_bytes },
     /// The rules of `<style>`: a class, and what it says.
     rules: std.ArrayList(struct { class: []const u8, body: []const u8 }) = .empty,
 
@@ -157,7 +160,7 @@ const Builder = struct {
                 }
                 if (b.nodes.items.len >= most_nodes) return error.TooMuch;
                 const i: u32 = @intCast(b.nodes.items.len);
-                try b.nodes.append(b.a, .{ .tag = tag, .from = @intCast(b.said.items.len) });
+                try b.nodes.append(b.a, .{ .tag = tag, .up = if (deep > 0) stack[deep - 1] else 0, .from = @intCast(b.said.items.len) });
                 try b.say(i, o.inside);
                 b.nodes.items[i].end = i + 1;
                 if (tag == .other) {
@@ -172,10 +175,12 @@ const Builder = struct {
             .close => |name| {
                 if (deep == 0) continue;
                 // One that closes nothing that is open is passed over.
+                const tag = tagOf(name);
+                if (tag == .other) continue;
                 var k = deep;
                 while (k > 0) {
                     k -= 1;
-                    if (b.nodes.items[stack[k]].tag == tagOf(name)) {
+                    if (b.nodes.items[stack[k]].tag == tag) {
                         for (stack[k..deep]) |i| b.nodes.items[i].end = @intCast(b.nodes.items.len);
                         deep = k;
                         break;
@@ -247,42 +252,62 @@ const Builder = struct {
             }
             const key = keyOf(kv[0]) orelse continue;
             const value = try b.plain(kv[1]);
-            try b.add(key, value);
+            try b.add(i, key, value);
             if (key == .class) class = value;
             if (key == .id and value.len > 0) {
                 const got = try b.d.ids.getOrPut(b.a, value);
                 if (!got.found_existing) got.value_ptr.* = i;
             }
         }
-        if (class) |names| if (b.rules.items.len > 0) for (b.rules.items) |rule| {
-            var each = std.mem.tokenizeAny(u8, names, space);
-            while (each.next()) |name| if (std.mem.eql(u8, name, rule.class)) try b.words(rule.body);
+        if (class) |names| if (b.rules.items.len > 0) {
+            try b.work.spend(b.rules.items.len * (1 + names.len / 4));
+            for (b.rules.items) |rule| {
+                var each = std.mem.tokenizeAny(u8, names, space);
+                while (each.next()) |name| if (std.mem.eql(u8, name, rule.class)) try b.words(i, rule.body);
+            }
         };
-        if (style) |s| try b.words(s);
-        b.nodes.items[i].len = @intCast(b.said.items.len - b.nodes.items[i].from);
+        if (style) |s| try b.words(i, s);
     }
 
-    fn add(b: *Builder, key: Key, value: []const u8) Error!void {
+    /// The last word on a thing counts, and only that is kept.
+    fn add(b: *Builder, i: u32, key: Key, value: []const u8) Error!void {
+        const node = &b.nodes.items[i];
+        const long: u32 = @intCast(value.len);
+        for (b.said.items[node.from..]) |*s| if (s.key == key) {
+            node.bytes -= @intCast(s.value.len);
+            node.bytes += long;
+            s.value = value;
+            return;
+        };
         if (b.said.items.len >= 8 * most_nodes) return error.TooMuch;
         try b.said.append(b.a, .{ .key = key, .value = value });
+        node.len += 1;
+        node.bytes += long;
     }
 
     /// `fill:#fff; stroke:none`
-    fn words(b: *Builder, s: []const u8) Error!void {
+    fn words(b: *Builder, i: u32, s: []const u8) Error!void {
+        try b.work.spend(s.len);
         var all_words = std.mem.splitScalar(u8, s, ';');
         while (all_words.next()) |word| {
             const colon = std.mem.findScalar(u8, word, ':') orelse continue;
             const key = keyOf(std.mem.trim(u8, word[0..colon], space)) orelse continue;
             var value = std.mem.trim(u8, word[colon + 1 ..], space);
             if (std.mem.cutSuffix(u8, value, "!important")) |v| value = std.mem.trimEnd(u8, v, space);
-            try b.add(key, value);
+            try b.add(i, key, value);
         }
     }
 
     fn plain(b: *Builder, raw: []const u8) Error![]const u8 {
         if (std.mem.findScalar(u8, raw, '&') == null) return raw;
-        const buf = try b.a.alloc(u8, raw.len * 2 + b.r.names.len + 64);
-        return b.r.plain(raw, buf) orelse error.TooMuch;
+        // Each name is looked for among all of them, from the first on.
+        try b.work.spend(std.mem.countScalar(u8, raw, '&') * (b.r.names.len / 4));
+        const gpa = b.d.arena.child_allocator;
+        const buf = try gpa.alloc(u8, raw.len * 2 + b.r.names.len + 64);
+        defer gpa.free(buf);
+        const s = b.r.plain(raw, buf) orelse return error.TooMuch;
+        try b.work.spend(s.len);
+        return b.a.dupe(u8, s);
     }
 
     /// The part that is shown, and how big the file says it is.
@@ -550,6 +575,43 @@ test "a packed file is read, and one that is broken isn't" {
     defer d.deinit();
     try testing.expectEqual([2]f32{ 7, 9 }, d.size);
     try testing.expectError(error.NotSvg, Drawing.read(testing.allocator, out.written()[0..20]));
+}
+
+test "names for text and rules that are read again and again end it" {
+    const gpa = testing.allocator;
+    var all: std.ArrayList(u8) = .empty;
+    defer all.deinit(gpa);
+    // Many names, the one that is used the last of them, and used often.
+    try all.appendSlice(gpa, "<!DOCTYPE svg [");
+    for (0..4000) |_| try all.appendSlice(gpa, "<!ENTITY b 'b'>");
+    try all.appendSlice(gpa, "<!ENTITY a 'e'>]><svg viewBox='0 0 1 1'><g class='");
+    for (0..4000) |_| try all.appendSlice(gpa, "&a;");
+    try all.appendSlice(gpa, "'/></svg>");
+    try testing.expectError(error.TooMuch, Drawing.read(gpa, all.items));
+    // One long piece of text with a name, in many places.
+    all.clearRetainingCapacity();
+    try all.appendSlice(gpa, "<!DOCTYPE svg [<!ENTITY a '");
+    try all.appendNTimes(gpa, 'x', 20_000);
+    try all.appendSlice(gpa, "'>]><svg viewBox='0 0 1 1'>");
+    for (0..2000) |_| try all.appendSlice(gpa, "<g id='&a;'/>");
+    try all.appendSlice(gpa, "</svg>");
+    try testing.expectError(error.TooMuch, Drawing.read(gpa, all.items));
+    // One long rule with a thousand names.
+    all.clearRetainingCapacity();
+    try all.appendSlice(gpa, "<svg viewBox='0 0 1 1'><style>.a");
+    for (0..1000) |_| try all.appendSlice(gpa, ",.a");
+    try all.appendSlice(gpa, "{");
+    for (0..5000) |_| try all.appendSlice(gpa, ";q:q");
+    try all.appendSlice(gpa, "}</style><g class='a'/></svg>");
+    try testing.expectError(error.TooMuch, Drawing.read(gpa, all.items));
+}
+
+test "what is said twice about a thing is kept once, the last" {
+    var d: Drawing = try .read(testing.allocator, "<svg viewBox='0 0 1 1'><style>.a{fill:red;fill:blue}</style><g class='a' fill='lime' style='fill:#123;fill:#456'><g/></g></svg>");
+    defer d.deinit();
+    try testing.expectEqualStrings("#456", d.get(2, .fill).?);
+    try testing.expectEqual(@as(u32, 2), d.nodes[2].len);
+    try testing.expectEqual(@as(u32, 2), d.nodes[3].up);
 }
 
 test "a file too deep, or cut anywhere, harms nothing" {

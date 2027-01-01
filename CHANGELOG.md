@@ -17,6 +17,11 @@ After the preview v0.0.1 comes 0.5.0.
   nothing; what isn't a number stays an error.
 - **Fixed:** a press that came while another was still held (a release that got lost, or two mice) left a text field pulling its words along by itself, a picture after
   another and never at rest. What was held is told now that it is over, whatever it is. A field narrower than its own margins comes to rest too.
+- **Fixed:** an icon file made to do harm could end the app (`url()` two hundred thousand times), hold it up for minutes, or take gigabytes. Everything that is gone through
+  again is paid for again now (`src/icon/work.zig`), and such a file is refused. **Icons with soft shadows are painted faster**: a filter works on its own part of the
+  picture and not on all of it.
+  At 512 pixels Kiten's takes 0.6 s (4.2 before, and was then refused), KFind's 0.5 (2.8), htop's 0.06 (1.1); 5,280 of 5,288 real icons
+  look the same to the last bit, the others differ where nobody sees it. **Migration** — `Outline.done` and `Cover.rows` may say `TooMuch` besides `OutOfMemory`.
 - **A corner inside a corner has the same space all the way round.** A menu and its lit row, a segmented control and its choice, a control and its focus ring.
   New for your own: `draw.corner.inside` and `draw.corner.around`. Only for circles is the inner radius "the outer one less the gap", as it was here for
   every curve. For this, menus and dialogs are rounder (`Menu.radius` 18, was 11), and so are the track of a segmented control and the focus ring.
