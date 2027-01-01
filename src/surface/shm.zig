@@ -55,7 +55,7 @@ pub const Pool = struct {
     memory: []align(std.heap.page_size_min) u8 = &.{},
     /// The `wl_shm_pool`, to cut buffers of another size from the same memory; 0 when there is none.
     id: u32 = 0,
-    /// How far apart the buffers lie, in bytes: at least one's size.
+    /// How far apart the buffers lie, in bytes: at least one's size, and whole pages, so none shares one with its neighbour.
     slot: usize = 0,
     /// How much of each slot has been drawn on, in bytes: more than one's size after the window shrank.
     drawn: [max_buffers]usize = @splat(0),
@@ -91,8 +91,6 @@ pub const Pool = struct {
         if (width == 0 or height == 0 or count == 0 or count > max_buffers) return error.BadSize;
         const stride = std.math.mul(u32, width, 4) catch return error.BadSize;
         const one = std.math.mul(u32, stride, height) catch return error.BadSize;
-        const total = std.math.mul(u32, one, count) catch return error.BadSize;
-        if (total > std.math.maxInt(i32)) return error.BadSize;
         if (pool.recut(c, width, height, format, count, one)) |done| {
             if (done) return;
         } else |err| {
@@ -100,8 +98,10 @@ pub const Pool = struct {
             return err;
         }
         // It grew before and grows again: room for more of that. Pages nobody draws on cost nothing.
-        const roomy = std.mem.alignForward(usize, one + one / 2, std.heap.pageSize());
-        const slot = if (pool.count > 0 and one > pool.slot and roomy * count <= std.math.maxInt(i32)) roomy else one;
+        const page = std.heap.pageSize();
+        const roomy = std.mem.alignForward(usize, one + one / 2, page);
+        const slot = if (pool.count > 0 and one > pool.slot and roomy * count <= std.math.maxInt(i32)) roomy else std.mem.alignForward(usize, one, page);
+        if (slot * count > std.math.maxInt(i32)) return error.BadSize;
         pool.deinit(c);
 
         const all = slot * count;
@@ -169,8 +169,7 @@ pub const Pool = struct {
         for (pool.buffers[0..pool.count], pool.drawn[0..pool.count], 0..) |b, *drawn, i| {
             if (b.old or drawn.* <= one) continue;
             const start = std.mem.alignForward(usize, i * pool.slot + one, page);
-            // The next slot may begin inside this one's last page.
-            const end = std.mem.alignBackward(usize, i * pool.slot + drawn.*, page);
+            const end = std.mem.alignForward(usize, i * pool.slot + drawn.*, page);
             drawn.* = one;
             if (start < end) _ = linux.madvise(pool.memory[start..].ptr, end - start, linux.MADV.REMOVE);
         }
@@ -306,8 +305,7 @@ pub const Pool = struct {
     }
 
     /// Gives back the memory of every spare buffer: drawn on, released by the compositor, not the
-    /// one shown last and not being drawn. Each is drawn whole when next used. Only pages wholly
-    /// inside a buffer go, as neighbours can share one. `prepare` fills one again. Returns the bytes given back.
+    /// one shown last and not being drawn. Each is drawn whole when next used. `prepare` fills one again. Returns the bytes given back.
     pub fn reclaim(pool: *Pool) usize {
         var bytes: usize = 0;
         for (0..pool.count) |i| {
@@ -323,16 +321,12 @@ pub const Pool = struct {
         return bytes;
     }
 
-    /// The whole pages inside buffer `i`, when it is one `reclaim` may empty.
+    /// The pages of buffer `i`, when it is one `reclaim` may empty.
     fn spare(pool: *const Pool, i: u8) ?[]align(std.heap.page_size_min) u8 {
         if (pool.buffers[i].busy or pool.drawn[i] == 0 or pool.drawing == i or pool.last_shown == i) return null;
-        // The kernel's page size, which can be larger than the target's smallest (arm64: 4 to 64 KiB).
-        const page = std.heap.pageSize();
-        const one = pool.size();
-        const start = std.mem.alignForward(usize, i * pool.slot, page);
         // All it ever drew on, when it was larger.
-        const end = std.mem.alignBackward(usize, i * pool.slot + @max(one, pool.drawn[i]), page);
-        return if (start < end) @alignCast(pool.memory[start..end]) else null;
+        const end = std.mem.alignForward(usize, @max(pool.size(), pool.drawn[i]), std.heap.pageSize());
+        return @alignCast(pool.memory[i * pool.slot ..][0..end]);
     }
 
     /// Marks buffer `index` as attached: it stays busy until the compositor releases it.
@@ -368,8 +362,8 @@ test "a pool's buffers are made, released by id, and caught up by age" {
     try std.testing.expect(pool.fits(8, 4, .argb8888));
     try std.testing.expect(!pool.fits(8, 4, .xrgb8888));
     try std.testing.expectEqual(@as(usize, 32), pool.pixels(1).len);
-    // The two buffers lie one after the other in one mapping.
-    try std.testing.expectEqual(@intFromPtr(pool.pixels(0).ptr) + 32 * 4, @intFromPtr(pool.pixels(1).ptr));
+    // The two buffers lie in one mapping, each on pages of its own.
+    try std.testing.expectEqual(@intFromPtr(pool.pixels(0).ptr) + std.heap.pageSize(), @intFromPtr(pool.pixels(1).ptr));
 
     const first = pool.acquire().?;
     const whole = pool.take(first, &.{});
@@ -421,7 +415,7 @@ fn resident(memory: []align(std.heap.page_size_min) const u8) !usize {
     return count;
 }
 
-test "reclaim empties only whole pages of spare buffers, at odd sizes, and never a busy, shown or drawn one" {
+test "reclaim empties spare buffers, at odd sizes, and never a busy, shown or drawn one" {
     const page = std.heap.pageSize();
     var c: wl.Conn = .{ .fd = -1 };
     defer c.deinit();
@@ -443,14 +437,11 @@ test "reclaim empties only whole pages of spare buffers, at odd sizes, and never
         pool.drawing = 1;
         const full = try resident(pool.memory);
 
-        const one = @as(usize, size[0]) * size[1] * 4;
-        const start = std.mem.alignForward(usize, 2 * one, page);
-        const end = std.mem.alignBackward(usize, 3 * one, page);
-        const expected = if (end > start) end - start else 0;
-        try std.testing.expectEqual(expected > 0, pool.reclaimable());
+        const expected = std.mem.alignForward(usize, @as(usize, size[0]) * size[1] * 4, page);
+        try std.testing.expect(pool.reclaimable());
         try std.testing.expectEqual(expected, pool.reclaim());
         try std.testing.expectEqual(full - expected / page, try resident(pool.memory));
-        // The others keep every pixel, also in the pages they share with the emptied one.
+        // The others keep every pixel.
         for ([_]u8{ 0, 1, 3 }) |i| {
             for (pool.pixels(i)) |v| try std.testing.expectEqual(0xff000001 + @as(u32, i), v);
             try std.testing.expect(!pool.age.fresh[i]);
@@ -458,13 +449,13 @@ test "reclaim empties only whole pages of spare buffers, at odd sizes, and never
         // Emptied once: nothing more to do until it has been drawn and shown again.
         try std.testing.expect(!pool.reclaimable());
         try std.testing.expectEqual(@as(usize, 0), pool.reclaim());
-        try std.testing.expectEqual(expected > 0, pool.age.fresh[2]);
-        if (expected > 0) try std.testing.expectEqual(@as(u64, size[0]) * size[1], pool.ready(2).area());
+        try std.testing.expect(pool.age.fresh[2]);
+        try std.testing.expectEqual(@as(u64, size[0]) * size[1], pool.ready(2).area());
 
         // Shown, a buffer is no longer being drawn; another one shown makes it spare in turn.
         pool.shown(1, &.{});
         try std.testing.expect(pool.drawing == null and pool.last_shown == 1);
-        try std.testing.expectEqual(expected > 0, pool.reclaimable()); // 3 now
+        try std.testing.expect(pool.reclaimable()); // 3 now
     }
 }
 
@@ -539,7 +530,7 @@ test "a pool refuses sizes the protocol can't carry" {
 }
 
 test "trim gives back what a larger size drew on, and nothing that is in use" {
-    const slot = 200 * 200 * 4;
+    const slot = std.mem.alignForward(usize, 200 * 200 * 4, std.heap.pageSize());
     const fd = try os.sys.sharedMemory("trim", slot * 2);
     defer os.sys.close(fd);
     const memory = try os.sys.mapShared(fd, slot * 2);
