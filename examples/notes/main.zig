@@ -1,5 +1,6 @@
 //! notes: what an app asks, says and shows while it works. Two pages behind tabs; a note that is thrown away can be taken
-//! back from a short message, and throwing all of them away is asked first; the backup shows how far it is.
+//! back from a short message, and throwing all of them away is asked first; the backup shows how far it is. The window has a
+//! bar of its own, the same on every desktop.
 //!
 //! `zig build examples` builds it into zig-out/bin/notes. See docs/concepts/asking-and-telling.md.
 
@@ -31,6 +32,8 @@ pub fn main(init: std.process.Init) !void {
         .app_id = "io.github.fakelozic.notes",
         .title = "Notes",
         .size = .{ 480, 400 },
+        .min_size = .{ 320, 300 },
+        .bar = parts.windowBar,
         .view = view,
     });
 }
@@ -164,6 +167,27 @@ test "the backup looks, copies and is done, and rests then" {
     h.advance(3000 * ms);
     try h.calm(view, &s);
     try testing.expect(!h.ui.needsFrame());
+}
+
+/// The window as `zui.run` draws it, with its bar.
+fn whole(ui: *zui.Ui, s: *State) void {
+    ui.setWindow(.{ .title = "Notes" });
+    parts.windowBar(ui);
+    view(ui, s);
+}
+
+test "how the window looks with its bar, with the mouse on a button, and while it asks" {
+    for ([_]zui.ui.Theme{ .dark, .light }, [_][]const u8{ "dark", "light" }) |theme, name| for ([_]bool{ false, true }) |asks| {
+        var h: Harness = undefined;
+        try h.init(testing.allocator, .{ .size = .{ 480, 436 }, .theme = theme, .scale = .whole(2) });
+        defer h.deinit();
+        var s: State = .{ .asking = asks };
+        try h.calm(whole, &s);
+        h.move(430, 18);
+        try h.calm(whole, &s);
+        var buf: [64]u8 = undefined;
+        try h.expectGolden(try std.fmt.bufPrint(&buf, "example-notes-{s}-bar{s}-2x", .{ name, if (asks) "-asks" else "" }));
+    };
 }
 
 test "how it looks when it says, asks and works" {

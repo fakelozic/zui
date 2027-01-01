@@ -6,6 +6,11 @@ After the preview v0.0.1 comes 0.5.0.
 
 ## 0.5.0-dev (unreleased)
 
+- **A bar for the window**, for GNOME, which draws none, or to look the same everywhere: `.bar = zui.parts.windowBar` in `zui.run`. It
+  moves the window, has the desktop's own menu, and its buttons are where the person has them in KDE or GNOME. The bricks under it:
+  `Ui.window`, `Ui.askWindow`, `Ui.windowGrip`, `Ui.keepUsable`, and `WindowButtons.layout`. `run.Options.frame` says who draws the frame. See
+  docs/concepts/surfaces.md and the `notes` example. **Migration** — `look.Follow.in` has a second argument, `false`, and a `switch` over
+  `portal.Key` has one more, `.buttons`.
 - **The middle button pastes** what was picked last in any app into a text field, and what is picked there can be pasted elsewhere.
   Never a password, and only where the person has it switched on. An app that draws its own text has `Clipboard.pick` and
   `Clipboard.pastePicked`, and `dbus.look.Look.middle_paste` is the desktop's switch. `run.Options.middle_paste` decides it for one app.

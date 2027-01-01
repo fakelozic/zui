@@ -477,6 +477,29 @@ app.glass = true;
   takes none, so every click goes to what is below. **`setOpaqueRegion`** lets the compositor
   skip what is behind. Both apply at the next commit.
 
+## A bar drawn by the app
+
+GNOME draws no title bar: there a window that brings none can't be moved with the mouse. With `zui.run` one line is enough:
+
+```zig
+try zui.run(init, State, &state, .{ .title = "Notes", .bar = zui.parts.windowBar, .view = view });
+```
+
+The app then has the same bar on every desktop, and the view begins below it. Dragging the bar moves the window, a double click makes
+it as large as the screen and back, the right button opens the desktop's own menu for windows, and the edges resize. Its corners are
+round while it floats. The buttons are where the person has them: KDE's and GNOME's setting is read, and followed while the app runs.
+GNOME shows only the button to close from the start. In a window that asks something (`parts.dialog`) the bar can still be used.
+
+- **`.frame = .desktop`** beside it leaves the bar to the desktop, and draws it only where there would be none.
+- **A name that changes, or more in the bar:** give `.frame = .own` in place of `.bar`, and call `parts.windowBarWith(ui, .{ .title = … })`
+  first in the view, outside any `flex`.
+- **A bar of your own look:** `src/parts/window_bar.zig` is made from four bricks. `Ui.window` says how the window is and where the
+  buttons go, `Ui.windowGrip` is what one takes hold of it by, `Ui.windowButtons` are the buttons, and `Ui.askWindow` asks the window
+  to do something. `Ui.keepUsable` keeps what was built so far usable while a dialog is open.
+- **No shadow.** The window has a thin line around it. A desktop that draws the edges of its windows itself (`Display.frames`) does it here too.
+
+An app with its own loop calls `Ui.setWindow` before it builds and `Ui.takeWindowAsk` after, and does the rest with `Chrome`:
+
 ## A window without a title bar
 
 `Chrome` is what a window needs when the app draws all of it: round corners cut from what the app

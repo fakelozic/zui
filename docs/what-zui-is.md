@@ -18,7 +18,7 @@ that needs two places is split: zui gets the block, the desktop or the app gets 
 | | **Bricks** | **Ready parts** |
 |---|---|---|
 | Where | `src/ui` and all layers below it | `src/parts`, `zui.parts` |
-| What | windows, drawing, letters, motion; a button, a switch, a slider, a text field, a menu, tabs, a progress bar, a list that scrolls | a dropdown, a row of a settings page, a dialog, a short message with Undo |
+| What | windows, drawing, letters, motion; a button, a switch, a slider, a text field, a menu, tabs, a progress bar, a list that scrolls | a dropdown, a row of a settings page, a dialog, a short message with Undo, the bar of a window |
 | How one is used | `ui.button("Save", .{})` | `zui.parts.dropdown(ui, "Font", &s.font, &fonts, .{})` |
 | Made from | nothing above it | bricks that every app can use too |
 | If it doesn't fit | give the brick an option, if others need it as well | copy the file into your app and change it |

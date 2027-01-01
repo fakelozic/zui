@@ -227,6 +227,9 @@ var look: dbus.look.Follow = .init(gpa, environ, .{ .own = .{
 } });
 ```
 
+With `.buttons = true` it also reads where the person has the buttons of windows, in KDE or in GNOME: `look.now.buttons`, for
+`ui.ButtonLayout.parse`.
+
 `look.ours` says whether this is that desktop, and `look.now.own.slice()` has the setting's numbers (an `au`, up to 16). What they
 mean is between the desktop and its apps. Where the look is chosen in the desktop's settings, leave the app's own switch for
 light and dark away.

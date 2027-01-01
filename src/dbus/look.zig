@@ -9,6 +9,9 @@
 //!   Where the file names no colour (nobody has chosen one yet, or a Flatpak can't see it), KDE is asked over the portal too.
 //!   The file is also what is read where there is no session bus. Without it, or without the colour in it, the desktop counts as dark.
 //!
+//! For a window that draws its own bar `Options.buttons` asks where the person has the buttons of windows: GNOME's `button-layout`,
+//! or what KDE keeps in `kwinrc`.
+//!
 //! An app that belongs to one desktop can name it, with a setting that only that one has (`portal.Own`): see `Options.own`. KDE's
 //! programs leave their file on other desktops too, so there it is never asked.
 //!
@@ -32,6 +35,9 @@ pub const Look = struct {
     strong: bool = false,
     /// The middle button pastes the words picked last in any app. Only GNOME's setting says no here: KDE then doesn't offer them.
     middle_paste: bool = true,
+    /// Which buttons windows have, and where, as GNOME writes it, whoever said it: "close:minimize,maximize". For
+    /// `ui.ButtonLayout.parse`. Null: nobody said, or `Options.buttons` didn't ask.
+    buttons: ?portal.Words = null,
     /// What `Options.own` asked for; empty anywhere else.
     own: portal.Numbers = .{},
 };
@@ -40,6 +46,8 @@ pub const Look = struct {
 pub const Options = struct {
     /// A setting beside the standard ones, for apps that belong to the desktop that has it.
     own: ?portal.Own = null,
+    /// Ask for `Look.buttons`.
+    buttons: bool = false,
 };
 
 /// How long `settle` usually waits. The portal answers in a few ms; only the first app after the login may
@@ -47,6 +55,8 @@ pub const Options = struct {
 pub const limit_ns: u64 = 150 * std.time.ns_per_ms;
 
 const file_name = "kdeglobals";
+/// Where KDE's window program keeps its own settings.
+const windows_file = "kwinrc";
 
 /// Follows the desktop's look.
 ///
@@ -68,6 +78,9 @@ pub const Follow = struct {
     folder: ?sys.Path = null,
     /// `kdeglobals` names the colour of windows.
     named: bool = false,
+    /// `Options.buttons`, and what KDE's file said of them, for when all else comes over the portal.
+    asks_buttons: bool = false,
+    filed: ?portal.Words = null,
     line: ?*Line = null,
 
     /// Looks at the desktop. KDE's file is read at once; over the portal the answer comes with `settle`, or `again`.
@@ -76,26 +89,27 @@ pub const Follow = struct {
         const ours = own != null;
         var file: Follow = .{};
         if (env.onDesktop("KDE") and !ours) {
-            file = inConfig(env);
+            file = inConfig(env, options.buttons);
             if (file.named) return file;
         }
-        const f = overPortal(gpa, env, own);
+        var f = overPortal(gpa, env, own, options.buttons);
+        f.filed = file.now.buttons;
         // On a desktop of its own KDE's file was left by KDE's programs. Elsewhere it is better than nothing.
         if (ours or f.line != null) {
             file.deinit();
             return f;
         }
-        return if (file.folder != null) file else inConfig(env);
+        return if (file.folder != null) file else inConfig(env, options.buttons);
     }
 
-    fn inConfig(env: sys.Environ) Follow {
+    fn inConfig(env: sys.Environ, buttons: bool) Follow {
         const folder: ?sys.Path = if (env.folder("XDG_CONFIG_HOME")) |c| sys.Path.join(&.{c}) catch null else if (env.folder("HOME")) |h| sys.Path.join(&.{ h, ".config" }) catch null else null;
-        return in(folder orelse return .{});
+        return in(folder orelse return .{}, buttons);
     }
 
-    /// Reads and watches the `kdeglobals` in `folder`.
-    pub fn in(folder: sys.Path) Follow {
-        var f: Follow = .{ .folder = folder };
+    /// Reads and watches the `kdeglobals` in `folder`, and with `buttons` the `kwinrc`.
+    pub fn in(folder: sys.Path, buttons: bool) Follow {
+        var f: Follow = .{ .folder = folder, .asks_buttons = buttons };
         // Watched before it is read, so a change in between isn't missed.
         if (sys.check(linux.inotify_init1(linux.IN.NONBLOCK | linux.IN.CLOEXEC))) |fd| {
             f.fd = @intCast(fd);
@@ -107,7 +121,7 @@ pub const Follow = struct {
         return f;
     }
 
-    fn overPortal(gpa: std.mem.Allocator, env: sys.Environ, own: ?portal.Own) Follow {
+    fn overPortal(gpa: std.mem.Allocator, env: sys.Environ, own: ?portal.Own, buttons: bool) Follow {
         var f: Follow = .{ .ours = own != null };
         const line = Line.open(gpa) catch return f;
         line.conn.connectSession(env) catch {
@@ -115,6 +129,7 @@ pub const Follow = struct {
             return f;
         };
         line.appearance.asks = own;
+        line.appearance.asks_buttons = buttons;
         f.take(line);
         return f;
     }
@@ -173,7 +188,7 @@ pub const Follow = struct {
             const a = &l.appearance;
             // A desktop of its own always says which. Where nobody answers it stays dark.
             const light = a.color_scheme == .prefer_light or (!f.ours and a.known and a.color_scheme == .no_preference);
-            f.now = .{ .dark = !light, .still = a.still, .strong = a.contrast == .high, .middle_paste = a.middle_paste, .own = a.own };
+            f.now = .{ .dark = !light, .still = a.still, .strong = a.contrast == .high, .middle_paste = a.middle_paste, .buttons = a.buttons orelse f.filed, .own = a.own };
         } else if (f.folder != null) {
             var buf: [4096]u8 align(8) = undefined;
             while ((sys.read(f.fd, &buf) catch 0) > 0) {}
@@ -183,21 +198,29 @@ pub const Follow = struct {
     }
 
     fn read(f: *Follow) Look {
-        f.named = false;
-        const path = sys.Path.join(&.{ f.folder.?.slice(), file_name }) catch return .{};
-        const fd = sys.open(path.z(), .{ .CLOEXEC = true }, 0) catch return .{};
-        defer sys.close(fd);
-        // 64 KiB is far more than it ever holds.
+        // 64 KiB is far more than they ever hold.
         var buf: [64 << 10]u8 = undefined;
+        const said = parse(wordsIn(f.folder.?, file_name, &buf));
+        f.named = said.dark != null;
+        return .{
+            .dark = said.dark orelse true,
+            .still = said.still,
+            .buttons = if (f.asks_buttons) kdeButtons(wordsIn(f.folder.?, windows_file, &buf)) else null,
+        };
+    }
+
+    /// What a file holds; nothing if it isn't there.
+    fn wordsIn(folder: sys.Path, name: []const u8, buf: []u8) []const u8 {
+        const path = sys.Path.join(&.{ folder.slice(), name }) catch return "";
+        const fd = sys.open(path.z(), .{ .CLOEXEC = true }, 0) catch return "";
+        defer sys.close(fd);
         var n: usize = 0;
         while (n < buf.len) {
-            const got = sys.read(fd, buf[n..]) catch return .{};
+            const got = sys.read(fd, buf[n..]) catch return "";
             if (got == 0) break;
             n += got;
         }
-        const said = parse(buf[0..n]);
-        f.named = said.dark != null;
-        return .{ .dark = said.dark orelse true, .still = said.still };
+        return buf[0..n];
     }
 };
 
@@ -246,24 +269,66 @@ pub const Said = struct {
     still: bool = false,
 };
 
+/// The settings of one of KDE's files, in order.
+const Settings = struct {
+    lines: std.mem.TokenIterator(u8, .scalar),
+    section: []const u8 = "",
+
+    const One = struct { section: []const u8, key: []const u8, value: []const u8 };
+
+    fn of(words: []const u8) Settings {
+        return .{ .lines = std.mem.tokenizeScalar(u8, words, '\n') };
+    }
+
+    fn next(s: *Settings) ?One {
+        while (s.lines.next()) |raw| {
+            const line = std.mem.trim(u8, raw, " \t\r");
+            if (line.len >= 2 and line[0] == '[' and line[line.len - 1] == ']') {
+                s.section = line[1 .. line.len - 1];
+                continue;
+            }
+            const key, const value = std.mem.cutScalar(u8, line, '=') orelse continue;
+            return .{ .section = s.section, .key = std.mem.trim(u8, key, " \t"), .value = std.mem.trim(u8, value, " \t") };
+        }
+        return null;
+    }
+};
+
 /// What a `kdeglobals`'s text asks for.
 pub fn parse(words: []const u8) Said {
     var l: Said = .{};
-    var section: []const u8 = "";
-    var lines = std.mem.tokenizeScalar(u8, words, '\n');
-    while (lines.next()) |raw| {
-        const line = std.mem.trim(u8, raw, " \t\r");
-        if (line.len >= 2 and line[0] == '[' and line[line.len - 1] == ']') {
-            section = line[1 .. line.len - 1];
-            continue;
-        }
-        const key, const value = std.mem.cutScalar(u8, line, '=') orelse continue;
-        const k = std.mem.trim(u8, key, " \t");
-        const v = std.mem.trim(u8, value, " \t");
-        if (std.mem.eql(u8, section, "Colors:Window") and std.mem.eql(u8, k, "BackgroundNormal")) l.dark = isDark(v);
-        if (std.mem.eql(u8, section, "KDE") and std.mem.eql(u8, k, "AnimationDurationFactor")) l.still = (std.fmt.parseFloat(f32, v) catch 1) == 0;
+    var all: Settings = .of(words);
+    while (all.next()) |s| {
+        if (std.mem.eql(u8, s.section, "Colors:Window") and std.mem.eql(u8, s.key, "BackgroundNormal")) l.dark = isDark(s.value);
+        if (std.mem.eql(u8, s.section, "KDE") and std.mem.eql(u8, s.key, "AnimationDurationFactor")) l.still = (std.fmt.parseFloat(f32, s.value) catch 1) == 0;
     }
     return l;
+}
+
+/// Where a `kwinrc`'s text has the buttons of windows, as GNOME would write it. Null: nobody has moved them, which is minimize, maximize,
+/// close at the right. KDE has a letter for each; those zui has no button for are left out.
+pub fn kdeButtons(words: []const u8) ?portal.Words {
+    var left: ?[]const u8 = null;
+    var right: ?[]const u8 = null;
+    var all: Settings = .of(words);
+    while (all.next()) |s| if (std.mem.eql(u8, s.section, "org.kde.kdecoration2")) {
+        if (std.mem.eql(u8, s.key, "ButtonsOnLeft")) left = s.value;
+        if (std.mem.eql(u8, s.key, "ButtonsOnRight")) right = s.value;
+    };
+    if (left == null and right == null) return null;
+    var buf: [portal.Words.most]u8 = undefined;
+    var w: std.Io.Writer = .fixed(&buf);
+    // Only one side is written where the other is as it comes.
+    for ([_][]const u8{ left orelse "MS", right orelse "HIAX" }, 0..) |letters, i| {
+        if (i == 1) w.writeByte(':') catch {};
+        for (letters) |c| w.writeAll(switch (c) {
+            'I' => "minimize,",
+            'A' => "maximize,",
+            'X' => "close,",
+            else => continue,
+        }) catch {};
+    }
+    return .of(w.buffered());
 }
 
 /// Whether "21,21,21" is a dark colour.
@@ -291,13 +356,27 @@ test "kdeglobals says dark or light, and still" {
     try eq(Said{}, parse("[KDE]\nAnimationDurationFactor=0.5\n"));
 }
 
+test "KDE's letters for the buttons of windows" {
+    const say_ = struct {
+        fn it(want: ?[]const u8, words: []const u8) !void {
+            const got = kdeButtons(words);
+            if (want) |w| try std.testing.expectEqualStrings(w, got.?.slice()) else try std.testing.expect(got == null);
+        }
+    }.it;
+    try say_("close,minimize,maximize,:", "[org.kde.kdecoration2]\nButtonsOnLeft=XIA\nButtonsOnRight=\n");
+    try say_(":close,", "[org.kde.kdecoration2]\nButtonsOnRight=_X\n");
+    try say_("close,:minimize,maximize,close,", "[org.kde.kdecoration2]\nButtonsOnLeft=X\n");
+    try say_(null, "[org.kde.kdecoration2]\nBorderSize=None\n[Other]\nButtonsOnLeft=X\n");
+    try say_(null, "");
+}
+
 test "kdeglobals is followed as it is replaced, changed and deleted" {
     const testing_dir = os.private_file.testing_dir;
     const dir = try testing_dir.make("zui-look");
     defer testing_dir.removeTree(dir.slice()) catch {};
     const path = try sys.Path.join(&.{ dir.slice(), file_name });
     const replace = os.private_file.replace;
-    var f: Follow = .in(dir);
+    var f: Follow = .in(dir, true);
     defer f.deinit();
     try std.testing.expect(f.fd >= 0 and f.now.dark and !f.ours);
     f.settle(limit_ns);
@@ -311,6 +390,12 @@ test "kdeglobals is followed as it is replaced, changed and deleted" {
     try std.testing.expect(f.again() and !f.now.dark);
     try sys.unlink(path.z());
     try std.testing.expect(f.again() and f.now.dark);
+    // The buttons of windows, in the file beside it.
+    try std.testing.expect(f.now.buttons == null);
+    const windows = try sys.Path.join(&.{ dir.slice(), windows_file });
+    try replace(windows.slice(), "[org.kde.kdecoration2]\nButtonsOnLeft=X\nButtonsOnRight=IA\n");
+    try std.testing.expect(f.again());
+    try std.testing.expectEqualStrings("close,:minimize,maximize,", f.now.buttons.?.slice());
 }
 
 /// A desktop with a setting that only its own apps know.
@@ -421,6 +506,7 @@ test "GNOME and the others are asked over the portal too: light unless they say 
     try fake.start(&line.conn, line.buffers());
     var f: Follow = .{};
     defer f.deinit();
+    line.appearance.asks_buttons = true;
     f.take(line);
     try eq(Look{}, f.now);
     var asked: usize = 0;
@@ -431,6 +517,11 @@ test "GNOME and the others are asked over the portal too: light unless they say 
         var r = m.body();
         const space = try r.string();
         const key = try r.string();
+        if (std.mem.eql(u8, key, "button-layout")) {
+            try std.testing.expectEqualStrings(portal.gnome_windows_namespace, space);
+            fake.failFrom(":1.20", &m, portal.not_found, "");
+            continue;
+        }
         try std.testing.expectEqualStrings(if (std.mem.eql(u8, key, "enable-animations") or std.mem.eql(u8, key, "gtk-enable-primary-paste")) portal.gnome_namespace else portal.appearance_namespace, space);
         if (std.mem.eql(u8, key, "accent-color") or std.mem.eql(u8, key, "enable-animations")) {
             fake.failFrom(":1.20", &m, portal.not_found, "");
@@ -443,7 +534,7 @@ test "GNOME and the others are asked over the portal too: light unless they say 
             fake.send(&w);
         } else say(&w, 0);
     }
-    try eq(6, asked);
+    try eq(7, asked);
     f.settle(std.time.ns_per_s);
     try eq(Look{ .dark = false }, f.now);
     for ([_]struct { []const u8, u32, Look }{
@@ -471,6 +562,18 @@ test "GNOME and the others are asked over the portal too: light unless they say 
         fake.send(&s);
         try std.testing.expect(f.again());
         try eq(on, f.now.middle_paste);
+    }
+    // And which buttons windows have.
+    for ([_][]const u8{ "appmenu:close", "close,minimize,maximize:" }) |layout| {
+        var s = fake.signal(":1.20", portal.portal_path, portal.settings_interface, "SettingChanged", "ssv");
+        s.string(portal.gnome_windows_namespace);
+        s.string("button-layout");
+        s.variant("s");
+        s.string(layout);
+        fake.send(&s);
+        try std.testing.expect(f.again());
+        try std.testing.expectEqualStrings(layout, f.now.buttons.?.slice());
+        try std.testing.expect(!f.again());
     }
 }
 

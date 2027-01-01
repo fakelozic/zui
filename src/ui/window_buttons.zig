@@ -1,5 +1,5 @@
-//! Minimize, maximize and close, at the right end of an app's own title bar. Every app that uses this has them in the
-//! same place, of the same size and drawn the same, whatever else its bar holds.
+//! Minimize, maximize and close, in an app's own title bar: at its right end, or where the desktop has them (`Layout`). Every
+//! app that uses this has them in the same place, of the same size and drawn the same, whatever else its bar holds.
 //!
 //! `Ui.windowButtons` draws them and says which one was clicked. An app that draws without a `Ui` has the same in two parts:
 //! `WindowButtons` says where they are and which one the mouse is on, and `draw` paints one, into a `draw.List` or onto a
@@ -13,16 +13,56 @@ const Ui = @import("ui.zig").Ui;
 const Rect = draw_mod.Rect;
 const Color = draw_mod.Color;
 
-/// From left to right.
+/// One of them.
 pub const Button = enum { minimize, maximize, close };
 
-/// Where the three buttons are in a window.
+/// On which side of the bar the buttons are, and in which order. People choose that in KDE and in GNOME.
+pub const Layout = struct {
+    left: Side = .{},
+    right: Side = .{ .all = .{ .minimize, .maximize, .close }, .len = 3 },
+
+    /// The buttons of one side, from left to right.
+    pub const Side = struct {
+        all: [3]Button = @splat(.close),
+        len: u8 = 0,
+
+        /// Them.
+        pub fn slice(s: *const Side) []const Button {
+            return s.all[0..s.len];
+        }
+    };
+
+    /// Reads it as GNOME writes it, `dbus.look.Look.buttons` too: "close:minimize,maximize" has close on the left. What isn't one
+    /// of the three is left out, and so is one that comes twice.
+    pub fn parse(words: []const u8) Layout {
+        var out: Layout = .{ .right = .{} };
+        var seen: [3]bool = @splat(false);
+        var sides = std.mem.splitScalar(u8, words, ':');
+        for ([_]*Side{ &out.left, &out.right }) |s| {
+            var each = std.mem.tokenizeAny(u8, sides.next() orelse return out, ", ");
+            while (each.next()) |word| {
+                const b = std.meta.stringToEnum(Button, word) orelse continue;
+                if (seen[@backingInt(b)]) continue;
+                seen[@backingInt(b)] = true;
+                s.all[s.len] = b;
+                s.len += 1;
+            }
+        }
+        return out;
+    }
+};
+
+/// Where the buttons are in a window.
 pub const WindowButtons = struct {
     /// The window's width, and how high its title bar is.
     width: f32,
     high: f32 = bar,
     /// Without it there is no button to maximize.
     can_grow: bool = true,
+    /// Without it there is none to minimize.
+    can_hide: bool = true,
+    /// The sides and the order.
+    layout: Layout = .{},
 
     /// How high title bars are.
     pub const bar = 36;
@@ -35,30 +75,60 @@ pub const WindowButtons = struct {
     /// From the last one to the window's edge.
     pub const side = 8;
 
-    /// So much of the bar's right end is theirs.
-    pub fn room(b: *const WindowButtons) f32 {
-        const n: f32 = if (b.can_grow) 3 else 2;
-        return side + n * wide + (n - 1) * gap;
+    fn has(b: *const WindowButtons, which: Button) bool {
+        return switch (which) {
+            .minimize => b.can_hide,
+            .maximize => b.can_grow,
+            .close => true,
+        };
     }
 
-    /// Where one is. Null: this window hasn't got it, or it is too narrow and keeps the more important ones, or the bar is
+    /// So much of the bar's right end is theirs.
+    pub fn room(b: *const WindowButtons) f32 {
+        return b.roomOf(&b.layout.right);
+    }
+
+    /// And so much of its left end.
+    pub fn roomLeft(b: *const WindowButtons) f32 {
+        return b.roomOf(&b.layout.left);
+    }
+
+    fn roomOf(b: *const WindowButtons, s: *const Layout.Side) f32 {
+        var n: f32 = 0;
+        for (s.slice()) |which| n += @floatFromInt(@intFromBool(b.has(which)));
+        return if (n == 0) 0 else side + n * wide + (n - 1) * gap;
+    }
+
+    /// On which side one is, and how many are between it and the window's edge.
+    fn placeOf(b: *const WindowButtons, which: Button) ?struct { left: bool, n: f32 } {
+        if (!b.has(which)) return null;
+        for ([_]*const Layout.Side{ &b.layout.left, &b.layout.right }, [_]bool{ true, false }) |s, left| {
+            const at_ = std.mem.findScalar(Button, s.slice(), which) orelse continue;
+            var n: f32 = 0;
+            for (if (left) s.slice()[0..at_] else s.slice()[at_ + 1 ..]) |other| n += @floatFromInt(@intFromBool(b.has(other)));
+            return .{ .left = left, .n = n };
+        }
+        return null;
+    }
+
+    /// Where one is. Null: this window hasn't got it, or it is too narrow and keeps those nearer to its edge, or the bar is
     /// too low for any.
     pub fn at(b: *const WindowButtons, which: Button) ?Rect {
-        const place: f32 = switch (which) {
-            .close => 0,
-            .maximize => if (b.can_grow) 1 else return null,
-            .minimize => if (b.can_grow) 2 else 1,
-        };
-        const x = b.width - side - wide - place * (wide + gap);
+        const p = b.placeOf(which) orelse return null;
+        const off = side + p.n * (wide + gap);
+        const x = if (p.left) off else b.width - off - wide;
         const h = @min(tall, b.high - 4);
-        return if (x < 0 or !(h > 0)) null else .{ .x = x, .y = @round((b.high - h) / 2), .w = wide, .h = h };
+        const fits = if (p.left) x + wide <= b.width - b.room() else x >= 0;
+        return if (!fits or !(h > 0)) null else .{ .x = x, .y = @round((b.high - h) / 2), .w = wide, .h = h };
     }
 
     /// The part of the bar where a click means this one.
     pub fn reach(b: *const WindowButtons, which: Button) ?Rect {
         const r = b.at(which) orelse return null;
-        const x = r.x - gap / 2.0;
-        return .{ .x = x, .y = 0, .w = (if (which == .close) b.width else r.right() + gap / 2.0) - x, .h = b.high };
+        const p = b.placeOf(which).?;
+        const from = if (p.left and p.n == 0) 0 else r.x - gap / 2.0;
+        const to = if (!p.left and p.n == 0) b.width else r.right() + gap / 2.0;
+        return .{ .x = from, .y = 0, .w = to - from, .h = b.high };
     }
 
     /// Which one is meant at a place in the window. They reach up to its edge, and the last one to its corner: there a
@@ -159,6 +229,34 @@ test "where they are, and that the corner is the last one's" {
     try testing.expectEqual(null, small.at(.maximize));
     try testing.expectEqual(b.at(.maximize), small.at(.minimize));
     try testing.expectEqual(@as(f32, 400) - small.at(.minimize).?.x, small.room());
+}
+
+test "on the side and in the order that was chosen" {
+    const L = Layout;
+    try testing.expectEqual(L{}, L.parse("icon:minimize,maximize,close"));
+    try testing.expectEqual(L{}, L.parse("appmenu,foo : minimize, maximize ,close,close"));
+    try testing.expectEqual(@as(u8, 0), L.parse("").right.len);
+    try testing.expectEqual(@as(u8, 0), L.parse("nothing").left.len);
+    const mac: WindowButtons = .{ .width = 400, .layout = .parse("close,minimize,maximize:") };
+    try testing.expectEqual(Rect{ .x = 8, .y = 5, .w = 28, .h = 26 }, mac.at(.close).?);
+    try testing.expectEqual(@as(f32, 68), mac.at(.maximize).?.x);
+    try testing.expectEqual(@as(f32, 96), mac.roomLeft());
+    try testing.expectEqual(@as(f32, 0), mac.room());
+    try testing.expectEqual(.close, mac.under(0, 0));
+    try testing.expectEqual(null, mac.under(98, 10));
+    try testing.expectEqual(null, mac.under(399, 10));
+    // Both sides, and one of them gone: the others close up.
+    const both: WindowButtons = .{ .width = 400, .can_hide = false, .layout = .parse("close:minimize,maximize") };
+    try testing.expectEqual(@as(f32, 364), both.at(.maximize).?.x);
+    try testing.expect(both.at(.minimize) == null);
+    try testing.expectEqual(.maximize, both.under(399.5, 0));
+    try testing.expectEqual(@as(f32, 36), both.room());
+    // Only close, as GNOME has it from the start.
+    const one: WindowButtons = .{ .width = 400, .layout = .parse("appmenu:close") };
+    try testing.expect(one.at(.minimize) == null and one.at(.maximize) == null and one.at(.close).?.x == 364);
+    // In a window too narrow for both sides the right one stays.
+    const narrow: WindowButtons = .{ .width = 70, .layout = .parse("close:maximize,minimize") };
+    try testing.expect(narrow.at(.close) == null and narrow.at(.minimize) != null);
 }
 
 test "a list and a canvas show the same, at every scale, and nothing lies outside" {

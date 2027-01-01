@@ -60,6 +60,7 @@ const text_field_mod = @import("text_field.zig");
 const slider_model = @import("slider_model.zig");
 const scroll_mod = @import("scroll.zig");
 const window_buttons_mod = @import("window_buttons.zig");
+const window_mod = @import("window.zig");
 const anim_mod = @import("anim.zig");
 const drag_mod = @import("drag.zig");
 const menu_mod = @import("menu.zig");
@@ -633,6 +634,11 @@ pub const Ui = struct {
     mods: event_mod.Mods = .{},
     /// What a text field wants of the clipboard, and what came from there.
     clip: text_field_mod.Clip = .{},
+    /// The window as `window()` gives it, and what it is asked (window.zig).
+    holding: window_mod.Hold = .{},
+    /// Widgets before this place in the order stay usable under a modal (`keepUsable`), in this build and on the screen.
+    keeps: u32 = 0,
+    kept: u32 = 0,
     /// Its menus and tips.
     menus: menu_mod.Desk = .{},
     /// What it asks the desktop's file window for.
@@ -1157,7 +1163,7 @@ pub const Ui = struct {
         const low = ui.floor();
         for (ui.states.items) |*st| {
             const h = st.hit orelse continue;
-            if (h.order < low or h.role == .progress) continue;
+            if (h.role == .progress or (h.order < low and (h.order >= ui.kept or h.focusable))) continue;
             if ((if (h.role == .scroll or h.role == .menu_area) h.role else null) != areas) continue;
             if (!h.rect.contains(x, y) or !visible(h.clip, ui.shown_scale, x, y)) continue;
             if (best == null or h.order > top) {
@@ -1322,6 +1328,8 @@ pub const Ui = struct {
         ui.asked = .rest;
         ui.err = null;
         ui.next_order = 0;
+        ui.keeps = 0;
+        ui.holding.ask = null;
         ui.overflow = 0;
         ui.hint = 0;
         ui.places.reset();
@@ -1466,6 +1474,7 @@ pub const Ui = struct {
             i += 1;
         }
         ui.shown_frame = frame;
+        ui.kept = ui.keeps;
         ui.shown_scale = ui.info.scale;
         const next: Next = if (fading) .frame else ui.asked;
         ui.animating = next == .frame;
@@ -2384,7 +2393,42 @@ pub const Ui = struct {
         scroll_mod.bar(ui, key, rect, s, content, look);
     }
 
-    /// Minimize, maximize and close at the right end of the app's own title bar, over whatever is there. Returns the one
+    /// The window this is the content of: its title, whether it is maximized, where the person has the buttons. For a bar
+    /// of the app's own.
+    pub fn window(ui: *const Ui) *const window_mod.Window {
+        return &ui.holding.now;
+    }
+
+    /// Says how the window is now, for `window`. `zui.run` does it. What `title` points to must stay.
+    pub fn setWindow(ui: *Ui, now: window_mod.Window) void {
+        if (ui.holding.set(now)) ui.needs = true;
+    }
+
+    /// Asks the window to do something: to close, or to come along with the pointer. `zui.run` does it after this build.
+    pub fn askWindow(ui: *Ui, what: window_mod.Ask) void {
+        ui.holding.ask = what;
+    }
+
+    /// What the window was asked in the build that just ended, once: for the platform, after `endFrame`.
+    pub fn takeWindowAsk(ui: *Ui) ?window_mod.Ask {
+        defer ui.holding.ask = null;
+        return ui.holding.ask;
+    }
+
+    /// Makes `rect` what one takes hold of the window by, as its bar: dragging it moves the window, a double click makes it as
+    /// large as the screen and back, and the right button opens the desktop's menu for it. It draws nothing. Widgets after it lie on
+    /// top of it. One in a window, known by `key` in the current scope.
+    pub fn windowGrip(ui: *Ui, key: []const u8, rect: draw.Rect) void {
+        window_mod.grip(ui, key, rect);
+    }
+
+    /// What was built so far stays usable by the mouse while a `modal` has the window, where nothing of the modal lies over it,
+    /// but for what the keyboard can be on. For the bar of the window: one that asks something can still be moved out of the way.
+    pub fn keepUsable(ui: *Ui) void {
+        ui.keeps = ui.next_order;
+    }
+
+    /// Minimize, maximize and close in the app's own title bar, over whatever is there. Returns the one
     /// that was clicked, once. See window_buttons.zig.
     pub fn windowButtons(ui: *Ui, where: window_buttons_mod.WindowButtons, style: window_buttons_mod.Style) ?window_buttons_mod.Button {
         return window_buttons_mod.show(ui, where, style);

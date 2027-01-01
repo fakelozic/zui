@@ -48,10 +48,16 @@ pub fn Options(comptime State: type) type {
         app_id: []const u8 = "",
         /// The window title.
         title: []const u8 = "",
-        /// The window's logical size until the compositor picks one.
+        /// The view's logical size until the compositor picks one.
         size: [2]u32 = .{ 360, 240 },
         /// The smallest logical size, or null.
         min_size: ?[2]u32 = null,
+        /// The bar on top of the window, drawn by the app: `zui.parts.windowBar`, or one of your own. It is called before the view,
+        /// which begins below it; `size` and `min_size` are without it, if it is as high as `ui.WindowButtons.bar`.
+        /// Null: the desktop draws one, or nobody does, as on GNOME.
+        bar: ?*const fn (*ui.Ui) void = null,
+        /// Who draws the bar and the edges. Null: the app if it has a `bar`, else the desktop.
+        frame: ?Frame = null,
         /// Draws the screen from the app's state. Called once per build; it must not block.
         view: *const fn (*ui.Ui, *State) void,
         /// The look. Null follows the desktop, also while the app runs: dark or light, and more contrast. `ZUI_THEME`
@@ -87,6 +93,15 @@ pub fn Options(comptime State: type) type {
     };
 }
 
+/// Who draws the bar and the edges of a window (`Options.frame`).
+pub const Frame = enum {
+    /// The app everywhere: it has a `bar`, or its view begins with one. Its corners are round, and its edges resize it. On a desktop
+    /// that draws them whatever one asks, `Ui.window` says so (`framed`).
+    own,
+    /// The desktop. Given in so many words, the app does it where the desktop doesn't, as on GNOME: `bar` is asked only there.
+    desktop,
+};
+
 /// What `run` can fail with: the window, the loop, or a frame (a duplicate id is reported in
 /// safe builds; `Ui.duplicate` names it in the log).
 pub const Error = surface.loop.Error || surface.toplevel.Error || input.seat.Error || ui.Error;
@@ -98,7 +113,8 @@ pub fn run(init: std.process.Init, comptime State: type, state: *State, options:
     var wish: Wish = .of(environ, options.theme != null, options.motion);
     wish.middle_paste = if (options.text) options.middle_paste else false;
     // Asked first: the desktop answers while the window is made.
-    var desk: Follow = if (wish.whole()) .{} else .init(init.gpa, environ, .{});
+    const own = options.bar != null or options.frame != null;
+    var desk: Follow = if (wish.whole() and !own) .{} else .init(init.gpa, environ, .{ .buttons = own });
     defer desk.deinit();
     var display: surface.Display = undefined;
     try display.init(environ);
@@ -194,8 +210,16 @@ pub fn Runner(comptime State: type) type {
         files: FileWindow,
         /// Its menus and tips.
         popups: Popups,
-        /// The pointer is a caret now.
-        over_text: bool = false,
+        /// What the pointer looks like now.
+        pointer: input.Shape = .default,
+        /// `Options.bar`, and whether the app draws the window's frame where the desktop doesn't.
+        bar: ?*const fn (*ui.Ui) void,
+        own: bool,
+        title: []const u8,
+        /// The window's corners and edges, which edge the pointer is on, and where the person has the buttons.
+        chrome: surface.Chrome = .{ .glass = false },
+        edge: u32 = 0,
+        buttons: ui.ButtonLayout = .{},
         /// The app's fonts, or `shipped`.
         fonts: *const text.Fonts,
         /// The faces zui ships, when the app gave none.
@@ -237,6 +261,9 @@ pub fn Runner(comptime State: type) type {
                 .smaller = .{ .gpa = gpa },
                 .state = state,
                 .view = options.view,
+                .bar = options.bar,
+                .own = options.bar != null or options.frame != null,
+                .title = options.title,
             };
             errdefer r.cache.deinit();
             r.renderer = .{ .fonts = r.fonts, .cache = &r.cache };
@@ -254,12 +281,15 @@ pub fn Runner(comptime State: type) type {
             errdefer r.seat.deinit();
             if (options.text) r.clipboard = try .init(gpa, display, r.seat.id);
             errdefer if (r.clipboard) |*c| c.deinit();
+            const wants: Frame = options.frame orelse if (options.bar != null) .own else .desktop;
+            const more: u32 = if (options.bar != null and wants == .own) ui.WindowButtons.bar else 0;
             try r.window.init(display, .{
                 .title = options.title,
                 .app_id = options.app_id,
-                .size = options.size,
-                .min_size = options.min_size,
-                .surface = .{ .pace_resize = options.pace_resize, .reclaim_hidden_ns = options.reclaim_hidden_ns },
+                .size = .{ options.size[0], options.size[1] +| more },
+                .min_size = if (options.min_size) |m| .{ m[0], m[1] +| more } else null,
+                .decorations = if (wants == .own) .client else .server,
+                .surface = .{ .format = if (r.own) .argb8888 else .xrgb8888, .pace_resize = options.pace_resize, .reclaim_hidden_ns = options.reclaim_hidden_ns },
             });
         }
 
@@ -289,6 +319,62 @@ pub fn Runner(comptime State: type) type {
             if (!d.wish.own) r.ui.setTheme(.of(.{ .light = d.wish.light orelse !now.dark, .strong = d.wish.strong orelse now.strong }));
             r.ui.setMotion(d.wish.motion orelse !now.still);
             r.ui.setMiddlePaste(d.wish.middle_paste orelse now.middle_paste);
+            r.buttons = if (now.buttons) |b| .parse(b.slice()) else .{};
+        }
+
+        /// Whether the app draws the window's frame: it wants to, and the desktop doesn't.
+        fn framing(r: *const Self) bool {
+            return r.own and r.window.decorations == .client;
+        }
+
+        /// Says how the window is, for a bar.
+        fn tell(r: *Self) void {
+            const w = &r.window;
+            const Can = wl.protocol.xdg_toplevel.WmCapabilities;
+            const can = w.wm_capabilities;
+            r.ui.setWindow(.{
+                .title = r.title,
+                .active = w.states.activated,
+                .maximized = w.states.maximized,
+                .fullscreen = w.states.fullscreen,
+                .framed = w.decorations == .server,
+                // 0: it didn't say.
+                .can_maximize = can == 0 or can & (1 << Can.maximize) != 0,
+                .can_minimize = can == 0 or can & (1 << Can.minimize) != 0,
+                .buttons = r.buttons,
+            });
+        }
+
+        /// Does what the bar asked of the window.
+        fn serveWindow(r: *Self) !void {
+            const w = &r.window;
+            const serial = r.seat.pointer.press_serial;
+            switch (r.ui.takeWindowAsk() orelse return) {
+                .move => try w.move(r.seat.id, serial),
+                .menu => |at| try w.showMenu(r.seat.id, serial, @intFromFloat(at[0]), @intFromFloat(at[1])),
+                .minimize => try w.minimize(),
+                .maximize => try w.setMaximized(!w.states.maximized),
+                .close => r.closing = true,
+            }
+        }
+
+        /// The edges resize before anything in the window hears of the press. True: this was one.
+        fn onEdge(r: *Self, ev: input.Event) bool {
+            const f = switch (ev) {
+                .pointer => |*f| f,
+                else => return false,
+            };
+            const w = &r.window;
+            if (f.target() != w.surface.id) return false;
+            for (f.buttons()) |b| if (b.pressed and b.code == input.pointer.button.left) {
+                const edge = r.chrome.edgeAt(w, b.x, b.y);
+                if (edge == 0) continue;
+                // It fails only with the connection, which the next message tells.
+                w.resize(r.seat.id, b.serial, edge) catch {};
+                return true;
+            };
+            if (f.left != 0) r.edge = 0 else if (r.seat.pointer.held().len == 0) r.edge = r.chrome.edgeAt(w, f.x, f.y);
+            return false;
         }
 
         /// Takes every Wayland message: the display's, the window's, the seat's.
@@ -308,6 +394,7 @@ pub fn Runner(comptime State: type) type {
         pub fn feed(r: *Self, ev: input.Event) void {
             const at = stamp(ev, os.sys.monoNs());
             if (r.popups.feed(ev, &r.ui, at)) return;
+            if (r.framing() and r.onEdge(ev)) return;
             var buf: [max_events]ui.Event = undefined;
             const events = translate(ev, r.window.surface.id, &buf);
             if (events.len == 0) return;
@@ -340,6 +427,14 @@ pub fn Runner(comptime State: type) type {
             if (r.clipboard) |*c| try c.update(&r.ui, loop, now);
             r.files.update(&r.ui, loop, &r.window);
             r.popups.update(&r.ui, now);
+            if (r.own) {
+                r.tell();
+                if (r.framing()) {
+                    r.chrome.outline = if (draw.color.luminance(r.ui.theme.background) < 0.18) draw.Color.white.withAlpha(0.09) else draw.Color.black.withAlpha(0.16);
+                    if (try r.chrome.blur(&r.window)) r.window.surface.damageAll();
+                    try r.chrome.markOpaque(&r.window, true);
+                }
+            }
             _ = r.window.surface.check(now);
             const s = &r.window.surface;
             const size = r.window.size();
@@ -349,9 +444,11 @@ pub fn Runner(comptime State: type) type {
             const hidden = r.window.states.suspended and !s.must_commit;
             const ready = s.configured and size[0] > 0 and size[1] > 0 and !hidden and !s.waiting();
             if (ready and (fresh or r.ui.needsFrameAt(now))) try r.build(size, scale, now);
-            if (r.clipboard != null and r.ui.overText() != r.over_text) {
-                r.over_text = !r.over_text;
-                _ = try r.seat.setCursor(if (r.over_text) .text else .default);
+            if (r.closing) return loop.stop();
+            const pointer: input.Shape = if (r.edge != 0) input.Shape.forEdge(r.edge) orelse .default else if (r.clipboard != null and r.ui.overText()) .text else .default;
+            if (pointer != r.pointer) {
+                r.pointer = pointer;
+                _ = try r.seat.setCursor(pointer);
             }
             s.animate(r.ui.animating);
             const buffer_timer = meter.start();
@@ -364,10 +461,12 @@ pub fn Runner(comptime State: type) type {
                 var canvas = frame.canvas();
                 canvas.tone = r.tone;
                 draw.replay(&canvas, &r.ui.list, frame.redraw.items(), .{
-                    .background = r.ui.theme.background,
+                    // Opaque, as the window is, also with a theme for glass.
+                    .background = r.ui.theme.background.withAlpha(1),
                     .text = r.renderer.textRenderer(),
                     .smaller = &r.smaller,
                 });
+                if (r.framing()) r.chrome.finish(&r.window, frame.pixels, frame.width, frame.height, frame.scale, frame.redraw.items());
                 const commit_timer = meter.start();
                 try r.window.present(&frame);
                 meter.finish(.commit, commit_timer);
@@ -387,6 +486,7 @@ pub fn Runner(comptime State: type) type {
             for (0..r.ui.buildLimit()) |_| {
                 r.ui.beginFrame(.{ .size = size, .scale = scale, .now = now });
                 const view_timer = meter.start();
+                if (r.bar) |bar| bar(&r.ui);
                 r.view(&r.ui, r.state);
                 meter.finish(.view, view_timer);
                 const out = r.ui.endFrame() catch |err| {
@@ -394,10 +494,11 @@ pub fn Runner(comptime State: type) type {
                     return err;
                 };
                 if (meter.enabled) meter.count(.damage_pixels, out.damage.area());
-                r.window.surface.damageChange(&out.change, .{});
+                r.window.surface.damageChange(&out.change, if (r.framing()) r.chrome.edges(&r.window) else .{});
                 r.builds += 1;
                 if (r.clipboard) |*c| c.serve(&r.ui, r.seat.lastSerial());
                 try r.files.serve(&r.ui, &r.window);
+                try r.serveWindow();
                 // A click changed the app's state: show a frame that agrees with it.
                 if (!r.ui.needs) break;
             }

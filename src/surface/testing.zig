@@ -139,6 +139,19 @@ pub const Rules = struct {
     }
 };
 
+/// What a toplevel asked for.
+pub const ToplevelAsk = union(enum) {
+    /// The press's serial.
+    move: u32,
+    /// The press's serial, and the edges (`xdg_toplevel.ResizeEdge`).
+    resize: [2]u32,
+    /// Where.
+    menu: [2]i32,
+    maximize,
+    restore,
+    minimize,
+};
+
 /// What the compositor knows of one `wl_surface`.
 pub const SurfaceState = struct {
     /// The client's id.
@@ -323,6 +336,10 @@ pub const Compositor = struct {
     screens: ?std.mem.Allocator = null,
     /// The last window that committed, as it looks at `fractional_scale`.
     screen: Picture = .{},
+    /// What toplevels asked for, in order: the first ones.
+    asks: [16]ToplevelAsk = undefined,
+    /// How many.
+    ask_count: usize = 0,
     /// Offer xdg-decoration (Mutter doesn't).
     offer_decorations: bool = true,
     /// Offer xdg-foreign, which names a window for other programs.
@@ -931,6 +948,24 @@ pub const Compositor = struct {
             if (eq(name, "set_min_size")) s.pending.min_size = .{ args[0].int, args[1].int };
             if (eq(name, "set_max_size")) s.pending.max_size = .{ args[0].int, args[1].int };
             if (eq(name, "destroy")) s.destroyed = true;
+            if (comp.ask_count < comp.asks.len) if (@as(?ToplevelAsk, if (eq(name, "move"))
+                .{ .move = args[1].uint }
+            else if (eq(name, "resize"))
+                .{ .resize = .{ args[1].uint, args[2].uint } }
+            else if (eq(name, "show_window_menu"))
+                .{ .menu = .{ args[2].int, args[3].int } }
+            else if (eq(name, "set_maximized"))
+                .maximize
+            else if (eq(name, "unset_maximized"))
+                .restore
+            else if (eq(name, "set_minimized"))
+                .minimize
+            else
+                null)) |ask|
+            {
+                comp.asks[comp.ask_count] = ask;
+                comp.ask_count += 1;
+            };
             return false;
         }
         if (m.is(p.zxdg_decoration_manager_v1)) return false;

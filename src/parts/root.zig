@@ -1,5 +1,5 @@
 //! zui.parts: ready parts for an app's window, each made from zui's bricks: a dropdown, a row of a settings
-//! page, a dialog, a short message.
+//! page, a dialog, a short message, the bar of a window.
 //!
 //! **Parts stand on bricks, and nothing stands on them.** This is a module of its own that is given `ui`, `text` and `draw`
 //! and nothing else, so that a part can only do what an app can do too. No brick knows that a part exists. An app that names
@@ -12,6 +12,7 @@
 //! - `setting`: a name, a note and a control in one row (setting.zig).
 //! - `dialog`: a question over the whole window (dialog.zig).
 //! - `toast`: a short message that goes by itself, with a button to undo (toast.zig).
+//! - `windowBar`: the bar on top of the window, with its name and its buttons (window_bar.zig).
 //!
 //! What is a brick, what is a part, and what is neither: docs/what-zui-is.md.
 
@@ -19,6 +20,7 @@ const dialog_file = @import("dialog.zig");
 const dropdown_file = @import("dropdown.zig");
 const setting_file = @import("setting.zig");
 const toast_file = @import("toast.zig");
+const window_bar_file = @import("window_bar.zig");
 
 /// One of several, chosen from a menu that shows them all.
 pub const dropdown = dropdown_file.dropdown;
@@ -40,6 +42,12 @@ pub const toast = toast_file.toast;
 pub const Toast = toast_file.Toast;
 /// How a short message is shown.
 pub const ToastOptions = toast_file.Options;
+/// The bar on top of the window: `zui.run`'s `.bar`.
+pub const windowBar = window_bar_file.windowBar;
+/// The same with options, for the app's own view.
+pub const windowBarWith = window_bar_file.windowBarWith;
+/// How a window's bar is made.
+pub const WindowBarOptions = window_bar_file.Options;
 
 test {
     @import("std").testing.refAllDecls(@This());

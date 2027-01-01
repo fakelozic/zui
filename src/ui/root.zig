@@ -67,6 +67,8 @@ pub const scroll = @import("scroll.zig");
 pub const files = @import("files.zig");
 /// Minimize, maximize and close, for an app that draws its own title bar without a `Ui`.
 pub const window_buttons = @import("window_buttons.zig");
+/// The window as its own content sees it, for an app that draws the bar of its window itself.
+pub const window = @import("window.zig");
 /// The faces zui ships (Inter).
 pub const fonts = @import("fonts.zig");
 /// The headless harness.
@@ -134,6 +136,12 @@ pub const Chosen = files.Chosen;
 pub const Choice = segmented.Choice;
 /// Minimize, maximize and close in an app's own title bar: where they are.
 pub const WindowButtons = window_buttons.WindowButtons;
+/// Where the person has the buttons of windows (`WindowButtons.layout`).
+pub const ButtonLayout = window_buttons.Layout;
+/// How the window is now (`Ui.window`).
+pub const Window = window.Window;
+/// What the window is asked to do (`Ui.askWindow`).
+pub const WindowAsk = window.Ask;
 /// How a segmented control is made.
 pub const SegmentedOptions = segmented.Options;
 /// What a segmented control looks like.

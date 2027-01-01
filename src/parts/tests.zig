@@ -430,3 +430,159 @@ test "with less motion a dialog and a toast are there at once" {
     try testing.expect(!(try h.frame(Saying.view, &s)).animating);
     try testing.expect(s.said.rect.bottom() == 200 - 16);
 }
+
+const Framed = struct {
+    now: root.Window = .{ .title = "Notes" },
+    title: ?[]const u8 = null,
+    asking: bool = false,
+    clicks: u32 = 0,
+    asked: ?root.WindowAsk = null,
+
+    fn view(ui: *Ui, s: *Framed) void {
+        ui.setWindow(s.now);
+        parts.windowBarWith(ui, .{ .title = s.title });
+        {
+            ui.column(.{ .pad = 10 });
+            defer ui.end();
+            if (ui.button("Under", .{})) s.clicks += 1;
+        }
+        if (s.asking and parts.dialog(ui, "Really?", .{ .yes = "Yes" }) != .none) s.asking = false;
+    }
+
+    /// Builds until nothing more is needed, and returns what the window was asked last.
+    fn run(s: *Framed, h: *Harness) !?root.WindowAsk {
+        var last: ?root.WindowAsk = null;
+        for (0..20) |_| {
+            _ = try h.frame(view, s);
+            if (h.ui.takeWindowAsk()) |a| last = a;
+            if (!h.ui.needsFrame()) break;
+        }
+        return last;
+    }
+};
+
+test "a window's bar: dragged, clicked twice, the right button, and its three buttons" {
+    var s: Framed = .{};
+    var h: Harness = undefined;
+    try h.init(testing.allocator, .{ .size = .{ 320, 200 }, .motion = false });
+    defer h.deinit();
+    try testing.expectEqual(null, try s.run(&h));
+    // The view begins below it.
+    try testing.expectEqual(@as(f32, 46), (try h.button("Under")).rect.y);
+
+    // A click that shakes a little is none of these.
+    h.press(100, 18);
+    h.move(103, 16);
+    try testing.expectEqual(null, try s.run(&h));
+    h.move(105, 18);
+    try testing.expectEqual(root.WindowAsk.move, (try s.run(&h)).?);
+    // Once for a drag.
+    h.move(150, 30);
+    try testing.expectEqual(null, try s.run(&h));
+    h.release(150, 30);
+    _ = try s.run(&h);
+
+    h.advance(std.time.ns_per_s);
+    for ([_]bool{ false, true, false, false }, 0..) |grows, i| {
+        // The third comes right after the two, and the fourth a second later.
+        h.advance(if (i == 3) std.time.ns_per_s else 100 * std.time.ns_per_ms);
+        h.press(100, 18);
+        h.release(100, 18);
+        const asked = try s.run(&h);
+        try testing.expect((asked != null) == grows);
+        if (asked) |a| try testing.expectEqual(root.WindowAsk.maximize, a);
+    }
+
+    _ = h.send(.{ .pointer_press = .{ .x = 60, .y = 9, .button = .right } });
+    try testing.expectEqual(root.WindowAsk{ .menu = .{ 60, 9 } }, (try s.run(&h)).?);
+
+    for ([_]f32{ 250, 280, 319 }, [_]root.WindowAsk{ .minimize, .maximize, .close }) |x, want| {
+        h.press(x, 2);
+        try testing.expectEqual(null, try s.run(&h));
+        h.release(x, 2);
+        try testing.expectEqual(want, (try s.run(&h)).?);
+    }
+    // Let go somewhere else: not meant.
+    h.press(319, 2);
+    h.release(200, 100);
+    try testing.expectEqual(null, try s.run(&h));
+    try testing.expectEqual(0, s.clicks);
+}
+
+test "a dialog leaves the window's bar usable, and nothing else" {
+    var s: Framed = .{ .asking = true };
+    var h: Harness = undefined;
+    try h.init(testing.allocator, .{ .size = .{ 320, 240 }, .motion = false });
+    defer h.deinit();
+    _ = try s.run(&h);
+    _ = try s.run(&h);
+    h.advance(std.time.ns_per_s);
+    h.press(100, 18);
+    h.move(120, 18);
+    try testing.expectEqual(root.WindowAsk.move, (try s.run(&h)).?);
+    h.release(120, 18);
+    h.press(319, 2);
+    h.release(319, 2);
+    try testing.expectEqual(root.WindowAsk.close, (try s.run(&h)).?);
+    h.press(20, 56);
+    h.release(20, 56);
+    _ = try s.run(&h);
+    try testing.expect(s.clicks == 0 and s.asking);
+}
+
+test "no bar in full screen, nor where the desktop draws one" {
+    var s: Framed = .{};
+    var h: Harness = undefined;
+    try h.init(testing.allocator, .{ .size = .{ 320, 200 } });
+    defer h.deinit();
+    for ([_]root.Window{ .{ .fullscreen = true }, .{ .framed = true }, .{} }, [_]f32{ 10, 10, 46 }) |now, y| {
+        s.now = now;
+        _ = try s.run(&h);
+        _ = try s.run(&h);
+        try testing.expectEqual(y, (try h.button("Under")).rect.y);
+    }
+}
+
+/// From the first to the last column with something in the row of the title, between two places.
+fn inked(h: *Harness, from: usize, to: usize) ?[2]usize {
+    var out: ?[2]usize = null;
+    const ground = h.pixel(from, 1);
+    for (from..to) |x| for (10..27) |y| if (h.pixel(x, y) != ground) {
+        const first = if (out) |o| o[0] else x;
+        out = .{ first, x };
+        break;
+    };
+    return out;
+}
+
+test "the title is in the middle, goes out of the buttons' way, and is paler when the window isn't in use" {
+    var s: Framed = .{};
+    var h: Harness = undefined;
+    try h.init(testing.allocator, .{ .size = .{ 320, 200 } });
+    defer h.deinit();
+    _ = try s.run(&h);
+    const mid = inked(&h, 0, 218).?;
+    try testing.expect(@abs(@as(i32, @intCast(mid[0] + mid[1])) - 320) <= 3);
+    var bright: u32 = 0;
+    for (mid[0]..mid[1]) |x| bright = @max(bright, h.pixel(x, 18) & 0xff);
+    s.now.active = false;
+    _ = try s.run(&h);
+    _ = try s.run(&h);
+    var pale: u32 = 0;
+    for (mid[0]..mid[1]) |x| pale = @max(pale, h.pixel(x, 18) & 0xff);
+    try testing.expect(pale + 40 < bright);
+
+    // Longer than the middle allows: as far to the right as the buttons let it, and then cut.
+    for ([_][]const u8{ "A title just a little too long", "A title that is much longer than there is room for in a window as narrow as this" }) |words| {
+        s.title = words;
+        _ = try s.run(&h);
+        const at = inked(&h, 0, 218).?;
+        try testing.expect(at[0] >= 8 and at[1] <= 214 and at[1] >= 205);
+    }
+    // The buttons on the other side: room there.
+    s.title = null;
+    s.now.buttons = .parse("close,minimize,maximize:");
+    _ = try s.run(&h);
+    _ = try s.run(&h);
+    try testing.expect(inked(&h, 230, 320) == null and inked(&h, 0, 96) != null);
+}

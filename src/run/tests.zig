@@ -490,7 +490,7 @@ test "the window looks as the desktop does while it is open, but for what is set
     const light_still = "[Colors:Window]\nBackgroundNormal=239,240,241\n[KDE]\nAnimationDurationFactor=0\n";
     for ([_]run.Wish{ .{}, .{ .light = false, .strong = true }, .{ .motion = true }, .{ .own = true } }) |wish| {
         try os.private_file.replace(path.slice(), "");
-        var desk: Follow = .in(dir);
+        var desk: Follow = .in(dir, false);
         defer desk.deinit();
         var l: Live = undefined;
         try l.start(.{ .watchdog_ns = 10 * std.time.ns_per_s });
@@ -1570,4 +1570,142 @@ test "the desktop's file window: asked for in front of this one, answered while 
     display.deinit();
     try comp.join();
     try testing.expectEqual(@as(usize, 0), comp.problem_count);
+}
+
+const Barred = struct {
+    text: text.Field = .{},
+    fn bar(u: *ui.Ui) void {
+        const w = u.window();
+        if (w.framed or w.fullscreen) return;
+        const r = u.place(u.available(), ui.WindowButtons.bar);
+        u.windowGrip("grip", r);
+        if (u.windowButtons(.{ .width = r.w, .can_hide = w.can_minimize, .layout = w.buttons }, .{ .ink = .white, .lit = .white, .plate = .white, .maximized = w.maximized })) |which| u.askWindow(switch (which) {
+            .minimize => .minimize,
+            .maximize => .maximize,
+            .close => .close,
+        });
+    }
+    fn view(u: *ui.Ui, s: *@This()) void {
+        _ = s;
+        _ = u.place(20, 20);
+    }
+};
+
+test "a window with a bar of its own: round, moved, resized at its edges, maximized, and closed" {
+    const gpa = testing.allocator;
+    const left = input.pointer.button.left;
+    const right = input.pointer.button.right;
+    const Edge = wl.protocol.xdg_toplevel.ResizeEdge;
+    var comp: Compositor = .{ .watchdog_ns = 20 * std.time.ns_per_s, .decoration_mode = wl.protocol.zxdg_toplevel_decoration_v1.Mode.client_side };
+    var display: surface.Display = undefined;
+    const conn = try comp.start();
+    display.initConn(conn) catch |err| {
+        comp.join() catch {};
+        return err;
+    };
+    var state: Barred = .{};
+    {
+        errdefer {
+            display.deinit();
+            comp.join() catch {};
+        }
+        var r: run.Runner(Barred) = undefined;
+        try r.init(gpa, &display, &state, .{ .size = .{ 300, 120 }, .min_size = .{ 200, 80 }, .bar = Barred.bar, .view = Barred.view, .motion = false }, .of(.{ .glass = true }));
+        defer r.deinit();
+        var loop = surface.Loop.init(&display.conn);
+        const win = r.window.surface.id;
+        try runTurns(&r, &comp, &loop, 6);
+        // The bar comes on top of what the view wanted.
+        try testing.expectEqual([2]i32{ 300, 156 }, comp.bufferSize(win).?);
+        try testing.expectEqual([2]i32{ 200, 116 }, comp.surface(win).?.min_size);
+        // Its corners are cut, the rest is opaque, and the compositor knows.
+        try testing.expectEqual(@as(?u32, 0), comp.pixel(win, 0, 0));
+        try testing.expectEqual(@as(?u32, 0), comp.pixel(win, 299, 155));
+        try testing.expectEqual(@as(?u32, 0xff), comp.pixel(win, 150, 100).? >> 24);
+        const solid = comp.surface(win).?.opaque_area;
+        try testing.expect(solid < 300 * 156 and solid > 300 * 156 - 300);
+
+        // An edge: the window is resized, and nothing in it hears of the press.
+        r.feed(pointed(win, .{ 298, 80 }, null, 0));
+        try testing.expectEqual(Edge.right, r.edge);
+        r.feed(pointed(win, .{ 298, 80 }, true, left));
+        r.feed(pointed(win, .{ 1, 1 }, true, left));
+        try testing.expect(r.ui.active == null);
+        try runTurns(&r, &comp, &loop, 1);
+        try testing.expectEqual(input.Shape.forEdge(Edge.right).?, r.pointer);
+        r.feed(pointed(win, .{ 150, 80 }, null, 0));
+        try runTurns(&r, &comp, &loop, 1);
+        try testing.expectEqual(.default, r.pointer);
+        // The bar.
+        r.seat.pointer.press_serial = 77;
+        r.feed(pointed(win, .{ 100, 18 }, true, left));
+        r.feed(pointed(win, .{ 120, 18 }, null, 0));
+        try runTurns(&r, &comp, &loop, 2);
+        r.feed(pointed(win, .{ 120, 18 }, false, left));
+        r.feed(pointed(win, .{ 60, 20 }, true, right));
+        try runTurns(&r, &comp, &loop, 2);
+        for ([_]f32{ 260, 220 }) |x| {
+            r.feed(pointed(win, .{ x, 18 }, true, left));
+            r.feed(pointed(win, .{ x, 18 }, false, left));
+            try runTurns(&r, &comp, &loop, 2);
+        }
+        // As large as the screen: no corners, no edges, and its button goes back.
+        comp.states[0] = wl.protocol.xdg_toplevel.State.maximized;
+        comp.state_count = 1;
+        try comp.send(&display.conn, Compositor.configureToplevel, .{ win, 400, 300 });
+        try runTurns(&r, &comp, &loop, 4);
+        try testing.expect(r.ui.window().maximized and comp.pixel(win, 0, 0).? >> 24 == 0xff);
+        try testing.expectEqual(@as(i64, 400 * 300), comp.surface(win).?.opaque_area);
+        r.feed(pointed(win, .{ 350, 1 }, true, left));
+        r.feed(pointed(win, .{ 350, 1 }, false, left));
+        try runTurns(&r, &comp, &loop, 2);
+        const want = [_]surface.testing.ToplevelAsk{ .{ .resize = .{ 1, Edge.right } }, .{ .resize = .{ 1, Edge.top_left } }, .{ .move = 77 }, .{ .menu = .{ 60, 20 } }, .maximize, .minimize, .restore };
+        try testing.expectEqualSlices(surface.testing.ToplevelAsk, &want, comp.asks[0..comp.ask_count]);
+
+        // At rest it costs nothing.
+        const builds = r.builds;
+        const presents = r.presents;
+        try runTurns(&r, &comp, &loop, 5);
+        try testing.expect(builds == r.builds and presents == r.presents and !r.ui.needsFrame());
+        // The corner of the screen closes it, in that very turn.
+        r.feed(pointed(win, .{ 399, 0 }, true, left));
+        r.feed(pointed(win, .{ 399, 0 }, false, left));
+        loop.stopped = false;
+        try r.update(&loop);
+        try testing.expect(r.closing and loop.stopped);
+    }
+    display.deinit();
+    try comp.join();
+}
+
+test "a desktop that draws the frame whatever is asked gets no second bar, and .desktop asks it to" {
+    for ([_]?run.Frame{ null, .desktop }, [_][2]i32{ .{ 300, 156 }, .{ 300, 120 } }) |frame, size| for ([_]bool{ true, false }) |draws| {
+        const Mode = wl.protocol.zxdg_toplevel_decoration_v1.Mode;
+        var comp: Compositor = .{ .watchdog_ns = 20 * std.time.ns_per_s, .decoration_mode = if (draws) Mode.server_side else Mode.client_side };
+        var display: surface.Display = undefined;
+        const conn = try comp.start();
+        display.initConn(conn) catch |err| {
+            comp.join() catch {};
+            return err;
+        };
+        var state: Barred = .{};
+        {
+            errdefer {
+                display.deinit();
+                comp.join() catch {};
+            }
+            var r: run.Runner(Barred) = undefined;
+            try r.init(testing.allocator, &display, &state, .{ .size = .{ 300, 120 }, .bar = Barred.bar, .frame = frame, .view = Barred.view }, &ui.Theme.dark);
+            defer r.deinit();
+            var loop = surface.Loop.init(&display.conn);
+            try runTurns(&r, &comp, &loop, 6);
+            const win = r.window.surface.id;
+            try testing.expectEqual(size, comp.bufferSize(win).?);
+            try testing.expectEqual(draws, r.ui.window().framed);
+            try testing.expectEqual(!draws, r.ui.find(.handle, "grip") != null);
+            try testing.expectEqual(draws, comp.pixel(win, 0, 0).? >> 24 == 0xff);
+        }
+        display.deinit();
+        try comp.join();
+    };
 }

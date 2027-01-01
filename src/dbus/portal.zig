@@ -33,6 +33,8 @@ pub const appearance_namespace = "org.freedesktop.appearance";
 /// GNOME's own settings, which its portal and GTK's pass on under their own names: `enable-animations` and
 /// `gtk-enable-primary-paste` are read here.
 pub const gnome_namespace = "org.gnome.desktop.interface";
+/// Where GNOME keeps `button-layout`.
+pub const gnome_windows_namespace = "org.gnome.desktop.wm.preferences";
 /// The portal's error for a setting it doesn't have.
 pub const not_found = "org.freedesktop.portal.Error.NotFound";
 
@@ -106,6 +108,28 @@ pub const Numbers = struct {
     }
 };
 
+/// A few words of a setting.
+pub const Words = struct {
+    all: [most]u8 = @splat(0),
+    len: u8 = 0,
+
+    /// As many bytes as are kept; what comes behind them is cut.
+    pub const most = 96;
+
+    /// Keeps `words`.
+    pub fn of(words: []const u8) Words {
+        var w: Words = .{};
+        w.len = @intCast(@min(words.len, most));
+        @memcpy(w.all[0..w.len], words[0..w.len]);
+        return w;
+    }
+
+    /// Them.
+    pub fn slice(w: *const Words) []const u8 {
+        return w.all[0..w.len];
+    }
+};
+
 /// Which settings an update changed.
 pub const Changed = struct {
     /// `color_scheme` changed.
@@ -118,12 +142,14 @@ pub const Changed = struct {
     still: bool = false,
     /// `middle_paste` changed.
     middle_paste: bool = false,
+    /// `buttons` changed.
+    buttons: bool = false,
     /// `own` changed.
     own: bool = false,
 
     /// True if anything changed: the app redraws with its new theme.
     pub fn any(c: Changed) bool {
-        return c.color_scheme or c.accent or c.contrast or c.still or c.middle_paste or c.own;
+        return c.color_scheme or c.accent or c.contrast or c.still or c.middle_paste or c.buttons or c.own;
     }
 };
 
@@ -141,6 +167,8 @@ pub const Key = enum {
     animations,
     /// GNOME's `gtk-enable-primary-paste`: the middle button pastes.
     middle_paste,
+    /// GNOME's `button-layout`: which buttons windows have, and where.
+    buttons,
 
     /// The key's name in the portal.
     pub fn name(k: Key) []const u8 {
@@ -151,6 +179,7 @@ pub const Key = enum {
             .still => "reduced-motion",
             .animations => "enable-animations",
             .middle_paste => "gtk-enable-primary-paste",
+            .buttons => "button-layout",
         };
     }
 
@@ -158,6 +187,7 @@ pub const Key = enum {
     pub fn namespace(k: Key) []const u8 {
         return switch (k) {
             .animations, .middle_paste => gnome_namespace,
+            .buttons => gnome_windows_namespace,
             else => appearance_namespace,
         };
     }
@@ -194,6 +224,10 @@ pub const Appearance = struct {
     no_animations: bool = false,
     /// The middle button pastes the words picked last. True unless the person switched it off.
     middle_paste: bool = true,
+    /// Which buttons windows have, and where, as GNOME writes it: "icon:minimize,maximize,close". Null: nobody said.
+    buttons: ?Words = null,
+    /// Ask for `buttons` too. Set it before `start`.
+    asks_buttons: bool = false,
     /// What the desktop's own setting says; none until it has said something.
     own: Numbers = .{},
     /// That setting. Name it before `start`, and it is asked for too.
@@ -208,6 +242,7 @@ pub const Appearance = struct {
     pub fn start(a: *Appearance, c: *Conn) bool {
         var ok = bus.addMatch(c, .{ .sender = portal_name, .path = portal_path, .interface = settings_interface, .member = "SettingChanged", .arg0 = appearance_namespace }) != null;
         ok = bus.addMatch(c, .{ .sender = portal_name, .path = portal_path, .interface = settings_interface, .member = "SettingChanged", .arg0 = gnome_namespace }) != null and ok;
+        if (a.asks_buttons) ok = bus.addMatch(c, .{ .sender = portal_name, .path = portal_path, .interface = settings_interface, .member = "SettingChanged", .arg0 = gnome_windows_namespace }) != null and ok;
         if (a.asks) |o| ok = bus.addMatch(c, .{ .sender = portal_name, .path = portal_path, .interface = settings_interface, .member = "SettingChanged", .arg0 = o.namespace }) != null and ok;
         ok = bus.addMatch(c, .{ .sender = bus.bus_name, .interface = bus.bus_name, .member = "NameOwnerChanged", .arg0 = portal_name }) != null and ok;
         ok = a.pending.expectFromBus(bus.getNameOwner(c, portal_name), .owner) and ok;
@@ -231,7 +266,9 @@ pub const Appearance = struct {
 
     fn readAll(a: *Appearance, c: *Conn) bool {
         var ok = true;
-        for (std.enums.values(Key)) |k| ok = a.ask(c, .{ .key = k }, true) and ok;
+        for (std.enums.values(Key)) |k| if (k != .buttons or a.asks_buttons) {
+            ok = a.ask(c, .{ .key = k }, true) and ok;
+        };
         if (a.asks != null) ok = a.ask(c, .own, true) and ok;
         return ok;
     }
@@ -341,6 +378,10 @@ pub const Appearance = struct {
                     changed.middle_paste = !a.middle_paste;
                     a.middle_paste = true;
                 },
+                .buttons => {
+                    changed.buttons = a.buttons != null;
+                    a.buttons = null;
+                },
                 .accent => {
                     changed.accent = a.accent != null;
                     a.accent = null;
@@ -395,6 +436,12 @@ pub const Appearance = struct {
                     const on = r.boolean() catch return .{};
                     changed.middle_paste = on != a.middle_paste;
                     a.middle_paste = on;
+                },
+                .buttons => {
+                    if (!std.mem.eql(u8, sig, "s")) return .{};
+                    const next: Words = .of(r.string() catch return .{});
+                    changed.buttons = !std.meta.eql(@as(?Words, next), a.buttons);
+                    a.buttons = next;
                 },
                 .accent => {
                     if (!std.mem.eql(u8, sig, "(ddd)")) return .{};

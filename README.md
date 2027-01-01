@@ -38,7 +38,7 @@ takes over your app. [What zui is](docs/what-zui-is.md) says what goes in and wh
 
 - **Bricks:** windows, drawing, letters, motion, buttons, switches, sliders, text fields, menus, tabs, progress bars, scrolling. Take all of
   them as `zui`, or [one layer alone](docs/what-zui-is.md#one-brick-alone).
-- **Ready parts**, in `zui.parts`: a dropdown, a row of a settings page, a dialog, a short message with Undo. They are made only from bricks your app
+- **Ready parts**, in `zui.parts`: a dropdown, a row of a settings page, a dialog, a short message with Undo, the bar of a window. They are made only from bricks your app
   has too, so you can copy one and change it.
 
 ## Version
