@@ -222,6 +222,9 @@ fonts do.
 
 - **A whole character comes from one font**, its marks included, so an accent never sits on a letter of another font.
 - **It doesn't depend on what was drawn before**: the same words have the same width every time.
+- **Fontconfig may take seconds**, when it makes its cache anew: on a new computer, or after fonts were installed. The first letter of a script
+  waits 0.3 s for it, and then the window goes on with boxes. `Ui` looks again now and then, waiting for nothing, and draws the letters when they are there.
+  An app without `Ui` asks `Others.again` when to draw again.
 - **Weight** follows the app's face, in steps of 100, where the other font has weights.
 - **Lines break** between Chinese and Japanese characters, which have no spaces, but not before `。` or after `「`.
 - **The line box stays the app's own font's.** Ink may rise a quarter of the text's size above and below it, as before,

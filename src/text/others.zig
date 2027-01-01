@@ -35,11 +35,15 @@ pub const Others = struct {
     /// Fonts of the app's own, tried in order.
     files: []const []const u8 = &.{},
     /// Finds more: the font number `nth` that has the character, the best first, for text as bold as `bold` says.
-    /// Null when there are no more. Called by one thread at a time, and once for each character.
+    /// Null when there are no more. Called by one thread at a time, and once for each character. One that can't say yet
+    /// gives null and sets `again`, and when it can it calls `renew`.
     ask: ?*const fn (code: u21, bold: bool, nth: usize) ?File = null,
     lock: os.Mutex = .{},
     /// Tells its answers from those of others in memo.zig. 0 until the first question.
     number: std.atomic.Value(u32) = .init(0),
+    /// When to ask for a character again that is still looked for, monotonic ns; 0 when none is. `Ui` draws again then, so an
+    /// app with one has nothing to do.
+    again: std.atomic.Value(u64) = .init(0),
     faces: [most_faces]Face = undefined,
     keys: [most_faces]Key = undefined,
     count: usize = 0,
@@ -73,6 +77,8 @@ pub const Others = struct {
         const key = o.keyOf(weight, all);
         const v = memo.other(key) orelse blk: {
             const found = o.search(weight, all);
+            // Not a no, only not yet.
+            if (found == null and o.again.load(.monotonic) != 0) return null;
             const v: u64 = if (found) |f| @as(u64, f.slot) << 48 | @as(u64, f.letter.glyph) << 32 | @as(u32, @bitCast(f.letter.advance)) else 0;
             memo.putOther(key, v);
             break :blk v;
@@ -93,6 +99,11 @@ pub const Others = struct {
         if (number != 0) return number;
         const mine = given.fetchAdd(1, .monotonic) + 1;
         return o.number.cmpxchgStrong(0, mine, .monotonic, .monotonic) orelse mine;
+    }
+
+    /// What was said before may be wrong now: another number, so nothing that was remembered under the last one counts.
+    pub fn renew(o: *Others) void {
+        o.number.store(given.fetchAdd(1, .monotonic) + 1, .monotonic);
     }
 
     fn keyOf(o: *Others, weight: u16, codes: []const u21) u64 {

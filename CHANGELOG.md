@@ -17,6 +17,9 @@ After the preview v0.0.1 comes 0.5.0.
   nothing; what isn't a number stays an error.
 - **Fixed:** a press that came while another was still held (a release that got lost, or two mice) left a text field pulling its words along by itself, a picture after
   another and never at rest. What was held is told now that it is over, whatever it is. A field narrower than its own margins comes to rest too.
+- **Fixed:** letters from other fonts stayed boxes until the app was started again when fontconfig took longer than 0.3 s once, as it does on a new computer
+  or after fonts were installed. Its answer is taken now whenever it comes, without waiting for it, and the window draws itself again. New:
+  `text.Others.again` and `renew`, for a finder of your own, and `Fonts.othersNumber`. And a list of fonts longer than 16 KB is cut where it was lost.
 - **Fixed:** an icon file made to do harm could end the app (`url()` two hundred thousand times), hold it up for minutes, or take gigabytes. Everything that is gone through
   again is paid for again now (`src/icon/work.zig`), and such a file is refused. **Icons with soft shadows are painted faster**: a filter works on its own part of the
   picture and not on all of it.

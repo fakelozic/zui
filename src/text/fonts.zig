@@ -81,6 +81,12 @@ pub const Fonts = struct {
         face.serial = memo.serial();
     }
 
+    /// Another number each time the letters of `others` may come from other fonts than before, and be as wide as those are: for whoever
+    /// remembers where words end. 0 without any.
+    pub fn othersNumber(f: *const Fonts) u32 {
+        return if (f.others) |o| o.numbered() else 0;
+    }
+
     /// A face by id. An id that was never added gives face 0.
     pub fn get(f: *const Fonts, id: FaceId) *const Face {
         std.debug.assert(f.count > 0);

@@ -5,6 +5,7 @@
 
 const std = @import("std");
 const draw = @import("draw");
+const text = @import("text");
 const root = @import("root.zig");
 const testing = std.testing;
 
@@ -839,7 +840,6 @@ test "a long label is cut with an ellipsis inside a narrow window" {
 }
 
 test "a button with room shows its whole label, whatever its face's advances" {
-    const text = @import("text");
     const Labels = struct {
         fn view(ui: *Ui, _: *Counter) void {
             ui.column(.{ .pad = 7 });
@@ -892,4 +892,37 @@ test "draw keys: a button's element is its id, text is known by its place" {
     std.mem.sort(u64, keys.items, {}, std.sort.asc(u64));
     for (keys.items[1..], keys.items[0 .. keys.items.len - 1]) |a, b| try testing.expect(a != b);
     _ = draw;
+}
+
+var letters_again: u64 = 0;
+
+fn askLetters(_: u21, _: bool, _: usize) ?text.others.File {
+    letters_late.again.store(letters_again, .monotonic);
+    return null;
+}
+
+var letters_late: text.Others = .{ .ask = &askLetters };
+
+test "letters that are still looked for bring a frame at their time, and once they are there all is drawn again" {
+    const View = struct {
+        fn view(ui: *Ui, _: *const void) void {
+            ui.label("漢字", .{});
+        }
+    };
+    var h: Harness = undefined;
+    try h.init(testing.allocator, .{ .size = .{ 200, 60 } });
+    defer h.deinit();
+    h.fonts.others = &letters_late;
+    letters_again = h.now + 70 * std.time.ns_per_ms;
+    _ = try h.frame(View.view, &{});
+    try testing.expectEqual(letters_again, h.ui.deadline().?);
+    // Here they are. Another app's words would look the same to the one who compares two frames.
+    h.now = letters_again;
+    letters_again = 0;
+    letters_late.renew();
+    const out = try h.frame(View.view, &{});
+    try testing.expectEqual(@as(?u64, null), h.ui.deadline());
+    try testing.expectEqual(draw.DeviceRect.whole(h.width, h.height), out.damage.items()[0]);
+    try testing.expect(h.ui.needs);
+    try testing.expect((try h.frame(View.view, &{})).damage.isEmpty());
 }

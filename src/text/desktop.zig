@@ -228,11 +228,15 @@ fn findEmojiWith(kept: *const kept_mod.Kept, env: sys.Environ, limit: u64, commo
 /// The font fontconfig answers one pattern with, asked for unless its answer is kept.
 fn askOne(kept: *const kept_mod.Kept, env: sys.Environ, pat: [:0]const u8, wanted: Wanted, limit: u64) ?Found {
     const question = kept.question(pat);
-    if (recall(kept, question, wanted)) |f| return f;
+    return recall(kept, question, wanted) orelse takeOne(kept, question, .start(env, pat), wanted, limit);
+}
+
+/// The answer to one question, and keeps it.
+fn takeOne(kept: *const kept_mod.Kept, question: u64, ask: Ask, wanted: Wanted, limit: u64) ?Found {
     var loaded: Loaded = .{};
     var room: [linux.PATH_MAX + 1]u8 = undefined;
     var paths: std.Io.Writer = .fixed(&room);
-    const found = Ask.start(env, pat).finish(wanted, sys.monoNs() + limit, &loaded, &paths);
+    const found = ask.finish(wanted, sys.monoNs() + limit, &loaded, &paths);
     remember(kept, &.{question}, &.{null}, &.{found});
     for (loaded.late.pids[0..loaded.late.count]) |pid| collect(pid);
     return found;
@@ -336,14 +340,18 @@ fn langOf(env: sys.Environ, code: u21) ?[]const u8 {
 /// What is known of the desktop's fonts, for text of one boldness. Only under `Others.lock`.
 const Known = struct {
     /// The font for each script, by its place in `scripts`.
-    best: [scripts.len]struct { asked: bool = false, file: ?others_mod.File = null } = @splat(.{}),
+    best: [scripts.len]struct { question: Question = .{}, file: ?others_mod.File = null } = @splat(.{}),
     /// fontconfig's list of all of them, a line each.
     text: [kept_mod.max_long]u8 = undefined,
-    listed: bool = false,
+    listing: Question = .{},
     lines: [most_listed]Listed = undefined,
     count: usize = 0,
     /// What questions are asked with.
     env: sys.Environ = .empty,
+    /// When to look again for an answer that isn't there yet, monotonic ns; 0 when none is missing.
+    again: u64 = 0,
+    /// An answer came that was missing before, or never will.
+    came: bool = false,
 
     const most_listed = 160;
     const Listed = struct {
@@ -388,17 +396,58 @@ const Known = struct {
                 if (std.mem.eql(u8, s.lang, scripts[at].lang)) break i;
             } else unreachable
         ];
-        if (!one.asked) {
-            one.asked = true;
-            var buf: [64]u8 = undefined;
-            const pat = std.fmt.bufPrintSentinel(&buf, "sans-serif:lang={s}:weight={s}", .{ lang, weightOf(bold) }, 0) catch unreachable;
-            var kept: kept_mod.Kept = undefined;
-            kept.open(k.env, sys.wallNs());
-            if (askOne(&kept, k.env, pat, .letters, emoji_limit_ns)) |f| one.file = same(f.mapped, f.index);
-        }
+        if (one.question.state != .done) one.file = k.askBest(&one.question, lang, bold);
         const file = one.file orelse return null;
         const font: font_mod.Font = font_mod.Font.initFace(file.data, file.index) catch return null;
         return if (font.glyphIndex(code) != 0) file else null;
+    }
+
+    /// The font for a script, or null: there is none, or none yet.
+    fn askBest(k: *Known, q: *Question, lang: []const u8, bold: bool) ?others_mod.File {
+        var buf: [64]u8 = undefined;
+        const pat = std.fmt.bufPrintSentinel(&buf, "sans-serif:lang={s}:weight={s}", .{ lang, weightOf(bold) }, 0) catch unreachable;
+        var kept: kept_mod.Kept = undefined;
+        if (q.state == .new) {
+            kept.open(k.env, sys.wallNs());
+            if (recall(&kept, kept.question(pat), .letters)) |f| {
+                q.state = .done;
+                return same(f.mapped, f.index);
+            }
+            q.ask = .start(k.env, pat);
+        }
+        if (!k.answered(q, 0)) return null;
+        kept.open(k.env, sys.wallNs());
+        const f = takeOne(&kept, kept.question(pat), q.ask, .letters, emoji_limit_ns) orelse return null;
+        return same(f.mapped, f.index);
+    }
+
+    /// Whether the answer of `q` can be taken. The first time it is waited for a little, and never after that: a line of text is being
+    /// laid out. `room` is how many bytes are enough, 0 for all of them.
+    fn answered(k: *Known, q: *Question, room: usize) bool {
+        const now = sys.monoNs();
+        const first = q.state == .new;
+        if (first) q.since = now;
+        q.state = .done;
+        if (q.ask.ready(room, if (first) now + emoji_limit_ns else now)) {
+            k.came = k.came or !first;
+            return true;
+        }
+        if (now - q.since > patience_ns) {
+            q.ask.forget();
+            k.came = true;
+            return false;
+        }
+        q.state = .waits;
+        // Seldomer, the longer it takes.
+        const at = sys.monoNs() + std.math.clamp((now - q.since) / 4, 50 * std.time.ns_per_ms, 2 * std.time.ns_per_s);
+        k.again = if (k.again == 0) at else @min(k.again, at);
+        return false;
+    }
+
+    /// Ends every question. For tests.
+    fn forgetAll(k: *Known) void {
+        for (&k.best) |*one| if (one.question.state == .waits) one.question.ask.forget();
+        if (k.listing.state == .waits) k.listing.ask.forget();
     }
 
     fn weightOf(bold: bool) []const u8 {
@@ -407,18 +456,20 @@ const Known = struct {
 
     /// Reads the list, once.
     fn list(k: *Known, bold: bool) void {
-        if (k.listed) return;
-        k.listed = true;
+        if (k.listing.state == .done) return;
         var buf: [64]u8 = undefined;
         const pat = std.fmt.bufPrintSentinel(&buf, "sans-serif:weight={s}", .{weightOf(bold)}, 0) catch unreachable;
         const long = kept_mod.Long.of(k.env, if (bold) "fonts-bold" else "fonts-regular", sys.wallNs(), pat);
-        const text = (if (long) |*l| l.read(&k.text) else null) orelse blk: {
+        const text = (if (long != null and k.listing.state == .new) long.?.read(&k.text) else null) orelse blk: {
+            if (k.listing.state == .new) k.listing.ask = .startAll(k.env, pat);
+            if (!k.answered(&k.listing, k.text.len)) return;
             var loaded: Loaded = .{};
             defer for (loaded.late.pids[0..loaded.late.count]) |pid| collect(pid);
-            const said = Ask.startAll(k.env, pat).answer(&k.text, sys.monoNs() + emoji_limit_ns, &loaded) orelse return;
+            const said = k.listing.ask.answer(&k.text, sys.monoNs() + emoji_limit_ns, &loaded) orelse return;
             if (long) |*l| l.write(said);
             break :blk said;
         };
+        k.listing.state = .done;
         const base = @intFromPtr(text.ptr) - @intFromPtr(&k.text);
         var lines = std.mem.splitScalar(u8, text, '\n');
         while (lines.next()) |line| {
@@ -457,11 +508,31 @@ const Known = struct {
     }
 };
 
+/// A question to fontconfig. Without its cache, as on a new computer, it may take seconds for the first one.
+const Question = struct {
+    state: enum { new, waits, done } = .new,
+    ask: Ask = .{},
+    since: u64 = 0,
+};
+
+/// After this long there will be no answer.
+const patience_ns = 60 * std.time.ns_per_s;
+
 var known_fonts: [2]Known = .{ .{}, .{} };
 
 fn findOther(code: u21, bold: bool, nth: usize) ?others_mod.File {
     const k = &known_fonts[@intFromBool(bold)];
     k.env = other_environ;
+    k.again = 0;
+    defer {
+        if (k.came) {
+            other_fonts.again.store(0, .monotonic);
+            other_fonts.renew();
+            k.came = false;
+        }
+        const before = other_fonts.again.load(.monotonic);
+        if (k.again != 0) other_fonts.again.store(if (before == 0) k.again else @min(before, k.again), .monotonic);
+    }
     return k.find(code, bold, nth);
 }
 
@@ -777,7 +848,29 @@ const Ask = struct {
         return found;
     }
 
-    /// What it wrote, in `buf`, or null: it failed, or isn't done by `deadline`.
+    /// Waits until it has ended, or `deadline`. True too when `room` bytes (if not 0) are there already: more isn't wanted, and with
+    /// much more it would wait for somebody to take them. Nothing is read.
+    fn ready(a: *const Ask, room: usize, deadline: u64) bool {
+        if (a.pid == null) return true;
+        while (true) {
+            // It closes its end when it ends, so this works without a pidfd too.
+            var fds = [_]linux.pollfd{.{ .fd = a.out, .events = 0, .revents = 0 }};
+            sys.poll(&fds, deadline -| sys.monoNs()) catch return true;
+            if (fds[0].revents != 0) return true;
+            if (sys.monoNs() >= deadline) break;
+        }
+        var there: c_int = 0;
+        return room > 0 and linux.errno(linux.ioctl(a.out, linux.T.FIONREAD, @intFromPtr(&there))) == .SUCCESS and there >= room;
+    }
+
+    /// Nobody wants its answer any more. It is left to end by itself.
+    fn forget(a: *const Ask) void {
+        if (a.out >= 0) sys.close(a.out);
+        if (a.exited >= 0) sys.close(a.exited);
+        if (a.pid) |pid| collect(pid);
+    }
+
+    /// What it wrote, in `buf`, or null: it failed, or isn't done by `deadline`. Of more than fits, the lines that are whole.
     fn answer(a: Ask, buf: []u8, deadline: u64, loaded: *Loaded) ?[]const u8 {
         const pid = a.pid orelse return null;
         // The reading end, until there is nothing more to read.
@@ -785,6 +878,7 @@ const Ask = struct {
         defer if (out >= 0) sys.close(out);
         defer if (a.exited >= 0) sys.close(a.exited);
         var len: usize = 0;
+        var full = false;
         const exit: ?spawn.Exit = while (true) {
             const reading = out >= 0;
             // A program started with SIGCHLD ignored (`execve` keeps that) can't wait for its
@@ -809,6 +903,7 @@ const Ask = struct {
                 // The end, or more than an answer holds: either way, nothing more is read. Closed
                 // at once, so a program that goes on writing ends instead of waiting for room.
                 if (n == 0 or len == buf.len) {
+                    full = n != 0;
                     sys.close(out);
                     out = -1;
                 }
@@ -817,6 +912,8 @@ const Ask = struct {
             if (!reading and fds[1].revents != 0) continue;
             if (sys.monoNs() >= deadline) return leave(pid, loaded);
         };
+        // One that was hung up on didn't fail.
+        if (full) return buf[0 .. std.mem.findScalarLast(u8, buf[0..len], '\n') orelse return null];
         if (exit) |e| if (!e.success()) return null;
         return std.mem.trim(u8, buf[0..len], " \n");
     }
@@ -1394,10 +1491,70 @@ test "a hung fc-match costs one wait for a script, and one for the list" {
     const k = try testing.allocator.create(Known);
     defer testing.allocator.destroy(k);
     k.* = .{ .env = f.env() };
+    defer k.forgetAll();
     const start = sys.monoNs();
     for (0..50) |i| try testing.expect(k.find(@intCast(0x4e00 + i), false, 0) == null);
     const took = sys.monoNs() - start;
     try testing.expect(took >= 2 * emoji_limit_ns and took < 2 * emoji_limit_ns + 2 * std.time.ns_per_s);
+}
+
+test "an answer that takes long is taken when it comes, and only the first look waits for it" {
+    var f: Fake = undefined;
+    // As when fontconfig makes its cache anew: the first of each kind takes longer than anyone waits.
+    try f.init(
+        \\sleep 1
+        \\case "$*" in
+        \\  "-s "*) printf '0::%s\n' "$D/han.otf";;
+        \\  *) printf '0:Han:%s' "$D/han.otf";;
+        \\esac
+    );
+    defer f.deinit();
+    try f.tmp.dir.writeFile(testing.io, .{ .sub_path = "han.otf", .data = @embedFile("testing/NotoHan-subset.otf") });
+    const first = mapped_count;
+    defer {
+        for (mapped_files[first..mapped_count]) |m| (system.Mapped{ .data = @alignCast(m.data) }).unmap();
+        mapped_count = first;
+    }
+    const k = try testing.allocator.create(Known);
+    defer testing.allocator.destroy(k);
+    k.* = .{ .env = f.env() };
+    defer k.forgetAll();
+    try testing.expect(k.find(0x6f22, false, 0) == null);
+    try testing.expect(k.again != 0 and !k.came);
+    var longest: u64 = 0;
+    const until = sys.monoNs() + 20 * std.time.ns_per_s;
+    while (true) {
+        const at = sys.monoNs();
+        const found = k.find(0x6f22, false, 0);
+        longest = @max(longest, sys.monoNs() - at);
+        if (found != null) break;
+        try testing.expect(sys.monoNs() < until);
+        sys.sleepNs(20 * std.time.ns_per_ms);
+    }
+    try testing.expect(k.came);
+    try testing.expect(longest < emoji_limit_ns / 2);
+}
+
+test "of a list longer than there is room for, the lines that fit are taken" {
+    var f: Fake = undefined;
+    try f.init(
+        \\case "$*" in
+        \\  "-s "*) printf '0::%s\n' "$D/han.otf"; i=0; while [ $i -lt 2500 ]; do echo "0::$D/none$i.ttf"; i=$((i+1)); done;;
+        \\  *) exit 1;;
+        \\esac
+    );
+    defer f.deinit();
+    try f.tmp.dir.writeFile(testing.io, .{ .sub_path = "han.otf", .data = @embedFile("testing/NotoHan-subset.otf") });
+    const first = mapped_count;
+    defer {
+        for (mapped_files[first..mapped_count]) |m| (system.Mapped{ .data = @alignCast(m.data) }).unmap();
+        mapped_count = first;
+    }
+    const k = try testing.allocator.create(Known);
+    defer testing.allocator.destroy(k);
+    k.* = .{ .env = f.env() };
+    defer k.forgetAll();
+    try testing.expect(k.find(0x6f22, false, 0) != null);
 }
 
 test "Chinese characters are written as the person's language has them" {

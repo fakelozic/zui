@@ -44,6 +44,7 @@ pub fn beginFrame(ui: *Ui, info: FrameInfo) void {
     ui.list.reset();
     ui.marks.clearRetainingCapacity();
     ui.region.reset();
+    if (ui.fonts.others) |o| o.again.store(0, .monotonic);
     ui.faces = .{
         .body = ui.fonts.byWeight(ui.theme.body.weight),
         .heading = ui.fonts.byWeight(ui.theme.heading.weight),
@@ -73,6 +74,16 @@ pub fn endFrame(ui: *Ui) Error!Output {
     var fading = false;
     for (ui.states.items) |*st| {
         if (st.seen == frame and (st.feel.moving(now) or st.slide.moving(now))) fading = true;
+    }
+    if (ui.fonts.others) |o| {
+        // Letters are still looked for. And once there are others than before, boxes may have become letters just as wide.
+        const again = o.again.load(.monotonic);
+        if (again != 0) ui.request(.{ .at = again });
+        const number = o.numbered();
+        if (ui.others_number != number) {
+            if (ui.others_number != 0) ui.invalidate();
+            ui.others_number = number;
+        }
     }
     var change: draw.Change = .{ .region = .{}, .todo = .{} };
     // A frame that failed is never shown, so nothing glides from it.

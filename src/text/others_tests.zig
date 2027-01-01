@@ -472,3 +472,26 @@ fn fuzzOne(_: void, smith: *testing.Smith) anyerror!void {
 test "fuzz: PostScript outlines (zig build fuzz-text --fuzz)" {
     try testing.fuzz({}, fuzzOne, .{});
 }
+
+var late_again: u64 = 1;
+
+fn lateAsk(_: u21, _: bool, nth: usize) ?others_mod.File {
+    late_kit.others.again.store(late_again, .monotonic);
+    return if (late_again == 0 and nth == 0) .{ .data = han } else null;
+}
+
+var late_kit: Kit = undefined;
+
+test "a font that is still looked for isn't taken for one that there isn't" {
+    const k = &late_kit;
+    try k.init(&.{});
+    k.others.ask = &lateAsk;
+    var buf: [100]u8 = undefined;
+    try testing.expectEqualStrings("?:3", try pieces(&k.fonts, "漢", &buf));
+    late_again = 0;
+    try testing.expectEqualStrings("1:3", try pieces(&k.fonts, "漢", &buf));
+    const before = k.fonts.othersNumber();
+    k.others.renew();
+    try testing.expect(k.fonts.othersNumber() != before);
+    try testing.expectEqualStrings("1:3", try pieces(&k.fonts, "漢", &buf));
+}

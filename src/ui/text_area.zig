@@ -153,14 +153,17 @@ const Flow = struct {
     wide: f32 = -1,
     style: text.Style = .{},
     face: u32 = 0,
+    /// Where letters come from that the face lacks (`text.Others.number`).
+    others: u32 = 0,
     changes: u32 = 0,
     len: usize = 0,
 
     /// Works out what changed since the last time.
     fn update(w: *Flow, ui: *Ui, f: *Words, style: text.Style, wide: f32) error{OutOfMemory}!void {
         const face = ui.fonts.get(style.face).variationKey();
+        const others = ui.fonts.othersNumber();
         const words = f.text();
-        const same = w.rows.items.len > 0 and w.wide == wide and w.face == face and std.meta.eql(w.style, style);
+        const same = w.rows.items.len > 0 and w.wide == wide and w.face == face and w.others == others and std.meta.eql(w.style, style);
         if (same and w.changes == f.changes) return;
         // From the start of the first line that changed to that of the first one after which nothing did. `null`: to the end.
         var from: usize = 0;
@@ -196,6 +199,7 @@ const Flow = struct {
         w.wide = wide;
         w.style = style;
         w.face = face;
+        w.others = others;
         w.changes = f.changes;
         w.len = words.len;
         f.kept = @splat(words.len);

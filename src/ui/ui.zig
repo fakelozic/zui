@@ -137,6 +137,8 @@ pub const Ui = struct {
     depth: u32 = 0,
     /// Opens past `types.max_depth`, so their `end`s still balance.
     overflow: u32 = 0,
+    /// What `Fonts.othersNumber` was in the last frame.
+    others_number: u32 = 0,
     /// Faces for the theme's text styles, picked at `beginFrame`.
     faces: struct { body: text.FaceId = 0, heading: text.FaceId = 0, button: text.FaceId = 0, note: text.FaceId = 0 } = .{},
 
