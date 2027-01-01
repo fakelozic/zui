@@ -38,6 +38,8 @@ pub const Open = struct {
     bottom: ?f32 = null,
     /// For `layer`: its end takes the clip away that it came with.
     clip: bool = false,
+    /// What the list's opacity was before it, if it has one of its own: its end sets it back.
+    faded: ?f32 = null,
     /// For `flex`: its node in the region's tree, and whether it is the region's outermost box.
     node: u32 = 0,
     root: bool = false,
@@ -49,14 +51,14 @@ pub fn column(ui: *Ui, style: Container) void {
         const nodes = ui.region.tree.nodes.items;
         const parent = ui.container().node;
         const in_row = parent < nodes.len and nodes[parent].dir == .row;
-        return ui.flex(.{ .dir = .column, .w = if (in_row) .fit else .grow, .pad = style.pad, .gap = style.gap, .align_x = style.@"align" });
+        return ui.flex(.{ .dir = .column, .w = if (in_row) .fit else .grow, .pad = style.pad, .gap = style.gap, .align_x = style.@"align", .opacity = style.opacity });
     }
     open(ui, .column, style);
 }
 
 /// See `Ui.row`.
 pub fn row(ui: *Ui, style: Container) void {
-    if (ui.flexible()) return ui.flex(.{ .dir = .row, .pad = style.pad, .gap = style.gap });
+    if (ui.flexible()) return ui.flex(.{ .dir = .row, .pad = style.pad, .gap = style.gap, .opacity = style.opacity });
     open(ui, .row, style);
 }
 
@@ -95,6 +97,7 @@ pub fn columnAt(ui: *Ui, key: anytype, rect: draw.Rect, style: ColumnAt) void {
         .avail = @max(rect.w - 2 * pad, 0),
         .bottom = rect.bottom() - pad,
         .clip = clip,
+        .faded = fade(ui, style.opacity),
         .style = .{ .gap = @max(style.gap, 0), .@"align" = style.@"align" },
     };
 }
@@ -110,6 +113,7 @@ pub fn end(ui: *Ui) void {
     // A `custom` painting closed more than it opened: its box stays open until it returns.
     if (done.kind == .cell) return ui.fail(error.Unbalanced);
     ui.depth -= 1;
+    if (done.faded) |before| ui.list.opacity = before;
     switch (done.kind) {
         .scope => return,
         .layer => {
@@ -148,8 +152,13 @@ fn open(ui: *Ui, kind: @FieldType(Open, "kind"), style: Container) void {
         .y = at[1] + pad,
         .avail = @max(at[2] - 2 * pad, 0),
         .bottom = if (parent.bottom) |b| b - pad else null,
+        .faded = fade(ui, style.opacity),
         .style = .{ .pad = pad, .gap = @max(style.gap, 0), .@"align" = style.@"align" },
     };
+}
+
+fn fade(ui: *Ui, opacity: f32) ?f32 {
+    return if (opacity == 1) null else ui.list.fade(opacity);
 }
 
 /// Makes room for one more on the stack. False when they lie too deep: then `end` counts it off again.

@@ -182,7 +182,7 @@ pub const Item = struct {
     key: u64,
     what: union(enum) {
         /// A row, column or stack: paints its surface and thin lines between its children (`lines`), and may clip them.
-        box: struct { clip: bool, lines: bool = false, surface: ?types.Surface = null },
+        box: struct { clip: bool, lines: bool = false, surface: ?types.Surface = null, opacity: f32 = 1 },
         /// One line of text (a label or heading), cut with "…" if its box is narrower.
         line: struct { style: text.Style, color: draw.Color, bytes: Span, width: f32 },
         /// Text wrapped at its box's width: `lines` is a part of `Region.lines` once solved.
@@ -398,7 +398,7 @@ fn axisAlign(a: types.Align) layout.Align {
 /// See `Ui.flex`.
 pub fn flex(ui: *Ui, style: types.Flex) void {
     const r = &ui.region;
-    const what: @FieldType(Item, "what") = .{ .box = .{ .clip = style.clip, .lines = style.lines, .surface = style.surface } };
+    const what: @FieldType(Item, "what") = .{ .box = .{ .clip = style.clip, .lines = style.lines, .surface = style.surface, .opacity = style.opacity } };
     if (ui.flexible()) {
         const parent = ui.container();
         const key = flow_mod.childKey(ui, parent);
@@ -476,12 +476,20 @@ fn paintRegion(ui: *Ui, dx: f32, dy: f32) void {
     // Where each open clip ends: one past its box's last descendant.
     var ends: [types.max_depth]u32 = undefined;
     var clips: usize = 0;
+    // The same for the opacity of each box that has one, and what it was before.
+    var fades: [types.max_depth]struct { u32, f32 } = undefined;
+    var faded: usize = 0;
     for (r.items.items, boxes, 0..) |*item, b, iu| {
         const i: u32 = @intCast(iu);
         while (clips > 0 and ends[clips - 1] <= i) : (clips -= 1) ui.list.popClip() catch ui.fail(error.OutOfMemory);
+        while (faded > 0 and fades[faded - 1][0] <= i) : (faded -= 1) ui.list.opacity = fades[faded - 1][1];
         const rect: draw.Rect = .{ .x = b.rect.x + dx, .y = b.rect.y + dy, .w = b.rect.w, .h = b.rect.h };
         switch (item.what) {
             .box => |*bx| {
+                if (bx.opacity != 1 and faded < fades.len) {
+                    fades[faded] = .{ nodes[i].end, ui.list.fade(bx.opacity) };
+                    faded += 1;
+                }
                 if (bx.surface) |*sf| {
                     ui.list.element(item.key) catch ui.fail(error.OutOfMemory);
                     ui.list.box(rect, sf.style, sf.shadow) catch ui.fail(error.OutOfMemory);
@@ -517,6 +525,7 @@ fn paintRegion(ui: *Ui, dx: f32, dy: f32) void {
         }
     }
     while (clips > 0) : (clips -= 1) ui.list.popClip() catch ui.fail(error.OutOfMemory);
+    if (faded > 0) ui.list.opacity = fades[0][1];
 }
 
 /// A thin line between each two children of the box `of`, one device pixel or more and on whole ones.

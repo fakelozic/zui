@@ -154,6 +154,38 @@ pub const Command = union(enum) {
     blur_region: BlurRegion,
 };
 
+/// `cmd` with `part` of its opacity.
+fn faded(cmd: Command, part: f32) Command {
+    var c = cmd;
+    switch (c) {
+        .box => |*b| {
+            b.style.fill = b.style.fill.fade(part);
+            b.style.border.color = b.style.border.color.fade(part);
+            if (b.style.border.bottom) |*last| last.* = last.fade(part);
+            if (b.shadow) |*s| s.color = s.color.fade(part);
+        },
+        .gradient => |*g| for (g.stops[0..g.stop_count]) |*s| {
+            s.color = s.color.fade(part);
+        },
+        .text => |*t| t.color = t.color.fade(part),
+        .image => |*i| i.opacity *= part,
+        .path => |*p| {
+            p.style.fill = p.style.fill.fade(part);
+            p.style.stroke = p.style.stroke.fade(part);
+        },
+        .dither => |*d| switch (d.effect) {
+            .burst => |*b| b.light.alpha *= part,
+            .glow => |*g| g.light.alpha *= part,
+            .wipe => |*w| {
+                w.under = w.under.fade(part);
+                w.edge = w.edge.fade(part);
+            },
+        },
+        .clip_push, .clip_pop, .blur_region => {},
+    }
+    return c;
+}
+
 /// Where an element starts in the command list, and how it is known from frame to frame.
 pub const Element = struct {
     key: u64,
@@ -168,6 +200,8 @@ pub const List = struct {
     bytes: std.ArrayList(u8) = .empty,
     points: std.ArrayList([2]f32) = .empty,
     ends: std.ArrayList(u32) = .empty,
+    /// How much of what is added from now on is seen, 0 to 1. Change it with `fade`.
+    opacity: f32 = 1,
 
     /// An empty list whose buffers come from `gpa`.
     pub fn init(gpa: std.mem.Allocator) List {
@@ -191,6 +225,7 @@ pub const List = struct {
         l.bytes.clearRetainingCapacity();
         l.points.clearRetainingCapacity();
         l.ends.clearRetainingCapacity();
+        l.opacity = 1;
     }
 
     /// Starts a new element: the commands added after this, until the next `element`, are
@@ -202,7 +237,20 @@ pub const List = struct {
 
     /// Adds any command. Prefer the helpers below, which also store the data a command points to.
     pub fn add(l: *List, cmd: Command) error{OutOfMemory}!void {
-        try l.commands.append(l.gpa, cmd);
+        if (l.opacity == 1) return l.commands.append(l.gpa, cmd);
+        switch (cmd) {
+            .clip_push, .clip_pop, .blur_region => {},
+            else => if (l.opacity == 0) return,
+        }
+        try l.commands.append(l.gpa, faded(cmd, l.opacity));
+    }
+
+    /// From now on everything added is seen `part` as much, 0 to 1: a whole view that comes or goes. Gives what `opacity` was,
+    /// to set it back to. Each thing fades by itself: where two lie on each other, the lower one shows through a little.
+    pub fn fade(l: *List, part: f32) f32 {
+        const before = l.opacity;
+        l.opacity = if (part > 0) before * @min(part, 1) else 0;
+        return before;
     }
 
     /// A box with an optional shadow.

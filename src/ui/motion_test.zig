@@ -843,3 +843,161 @@ test "a list held still past its end comes back when let go, at once with reduce
         try testing.expectEqual(moves, builds > 0);
     };
 }
+
+/// A panel of every kind of thing, in a container of each kind, all of it `seen` as much.
+const Panel = struct {
+    seen: f32 = 1,
+    kind: enum { column, flex, place } = .column,
+    on: bool = true,
+    share: f32 = 0.4,
+    place: motion.Tracks(draw.Rect) = motion.Tracks(draw.Rect).init(.{ .x = 20, .y = 20, .w = 200, .h = 160 }, .{ .tolerance = .pixels }) catch unreachable,
+    to: draw.Rect = .{ .x = 20, .y = 20, .w = 200, .h = 160 },
+
+    fn view(ui: *Ui, s: *Panel) void {
+        switch (s.kind) {
+            .column => ui.column(.{ .pad = 12, .gap = 8, .opacity = s.seen }),
+            .flex => ui.flex(.{ .pad = 12, .gap = 8, .opacity = s.seen, .w = .fixed(260), .surface = .{ .style = .{ .radius = 12, .fill = ui.theme.normal.fill } } }),
+            .place => ui.columnAt("panel", .{ .x = 0, .y = 0, .w = 300, .h = 300 }, .{ .pad = 12, .gap = 8, .opacity = s.seen }),
+        }
+        {
+            defer ui.end();
+            ui.heading("Panel");
+            {
+                // Half seen in something half seen is a quarter.
+                ui.row(.{ .gap = 8, .opacity = 0.5 });
+                defer ui.end();
+                _ = ui.button("Save", .{ .kind = .primary });
+            }
+            _ = ui.toggle("On", &s.on);
+            ui.label("Words", .{});
+        }
+    }
+
+    fn moving(ui: *Ui, s: *Panel) void {
+        const r = ui.animateAll(&s.place, s.to);
+        box(ui, r, ui.theme.focus, true);
+    }
+};
+
+/// How opaque each thing in the list is, one after the other.
+fn opacities(h: *Harness, out: *[64]f32) []f32 {
+    var n: usize = 0;
+    for (h.ui.list.commands.items) |*cmd| switch (cmd.*) {
+        .box => |*b| {
+            out[n] = b.style.fill.a;
+            out[n + 1] = b.style.border.color.a;
+            out[n + 2] = if (b.shadow) |s| s.color.a else 0;
+            n += 3;
+        },
+        .text => |t| {
+            out[n] = t.color.a;
+            n += 1;
+        },
+        else => {},
+    };
+    return out[0..n];
+}
+
+test "a container that is half seen has everything in it half seen, and what comes after it whole" {
+    for (std.enums.values(@FieldType(Panel, "kind"))) |kind| {
+        var h: Harness = undefined;
+        try h.init(testing.allocator, .{ .size = .{ 320, 320 } });
+        defer h.deinit();
+        var s: Panel = .{ .kind = kind };
+        _ = try h.frame(Panel.view, &s);
+        var a: [64]f32 = undefined;
+        var b: [64]f32 = undefined;
+        const whole = opacities(&h, &a);
+        try testing.expect(whole.len > 10);
+        s.seen = 0.5;
+        // The harness compares each partial picture with a whole one.
+        _ = try h.frame(Panel.view, &s);
+        for (whole, opacities(&h, &b)) |x, y| try testing.expectApproxEqAbs(x / 2, y, 1e-6);
+        try testing.expectEqual(1, h.ui.list.opacity);
+        // Gone for the eye, and there for the layout: a click still finds it.
+        s.seen = 0;
+        _ = try h.frame(Panel.view, &s);
+        try testing.expectEqual(0, opacities(&h, &b).len);
+        try h.clickToggle("On");
+        _ = try h.frame(Panel.view, &s);
+        try testing.expect(!s.on);
+        // What isn't a number is nothing, and doesn't last.
+        s.seen = std.math.nan(f32);
+        _ = try h.frame(Panel.view, &s);
+        s.seen = 7;
+        s.on = true;
+        for (0..20) |_| {
+            h.advance(50 * std.time.ns_per_ms);
+            _ = try h.frame(Panel.view, &s);
+        }
+        for (opacities(&h, &b)) |y| try testing.expect(y <= 1);
+    }
+}
+
+test "a rectangle on its way to one place turns to another with the speed it has, at any frame rate" {
+    var want: ?motion.Tracks(draw.Rect) = null;
+    for ([_]u32{ 60, 144 }) |hz| {
+        var h: Harness = undefined;
+        try h.init(testing.allocator, .{ .size = .{ 640, 480 } });
+        defer h.deinit();
+        var s: Panel = .{};
+        const start = h.now;
+        _ = try h.frame(Panel.moving, &s);
+        s.to = .{ .x = 300, .y = 200, .w = 80, .h = 80 };
+        h.ui.needs = true;
+        var turned = false;
+        while (h.now < start + 400 * std.time.ns_per_ms) {
+            _ = try h.frame(Panel.moving, &s);
+            h.now += std.time.ns_per_s / hz;
+            if (!turned and h.now >= start + 100 * std.time.ns_per_ms) {
+                turned = true;
+                h.now = start + 100 * std.time.ns_per_ms;
+                s.to = .{ .x = 20, .y = 240, .w = 200, .h = 40 };
+            }
+        }
+        h.now = start + 400 * std.time.ns_per_ms;
+        _ = try h.frame(Panel.moving, &s);
+        if (want) |w| try testing.expectEqual(w, s.place);
+        want = s.place;
+        h.ui.setMotion(false);
+        try testing.expect(!(try h.frame(Panel.moving, &s)).animating);
+        try testing.expectEqual(s.to, s.place.end());
+    }
+}
+
+/// Light that runs over an empty place for half of each second, and waits for the other half.
+const Shine = struct {
+    began: u64 = 0,
+    builds: u32 = 0,
+    at: f32 = 0,
+
+    const run: motion.Part = .{ .length = ms(500), .curve = .linear };
+
+    fn view(ui: *Ui, s: *Shine) void {
+        s.builds += 1;
+        s.at = ui.progress(run, ui.round(s.began, ms(1000)));
+        box(ui, .{ .x = 20 + 200 * s.at, .y = 20, .w = 40, .h = 40 }, ui.theme.focus, false);
+    }
+};
+
+test "what comes round again is drawn while it moves, sleeps until the next round, and stands still with less motion" {
+    var h: Harness = undefined;
+    try h.init(testing.allocator, .{});
+    defer h.deinit();
+    var s: Shine = .{ .began = h.now };
+    const began = h.now;
+    for (0..3) |n| {
+        h.now = began + n * ms(1000) + ms(250);
+        try testing.expect((try h.frame(Shine.view, &s)).animating);
+        try testing.expectApproxEqAbs(0.5, s.at, 1e-4);
+        h.now = began + n * ms(1000) + ms(700);
+        const out = try h.frame(Shine.view, &s);
+        try testing.expect(!out.animating);
+        try testing.expectEqual(1, s.at);
+        try testing.expectEqual(began + (n + 1) * ms(1000), h.ui.deadline().?);
+    }
+    h.ui.setMotion(false);
+    _ = try h.frame(Shine.view, &s);
+    try testing.expectEqual(1, s.at);
+    try testing.expectEqual(null, h.ui.deadline());
+}

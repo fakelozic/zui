@@ -458,6 +458,18 @@ pub const Ui = struct {
         return ui.follow(track).value;
     }
 
+    /// `animate` for a value of several numbers, a colour or a rectangle: `tracks` is a `motion.Tracks` of `target`'s type, and each number
+    /// turns round with the speed it has.
+    ///
+    /// ```zig
+    /// const r = ui.animateAll(&row.place, slot); // place: motion.Tracks(draw.Rect)
+    /// ```
+    pub fn animateAll(ui: *Ui, tracks: anytype, target: @TypeOf(tracks.end())) @TypeOf(tracks.end()) {
+        if (ui.motion) tracks.to(target, ui.eventTime()) catch ui.badMotion() else tracks.jump(target) catch ui.badMotion();
+        ui.request(tracks.next(ui.info.now));
+        return tracks.value(ui.info.now);
+    }
+
     /// Where a track that was set going elsewhere (a fling, a drag) is in this frame, asking for
     /// frames until it rests. With reduced motion it is where it would end.
     pub fn follow(ui: *Ui, track: *motion_mod.Track) motion_mod.Sample {
@@ -479,6 +491,16 @@ pub const Ui = struct {
     pub fn progress(ui: *Ui, part: motion_mod.Part, origin: u64) f32 {
         if (!ui.motion) return 1;
         return ui.show(part.sample(origin, ui.info.now));
+    }
+
+    /// When the round that runs in this frame began, for what comes round again every `every` ns since `origin`: give it to `progress` and to
+    /// keyframes as their origin. It asks for a frame when the next one begins; in between, the parts ask. With reduced motion there is
+    /// one round, and it is over.
+    pub fn round(ui: *Ui, origin: u64, every: u64) u64 {
+        if (!ui.motion) return origin;
+        const began = motion_mod.round(origin, every, ui.info.now);
+        if (every > 0) ui.request(.{ .at = began +| every });
+        return began;
     }
 
     /// The value of any sample taken at `time`, asking for what it needs next. The way in for

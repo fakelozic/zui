@@ -12,6 +12,13 @@ After the preview v0.0.1 comes 0.5.0.
   For an app with a loop of its own: `Surface.lend`, `show` and `takeBack`, `Toplevel.show`, `surface.dmabuf`.
   **Migration** — for users of `zui.gpu`: a large picture crosses in tiles, so `Maker.make` may also say `.more`, and a painter and its apps have to be of the same version.
   For tests: `surface.testing.Compositor.card` is a card of its own now, `.{}` instead of `true`.
+- **What moves is smoother.** A picture is made for an even time now and not for the moment the app woke. On a real KWin at 60 Hz the steps were off by 1.4 ms for
+  one in a hundred and by 4.9 at worst, now by 0.16 and 0.24; with the processor busy the worst was 14.3 and is 0.14. `zui.run` does it by itself. New for a loop of your own:
+  `Surface.pictureTime` ([when a picture is for](docs/concepts/surfaces.md#when-a-picture-is-for)).
+- **Motion for whole parts of an app:** `.opacity` of `Ui.column`, `row`, `flex` and `columnAt` fades everything in them. `motion.Tracks` and `Ui.animateAll` move a colour or a rectangle
+  that may change its mind on the way. `motion.round` and `Ui.round` are for what comes round again. `.bezier` is a curve as CSS writes it. `examples/moves` shows them
+  together, and how a page closes the way it opened, also by hand ([how](docs/concepts/motion.md#things-that-come-go-and-change-places)).
+  **Migration** — a `switch` over every `motion.Curve` has one more, `.bezier`.
 - **A window can stay open when it is to close:** `.may_close` in `zui.run` is asked first, for an app with something that isn't saved.
 - **Fixed:** a dialog in a window narrower than about 72 pixels ended the app, with `error.BadLayout`. A size less than nothing, as `.fixed(-32)`, now counts as
   nothing; what isn't a number stays an error.

@@ -20,7 +20,7 @@ fn wobble(t: f64) f64 {
 fn wobbleSlope(t: f64) f64 {
     return 1 + 0.4 * std.math.pi * @cos(std.math.pi * 2 * t);
 }
-const all_curves = [_]m.Curve{ .linear, .ease_in, .ease_out, .ease_in_out, .hold, .{ .custom = .{ .value = wobble, .slope = wobbleSlope } } };
+const all_curves = [_]m.Curve{ .linear, .ease_in, .ease_out, .ease_in_out, .hold, .{ .bezier = .{ 0.25, 0.1, 0.25, 1 } }, .{ .bezier = .{ 0.34, 1.56, 0.64, 1 } }, .{ .custom = .{ .value = wobble, .slope = wobbleSlope } } };
 
 test "every curve has exact ends, and stays there outside them" {
     for (all_curves) |c| {
@@ -48,6 +48,35 @@ test "a custom curve that breaks gives the linear one, not a broken picture" {
     const c: m.Curve = .{ .custom = .{ .value = Bad.f, .slope = Bad.f } };
     try testing.expectEqual(@as(f64, 0.25), c.at(0.25));
     try testing.expectEqual(@as(f64, 1), c.slope(0.25));
+}
+
+test "a Bézier curve is where CSS has it, also where it stands upright, and a broken one is linear" {
+    // y for x = 0.1, 0.25, 0.5, 0.75 and 0.9, worked out by halving the way along the curve 200 times with 50 digits (Python's decimal).
+    const Case = struct { [4]f32, [5]f64 };
+    for ([_]Case{
+        .{ .{ 0.25, 0.1, 0.25, 1 }, .{ 0.094796306, 0.408510592, 0.802403388, 0.960458978, 0.994316477 } },
+        .{ .{ 0.42, 0, 0.58, 1 }, .{ 0.019722455, 0.129161939, 0.500000019, 0.870838078, 0.980277548 } },
+        .{ .{ 0.2, 0, 0, 1 }, .{ 0.156249995, 0.607220360, 0.877833605, 0.975480068, 0.996459041 } },
+        .{ .{ 0.34, 1.56, 0.64, 1 }, .{ 0.403933026, 0.816289176, 1.087400650, 1.059646851, 1.012615577 } },
+        .{ .{ 0.05, 0.7, 0.1, 1 }, .{ 0.621384389, 0.831529742, 0.950247474, 0.990510957, 0.998666346 } },
+        .{ .{ 0, 1, 1, 0 }, .{ 0.387400317, 0.479055467, 0.500000000, 0.520944533, 0.612599683 } },
+        .{ .{ 1, 0, 0, 1 }, .{ 0.003761675, 0.029724606, 0.500000000, 0.970275394, 0.996238325 } },
+    }) |case| {
+        const c: m.Curve = .{ .bezier = case[0] };
+        for ([_]f64{ 0.1, 0.25, 0.5, 0.75, 0.9 }, case[1]) |t, want| try testing.expectApproxEqAbs(want, c.at(t), 1e-6);
+        for (0..1000) |i| {
+            const t = @as(f64, @floatFromInt(i)) / 1000;
+            // Steep at most: a motion that is caught in its first moment doesn't fly off.
+            try testing.expect(@abs(c.slope(t)) < 200);
+        }
+    }
+    const bad: m.Curve = .{ .bezier = .{ 0.2, std.math.nan(f32), 0, 1 } };
+    try testing.expectEqual(0.25, bad.at(0.25));
+    try testing.expectEqual(1, bad.slope(0.25));
+    // Across it can't go back, whatever is asked: the same as at the nearest end.
+    const wild: m.Curve = .{ .bezier = .{ -3, 0, 9, 1 } };
+    const held: m.Curve = .{ .bezier = .{ 0, 0, 1, 1 } };
+    try testing.expectEqual(held.at(0.3), wild.at(0.3));
 }
 
 // ── springs ──────────────────────────────────────────────────────────────────────────────────────
@@ -891,5 +920,65 @@ test "a track that is shifted goes on exactly as it was, only elsewhere" {
             try testing.expectEqual(was.next, is.next);
         }
         try testing.expectEqual(error.BadValue, t.shift(std.math.nan(f64)));
+    }
+}
+
+// ── several numbers, and rounds ──────────────────────────────────────────────────────────────────
+
+test "a value of several numbers goes as each of them alone would, and turns round with its speed" {
+    const Place = struct { at: [2]f32, size: f32 };
+    var all: m.Tracks(Place) = try .init(.{ .at = .{ 0, 10 }, .size = 1 }, .{ .spring = .bouncy });
+    var one: m.Track = try .init(10, .{ .spring = .bouncy });
+    try testing.expectEqual(3, @TypeOf(all).len);
+    try all.to(.{ .at = .{ 100, 200 }, .size = 1 }, ms(1000));
+    try one.to(200, ms(1000));
+    try testing.expectEqual(m.Next.frame, all.next(ms(1050)));
+    // Changes its mind half way: the same moment, the same speed.
+    try all.to(.{ .at = .{ 100, -40 }, .size = 3 }, ms(1095));
+    try one.to(-40, ms(1095));
+    for (0..60) |i| {
+        const now = ms(1095 + i * 20);
+        try testing.expectEqual(one.value(now), all.value(now).at[1]);
+    }
+    try testing.expectEqual(Place{ .at = .{ 100, -40 }, .size = 3 }, all.value(ms(9000)));
+    try testing.expectEqual(all.value(ms(9000)), all.end());
+    try testing.expectEqual(m.Next.rest, all.next(ms(9000)));
+}
+
+test "a value of several numbers of which one is broken doesn't change at all" {
+    var all: m.Tracks([3]f32) = try .init(.{ 1, 2, 3 }, .{});
+    const before = all;
+    try testing.expectError(error.BadValue, all.to(.{ 5, 6, nan }, ms(10)));
+    try testing.expectError(error.BadValue, all.jump(.{ 5, nan, 6 }));
+    try testing.expectEqual(before, all);
+    try testing.expectError(error.BadValue, m.Tracks([3]f32).init(.{ inf, 0, 0 }, .{}));
+}
+
+test "what comes round again is at the same place in every round, and there is one answer before the first" {
+    const beat: m.Part = .{ .start = ms(100), .length = ms(400), .curve = .linear };
+    const began = ms(5000);
+    for ([_]u64{ 0, 1, 7, 1_000_000_007 }) |n| {
+        const now = began + n * ms(600) + ms(300);
+        try testing.expectEqual(began + n * ms(600), m.round(began, ms(600), now));
+        try testing.expectApproxEqAbs(0.5, beat.sample(m.round(began, ms(600), now), now).value, 1e-6);
+    }
+    try testing.expectEqual(began, m.round(began, ms(600), ms(10)));
+    try testing.expectEqual(began, m.round(began, 0, ms(90_000)));
+    try testing.expectEqual(0, m.round(0, std.math.maxInt(u64), std.math.maxInt(u64) - 1));
+}
+
+test "a whole sequence goes back the way it came, from wherever it is, when a track is its clock" {
+    const parts = [_]m.Part{ .{ .length = ms(200), .curve = .linear }, .{ .start = ms(150), .length = ms(250), .curve = .linear } };
+    const whole: m.Timeline = try .init(&parts);
+    // In ms: a second of the sequence is a second of the clock.
+    var at: m.Track = .{};
+    try at.tween(400, whole.length, .linear, ms(1000));
+    const there = @as(f64, at.value(ms(1240)));
+    // Closed again before it was open: as long back as it had come.
+    try at.tween(0, ms(240), .linear, ms(1240));
+    for ([_]u64{ 0, 60, 120, 200 }) |back| {
+        const s: u64 = @intFromFloat(@as(f64, at.value(ms(1240 + back))) * std.time.ns_per_ms);
+        const same: u64 = @intFromFloat((there - @as(f64, @floatFromInt(back))) * std.time.ns_per_ms);
+        for (0..2) |i| try testing.expectApproxEqAbs(whole.sample(i, 0, same).value, whole.sample(i, 0, s).value, 1e-4);
     }
 }

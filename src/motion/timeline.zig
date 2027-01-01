@@ -77,6 +77,15 @@ pub const Part = struct {
     }
 };
 
+/// When the round that runs at `now` began, for what comes round again every `every` ns since `origin`: a spinner, light that runs over an
+/// empty place. Give it to parts and keyframes as their origin. Before `origin` it is `origin`, and 0 ns make one round that never ends.
+///
+/// A round that has come to rest needs a picture again when the next one begins, at `round(...) +| every`.
+pub fn round(origin: u64, every: u64, now: u64) u64 {
+    if (every == 0 or now <= origin) return origin;
+    return now - (now - origin) % every;
+}
+
 /// Parts that belong together: checked once, then asked as one whether anything still moves. The
 /// parts are borrowed and must outlive it.
 pub const Timeline = struct {

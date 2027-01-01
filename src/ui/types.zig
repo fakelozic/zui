@@ -168,6 +168,8 @@ pub const Flex = struct {
     clip: bool = false,
     /// What is drawn behind its children. Without one only they are seen.
     surface: ?Surface = null,
+    /// How much of it is seen, with all that is in it, 0 to 1: for a view that comes or goes. It takes its room and the pointer as before.
+    opacity: f32 = 1,
 
     /// How children follow each other.
     pub const Dir = layout.Dir;
@@ -241,6 +243,8 @@ pub const Container = struct {
     gap: f32 = 0,
     /// Where children sit across a column (a row places them at its top).
     @"align": Align = .start,
+    /// How much of it is seen, with all that is in it, 0 to 1: for a view that comes or goes. It takes its room and the pointer as before.
+    opacity: f32 = 1,
 };
 
 /// A stateful widget as the frame on screen shows it: what a query finds.
@@ -296,4 +300,6 @@ pub const ColumnAt = struct {
     @"align": Align = .start,
     /// What sticks out of it is cut away, for drawing and for input alike.
     clip: bool = false,
+    /// How much of it is seen, with all that is in it, 0 to 1: for a view that comes or goes. It takes its room and the pointer as before.
+    opacity: f32 = 1,
 };

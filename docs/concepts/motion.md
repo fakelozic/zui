@@ -2,7 +2,8 @@
 
 Use `zui.motion` to animate a selection, fling a list or stagger the parts of
 a card. Run the [motion example](../../examples/motion/main.zig) to try these
-interactions in a window. The [curves example](../../examples/curves/main.zig)
+interactions in a window, and [moves](../../examples/moves/main.zig) for what a whole
+app needs: cards that come, go and change places, and one that opens into a page. The [curves example](../../examples/curves/main.zig)
 uses the same calculations without the widget layer.
 
 **A value depends only on its last edit and the time you ask for.** A late
@@ -16,9 +17,13 @@ straight to that instant without rendering the preceding frames.
 |---|---|
 | something to go to a place, and be able to change its mind | `Track.to`: a spring. In a view, `Ui.animate` |
 | something to follow a drag, then fly on | `Track.jump`, `Grip`, `Track.fling`, `Track.keepWithin`. In a view, `Ui.handle`, `Ui.dragged`, `Ui.followWithin` |
+| a colour or a rectangle that can change its mind | `Tracks`. In a view, `Ui.animateAll` |
+| a part of the window that fades in or out with all that is in it | `.opacity` of `Ui.column`, `row`, `flex` and `columnAt` |
 | parts that come one after the other, or overlap | `Part` with `after`, `with`, `overlap`, `stagger`. In a view, `Ui.progress` |
 | a value through several points, with pauses | `Keyframes`. In a view, `Ui.show` |
+| something that comes round again, such as a light over what is still loading | `round` for the origin of a `Part` or of `Keyframes`. In a view, `Ui.round` |
 | to pause, seek or slow down a sequence | `Clock` |
+| a curve from a design, as CSS writes it | `.{ .bezier = .{ 0.2, 0, 0, 1 } }` for a `Part`, a `Key` or a tween |
 | a fixed time and an easing curve | `Track.tween`; prefer a spring for anything that can be interrupted |
 | many properties from one value | `mix`, `Sample.map`; `Pose` for a turn, a scale or a slant |
 
@@ -55,9 +60,11 @@ moving sleeps. Two things that move independently need two tracks.
 | Call | What it does |
 |---|---|
 | `animate(&track, target)` | springs to `target`; returns the value now |
+| `animateAll(&tracks, target)` | the same for a colour, a rectangle, a point |
 | `follow(&track)` | where a track you set going yourself is now |
 | `followWithin(&track, min, max)` | the same for a fling, which springs back at either end |
 | `progress(part, origin)` | how far a part of a sequence has got, 0 to 1 |
+| `round(origin, every)` | when the round that runs now began, for what comes again |
 | `show(sample)` | the value of any sample, such as a keyframe's |
 | `request(next)` | asks for the next frame, or for one at a time |
 | `time()` | this frame's time |
@@ -76,6 +83,117 @@ frame, and only of this frame: something you stop drawing keeps nothing awake.
 `follow`, `followWithin` and `progress` give the end at once, also for what is half way. `show` takes
 your sample as it is, because only you know what the end means: a notice should still stay its two
 seconds.
+
+**Pictures are made for even times.** An app wakes a little sooner or later for each picture than the screen shows them, and what moves
+would be that much off its place. So while something moves, `ui.time()` goes on by whole steps of the screen and only slowly follows the
+clock ([the loop of your own](surfaces.md#when-a-picture-is-for) has `Surface.pictureTime` for it).
+
+## Things that come, go and change places
+
+In the [moves example](../../examples/moves/main.zig) each card keeps a `Tracks(draw.Rect)`: four tracks, each with a speed of its own.
+Shuffle the cards twice quickly: they turn round in the middle and nothing jumps.
+
+<!-- snippet: examples/moves/main.zig#list -->
+```zig
+/// Every card glides to its place. One that leaves is kept until nothing of it is seen any more.
+fn list(ui: *zui.Ui, s: *State) void {
+    ui.column(.{ .pad = pad, .gap = 12 });
+    defer ui.end();
+    buttons(ui, s);
+
+    const wide: f32 = @floatFromInt(ui.info.size[0]);
+    var slot: draw.Rect = .{ .x = pad, .y = ui.place(0, 0).y, .w = wide - 2 * pad, .h = high };
+    // While the window is resized the cards go with its edge, and don't glide after it.
+    const resized = s.wide != ui.info.size[0];
+    s.wide = ui.info.size[0];
+
+    for (s.cards[0..s.len]) |*c| {
+        if (c.place == null) c.place = motion.Tracks(draw.Rect).init(slot, .{ .tolerance = .pixels }) catch unreachable; // finite
+        const place = &c.place.?;
+        // The others close the gap at once: one that leaves has no slot.
+        if (c.leaving) {
+            card(ui, s, c, ui.animateAll(place, place.end()));
+            continue;
+        }
+        if (resized) place.jump(slot) catch unreachable; // finite
+        card(ui, s, c, ui.animateAll(place, slot));
+        slot.y += high + gap;
+    }
+
+    var kept: usize = 0;
+    for (s.cards[0..s.len]) |c| {
+        if (c.leaving and c.here.target == 0 and c.here.sample(ui.time()).next == .rest) continue;
+        s.cards[kept] = c;
+        kept += 1;
+    }
+    s.len = kept;
+}
+```
+
+Three things are easy to get wrong:
+
+- **What leaves has to be kept.** Something that isn't built isn't there. So mark it, let it fade, and take it out of the list once its track rests.
+  It takes presses until then, as `opacity` is only for the eye: switch its controls off.
+- **Give each its own id** (`columnAt(card.id, …)`), not its number in the list. Otherwise two cards that change places change their buttons too.
+- **Tell a resize from a move.** What sits at the window's edge has to go with it and not after it: `jump`.
+
+## There and back again
+
+A page that opens in parts should close the same way backwards, also when it is turned round in the middle, and also by hand. Give the parts a
+clock that can go back: a `Track`. How far the page is open says how far the sequence is.
+
+<!-- snippet: examples/moves/main.zig#page -->
+```zig
+/// The parts of the page, on the way from closed to open. The same way is gone back when it closes, by itself or under the hand.
+const way = ms(400);
+const grown: motion.Part = .{ .length = ms(360), .curve = .linear }; // the spring has the curve already
+const filled: motion.Part = .{ .start = ms(160), .length = ms(240), .curve = .linear };
+
+/// The page of a card: it grows out of the card, and goes back into it.
+fn page(ui: *zui.Ui, s: *State) void {
+    const c = s.find(s.opened orelse return) orelse return;
+    // Closed, and back in its card: asked before it is built, so that it isn't there in the last picture.
+    if (s.open.target == 0 and s.open.sample(ui.time()).next == .rest) {
+        s.opened = null;
+        return;
+    }
+    const m = ui.modal("page", .{});
+    defer ui.end();
+    if (m.left) s.open.to(0, ui.eventTime()) catch unreachable; // Escape
+    const wide: f32 = @floatFromInt(ui.info.size[0]);
+    const tall: f32 = @floatFromInt(ui.info.size[1]);
+
+    // Pulled down by its upper edge it closes as far as the hand goes, and goes on with the hand's speed.
+    const hold = ui.handle("pull", .{ .w = wide, .h = 64 });
+    while (ui.dragged(hold)) |d| switch (d.phase) {
+        .grab => {
+            s.open.stop(ui.eventTime());
+            s.held_from = s.open.value(ui.eventTime());
+        },
+        .move => s.open.jump(motion.unit(s.held_from - d.dy / tall)) catch unreachable, // finite
+        .release => {
+            const speed = -d.velocity[1] / tall;
+            const close = speed < -0.5 or (speed < 0.5 and s.open.value(ui.eventTime()) < 0.5);
+            s.open.throwTo(if (close) 0 else 1, speed, ui.eventTime()) catch unreachable; // finite
+        },
+        .cancel => s.open.to(1, ui.eventTime()) catch unreachable, // 1 is a number
+    };
+
+    const open = ui.follow(&s.open);
+    // How far the page is open is the clock of its parts.
+    const at: u64 = @round(motion.unit(open.value) * @as(f32, @floatFromInt(way)));
+    const r = motion.mix(c.place.?.value(ui.time()), draw.Rect{ .w = wide, .h = tall }, grown.sample(0, at).value);
+    const shown = filled.sample(0, at).value;
+    box(ui, "sheet", r, .{ .radius = 12, .exponent = ui.theme.exponent, .fill = motion.mix(ui.theme.normal.fill, ui.theme.background, shown) }, .{ .dy = 6, .blur = 24, .color = .hexAlpha(0x000000, 0.35) });
+    inside(ui, s, c, r, shown);
+}
+```
+
+Ask whether it is over **before** you build it, as here. Asked afterwards, the page is still in the last picture, and as nothing moves any more there is no
+next one: it would lie over the window, unseen, until something else happens.
+
+The hand moves the track with `jump`, and `throwTo` goes on with the hand's speed. The parts know nothing of it. The same works for what goes along with
+scrolling: the offset is the clock.
 
 ## The maths alone
 
@@ -270,6 +388,36 @@ const notice = [_]motion.Key{
     .{ .at = ms(2500), .value = 0, .curve = .ease_in },
 };
 ```
+
+Something that goes on until it is done is a round that begins again. `Ui.round` says when this one began, and with reduced motion there is
+none:
+
+<!-- snippet: examples/moves/main.zig#waiting -->
+```zig
+/// Long enough to see that something is being fetched.
+pub const fetched = ms(1800);
+/// Brighter, and back.
+const breath: motion.Keyframes = motion.Keyframes.init(&.{
+    .{ .at = 0, .value = 0.35 },
+    .{ .at = ms(450), .value = 0.8, .curve = .ease_in_out },
+    .{ .at = ms(900), .value = 0.35, .curve = .ease_in_out },
+}) catch unreachable;
+
+/// The card's words, or a bar that breathes until they are there.
+fn words(ui: *zui.Ui, c: *Card) void {
+    const there = c.added +| fetched;
+    if (c.added == 0 or ui.time() >= there) return ui.label("{s}", .{names[c.id % names.len]});
+    ui.request(.{ .at = there });
+    c.light = if (ui.motion) ui.show(breath.sample(ui.round(c.added, breath.length()), ui.time())) else 0.5;
+    ui.custom(.{ .natural = .{ 120, 10 } }, c, bar);
+}
+
+fn bar(c: *Card, ui: *zui.Ui, area: zui.ui.Area) void {
+    box(ui, "bar", area.rect, .{ .radius = 5, .fill = ui.theme.dim.fade(c.light) }, null);
+}
+```
+
+A round may be longer than what moves in it: between the two the window sleeps.
 
 A spring has no fixed length, so it isn't a part. To start one from a sequence, give it the time of the
 moment that starts it, once a frame finds that moment has passed. A frame that comes late shows the
@@ -516,12 +664,22 @@ runner updates took less than 6.94 ms, with a median of 1.66 ms and p99 of 4.16 
 The window had no wake-ups or builds during five seconds at rest. Private KWin again
 reported that compositing was inactive and sent no callbacks.
 
+**On a real screen**, KWin 6.8.4 at 60 Hz with an NVIDIA card, 2 January 2027. `wp_presentation` says when each picture was shown. The step from one picture
+to the next, in the time it was made for and in the time it was shown, should be the same; the table has by how much it wasn't. Before and after took turns.
+In ms, lower is better.
+
+| | median | p95 | p99 | worst |
+|---|---|---|---|---|
+| quiet, made for the time the app woke | 0.098 | 0.514 | 1.381 | 4.894 |
+| quiet, made for even times | 0.021 | 0.103 | 0.158 | 0.243 |
+| all 12 threads busy, made for the time the app woke | 0.042 | 0.215 | 1.282 | 14.323 |
+| all 12 threads busy, made for even times | 0.015 | 0.052 | 0.098 | 0.139 |
+
 **What this doesn't say.**
 
-- Frame callbacks say when a compositor is ready for the next frame. Whether a panel showed it, and when,
-  hasn't been measured on any display. Neither has the delay from a click to light.
-- Virtual KWin answers no frame callbacks ([compositors](../compositors.md)), so KWin's pacing hasn't
-  been measured at any rate. 90, 120 and 240 Hz have only been played in the replay.
+- Frame callbacks say when a compositor is ready for the next frame. When KWin showed it was measured on a real display at 60 Hz (above); with
+  other compositors, and at any other rate, it wasn't. Neither was the delay from a click to light.
+- 90, 120 and 240 Hz have only been played in the replay.
 - The pacing on an Android phone isn't measured here either.
 - The click queue holds 32 clicks. The runner and replay take one per build, in order, and show the
   result in the same presented frame. Each click keeps its own time. Further clicks arriving while

@@ -3,9 +3,10 @@
 //!
 //! - `Track`: one number the app animates: `to` a target on a spring, `fling` it, `tween` it, `stop`
 //!   it. Turning round half way keeps its place and speed (track.zig).
+//! - `Tracks`: the same for a colour, a rectangle, a point (tracks.zig).
 //! - `Spring`, `Decay`, `Curve`, `Tolerance`: how it moves, and when it is there.
 //! - `Timeline`, `Part`, `Keyframes`: motion whose course is known: one after the other, together,
-//!   overlapping, staggered (timeline.zig).
+//!   overlapping, staggered, round after round (timeline.zig).
 //! - `Clock`: a timeline's own time: pause, seek, rate (clock.zig).
 //! - `mix`, `unmix`, `Sample.map`: many properties from one sample. `rubber`, `unrubber`: a drag past an end. `Transform`, `Pose`: 2D
 //!   transforms.
@@ -29,6 +30,8 @@ pub const curve = @import("curve.zig");
 pub const spring = @import("spring.zig");
 /// The animated number.
 pub const track = @import("track.zig");
+/// Several animated numbers in one value.
+pub const tracks = @import("tracks.zig");
 /// A timeline's own time.
 pub const clock = @import("clock.zig");
 /// Parts, timelines and keyframes.
@@ -62,12 +65,16 @@ pub const Decay = spring.Decay;
 pub const Tolerance = spring.Tolerance;
 /// One animated number.
 pub const Track = track.Track;
+/// An animated value of several numbers: a colour, a rectangle.
+pub const Tracks = tracks.Tracks;
 /// A timeline's own time.
 pub const Clock = clock.Clock;
 /// One piece of a timeline.
 pub const Part = timeline.Part;
 /// Parts that belong together.
 pub const Timeline = timeline.Timeline;
+/// When the round that runs now began, for what comes round again.
+pub const round = timeline.round;
 /// A value at a time.
 pub const Key = timeline.Key;
 /// A value through a row of keys.

@@ -68,6 +68,7 @@ After `zig build examples`, run an example from `zig-out/bin/`.
 | [menus](examples/menus/main.zig) | Open [menus and tips](docs/concepts/menus.md) that go past the edge of a small window. |
 | [names](examples/names/main.zig) | Chinese, Japanese and Korean beside the app's own font: [letters from other fonts](docs/concepts/text.md#letters-from-other-fonts). |
 | [typography](examples/typography/main.zig) | Change weight and optical size in a [variable font](docs/concepts/text.md#variable-fonts). |
+| [moves](examples/moves/main.zig) | Shuffle cards while they move, and [pull a page closed](docs/concepts/motion.md#there-and-back-again). |
 | [motion](examples/motion/main.zig) | Throw a puck, reverse a spring and [replay a frame](docs/concepts/motion.md). |
 | [strips](examples/strips/main.zig) | Scroll a million rows in a 4K window that [the desktop moves](docs/research-2026-12-31-strips.md). |
 | [hello](examples/hello/main.zig) | See how to draw into a Wayland window using the [surface API](docs/concepts/surfaces.md). |

@@ -23,6 +23,9 @@ pub const Curve = union(enum) {
     ease_in_out,
     /// Stays at 0 until the end, then is 1 at once: a step. It needs no frames while it waits.
     hold,
+    /// As CSS's `cubic-bezier(x1, y1, x2, y2)` and the drawing tools give it: `.{ .bezier = .{ 0.2, 0, 0, 1 } }`. The `y`s may be outside 0
+    /// to 1, for a curve that goes too far and comes back.
+    bezier: [4]f32,
     /// The app's own.
     custom: Custom,
 
@@ -46,6 +49,7 @@ pub const Curve = union(enum) {
             .ease_out => easeOut(f64, t),
             .ease_in_out => if (t < 0.5) 4 * t * t * t else 1 - 4 * (1 - t) * (1 - t) * (1 - t),
             .hold => 0,
+            .bezier => |b| finite(Bezier.of(b).at(t), t),
             .custom => |f| finite(f.value(t), t),
         };
     }
@@ -59,12 +63,63 @@ pub const Curve = union(enum) {
             .ease_out => 3 * (1 - t) * (1 - t),
             .ease_in_out => if (t < 0.5) 12 * t * t else 12 * (1 - t) * (1 - t),
             .hold => 0,
+            .bezier => |b| finite(Bezier.of(b).slope(t), 1),
             .custom => |f| finite(f.slope(t), 1),
         };
     }
 
     fn finite(v: f64, otherwise: f64) f64 {
         return if (std.math.isFinite(v)) v else otherwise;
+    }
+};
+
+/// A Bézier curve from (0, 0) to (1, 1), for reading its height over a place.
+const Bezier = struct {
+    x: [2]f64,
+    y: [2]f64,
+
+    fn of(b: [4]f32) Bezier {
+        // Between 0 and 1 the way across never turns back, so each place has one height.
+        return .{ .x = .{ std.math.clamp(b[0], 0, 1), std.math.clamp(b[2], 0, 1) }, .y = .{ b[1], b[3] } };
+    }
+
+    fn point(c: [2]f64, s: f64) f64 {
+        const u = 1 - s;
+        return 3 * u * u * s * c[0] + 3 * u * s * s * c[1] + s * s * s;
+    }
+
+    fn speed(c: [2]f64, s: f64) f64 {
+        const u = 1 - s;
+        return 3 * u * u * c[0] + 6 * u * s * (c[1] - c[0]) + 3 * s * s * (1 - c[1]);
+    }
+
+    /// How far along the curve it is over `t`. Newton's steps, held between two ends that close in: it can't run away.
+    fn along(b: Bezier, t: f64) f64 {
+        var low: f64 = 0;
+        var high: f64 = 1;
+        var s = t;
+        for (0..60) |_| {
+            const off = point(b.x, s) - t;
+            if (@abs(off) < 1e-12) break;
+            if (off > 0) high = s else low = s;
+            const next = s - off / speed(b.x, s);
+            s = if (next > low and next < high) next else (low + high) / 2;
+        }
+        return s;
+    }
+
+    fn at(b: Bezier, t: f64) f64 {
+        return point(b.y, b.along(t));
+    }
+
+    fn slope(b: Bezier, t: f64) f64 {
+        const s = b.along(t);
+        const across = speed(b.x, s);
+        if (across > 0.02) return speed(b.y, s) / across;
+        // It stands upright here, for an instant: the slope of the thousandth around it.
+        const from = @max(t - 5e-4, 0);
+        const to = @min(t + 5e-4, 1);
+        return (b.at(to) - b.at(from)) / (to - from);
     }
 };
 
