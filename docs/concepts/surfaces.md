@@ -382,7 +382,8 @@ calls `check` and passes `deadline()` to its loop needs nothing more.
 - Only a buffer the compositor has released goes, that isn't the last one shown and isn't handed out by `begin`. Only pages wholly
   inside it go, as two buffers can share one.
 - `check` then says `Event.resting`, once for each time it is hidden. It is the moment to let go of what is quickly made again. `zui.run`
-  drops the pictures it keeps small (`draw.Smaller`, up to 8 MB).
+  drops the pictures it keeps small (`draw.Smaller`, up to 8 MB), and calls `draw.rest`: shadows that are worked out (up to
+  4 MB) and the room drawing works in (up to 2 MB for each thread). Both come back by themselves with the next picture.
 - Coming back sooner cancels it. A frame drawn while hidden starts the time again. Once it rests, a hidden window sleeps without a
   timeout.
 - Coming back later, the picture on the screen is copied into the spare one before anything is drawn. The first change is then

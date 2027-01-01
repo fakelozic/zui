@@ -123,6 +123,8 @@ pub const covers = replay_mod.covers;
 pub const ReplayOptions = replay_mod.Options;
 /// Redraws dirty rectangles from a list.
 pub const replay = replay_mod.replay;
+/// Gives back what drawing keeps between pictures, for a window nobody sees.
+pub const rest = replay_mod.rest;
 /// Redraws a whole buffer from a list.
 pub const replayAll = replay_mod.replayAll;
 

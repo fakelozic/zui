@@ -161,13 +161,16 @@ var shared_places: [16 * 1024]DeviceRect = undefined;
 pub fn giveBack() void {
     if (!shared_taken.tryLock()) return;
     defer shared_taken.unlock();
-    const page = std.heap.pageSize();
-    for ([_][]u8{ std.mem.asBytes(&shared_scratch), std.mem.asBytes(&shared_places) }) |all| {
-        const from = std.mem.alignForward(usize, @intFromPtr(all.ptr), page);
-        const to = std.mem.alignBackward(usize, @intFromPtr(all.ptr) + all.len, page);
-        // Zeros afterwards: nothing in it is kept from one repaint to the next.
-        if (to > from) _ = std.os.linux.madvise(@ptrFromInt(from), to - from, std.os.linux.MADV.DONTNEED);
-    }
+    // Nothing in it is kept from one repaint to the next.
+    canvas_mod.forget(std.mem.asBytes(&shared_scratch));
+    canvas_mod.forget(std.mem.asBytes(&shared_places));
+}
+
+/// For a window nobody sees (`surface.Event.resting`): gives back what drawing keeps between pictures: up to 4 MB of shadows,
+/// and up to 2 MB for each thread that draws. The next picture is the same, and takes a little longer. On the thread that draws; `zui.run` does it.
+pub fn rest() void {
+    giveBack();
+    canvas_mod.giveBack();
 }
 
 /// After this many repaints in a row that had to be done again (`PaintCache.missed`), the next 250 aren't shared.

@@ -370,6 +370,26 @@ pub var shared_scratch: Scratch = .{};
 /// Shared by default. As with scratch, unused pages cost no resident memory.
 pub var shared_cache: PaintCache = .{};
 
+/// Gives back `shared_scratch`'s memory and the shadows of `shared_cache`, which are worked out again when they are drawn.
+/// On the thread that draws.
+pub fn giveBack() void {
+    forget(std.mem.asBytes(&shared_scratch));
+    const cache = &shared_cache;
+    if (!cache.busy.tryLock()) return;
+    defer cache.busy.unlock();
+    cache.shadows.tiles = @splat(.{});
+    forget(std.mem.asBytes(&cache.shadows.masks));
+    forget(std.mem.asBytes(&cache.shadows.wide));
+}
+
+/// Hands the whole pages of `all` back to the kernel: what is in them is lost, and they cost memory again when written to.
+pub fn forget(all: []u8) void {
+    const page = std.heap.pageSize();
+    const from = std.mem.alignForward(usize, @intFromPtr(all.ptr), page);
+    const to = std.mem.alignBackward(usize, @intFromPtr(all.ptr) + all.len, page);
+    if (to > from) _ = std.os.linux.madvise(@ptrFromInt(from), to - from, std.os.linux.MADV.DONTNEED);
+}
+
 /// How edges are mixed: letters, symbols and paths, and the round corners of boxes and pictures.
 ///
 /// A screen's numbers aren't light: 128 gives off a fifth of what 255 does. An edge pixel half covered by white
@@ -5681,6 +5701,29 @@ test "a screen of cards keeps all its shadows, and the one drawn longest ago mak
     draw(&c, 0);
     draw(&c, n);
     try testing.expect(has(&c, 0) and !has(&c, 1) and has(&c, 2) and has(&c, n));
+}
+
+test "what drawing keeps is given back, and the same shadow and path are painted again" {
+    var pixels: [2][300 * 200]u32 = undefined;
+    const box: Rect = .{ .x = 20, .y = 20, .w = 260, .h = 150 };
+    const shadow: Shadow = .{ .dy = 4, .blur = 12, .color = .black };
+    for (&pixels, 0..) |*p, i| {
+        @memset(p, 0xffffffff);
+        var c = Canvas.init(p, 300, 200, .xrgb8888, .one);
+        c.shadowOf(box, .{ .radius = 9, .exponent = 5, .fill = .white }, shadow);
+        try testing.expect(c.shadowCached(box, .{ .radius = 9, .exponent = 5, .fill = .white }, shadow));
+        try testing.expect(std.mem.indexOfNone(u8, std.mem.asBytes(&shared_cache.shadows.masks), &.{0}) != null);
+        if (i == 0) {
+            giveBack();
+            try testing.expect(!c.shadowCached(box, .{ .radius = 9, .exponent = 5, .fill = .white }, shadow));
+            // Whole pages of it are as at the start of the program: one byte everywhere, which one is up to the compiler.
+            const masks = std.mem.asBytes(&shared_cache.shadows.masks);
+            const page = std.heap.pageSize();
+            const from = std.mem.alignForward(usize, @intFromPtr(masks.ptr), page) - @intFromPtr(masks.ptr);
+            try testing.expect(std.mem.allEqual(u8, masks[from..][0 .. masks.len - page * 2], masks[from]));
+        }
+    }
+    try testing.expectEqualSlices(u32, &pixels[0], &pixels[1]);
 }
 
 test "a panel's big shadow at 200% is kept, and takes no card's place" {

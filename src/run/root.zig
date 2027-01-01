@@ -441,7 +441,10 @@ pub fn Runner(comptime State: type) type {
                     try r.chrome.markOpaque(&r.window, true);
                 }
             }
-            if (r.window.surface.check(now)) |event| if (event == .resting) r.smaller.clear();
+            if (r.window.surface.check(now)) |event| if (event == .resting) {
+                r.smaller.clear();
+                draw.rest();
+            };
             const s = &r.window.surface;
             const size = r.window.size();
             const scale = s.wanted();
