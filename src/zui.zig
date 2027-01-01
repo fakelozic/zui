@@ -30,6 +30,9 @@ pub const UndoTree = text.UndoTree;
 /// One line of text being typed, for a search box or a name: words, caret, selection, paste and undo.
 /// The app draws it; `runner.fieldKey` gives it keys.
 pub const Field = text.Field;
+/// Icons from files: the desktop's themes, SVG and PNG, painted for the pixels they land on. An app that names none of it has
+/// none of it.
+pub const icon = @import("icon");
 /// Putting pixels on screen: the display and its outputs, toplevel windows, shared-memory
 /// buffers with buffer age, scale, frame pacing, blur, and `Loop`.
 pub const surface = @import("surface");

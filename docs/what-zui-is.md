@@ -47,7 +47,7 @@ exe.root_module.addImport("motion", zui.module("motion")); // animation, and not
 exe.root_module.addImport("draw", zui.module("draw")); // the canvas
 ```
 
-`os`, `dbus`, `wl`, `draw`, `text`, `surface`, `input`, `motion`, `ui`, `parts`, `gpu` and `run` are there. `zui` is all of them
+`os`, `dbus`, `wl`, `draw`, `text`, `icon`, `surface`, `input`, `motion`, `ui`, `parts`, `gpu` and `run` are there. `zui` is all of them
 under one name. They are the same modules, so an app can use both and their types fit. What each has in it:
 [the module map](architecture.md#module-map).
 

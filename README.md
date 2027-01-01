@@ -56,6 +56,7 @@ After `zig build examples`, run an example from `zig-out/bin/`.
 | [counter](examples/counter/main.zig) | Change a value, move focus with Tab and [test the view](docs/concepts/ui.md#testing-a-view-without-a-window). |
 | [layout](examples/layout/main.zig) | Resize a settings window and watch [flexible regions](docs/concepts/layout.md) share space and wrap text. |
 | [controls](examples/controls/main.zig) | Toggle a setting and choose a panel position with the [keyboard or pointer](docs/concepts/controls.md). |
+| [icons](examples/icons/main.zig) | Look closely at [icons](docs/concepts/icons.md) at five sizes, and click the star. |
 | [settings](examples/settings/main.zig) | Make a [settings page](docs/concepts/settings-page.md) narrow, and choose a font from a menu. |
 | [list](examples/list/main.zig) | Scroll ten thousand lines with the [wheel, the touchpad or the bar](docs/concepts/scrolling.md). |
 | [files](examples/files/main.zig) | Click in a list while [new files come in above](docs/concepts/scrolling.md#rows-that-change-places). |

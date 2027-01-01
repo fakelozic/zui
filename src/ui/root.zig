@@ -83,6 +83,8 @@ pub const Container = ui.Container;
 pub const Flex = ui.Flex;
 /// How one axis of a flexible box or a `custom` leaf is sized.
 pub const Size = ui.Size;
+/// How a picture is shown (`Ui.image`).
+pub const Image = ui.Image;
 /// How big something the app draws itself (`Ui.custom`) is.
 pub const Leaf = ui.Leaf;
 /// Where a `custom` leaf ended up.

@@ -68,6 +68,7 @@ pub const Button = struct {
     kind: button_mod.Kind,
     enabled: bool,
     arrow: bool,
+    symbol: ?draw.canvas.Image,
     shown: feel_mod.Shown,
     ring: bool,
     /// Its index in `Ui.states`, or null when it is drawn without state.
@@ -144,6 +145,9 @@ pub const Slider = struct {
     state: ?u32,
 };
 
+/// Pixels the app has, for `Ui.image`.
+pub const Picture = struct { pixels: draw.canvas.Image, style: ui_mod.Image };
+
 /// The view's own paint function and what it paints from, for `Ui.custom`.
 pub const Custom = struct {
     ctx: *anyopaque,
@@ -167,6 +171,7 @@ pub const Item = struct {
         toggle: Toggle,
         segmented: Segmented,
         slider: Slider,
+        image: Picture,
         custom: Custom,
     },
 };

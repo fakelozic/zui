@@ -58,7 +58,11 @@ pub const Options = struct {
     held: bool = false,
     /// A small arrow at its end: for one that opens a menu (`Ui.menuButton`).
     arrow: bool = false,
+    /// A picture before its words, in their colour: from `icon.Icons.symbol`, painted for about 16 logical pixels (`Ui.px`). Its
+    /// pixels must stay until the frame is painted.
+    symbol: ?draw.canvas.Image = null,
     /// What it says, if not its name: for one that shows a value. The name is then only its id and what tests find it by.
+    /// Empty, with a `symbol`: a square button with nothing but that.
     shows: ?[]const u8 = null,
     /// Its width. `.fit` is as wide as its words, or as `room`.
     width: ui_mod.Size = .fit,
@@ -78,6 +82,8 @@ const paint_domain: u64 = 0x6275_7474_6f6e_0001;
 const arrow_pad: f32 = 12;
 const arrow_gap: f32 = 8;
 const arrow_size: f32 = 10;
+/// Between a symbol and the words.
+const symbol_gap: f32 = 8;
 
 /// What `Ui.button` does.
 pub fn button(ui: *Ui, name: []const u8, options: Options) bool {
@@ -86,7 +92,9 @@ pub fn button(ui: *Ui, name: []const u8, options: Options) bool {
     const style: text.Style = .{ .face = ui.faces.button, .size = t.button.size };
     const label = options.shows orelse name;
     const label_w = text.measure(ui.fonts, style, label);
-    const natural = widthFor(t, options.room orelse label_w, options.arrow);
+    const wide = symbolRoom(ui, options.symbol, label);
+    const alone = options.symbol != null and label.len == 0 and !options.arrow;
+    const natural = if (alone) @max(t.control_height, wide) else widthFor(t, (options.room orelse label_w) + wide, options.arrow);
     // In a flexible region it has no place yet: it takes its click now and is drawn where the
     // region puts it.
     const flexible = ui.flexible();
@@ -135,7 +143,7 @@ pub fn button(ui: *Ui, name: []const u8, options: Options) bool {
         // As wide as it is elsewhere, and never so narrow that its label is cut.
         const node: layout.Node = .{ .w = options.width, .content = .{
             .w = natural,
-            .min_w = if (options.shows != null) @min(natural, 2 * t.control_min_width) else @min(label_w + sides(t, options.arrow), natural),
+            .min_w = if (options.shows != null) @min(natural, 2 * t.control_min_width) else @min(label_w + wide + sides(t, options.arrow), natural),
             .h = t.control_height,
             .baseline = (t.control_height - lh) / 2 + face.ascent(style.size),
         } };
@@ -147,6 +155,7 @@ pub fn button(ui: *Ui, name: []const u8, options: Options) bool {
             .kind = options.kind,
             .enabled = options.enabled,
             .arrow = options.arrow,
+            .symbol = options.symbol,
             .shown = shown,
             .ring = ring,
             .state = state,
@@ -173,7 +182,7 @@ fn paintPlaced(ui: *Ui, rect: draw.Rect, b: *const flex_mod.Button) void {
         ui.drawn(st);
     }
     ui.list.element(b.key) catch return ui.fail(error.OutOfMemory);
-    paint(ui, rect, ui.region.bytesOf(b.label), b.label_w, .{ .kind = b.kind, .enabled = b.enabled, .arrow = b.arrow }, b.shown, b.ring) catch
+    paint(ui, rect, ui.region.bytesOf(b.label), b.label_w, .{ .kind = b.kind, .enabled = b.enabled, .arrow = b.arrow, .symbol = b.symbol }, b.shown, b.ring) catch
         ui.fail(error.OutOfMemory);
 }
 
@@ -182,6 +191,12 @@ fn paintPlaced(ui: *Ui, rect: draw.Rect, b: *const flex_mod.Button) void {
 pub fn widthOf(ui: *const Ui, label: []const u8) f32 {
     const t = ui.theme;
     return widthFor(t, text.measure(ui.fonts, .{ .face = ui.faces.button, .size = t.button.size }, label), false);
+}
+
+/// What a symbol takes before the words, with the gap.
+fn symbolRoom(ui: *const Ui, symbol: ?draw.canvas.Image, label: []const u8) f32 {
+    const i = symbol orelse return 0;
+    return @as(f32, @floatFromInt(i.width)) / ui.info.scale.factor() + @as(f32, if (label.len == 0) 0 else symbol_gap);
 }
 
 /// How wide a button is around a label `label_w` wide, where there is room.
@@ -249,14 +264,21 @@ fn paint(ui: *Ui, rect: draw.Rect, label: []const u8, label_w: f32, options: Opt
     }, shadow);
 
     // The label, centred; cut with "…" when the button is narrower than it.
-    const beside = sides(t, options.arrow);
+    const before = symbolRoom(ui, options.symbol, label);
+    if (label.len == 0 and !options.arrow) if (options.symbol) |image| {
+        try symbolAt(ui, image, l.text, rect.x + (rect.w - before) / 2, rect);
+        if (ring) try ring_mod.paint(ui, rect, t.radius, t.exponent);
+        return;
+    };
+    const beside = sides(t, options.arrow) + before;
     const room = @max(rect.w - beside, 0);
     const style: text.Style = .{ .face = ui.faces.button, .size = t.button.size };
     const face = ui.fonts.get(style.face);
     // Asked the way the width was made: `label_w <= room` can be false by a rounding step in a
     // button made exactly wide enough, and cut "Reset" to "Res…" (variable fonts, 2026-12-12).
     const whole = label_w + beside <= rect.w;
-    const x = if (options.arrow) rect.x + arrow_pad else if (whole) rect.x + (rect.w - label_w) / 2 else rect.x + t.control_pad;
+    const x = before + (if (options.arrow) rect.x + arrow_pad else if (whole) rect.x + (rect.w - label_w - before) / 2 else rect.x + t.control_pad);
+    if (options.symbol) |image| try symbolAt(ui, image, l.text, x - before, rect);
     const top = rect.y + (rect.h - face.lineHeight(style.size)) / 2;
     _ = try text.render.addMeasured(&ui.list, ui.fonts, style, x, top, l.text, label, label_w, if (whole) null else room);
     if (options.arrow) {
@@ -265,6 +287,14 @@ fn paint(ui: *Ui, rect: draw.Rect, label: []const u8, label_w: f32, options: Opt
     }
 
     if (ring) try ring_mod.paint(ui, rect, t.radius, t.exponent);
+}
+
+/// A symbol in the colour of the words, in the middle from top to bottom.
+fn symbolAt(ui: *Ui, image: draw.canvas.Image, ink: draw.Color, x: f32, rect: draw.Rect) error{OutOfMemory}!void {
+    var i = image;
+    i.ink = ink;
+    const high = @as(f32, @floatFromInt(i.height)) / ui.info.scale.factor();
+    try ui.list.image(.{ .rect = ui.onPixels(i, x, rect.y + (rect.h - high) / 2), .image = i });
 }
 
 test "a disabled button's look is faded, with no shadow" {

@@ -40,6 +40,7 @@ The [changelog](../CHANGELOG.md) lists API changes and migration steps.
 | [Widgets](concepts/ui.md) | `Ui` and `zui.run`: the counter app, a frame, ids, keys and scopes, the button, the theme, testing a view without a window |
 | [Controls](concepts/controls.md) | Toggles, segmented choices and sliders, keyboard navigation, disabled states, sizing and testing |
 | [A settings page](concepts/settings-page.md) | Rows with a name, a note and a control, wide and narrow; dropdowns |
+| [Icons](concepts/icons.md) | Small symbols, app icons and the desktop's icon theme, sharp at every size |
 | [Text fields](concepts/text-field.md) | A line people type in: picking with the pointer, the clipboard, undo, long text |
 | [Scrolling](concepts/scrolling.md) | A list or page scrolled by the wheel, the touchpad and a bar, and long lists |
 | [Menus and tips](concepts/menus.md) | Menus in windows of their own, menus in menus, the right button, tips, what they cost |

@@ -702,7 +702,8 @@ fn mean(cmd: *const draw.Command) draw.Premul {
                 for (&sums, @as([4]u8, @bitCast(p.pixels[y * row + x]))) |*sum, v| sum.* += v;
             }
             for (&sums) |*sum| sum.* /= 16;
-            return (draw.Premul{ .b = @intCast(sums[0]), .g = @intCast(sums[1]), .r = @intCast(sums[2]), .a = @intCast(sums[3]) }).scale(draw.color.byte(i.opacity));
+            const all: draw.Premul = .{ .b = @intCast(sums[0]), .g = @intCast(sums[1]), .r = @intCast(sums[2]), .a = @intCast(sums[3]) };
+            return (if (p.ink) |ink| ink.premultiplied().scale(all.a) else all).scale(draw.color.byte(i.opacity));
         },
         else => return .zero,
     }

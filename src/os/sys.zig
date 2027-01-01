@@ -181,6 +181,13 @@ pub fn fstatFingerprint(fd: fd_t) Error!struct { Stat, Fingerprint } {
     return .{ statOf(&s), fingerprintOf(&s) };
 }
 
+/// The same for a path, links followed.
+pub fn statFingerprint(path: [*:0]const u8) Error!struct { Stat, Fingerprint } {
+    var s: linux.Statx = undefined;
+    _ = try check(linux.statx(linux.AT.FDCWD, path, 0, fingerprint_mask, &s));
+    return .{ statOf(&s), fingerprintOf(&s) };
+}
+
 /// The version of the file at `path` now (links followed).
 pub fn versionAt(path: [*:0]const u8) Version {
     var s: linux.Statx = undefined;

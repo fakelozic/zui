@@ -1358,3 +1358,93 @@ test "thin lines part a box's children in the middle of the gap, and nothing els
         }
     };
 }
+
+test "a picture as big as it is lies on whole pixels, in a region and outside of one" {
+    const Page = struct {
+        in_flex: bool,
+        fn view(ui: *Ui, p: *@This()) void {
+            const pixels = struct {
+                const all: [30 * 30]u32 = @splat(0xff102030);
+            };
+            if (p.in_flex) ui.flex(.{ .pad = 7.3 }) else ui.column(.{ .pad = 7.3 });
+            defer ui.end();
+            std.debug.assert(ui.px(24) == 30);
+            ui.image(.{ .pixels = &pixels.all, .width = 30, .height = 30, .id = 1 }, .{});
+            ui.image(.{ .pixels = &pixels.all, .width = 30, .height = 30, .id = 1 }, .{ .w = .fixed(50), .h = .fixed(10), .radius = 3, .opacity = 0.5 });
+            ui.image(.{ .pixels = &.{}, .width = 0, .height = 0 }, .{});
+        }
+    };
+    for ([_]bool{ false, true }) |in_flex| {
+        var p: Page = .{ .in_flex = in_flex };
+        var h: Harness = undefined;
+        try h.init(testing.allocator, .{ .scale = .{ .per120 = 150 } });
+        defer h.deinit();
+        _ = try h.frame(Page.view, &p);
+        var seen: usize = 0;
+        for (h.ui.list.commands.items) |c| if (c == .image) {
+            const r = c.image.rect;
+            if (seen == 0) {
+                const d = r.snap(.{ .per120 = 150 });
+                try testing.expectEqual(30, d.width());
+                try testing.expectEqual(30, d.height());
+                // 7.3 is 9.125 pixels: it goes to 9.
+                try testing.expectApproxEqAbs(9, r.x * 1.25, 1e-4);
+            } else {
+                try testing.expectApproxEqAbs(50, r.w, 1e-4);
+                try testing.expectEqual(0.5, c.image.opacity);
+            }
+            seen += 1;
+        };
+        try testing.expectEqual(2, seen);
+    }
+}
+
+test "a button with a symbol: before its words in their colour, and square when it is alone" {
+    const Page = struct {
+        in_flex: bool,
+        enabled: bool = true,
+        fn view(ui: *Ui, p: *@This()) void {
+            const pixels = struct {
+                const all: [20 * 20]u32 = @splat(0xff000000);
+            };
+            const one: draw.canvas.Image = .{ .pixels = &pixels.all, .width = 20, .height = 20, .id = 1 };
+            if (p.in_flex) ui.flex(.{ .pad = 7.3, .gap = 4 }) else ui.column(.{ .pad = 7.3, .gap = 4 });
+            defer ui.end();
+            std.debug.assert(ui.px(16) == 20);
+            _ = ui.button("Plain words", .{});
+            _ = ui.button("Words", .{ .key = "both", .symbol = one, .shows = "Plain words", .enabled = p.enabled });
+            _ = ui.button("Close", .{ .symbol = one, .shows = "", .enabled = p.enabled });
+        }
+    };
+    for ([_]bool{ false, true }) |in_flex| for ([_]bool{ true, false }) |enabled| {
+        var p: Page = .{ .in_flex = in_flex, .enabled = enabled };
+        var h: Harness = undefined;
+        try h.init(testing.allocator, .{ .scale = .{ .per120 = 150 } });
+        defer h.deinit();
+        _ = try h.frame(Page.view, &p);
+        const t = h.ui.theme;
+        const plain = h.ui.find(.button, "Plain words").?.rect;
+        const both = h.ui.find(.button, "Words").?.rect;
+        const alone = h.ui.find(.button, "Close").?.rect;
+        try testing.expectApproxEqAbs(plain.w + 16 + 8, both.w, 1e-3);
+        try testing.expectApproxEqAbs(t.control_height, alone.w, 1e-3);
+        var seen: usize = 0;
+        var letters: f32 = 0;
+        for (h.ui.list.commands.items) |c| switch (c) {
+            .text => |w| letters = w.x,
+            .image => |i| {
+                const in = if (seen == 0) both else alone;
+                const d = i.rect.snap(.{ .per120 = 150 });
+                try testing.expectEqual([2]i32{ 20, 20 }, [2]i32{ @intCast(d.width()), @intCast(d.height()) });
+                try testing.expect(i.image.ink.?.eql(if (enabled) t.normal.text else t.disabled_text));
+                try testing.expectApproxEqAbs(in.y + in.h / 2, i.rect.y + i.rect.h / 2, 0.5);
+                if (seen == 1) try testing.expectApproxEqAbs(in.x + in.w / 2, i.rect.x + i.rect.w / 2, 0.5);
+                seen += 1;
+            },
+            else => {},
+        };
+        try testing.expectEqual(2, seen);
+        // The words of the second: a gap after the picture.
+        try testing.expectApproxEqAbs(both.x + (both.w - (plain.w - 2 * t.control_pad) - 24) / 2 + 24, letters, 0.6);
+    };
+}

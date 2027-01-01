@@ -111,38 +111,9 @@ pub const Pen = struct {
     pub fn arcTo(pen: *Pen, radii: Point, turn: f32, large: bool, clockwise: bool, p: Point) void {
         const a = pen.at;
         if (a[0] == p[0] and a[1] == p[1]) return;
-        var rx: f64 = @abs(radii[0]);
-        var ry: f64 = @abs(radii[1]);
-        if (!(rx > 0 and ry > 0)) return pen.lineTo(p);
+        const e = Arc.through(a, radii, turn, large, clockwise, p) orelse return pen.lineTo(p);
         pen.down();
-        // SVG 1.1, appendix F.6.5: from two points to a centre and two angles.
-        const c: f64 = @cos(@as(f64, turn));
-        const s: f64 = @sin(@as(f64, turn));
-        const hx = (@as(f64, a[0]) - p[0]) / 2;
-        const hy = (@as(f64, a[1]) - p[1]) / 2;
-        const x = c * hx + s * hy;
-        const y = c * hy - s * hx;
-        const need = x * x / (rx * rx) + y * y / (ry * ry);
-        if (need > 1) {
-            rx *= @sqrt(need);
-            ry *= @sqrt(need);
-        }
-        const under = rx * rx * y * y + ry * ry * x * x;
-        var k = @sqrt(@max(rx * rx * ry * ry - under, 0) / under);
-        if (large == clockwise) k = -k;
-        const cx = k * rx * y / ry;
-        const cy = -k * ry * x / rx;
-        const from = std.math.atan2((y - cy) / ry, (x - cx) / rx);
-        var sweep = std.math.atan2((-y - cy) / ry, (-x - cx) / rx) - from;
-        if (clockwise and sweep < 0) sweep += 2 * std.math.pi;
-        if (!clockwise and sweep > 0) sweep -= 2 * std.math.pi;
-        const e: Ellipse = .{
-            .centre = .{ @floatCast(c * cx - s * cy + (@as(f64, a[0]) + p[0]) / 2), @floatCast(s * cx + c * cy + (@as(f64, a[1]) + p[1]) / 2) },
-            .radii = .{ @floatCast(rx), @floatCast(ry) },
-            .cos = @floatCast(c),
-            .sin = @floatCast(s),
-        };
-        pen.around(&e, @floatCast(from), @floatCast(sweep), p);
+        pen.around(&.{ .centre = e.centre, .radii = e.radii, .cos = @cos(turn), .sin = @sin(turn) }, e.from, e.sweep, p);
     }
 
     /// A straight line back to where the contour began, which ends it. The next one begins there too, if it isn't
@@ -230,6 +201,52 @@ pub const Pen = struct {
         pen.lifted = true;
         pen.list.ends.append(pen.list.gpa, pen.count()) catch {
             pen.failed = true;
+        };
+    }
+};
+
+/// A part of an ellipse: where its middle is, where on it the part begins, and how far it goes, in radians.
+pub const Arc = struct {
+    /// The middle of the ellipse.
+    centre: Point,
+    /// Half its width and height, before it is turned.
+    radii: Point,
+    /// The angle it begins at, before it is turned.
+    from: f32,
+    /// How far it goes: clockwise on the screen if it is more than 0.
+    sweep: f32,
+
+    /// What SVG's arc from `a` to `p` is (`Pen.arcTo` says what the rest means). Null for a straight line.
+    pub fn through(a: Point, radii: Point, turn: f32, large: bool, clockwise: bool, p: Point) ?Arc {
+        var rx: f64 = @abs(radii[0]);
+        var ry: f64 = @abs(radii[1]);
+        if (!(rx > 0 and ry > 0)) return null;
+        // SVG 1.1, appendix F.6.5: from two points to a centre and two angles.
+        const c: f64 = @cos(@as(f64, turn));
+        const s: f64 = @sin(@as(f64, turn));
+        const hx = (@as(f64, a[0]) - p[0]) / 2;
+        const hy = (@as(f64, a[1]) - p[1]) / 2;
+        const x = c * hx + s * hy;
+        const y = c * hy - s * hx;
+        const need = x * x / (rx * rx) + y * y / (ry * ry);
+        if (need > 1) {
+            rx *= @sqrt(need);
+            ry *= @sqrt(need);
+        }
+        const under = rx * rx * y * y + ry * ry * x * x;
+        var k = @sqrt(@max(rx * rx * ry * ry - under, 0) / under);
+        if (large == clockwise) k = -k;
+        const cx = k * rx * y / ry;
+        const cy = -k * ry * x / rx;
+        const from = std.math.atan2((y - cy) / ry, (x - cx) / rx);
+        var sweep = std.math.atan2((-y - cy) / ry, (-x - cx) / rx) - from;
+        if (clockwise and sweep < 0) sweep += 2 * std.math.pi;
+        if (!clockwise and sweep > 0) sweep -= 2 * std.math.pi;
+        return .{
+            .centre = .{ @floatCast(c * cx - s * cy + (@as(f64, a[0]) + p[0]) / 2), @floatCast(s * cx + c * cy + (@as(f64, a[1]) + p[1]) / 2) },
+            .radii = .{ @floatCast(rx), @floatCast(ry) },
+            .from = @floatCast(from),
+            .sweep = @floatCast(sweep),
         };
     }
 };
@@ -336,8 +353,11 @@ pub fn svgOk(comptime d: []const u8) bool {
     return true;
 }
 
-const Reader = struct {
+/// Reads the numbers of an SVG's path data, and of its other lists: `points`, `viewBox`, what is in `matrix(…)`.
+pub const Reader = struct {
+    /// What is read.
     d: []const u8,
+    /// How far it has been read.
     i: usize = 0,
 
     fn skip(r: *Reader) void {
@@ -346,7 +366,8 @@ const Reader = struct {
             else => return,
         };
     }
-    fn done(r: *Reader) bool {
+    /// Whether nothing but spaces and commas is left.
+    pub fn done(r: *Reader) bool {
         r.skip();
         return r.i == r.d.len;
     }
@@ -368,8 +389,8 @@ const Reader = struct {
         r.i += 1;
         return r.d[r.i - 1] == '1';
     }
-    /// A number ends where it can't go on: "1.5.5-3" is three.
-    fn number(r: *Reader) SvgError!f32 {
+    /// The next number. It ends where it can't go on: "1.5.5-3" is three.
+    pub fn number(r: *Reader) SvgError!f32 {
         r.skip();
         var i = r.i;
         const minus = i < r.d.len and r.d[i] == '-';

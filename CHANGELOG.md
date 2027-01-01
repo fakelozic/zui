@@ -6,6 +6,9 @@ After the preview v0.0.1 comes 0.5.0.
 
 ## 0.5.0-dev (unreleased)
 
+- **zui paints icons itself**, sharp at every size: `zui.icon.Icons` has 62 small symbols, shows an SVG the app brings, and finds icons in
+  the theme of the desktop. No librsvg or cairo is needed. For this `Ui.image` shows a picture, `Ui.px` says how large to make one, and
+  a button takes a `.symbol`. `draw.canvas.Image.ink` draws a picture in one colour. See [icons](docs/concepts/icons.md) and the `icons` example.
 - **zui is building blocks, and only that.** [What zui is](docs/what-zui-is.md) says what goes in and what doesn't. For this:
   - **Ready parts have a box of their own**, `zui.parts`, made only from what every app can use. The dropdown and the settings row are
     there. **Migration** — `ui.dropdown(…)` is `zui.parts.dropdown(ui, …)`, and `ui.setting(…)` is `zui.parts.setting(ui, …)`. The thin

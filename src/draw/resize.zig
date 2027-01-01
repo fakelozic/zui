@@ -138,7 +138,7 @@ pub const Fitted = struct {
         for (f.kept.items) |*k| {
             if (k.from != image.pixels.ptr or k.id != image.id or k.size[0] != image.width or k.size[1] != image.height or k.image.width != w or k.image.height != h) continue;
             k.shown = true;
-            return k.image;
+            return inked(k.image, image.ink);
         }
         f.kept.ensureUnusedCapacity(f.gpa, 1) catch return image;
         const pixels = f.gpa.alloc(u32, @as(usize, w) * h) catch return image;
@@ -151,7 +151,13 @@ pub const Fitted = struct {
         f.made += 1;
         const small: Image = .{ .pixels = pixels, .width = w, .height = h, .id = std.hash.Wyhash.hash(f.made, std.mem.asBytes(&[_]u64{ @intFromPtr(image.pixels.ptr), image.id })) };
         f.kept.appendAssumeCapacity(.{ .from = image.pixels.ptr, .id = image.id, .size = .{ image.width, image.height }, .image = small });
-        return small;
+        return inked(small, image.ink);
+    }
+
+    fn inked(image: Image, ink: @FieldType(Image, "ink")) Image {
+        var i = image;
+        i.ink = ink;
+        return i;
     }
 
     /// Starts a build: lets go of what the last one didn't ask for. The pictures of the last one stay until the

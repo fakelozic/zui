@@ -44,7 +44,7 @@ pub const Smaller = struct {
     pub fn look(s: *const Smaller, image: Image, dest: DeviceRect) ?Image {
         const key = keyOf(image, dest) orelse return null;
         for (s.kept.items) |k| if (std.meta.eql(k.key, key)) {
-            return if (k.pixels.len == 0) null else .{ .pixels = k.pixels, .width = key.w, .height = key.h, .id = image.id };
+            return if (k.pixels.len == 0) null else .{ .pixels = k.pixels, .width = key.w, .height = key.h, .id = image.id, .ink = image.ink };
         };
         return null;
     }
@@ -97,7 +97,10 @@ pub const Smaller = struct {
         const pixels = s.gpa.alloc(u32, n) catch return;
         @memset(pixels, 0);
         var c: canvas_mod.Canvas = .init(pixels, key.w, key.h, .argb8888, .one);
-        c.image(.{ .x = 0, .y = 0, .w = @floatFromInt(key.w), .h = @floatFromInt(key.h) }, 0, 2, image, 1);
+        // In its own colours: whoever draws it puts the one colour in.
+        var plain = image;
+        plain.ink = null;
+        c.image(.{ .x = 0, .y = 0, .w = @floatFromInt(key.w), .h = @floatFromInt(key.h) }, 0, 2, plain, 1);
         k.pixels = pixels;
         s.bytes += n * 4;
     }

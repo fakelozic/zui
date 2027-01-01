@@ -303,6 +303,13 @@ pub const Image = struct {
     /// Changes whenever the pixels change (a generation counter). The damage tracker compares it,
     /// not the pixels.
     id: u64 = 0,
+    /// Draws it all in this colour: of its pixels only how much they cover counts. For a symbol painted once and shown in the
+    /// colour of the words beside it, also while that changes.
+    ink: ?Color = null,
+
+    fn inkOf(img: *const Image) ?Premul {
+        return if (img.ink) |c| c.premultiplied() else null;
+    }
 };
 
 /// Scratch for one path: a coverage mask and the rasteriser's accumulator. Statics cost nothing
@@ -1348,6 +1355,7 @@ pub const Canvas = struct {
                 var buf: [Means.most]u32 = undefined;
                 const src = buf[0 .. to - from];
                 means.row(p, y, from - x0, src);
+                if (p.ink) |ink| inOneInk(src, src, ink);
                 const whole0, const whole1 = if (shape.r > 0) shape.solidSpan(py, 0, from, to) else .{ from, to };
                 if (whole0 < whole1) fadedRow(c.format, c.row(y)[whole0..whole1], src[whole0 - from ..][0 .. whole1 - whole0], fade);
                 for ([2][2]usize{ .{ from, @min(whole0, to) }, .{ @max(whole1, from), to } }) |part| {
@@ -1379,7 +1387,8 @@ pub const Canvas = struct {
         const fade = color_mod.byte(opacity);
         if (fade == 0) return;
         const same = dest.width() == img.width and dest.height() == img.height;
-        if (same and !(radius > 0) and fade == 255) {
+        const ink = img.inkOf();
+        if (same and !(radius > 0) and fade == 255 and ink == null) {
             // A square copy at full strength (lull's ring, 30 times a second): every pixel is
             // inside the box, so no shape and no scaling; opaque pixels are stored, others blended.
             for (@intCast(area.y0)..@intCast(area.y1)) |y| {
@@ -1391,7 +1400,7 @@ pub const Canvas = struct {
             }
             return;
         }
-        const pixels: Pixels = .{ .img = img, .stride = stride, .dest = dest, .same = same };
+        const pixels: Pixels = .{ .img = img, .stride = stride, .dest = dest, .same = same, .ink = ink };
         // A stretch of columns at a time: where each reads the picture is the same on every row.
         var columns: Columns = undefined;
         var x0: usize = @intCast(area.x0);
@@ -1406,10 +1415,14 @@ pub const Canvas = struct {
                 if (whole0 < whole1) {
                     var row_buf: [Columns.most]u32 = undefined;
                     const n = whole1 - whole0;
-                    const src = if (same) pixels.rowOf(y)[pixels.across(whole0)..][0..n] else blk: {
+                    var src = if (same) pixels.rowOf(y)[pixels.across(whole0)..][0..n] else blk: {
                         columns.row(pixels, y, whole0 - x0, row_buf[0..n]);
                         break :blk row_buf[0..n];
                     };
+                    if (ink) |v| {
+                        inOneInk(row_buf[0..n], src, v);
+                        src = row_buf[0..n];
+                    }
                     fadedRow(c.format, c.row(y)[whole0..whole1], src, fade);
                 }
                 for ([2][2]usize{ .{ x0, whole0 }, .{ whole1, x1 } }) |part| {
@@ -1436,6 +1449,8 @@ const Pixels = struct {
     dest: DeviceRect,
     /// Drawn at its own size: nothing to scale.
     same: bool,
+    /// The one colour it is drawn in, if it is.
+    ink: ?Premul,
 
     /// Row `y` of the canvas in a picture drawn at its own size.
     fn rowOf(p: Pixels, y: usize) []const u32 {
@@ -1453,6 +1468,10 @@ const Pixels = struct {
         return std.math.clamp((@as(f32, @floatFromInt(i)) + 0.5) * ratio - 0.5, 0, @as(f32, @floatFromInt(of - 1)));
     }
     fn at(p: Pixels, x: usize, y: usize) Premul {
+        const own = p.as(x, y);
+        return if (p.ink) |ink| ink.scale(own.a) else own;
+    }
+    fn as(p: Pixels, x: usize, y: usize) Premul {
         if (p.same) return .fromPixel(p.rowOf(y)[p.across(x)]);
         return bilinear(p.img.pixels, p.stride, p.img.width, p.img.height, place(p.across(x), p.img.width, p.dest.width()), place(p.down(y), p.img.height, p.dest.height()));
     }
@@ -1601,6 +1620,18 @@ fn fadedRow(format: Format, dst: []u32, src: []const u32, fade: u8) void {
         const p: Premul = if (fade < 255) Premul.fromPixel(px).scale(fade) else .fromPixel(px);
         if (p.pixel() != 0) d.* = over(format, d.*, p);
     }
+}
+
+/// `ink` as much as each pixel of `src` covers. They may be the same row.
+fn inOneInk(out: []u32, src: []const u32, ink: Premul) void {
+    std.debug.assert(out.len == src.len);
+    const all: Bytes = @bitCast(@as(Words, @splat(ink.pixel())));
+    var i: usize = 0;
+    while (i + lanes <= out.len) : (i += lanes) {
+        const cover = @shuffle(u8, @as(Bytes, @bitCast(load(src, i))), undefined, alpha_to_pixel);
+        out[i..][0..lanes].* = @bitCast(mul255Bytes(all, cover));
+    }
+    for (out[i..], src[i..]) |*o, px| o.* = ink.scale(@intCast(px >> 24)).pixel();
 }
 
 /// Premultiplied source-over, in either format. Saturating, so a pixel that isn't validly
@@ -5384,11 +5415,13 @@ fn imagePlain(c: *Canvas, rect: Rect, radius: f32, exponent: f32, img: Image, op
     const rx = @as(f32, @floatFromInt(img.width)) / @as(f32, @floatFromInt(dest.width()));
     const ry = @as(f32, @floatFromInt(img.height)) / @as(f32, @floatFromInt(dest.height()));
     const shrunk = dest.width() < img.width or dest.height() < img.height;
+    const ink = img.inkOf();
     for (@intCast(area.y0)..@intCast(area.y1)) |y| for (@intCast(area.x0)..@intCast(area.x1)) |x| {
         const cover = shape.near(@as(f32, @floatFromInt(x)) + 0.5, @as(f32, @floatFromInt(y)) + 0.5, 0).cover(0);
         if (cover <= 0) continue;
         if (shrunk) {
-            const mean = Premul.fromPixel(meanPlain(img, stride, dest, x, y)).scale(fade);
+            const own = Premul.fromPixel(meanPlain(img, stride, dest, x, y));
+            const mean = (if (ink) |v| v.scale(own.a) else own).scale(fade);
             if (mean.pixel() != 0) c.blendPart(x, y, mean, color_mod.byte(cover));
             continue;
         }
@@ -5399,12 +5432,13 @@ fn imagePlain(c: *Canvas, rect: Rect, radius: f32, exponent: f32, img: Image, op
             const fy = std.math.clamp((@as(f32, @floatFromInt(ly)) + 0.5) * ry - 0.5, 0, @as(f32, @floatFromInt(img.height - 1)));
             break :blk bilinear(img.pixels, stride, img.width, img.height, fx, fy);
         };
+        if (ink) |v| src = v.scale(src.a);
         if (fade < 255) src = src.scale(fade);
         if (src.pixel() != 0) c.blendPart(x, y, src, color_mod.byte(cover));
     };
 }
 
-test "a picture paints what painting each pixel alone paints: scaled, faded, see-through, round and cut" {
+test "a picture paints what painting each pixel alone paints: scaled, faded, see-through, in one colour, round and cut" {
     const w = 330;
     const h = 90;
     var prng: std.Random.DefaultPrng = .init(2026_12_22);
@@ -5424,7 +5458,8 @@ test "a picture paints what painting each pixel alone paints: scaled, faded, see
                 else => (Premul{ .a = al, .r = color_mod.mul255(v, al), .g = color_mod.mul255(v / 2, al), .b = al }).pixel(),
             };
         }
-        const img: Image = .{ .pixels = &px, .width = rng.intRangeAtMost(u32, 1, 70), .height = rng.intRangeAtMost(u32, 1, 40), .stride = 70 };
+        const ink: ?Color = if (i % 11 < 4) .hexAlpha(rng.int(u24), rng.float(f32)) else null;
+        const img: Image = .{ .pixels = &px, .width = rng.intRangeAtMost(u32, 1, 70), .height = rng.intRangeAtMost(u32, 1, 40), .stride = 70, .ink = ink };
         var plain = Canvas.init(&a, w, h, if (i % 2 == 0) .argb8888 else .xrgb8888, .{ .per120 = if (i % 5 == 0) 150 else 120 });
         for (&a) |*p| p.* = rng.int(u32);
         b = a;

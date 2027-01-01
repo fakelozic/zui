@@ -266,6 +266,20 @@ pub const Leaf = struct {
     baseline: ?f32 = null,
 };
 
+/// How `Ui.image` shows a picture.
+pub const Image = struct {
+    /// Its width's rule. `.fit` is one pixel of the picture for one of the screen.
+    w: Size = .fit,
+    /// Its height's rule.
+    h: Size = .fit,
+    /// How round its corners are, logical pixels.
+    radius: f32 = 0,
+    /// 1 is all of it, 0 nothing.
+    opacity: f32 = 1,
+    /// Shows all of it in this colour, for a symbol: only what it covers counts.
+    ink: ?draw.Color = null,
+};
+
 /// Where a `custom` leaf ended up: draw in `rect`, and start its draw-list elements with `key`.
 pub const Area = struct {
     /// Its box, logical pixels.
@@ -1667,6 +1681,45 @@ pub const Ui = struct {
         ui.paintCell(ui.place(w, h), key, c);
     }
 
+    /// A picture the app has, such as an icon from `zui.icon`. Its pixels must stay until the frame is painted, and its `id` say
+    /// when they change. Without a size of its own it lies pixel on pixel, wherever its place is: made for `px(24)` pixels it is
+    /// 24 wide, and as sharp as it was made.
+    pub fn image(ui: *Ui, pixels: draw.canvas.Image, style: Image) void {
+        const f = ui.info.scale.factor();
+        const natural = [2]f32{ @as(f32, @floatFromInt(pixels.width)) / f, @as(f32, @floatFromInt(pixels.height)) / f };
+        const p: flex_mod.Picture = .{ .pixels = pixels, .style = style };
+        if (ui.flexible()) {
+            return flex_mod.record(ui, .{ .w = style.w, .h = style.h, .content = .{ .w = natural[0], .h = natural[1] } }, .{ .image = p });
+        }
+        const key = ui.placeKey();
+        ui.paintImage(ui.place(immediateSize(style.w, natural[0], ui.available()), immediateSize(style.h, natural[1], null)), key, &p);
+    }
+
+    /// `logical` in pixels of the screen, whole: how big to make a picture that is to be so big.
+    pub fn px(ui: *const Ui, logical: f32) u32 {
+        return @intFromFloat(@min(@max(@round(ui.info.scale.px(logical)), 0), 16384));
+    }
+
+    /// Where `picture` lies at about `x`, `y` with one of its pixels on each of the screen. It starts on a whole one, or each
+    /// would be mixed from two.
+    pub fn onPixels(ui: *const Ui, picture: draw.canvas.Image, x: f32, y: f32) draw.Rect {
+        const s = ui.info.scale;
+        const f = s.factor();
+        return .{ .x = s.snap(x) / f, .y = s.snap(y) / f, .w = @as(f32, @floatFromInt(picture.width)) / f, .h = @as(f32, @floatFromInt(picture.height)) / f };
+    }
+
+    fn paintImage(ui: *Ui, rect: draw.Rect, key: u64, p: *const flex_mod.Picture) void {
+        if (p.pixels.width == 0 or p.pixels.height == 0 or !(p.style.opacity > 0)) return;
+        const s = ui.info.scale;
+        const f = s.factor();
+        var at = rect;
+        if (@abs(rect.w * f - @as(f32, @floatFromInt(p.pixels.width))) < 0.51 and @abs(rect.h * f - @as(f32, @floatFromInt(p.pixels.height))) < 0.51) at = ui.onPixels(p.pixels, rect.x, rect.y);
+        ui.list.element(key) catch return ui.fail(error.OutOfMemory);
+        var pixels = p.pixels;
+        if (p.style.ink) |ink| pixels.ink = ink;
+        ui.list.image(.{ .rect = at, .radius = p.style.radius, .image = pixels, .opacity = p.style.opacity }) catch ui.fail(error.OutOfMemory);
+    }
+
     /// Wrapped text, formatted (`std.fmt`) like `label`: as many lines as it needs at its width,
     /// broken at spaces and explicit newlines. Empty lines keep their height. Shows up to 4096
     /// bytes in whole grapheme clusters and 256 lines. In a flexible
@@ -1928,6 +1981,7 @@ pub const Ui = struct {
                 .toggle => |*tg| tg.paint(ui, rect, tg),
                 .segmented => |*sg| sg.paint(ui, rect, sg),
                 .slider => |*sl| sl.paint(ui, rect, sl),
+                .image => |*p| ui.paintImage(rect, item.key, p),
                 .custom => |c| ui.paintCell(rect, item.key, c),
             }
         }

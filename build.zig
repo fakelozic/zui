@@ -106,6 +106,13 @@ pub fn build(b: *std.Build) void {
     const fuzz_text = b.addTest(.{ .name = "fuzz-text", .root_module = text, .filters = &.{ "fuzz: TrueType parser", "fuzz: variable font tables", "fuzz: emoji font tables", "fuzz: PostScript outlines" }, .use_llvm = true });
     b.step("fuzz-text", "Fuzz the TrueType parser (add --fuzz=1M)").dependOn(&b.addRunArtifact(fuzz_text).step);
 
+    // ── icon: icons from files ───────────────────────────────────────────────────────────────────
+    // Beside `text`: an app that names none of it has none of it.
+    const icon = ctx.layer("icon", &.{
+        .{ .name = "os", .module = os },
+        .{ .name = "draw", .module = draw },
+    });
+
     // ── surface (and Loop) ───────────────────────────────────────────────────────────────────────
     // `Loop` lives in this layer: it routes frame callbacks and buffer releases to surfaces, and
     // nothing below `surface` needs it (docs/concepts/loop.md).
@@ -188,6 +195,7 @@ pub fn build(b: *std.Build) void {
             .{ .name = "wl", .module = wl },
             .{ .name = "draw", .module = draw },
             .{ .name = "text", .module = text },
+            .{ .name = "icon", .module = icon },
             .{ .name = "gpu", .module = gpu },
             .{ .name = "surface", .module = surface },
             .{ .name = "input", .module = input },
@@ -260,7 +268,7 @@ pub fn build(b: *std.Build) void {
     const examples = b.step("examples", "Build the examples into zig-out/bin");
     b.getInstallStep().dependOn(examples);
     const test_examples = b.step("test-examples", "Run the examples' tests");
-    inline for (.{ "hello", "probe", "counter", "typography", "motion", "curves", "layout", "controls", "list", "files", "form", "login", "menus", "names", "settings", "strips" }) |name| {
+    inline for (.{ "hello", "probe", "counter", "typography", "motion", "curves", "layout", "controls", "list", "files", "form", "icons", "login", "menus", "names", "settings", "strips" }) |name| {
         const module = b.createModule(.{
             .root_source_file = b.path("examples/" ++ name ++ "/main.zig"),
             .target = ctx.target,
