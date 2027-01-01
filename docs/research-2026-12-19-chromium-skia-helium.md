@@ -22,8 +22,8 @@ blend kernels and buffer reuse. Section 2.1 below reconciles the rounding counts
 
 **Scope and boundaries.** No Chromium or Skia checkout was cloned or built. No prior Chromium/Skia
 analysis or external knowledge-bank findings about them were read. Buzz's own source lives in the
-separate RyOS repo (noted in [NEXT_PLAN.md](../NEXT_PLAN.md) §6), not in this checkout, so Buzz
-connections here are limited to what [NEXT_PLAN.md](../NEXT_PLAN.md) states (`chrome.zig`,
+separate RyOS repo (noted in [NEXT_PLAN.md](https://github.com/fakelozic/zui/blob/180c2ac/NEXT_PLAN.md) §6), not in this checkout, so Buzz
+connections here are limited to what [NEXT_PLAN.md](https://github.com/fakelozic/zui/blob/180c2ac/NEXT_PLAN.md) states (`chrome.zig`,
 `desktop_fonts.zig`, and file-manager UI needs around scrolling, editing, and focus). Every upstream
 claim below is tagged by what was directly inspected in source versus what remains a hypothesis or
 target-specific trade-off.
@@ -36,7 +36,7 @@ target-specific trade-off.
    `src/opts/` (verified by listing the directory at `96b378e236a65388ab09a2db49d266142c6506ac`).
    Its hot pixel loops use compiler intrinsics, portable vector wrappers (`skvx::Vec`), and target
    pragmas. The only inline assembly found in the audited files is `cpuid` and `xgetbv` feature
-   detection in `SkCpu.cpp`. zui's [NEXT_PLAN.md](../NEXT_PLAN.md) already forbids hand-written
+   detection in `SkCpu.cpp`. zui's [NEXT_PLAN.md](https://github.com/fakelozic/zui/blob/180c2ac/NEXT_PLAN.md) already forbids hand-written
    assembly, and nothing in Skia argues for reversing that rule.
 2. **Do not copy Skia's approximate x86 `srcover`.** Skia's `SkPMSrcOver_AVX2`, `SkPMSrcOver_SSE2`,
    and scalar `SkPMSrcOver` approximate division by 255 as `(d * (256 - srcA)) >> 8`. By contrast,
@@ -167,7 +167,7 @@ changing a single output bit, and without adding assembly. Note that `overWords`
 - The only inline `asm` in the audited files is `cpuid` and `xgetbv` in `SkCpu.cpp:71,92`.
 - Even `blit_row_color32` is written in portable `skvx::Vec` (`SkBlitRow_opts.h:240-275`), and
   `SkBlitMask_opts.h` x86 is written in `Sk4px` (`skvx::byte16`).
-- Combined with zui's [NEXT_PLAN.md](../NEXT_PLAN.md) ban on hand-written assembly and its
+- Combined with zui's [NEXT_PLAN.md](https://github.com/fakelozic/zui/blob/180c2ac/NEXT_PLAN.md) ban on hand-written assembly and its
   exact-pixel cross-arch guarantee, the only realistic low-level investment is runtime-dispatched
   exact `@Vector` kernels (measured first) and verifying ARM64 codegen for `mul255Bytes`.
 
@@ -237,7 +237,7 @@ Neither percentage estimates how many pixels change in an application.
 
 Measured on this checkout (`83ad206`, clean tree), Zig `0.17.1`, `ReleaseSafe`, 12th Gen Intel
 Core i5-12400F (12 threads, unpinned single run, 12 warm-up + 120 timed frames — **Headless CPU-only**,
-does **not** satisfy the full [NEXT_PLAN.md](../NEXT_PLAN.md) §2 3-run pinned alternating protocol,
+does **not** satisfy the full [NEXT_PLAN.md](https://github.com/fakelozic/zui/blob/180c2ac/NEXT_PLAN.md) §2 3-run pinned alternating protocol,
 and is recorded solely as baseline context for Experiment 1):
 
 | Scene | Native (`alderlake`, 8-lane) median / p95 / >6.94 ms | Baseline (`x86_64`, 4-lane) median / p95 / >6.94 ms | Output hash (matched) |
@@ -345,7 +345,7 @@ Verified directly in Chromium `70cd5c0c85b881165675295605d16399d9adfdca`:
 | **Nested clips & sticky headers** | Fixed header or scrollbar thumb drawn *after* scrolled content inside `V` would be dragged into the copied rows. | Exclude any overlay/sticky/thumb rect from the blit region (or disable blit whenever a post-scroll command overlaps `V`), and verify clip-stack identity before copying. |
 | **Shadows & translucency** | Card shadows spill outside layout rects; translucent frost/glass shows pixels underneath. Copying or treating a translucent box as opaque leaves ghost trails or double-blends alpha. | Only opaque (`a == 1`), radius-0, borderless (or inward-shrunk interior), non-shadowed rects qualify as occluders. Damage always uses `paintBounds` (already done in [src/draw/list.zig:371-387](../src/draw/list.zig#L371-L387)). Keep Wayland `setOpaqueRegion` strictly inside opaque pixels. |
 | **Fractional scale** | At 1.25× or 1.5×, a 1 px logical scroll is 1.25 or 1.5 device pixels; shifting copied rows by rounded `1` or `2` drifts glyph subpixel positions and border thicknesses. | Scroll-copy only when logical delta maps to an exact whole device pixel *and* all snapped content edges move by the same integer `dy_px` (or round scroll offset to `1 / scale` device pixels—measure whether snapping scroll offset feels acceptable on 1.25×/1.5×). Occlusion rounds **inward**; damage rounds **outward**. |
-| **Memory** | Chromium's tile pool holds multiple viewport heights plus staging buffers. zui's [NEXT_PLAN.md](../NEXT_PLAN.md) §2 budget is `2 × w × h × 4 + 2 MB`. | Zero extra offscreen scroll backing buffers! Keep in-buffer `memmove` (0 extra bytes) or plain virtualized `replay` into the existing `wl_shm` pool. Keep `reclaim_hidden_ns` opt-in until measured on KWin. |
+| **Memory** | Chromium's tile pool holds multiple viewport heights plus staging buffers. zui's [NEXT_PLAN.md](https://github.com/fakelozic/zui/blob/180c2ac/NEXT_PLAN.md) §2 budget is `2 × w × h × 4 + 2 MB`. | Zero extra offscreen scroll backing buffers! Keep in-buffer `memmove` (0 extra bytes) or plain virtualized `replay` into the existing `wl_shm` pool. Keep `reclaim_hidden_ns` opt-in until measured on KWin. |
 
 ---
 
@@ -457,7 +457,7 @@ directory prefix is gone at `70cd5c0c`) and
 
 ## 6. Prioritized experiments (and what to skip)
 
-Run each under the [NEXT_PLAN.md](../NEXT_PLAN.md) §2 protocol (pinned core, 3 alternating runs,
+Run each under the [NEXT_PLAN.md](https://github.com/fakelozic/zui/blob/180c2ac/NEXT_PLAN.md) §2 protocol (pinned core, 3 alternating runs,
 ≥ 100 warm-up, ≥ 1,000 samples, `VmRSS`/`VmHWM` recorded). Do not claim speedups before measuring.
 
 ### Experiment 1 · Runtime AVX2 dispatch for exact pixel kernels (x86-64 baseline builds)
@@ -570,7 +570,7 @@ Run each under the [NEXT_PLAN.md](../NEXT_PLAN.md) §2 protocol (pinned core, 3 
   `reclaim_hidden_ns` remain unmeasured on a physical display.
 - **Single-run `bench-canvas`:** numbers in §2.2 are smoke context only, not a formal §2 3-run
   pinned comparison.
-- **Buzz repo absent:** Buzz requirements were inferred only from [NEXT_PLAN.md](../NEXT_PLAN.md)
+- **Buzz repo absent:** Buzz requirements were inferred only from [NEXT_PLAN.md](https://github.com/fakelozic/zui/blob/180c2ac/NEXT_PLAN.md)
   (file manager UI, shared `chrome.zig`/`desktop_fonts.zig`, scrolling, editing, focus).
 - **Partial-file inspection on very large files:** `layer_tree_host_impl.cc` (6,605 lines),
   `textfield.cc` (3,669 lines), `scroll_view.cc` (1,818 lines), `SkRasterPipeline_opts.h`

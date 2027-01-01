@@ -202,12 +202,12 @@ test "the counter settles after a resize and drains a burst of clicks before sle
         // even the last click must get a follow-up build before this present.
         r.ui.setMotion(false);
         const b = (r.ui.find(.button, "Add one") orelse return error.NoButton).rect;
-        for (0..ui.ui.max_pending) |_| {
+        for (0..ui.types.max_pending) |_| {
             _ = r.ui.input(.{ .pointer_press = .{ .x = b.x + 4, .y = b.y + 4 } });
             _ = r.ui.input(.{ .pointer_release = .{ .x = b.x + 4, .y = b.y + 4 } });
         }
         try r.update(&loop);
-        try testing.expectEqual(@as(u32, ui.ui.max_pending), state.count);
+        try testing.expectEqual(@as(u32, ui.types.max_pending), state.count);
         try testing.expectEqual(@as(u64, 3), r.presents);
         try testing.expect(!r.ui.needsFrame() and r.ui.deadline() == null);
     }

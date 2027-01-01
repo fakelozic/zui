@@ -29,7 +29,8 @@
 const std = @import("std");
 const os = @import("os");
 const font_mod = @import("font.zig");
-const layout = @import("layout.zig");
+const emoji_mod = @import("emoji.zig");
+const fonts_mod = @import("fonts.zig");
 const others_mod = @import("others.zig");
 const name = @import("name.zig");
 const system = @import("system.zig");
@@ -71,7 +72,7 @@ pub const Role = struct {
 };
 
 /// The most lookups at once: one for each face `Fonts` holds.
-const most = layout.Fonts.max_faces;
+const most = fonts_mod.Fonts.max_faces;
 /// The most of a family name kept.
 const max_name = 64;
 
@@ -137,13 +138,13 @@ pub const Error = font_mod.Error || error{
 /// set to the role's weight; of a family with a file per weight, the nearest file is taken. The
 /// files stay mapped for the rest of the run, as `fonts` points into them. A role whose lookup
 /// finds nothing usable gets a common file from the usual folders. `limit` is usually `limit_ns`.
-pub fn load(fonts: *layout.Fonts, env: sys.Environ, roles: []const Role, limit: u64) Error!Loaded {
+pub fn load(fonts: *fonts_mod.Fonts, env: sys.Environ, roles: []const Role, limit: u64) Error!Loaded {
     var kept: kept_mod.Kept = undefined;
     kept.open(env, sys.wallNs());
     return loadWith(&kept, fonts, env, roles, limit);
 }
 
-fn loadWith(kept: *const kept_mod.Kept, fonts: *layout.Fonts, env: sys.Environ, roles: []const Role, limit: u64) Error!Loaded {
+fn loadWith(kept: *const kept_mod.Kept, fonts: *fonts_mod.Fonts, env: sys.Environ, roles: []const Role, limit: u64) Error!Loaded {
     if (roles.len > most - fonts.count) return error.TooManyFaces;
     const deadline = sys.monoNs() +| limit;
     const settings: Settings = .read(env);
@@ -177,7 +178,7 @@ fn loadWith(kept: *const kept_mod.Kept, fonts: *layout.Fonts, env: sys.Environ, 
     return loaded;
 }
 
-var emoji_font: layout.EmojiFont = .{ .data = null, .ask = findEmoji };
+var emoji_font: emoji_mod.EmojiFont = .{ .data = null, .ask = findEmoji };
 var emoji_environ: sys.Environ = .empty;
 
 /// The desktop's emoji font, for `Fonts.emoji`: the one fontconfig answers `emoji` with, or else a
@@ -191,7 +192,7 @@ var emoji_environ: sys.Environ = .empty;
 /// than one for the others, as the answer is kept with those of `load`. Without a font that can be used
 /// (see docs/concepts/text.md) emoji stay what they are without one. `environ` must last as long as the
 /// program, as the one from `main` does.
-pub fn emoji(environ: sys.Environ) *layout.EmojiFont {
+pub fn emoji(environ: sys.Environ) *emoji_mod.EmojiFont {
     emoji_font.lock.lock();
     defer emoji_font.lock.unlock();
     if (emoji_font.state.load(.monotonic) == .unread) emoji_environ = environ;
@@ -213,12 +214,12 @@ fn findEmojiWith(kept: *const kept_mod.Kept, env: sys.Environ, limit: u64, commo
     const pat = "emoji";
     // Kept also when its pictures are of a kind this can't draw, so that it isn't asked for each time.
     if (askOne(kept, env, pat, .pictures, limit)) |f| {
-        if (f.index == 0 and layout.EmojiFont.usable(f.mapped.data)) return f.mapped.data;
+        if (f.index == 0 and emoji_mod.EmojiFont.usable(f.mapped.data)) return f.mapped.data;
         f.mapped.unmap();
     }
     for (common) |path| {
         const mapped = system.map(path) orelse continue;
-        if (layout.EmojiFont.usable(mapped.data)) return mapped.data;
+        if (emoji_mod.EmojiFont.usable(mapped.data)) return mapped.data;
         mapped.unmap();
     }
     return null;
@@ -237,7 +238,7 @@ fn askOne(kept: *const kept_mod.Kept, env: sys.Environ, pat: [:0]const u8, wante
     return found;
 }
 
-var other_fonts: layout.Others = .{ .ask = findOther };
+var other_fonts: others_mod.Others = .{ .ask = findOther };
 var other_environ: sys.Environ = .empty;
 
 /// The desktop's fonts, for `Fonts.others`: letters the app's font lacks then come from them, as in GTK and Qt. There
@@ -250,7 +251,7 @@ var other_environ: sys.Environ = .empty;
 /// This looks for nothing yet. The first letter of a script the app's font lacks does: some 10 ms for the first zui
 /// app to ask, and less than one for the others, as the answers are kept with those of `load`. `environ` must last as
 /// long as the program, as the one from `main` does.
-pub fn others(environ: sys.Environ) *layout.Others {
+pub fn others(environ: sys.Environ) *others_mod.Others {
     other_fonts.lock.lock();
     defer other_fonts.lock.unlock();
     if (other_fonts.number.load(.monotonic) == 0) other_environ = environ;
@@ -526,7 +527,7 @@ fn remember(kept: *const kept_mod.Kept, questions: []const u64, known: []const ?
 
 /// A face from a mapped file: a variable font at the asked weight, a static one as it is. A collection
 /// has a face for each weight, and fontconfig named the one.
-fn add(fonts: *layout.Fonts, data: []const u8, index: u16, weight: u16) !void {
+fn add(fonts: *fonts_mod.Fonts, data: []const u8, index: u16, weight: u16) !void {
     if (index > 0) {
         _ = try fonts.addFace(data, index);
         return;
@@ -850,7 +851,7 @@ const Wanted = enum { letters, pictures };
 fn mapFont(path: [*:0]const u8, index: u16, wanted: Wanted) ?system.Mapped {
     const mapped = system.map(path) orelse return null;
     if (font_mod.Font.initFace(mapped.data, index)) |_| return mapped else |_| {}
-    if (wanted == .pictures and index == 0 and layout.EmojiFont.usable(mapped.data)) return mapped;
+    if (wanted == .pictures and index == 0 and emoji_mod.EmojiFont.usable(mapped.data)) return mapped;
     mapped.unmap();
     return null;
 }
@@ -1029,7 +1030,7 @@ test "a pattern lists the role's families, the display cut, the desktop's and th
 }
 
 test "this machine's desktop fonts load, or there are none to load" {
-    var fonts: layout.Fonts = .{};
+    var fonts: fonts_mod.Fonts = .{};
     // Nothing is kept: a test leaves the person's folders alone.
     var loaded = loadWith(&.{}, &fonts, .of(testing.environ), &.{
         .{ .weight = 300, .display = true },
@@ -1052,7 +1053,7 @@ test "a quick fc-match is used: a face per role, nothing left running, no fd kep
     try f.init("answer \"$@\"");
     defer f.deinit();
     const fds = try openFds();
-    var fonts: layout.Fonts = .{};
+    var fonts: fonts_mod.Fonts = .{};
     const start = sys.monoNs();
     var loaded = try load(&fonts, f.env(), &.{ .{ .families = &.{"Mine"} }, .{ .kind = .mono, .weight = 700 } }, limit_ns);
     try testing.expect(sys.monoNs() - start < limit_ns / 2);
@@ -1074,7 +1075,7 @@ test "the second start asks nothing, until a font, the settings or the question 
     const Try = struct {
         fn asks(fake: *Fake, want: []const Role) !usize {
             fake.tmp.dir.deleteFile(testing.io, "asked") catch {};
-            var fonts: layout.Fonts = .{};
+            var fonts: fonts_mod.Fonts = .{};
             const loaded = try load(&fonts, fake.env(), want, limit_ns);
             try testing.expectEqual(want.len, fonts.count);
             try testing.expect(!loaded.unsure);
@@ -1100,7 +1101,7 @@ test "the second start asks nothing, until a font, the settings or the question 
     try testing.expectEqual(0, try Try.asks(&f, &roles));
     // Another font chosen on the desktop; and back.
     try f.write("home", "[General]\nfixed=My Mono,10\n");
-    var fonts: layout.Fonts = .{};
+    var fonts: fonts_mod.Fonts = .{};
     const loaded = try load(&fonts, f.env(), &roles, limit_ns);
     try testing.expectEqualStrings("My Mono", loaded.family(1));
     // fontconfig wrote its cache: something was installed.
@@ -1115,7 +1116,7 @@ test "an answer that was late or no use isn't kept" {
         try f.init(body);
         defer f.deinit();
         try f.setVar("XDG_CACHE_HOME", "/cache");
-        var fonts: layout.Fonts = .{};
+        var fonts: fonts_mod.Fonts = .{};
         var loaded = load(&fonts, f.env(), &.{.{}}, 50 * ms) catch |err| {
             try testing.expectEqual(error.NoFont, err);
             continue;
@@ -1133,7 +1134,7 @@ test "started with SIGCHLD ignored, the answers are still used" {
     var f: Fake = undefined;
     try f.init("answer \"$@\"");
     defer f.deinit();
-    var fonts: layout.Fonts = .{};
+    var fonts: fonts_mod.Fonts = .{};
     const loaded = try load(&fonts, f.env(), &.{ .{ .families = &.{"Mine"} }, .{} }, 10 * std.time.ns_per_s);
     try testing.expectEqual(2, fonts.count);
     try testing.expect(!loaded.unsure and loaded.late.count == 0);
@@ -1147,7 +1148,7 @@ test "a hung fc-match costs the limit and no more, and one that answers but does
         try f.init(body);
         defer f.deinit();
         const fds = try openFds();
-        var fonts: layout.Fonts = .{};
+        var fonts: fonts_mod.Fonts = .{};
         const start = sys.monoNs();
         // Six roles: they share the limit.
         const result = load(&fonts, f.env(), &@as([6]Role, @splat(.{})), 200 * ms);
@@ -1172,7 +1173,7 @@ test "a late fc-match is left to finish, as one rebuilding the cache must be, an
     // As fontconfig writes its cache before it answers.
     try f.init("sleep 0.3; : > \"$D/done.$$\"; answer \"$@\"");
     defer f.deinit();
-    var fonts: layout.Fonts = .{};
+    var fonts: fonts_mod.Fonts = .{};
     var loaded = load(&fonts, f.env(), &.{ .{}, .{ .kind = .mono } }, 100 * ms) catch |err| return testing.expectEqual(error.NoFont, err);
     defer stopAll(&loaded.late);
     try testing.expect(loaded.unsure);
@@ -1217,7 +1218,7 @@ test "a named instance of a variable font is taken: its number is in the high ha
         var f: Fake = undefined;
         try f.init(try std.fmt.bufPrint(&body, "printf '{s}:Some:%s' \"$D/R.ttf\"", .{index}));
         defer f.deinit();
-        var fonts: layout.Fonts = .{};
+        var fonts: fonts_mod.Fonts = .{};
         var loaded = try load(&fonts, f.env(), &.{.{}}, limit_ns);
         defer stopAll(&loaded.late);
         try testing.expectEqualStrings("Some", loaded.family(0));
@@ -1228,7 +1229,7 @@ test "a family's name may hold a colon" {
     var f: Fake = undefined;
     try f.init("printf '0:Some: Sans:%s' \"$D/R.ttf\"");
     defer f.deinit();
-    var fonts: layout.Fonts = .{};
+    var fonts: fonts_mod.Fonts = .{};
     var loaded = try load(&fonts, f.env(), &.{.{}}, limit_ns);
     defer stopAll(&loaded.late);
     try testing.expectEqualStrings("Some: Sans", loaded.family(0));
@@ -1243,7 +1244,7 @@ test "a family in one file: each role gets its own face of the collection, also 
     try f.setVar("XDG_CACHE_HOME", "/cache");
     try f.tmp.dir.writeFile(testing.io, .{ .sub_path = "I.ttc", .data = both });
     for (0..2) |_| {
-        var fonts: layout.Fonts = .{};
+        var fonts: fonts_mod.Fonts = .{};
         var loaded = try load(&fonts, f.env(), &.{ .{ .weight = 700 }, .{ .weight = 500 } }, limit_ns);
         defer stopAll(&loaded.late);
         try testing.expectEqualStrings("Inter", loaded.family(0));
@@ -1270,7 +1271,7 @@ test "answers that can't be used: a failure, a face the file doesn't have, a fil
         var f: Fake = undefined;
         try f.init(body);
         defer f.deinit();
-        var fonts: layout.Fonts = .{};
+        var fonts: fonts_mod.Fonts = .{};
         var loaded = load(&fonts, f.env(), &.{.{}}, limit_ns) catch |err| {
             try testing.expectEqual(error.NoFont, err);
             continue;
@@ -1422,8 +1423,8 @@ test "no room for the roles: nothing is started, and nothing stays mapped" {
     var f: Fake = undefined;
     try f.init(": > \"$D/started\"; answer \"$@\"");
     defer f.deinit();
-    var fonts: layout.Fonts = .{};
-    fonts.count = layout.Fonts.max_faces - 1;
+    var fonts: fonts_mod.Fonts = .{};
+    fonts.count = fonts_mod.Fonts.max_faces - 1;
     try testing.expectError(error.TooManyFaces, load(&fonts, f.env(), &.{ .{}, .{} }, limit_ns));
     try testing.expectError(error.FileNotFound, f.tmp.dir.access(testing.io, "started", .{}));
     try testing.expectEqual(0, try f.mappings("R.ttf"));

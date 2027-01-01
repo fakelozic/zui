@@ -11,6 +11,10 @@ const bidi = @import("bidi.zig");
 const caret = @import("caret.zig");
 const facts = @import("testing/joined_fonts.zig");
 const layout = @import("layout.zig");
+const face_mod = @import("face.zig");
+const fonts_mod = @import("fonts.zig");
+const line_mod = @import("line.zig");
+const pen_mod = @import("pen.zig");
 const Others = @import("others.zig").Others;
 const shape = @import("shape.zig");
 
@@ -20,7 +24,7 @@ const hindi = @embedFile("testing/NotoDevanagari-subset.ttf");
 
 const Kit = struct {
     others: Others,
-    fonts: layout.Fonts = .{},
+    fonts: fonts_mod.Fonts = .{},
 
     fn init(k: *Kit) !void {
         k.* = .{ .others = .init(&.{ arabic, hebrew, hindi }) };
@@ -41,12 +45,12 @@ fn needHarfBuzz() !void {
 }
 
 /// What the pen gives for a word against what `hb-shape` says: each glyph, where it is and how wide it all is.
-fn expectWords(words: []const facts.Word, font: *const fn (*layout.Fonts) anyerror!layout.FaceId) !void {
+fn expectWords(words: []const facts.Word, font: *const fn (*fonts_mod.Fonts) anyerror!face_mod.FaceId) !void {
     try needHarfBuzz();
     for (words) |want| {
         // Once as the app's own font, and once as another.
         for ([_]bool{ true, false }) |own| {
-            var fonts: layout.Fonts = .{};
+            var fonts: fonts_mod.Fonts = .{};
             const face = try font(&fonts);
             const size = fonts.get(face).font.units_per_em;
             var others: Others = .init(&.{switch (want.text[0]) {
@@ -54,12 +58,12 @@ fn expectWords(words: []const facts.Word, font: *const fn (*layout.Fonts) anyerr
                 0xe0 => hindi,
                 else => arabic,
             }});
-            var app: layout.Fonts = .{ .others = &others };
+            var app: fonts_mod.Fonts = .{ .others = &others };
             _ = try app.add(@embedFile("inter_bold"));
             // The bold one of a font with weights comes out at the weight of the text beside it.
             if (!own and fonts.get(face).font.weight != 700) continue;
             // At the font's own size one pixel is one unit. A word that runs from the right is checked from its left.
-            var line: layout.Line = undefined;
+            var line: line_mod.Line = undefined;
             line.start(if (own) &fonts else &app, .{ .face = face, .size = size }, want.text);
             var n: usize = 0;
             var found: [64]bool = @splat(false);
@@ -88,30 +92,30 @@ fn expectWords(words: []const facts.Word, font: *const fn (*layout.Fonts) anyerr
 
 test "words are as HarfBuzz's own tool has them: Arabic at two weights, Hebrew with its points, Hindi" {
     try expectWords(&facts.arabic, struct {
-        fn f(fonts: *layout.Fonts) !layout.FaceId {
+        fn f(fonts: *fonts_mod.Fonts) !face_mod.FaceId {
             return fonts.addVariable(arabic, &.{.wght(400)});
         }
     }.f);
     try expectWords(&facts.arabic_bold, struct {
-        fn f(fonts: *layout.Fonts) !layout.FaceId {
+        fn f(fonts: *fonts_mod.Fonts) !face_mod.FaceId {
             return fonts.addVariable(arabic, &.{.wght(700)});
         }
     }.f);
     try expectWords(&facts.hebrew, struct {
-        fn f(fonts: *layout.Fonts) !layout.FaceId {
+        fn f(fonts: *fonts_mod.Fonts) !face_mod.FaceId {
             return fonts.add(hebrew);
         }
     }.f);
     try expectWords(&facts.hindi, struct {
-        fn f(fonts: *layout.Fonts) !layout.FaceId {
+        fn f(fonts: *fonts_mod.Fonts) !face_mod.FaceId {
             return fonts.add(hindi);
         }
     }.f);
 }
 
 /// The letters of a line as they are seen from the left.
-fn seen(k: *const Kit, style: layout.Style, words: []const u8, buf: []u8) ![]const u8 {
-    var line: layout.Line = undefined;
+fn seen(k: *const Kit, style: face_mod.Style, words: []const u8, buf: []u8) ![]const u8 {
+    var line: line_mod.Line = undefined;
     line.start(&k.fonts, style, words);
     var at: [100]struct { x: f32, from: usize, to: usize } = undefined;
     var n: usize = 0;
@@ -137,7 +141,7 @@ test "letters are seen where a reader of their language looks for them" {
     var k: Kit = undefined;
     try k.init();
     var buf: [300]u8 = undefined;
-    for ([_]struct { layout.Style, []const u8, []const u8 }{
+    for ([_]struct { face_mod.Style, []const u8, []const u8 }{
         .{ .{}, "abc", "abc" },
         .{ .{}, "שלום", "םולש" },
         // An English line with a Hebrew word, and a Hebrew line with an English one.
@@ -163,7 +167,7 @@ test "a bracket opens the other way where the line runs from the right" {
     var k: Kit = undefined;
     try k.init();
     const face = k.fonts.get(0);
-    var line: layout.Line = undefined;
+    var line: line_mod.Line = undefined;
     line.start(&k.fonts, .{}, "ש(ל)");
     var glyphs: [4]u16 = undefined;
     for (&glyphs) |*g| g.* = line.next().?.glyph;
@@ -189,7 +193,7 @@ test "every letter of a mixed line has its own place, and together they are as w
         // Some are longer than what is turned at a time (`bidi.most`).
         const long = round % 50 == 49;
         const words = mixed(r, if (long) 600 else 14, &buf);
-        const style: layout.Style = .{
+        const style: face_mod.Style = .{
             .size = 10 + r.float(f32) * 20,
             .spacing = if (round % 3 == 0) 0.7 else 0,
             .direction = r.enumValue(bidi.Base),
@@ -198,7 +202,7 @@ test "every letter of a mixed line has its own place, and together they are as w
         const all = layout.measure(&k.fonts, style, words);
         const close: f32 = 0.02 + all * 1e-4;
         // Each place once: what they cover adds up, and none reaches out.
-        var line: layout.Line = undefined;
+        var line: line_mod.Line = undefined;
         line.start(&k.fonts, style, words);
         var covered: f32 = 0;
         var last: usize = 0;
@@ -245,7 +249,7 @@ test "cutting and wrapping mixed text: nothing is ever wider than it may be" {
     var joined: [500]u8 = undefined;
     for (0..if (builtin.mode == .debug) 1500 else 30_000) |round| {
         const words = mixed(r, 14, &buf);
-        const style: layout.Style = .{ .size = 14, .spacing = if (round % 3 == 0) 0.4 else 0 };
+        const style: face_mod.Style = .{ .size = 14, .spacing = if (round % 3 == 0) 0.4 else 0 };
         errdefer std.debug.print("in \"{s}\"\n", .{words});
         const most = r.float(f32) * 120;
         const got = layout.fit(&k.fonts, style, words, most);
@@ -271,9 +275,9 @@ test "cutting and wrapping mixed text: nothing is ever wider than it may be" {
 
 test "an accent without a ready letter stands above its letter, as in Yoruba" {
     try needHarfBuzz();
-    var fonts: layout.Fonts = .{};
+    var fonts: fonts_mod.Fonts = .{};
     _ = try fonts.add(@embedFile("inter_medium"));
-    const style: layout.Style = .{ .size = 40 };
+    const style: face_mod.Style = .{ .size = 40 };
     try testing.expectEqual(layout.measure(&fonts, style, "\u{1ecd}"), layout.measure(&fonts, style, "\u{1ecd}\u{300}"));
     const bare = layout.ink(&fonts, style, "\u{1ecd}").?;
     // Typed in parts, or in the other order, it is the same.
@@ -282,17 +286,17 @@ test "an accent without a ready letter stands above its letter, as in Yoruba" {
         try testing.expectEqual(bare.left, ink.left);
         try testing.expectEqual(bare.right, ink.right);
         try testing.expect(ink.top < bare.top - 3);
-        var pen: layout.Pen = .init(&fonts, style, words);
+        var pen: pen_mod.Pen = .init(&fonts, style, words);
         while (pen.next()) |p| try testing.expectEqual(words.len, p.char.end);
     }
 }
 
 test "a long word goes in pieces that still join" {
     try needHarfBuzz();
-    var fonts: layout.Fonts = .{};
+    var fonts: fonts_mod.Fonts = .{};
     _ = try fonts.addVariable(arabic, &.{.wght(400)});
     const long = comptime times("س", 200);
-    var pen: layout.Pen = .init(&fonts, .{}, long);
+    var pen: pen_mod.Pen = .init(&fonts, .{}, long);
     const first = pen.next().?.glyph;
     const middle = pen.next().?.glyph;
     try testing.expect(first != middle);
@@ -305,13 +309,13 @@ test "a long word goes in pieces that still join" {
 test "marks without end on one letter, and words without end, take no more than their time" {
     var k: Kit = undefined;
     try k.init();
-    const style: layout.Style = .{ .size = 14 };
+    const style: face_mod.Style = .{ .size = 14 };
     var lines: [4][]const u8 = undefined;
     for ([_][]const u8{ comptime "ש" ++ times("\u{5b0}", 3000), comptime times("ش", 3000), comptime times("क\u{94d}", 1500), comptime times("\u{5b0}", 1000), comptime "ש" ++ times("\u{301}", 2000), comptime times("\u{200d}", 1000) ++ "ש", comptime times("\u{2067}ש", 700) }) |words| {
         try testing.expect(layout.measure(&k.fonts, style, words) >= 0);
         _ = layout.fit(&k.fonts, style, words, 50);
         _ = layout.wrap(&k.fonts, style, words, 50, &lines);
-        var line: layout.Line = undefined;
+        var line: line_mod.Line = undefined;
         line.start(&k.fonts, style, words);
         while (line.next()) |_| {}
         try testing.expectEqual(words.len, line.pen.chars.at);
@@ -322,7 +326,7 @@ test "what was laid out is remembered, and is the same when it had to be laid ou
     try needHarfBuzz();
     var k: Kit = undefined;
     try k.init();
-    const style: layout.Style = .{ .size = 20 };
+    const style: face_mod.Style = .{ .size = 20 };
     var wide: [facts.arabic.len]f32 = undefined;
     for (facts.arabic, &wide) |w, *to| to.* = layout.measure(&k.fonts, style, w.text);
     const before = shape.laid_in_tests;
@@ -335,7 +339,7 @@ test "what was laid out is remembered, and is the same when it had to be laid ou
     // More words than there is room for, with a pen on one of them all the while.
     // The second has more glyphs than a pen keeps.
     for ([_][]const u8{ facts.hindi[3].text, comptime times("س", 40) }) |words| {
-        var pen: layout.Pen = .init(&k.fonts, style, words);
+        var pen: pen_mod.Pen = .init(&k.fonts, style, words);
         var ids: [40]u16 = undefined;
         var n: usize = 0;
         while (pen.next()) |p| : (n += 1) {
@@ -363,14 +367,14 @@ test "several threads lay out the same words, each right" {
     var k: Kit = undefined;
     try k.init();
     const Job = struct {
-        fn run(fonts: *const layout.Fonts, seed: u64, wrong: *std.atomic.Value(u32)) void {
+        fn run(fonts: *const fonts_mod.Fonts, seed: u64, wrong: *std.atomic.Value(u32)) void {
             var prng: std.Random.DefaultPrng = .init(seed);
             const r = prng.random();
             var buf: [400]u8 = undefined;
             for (0..400) |_| {
                 const words = mixed(r, 14, &buf);
-                const style: layout.Style = .{ .size = 14 };
-                var line: layout.Line = undefined;
+                const style: face_mod.Style = .{ .size = 14 };
+                var line: line_mod.Line = undefined;
                 line.start(fonts, style, words);
                 while (line.next()) |_| {}
                 if (line.pen.x != layout.measure(fonts, style, words)) _ = wrong.fetchAdd(1, .monotonic);
@@ -397,7 +401,7 @@ test "while one thread waits for a font to be found, another has the words that 
             while (!go.load(.acquire)) std.Thread.yield() catch {};
             return .{ .data = hindi };
         }
-        fn run(fonts: *const layout.Fonts, wide: *f32) void {
+        fn run(fonts: *const fonts_mod.Fonts, wide: *f32) void {
             wide.* = layout.measure(fonts, .{}, facts.hindi[0].text);
         }
     };
@@ -425,7 +429,7 @@ test "without HarfBuzz the letters are there unjoined, in the right order and wi
     try k.init();
     var buf: [300]u8 = undefined;
     try testing.expectEqualStrings("b مالسلا a", try seen(&k, .{ .direction = .rtl }, "a السلام b", &buf));
-    const style: layout.Style = .{ .size = 20 };
+    const style: face_mod.Style = .{ .size = 20 };
     const all = layout.measure(&k.fonts, style, "السلام");
     var sum: f32 = 0;
     for ([_][]const u8{ "ا", "ل", "س", "ل", "ا", "م" }) |c| sum += layout.measure(&k.fonts, style, c);
@@ -435,7 +439,7 @@ test "without HarfBuzz the letters are there unjoined, in the right order and wi
 test "caret: in a word from the right it goes left, and at an English word it stays with the letter typed" {
     var k: Kit = undefined;
     try k.init();
-    const style: layout.Style = .{ .size = 20 };
+    const style: face_mod.Style = .{ .size = 20 };
     const words = "ab של";
     const ab = layout.measure(&k.fonts, style, "ab ");
     const all = layout.measure(&k.fonts, style, words);
@@ -460,10 +464,10 @@ test "caret: in a word from the right it goes left, and at an English word it st
 
 test "caret: two letters drawn as one share its width" {
     try needHarfBuzz();
-    var fonts: layout.Fonts = .{};
+    var fonts: fonts_mod.Fonts = .{};
     _ = try fonts.add(hindi);
     // A syllable of several signs is one letter to a reader, and one place.
-    const style: layout.Style = .{ .size = 30 };
+    const style: face_mod.Style = .{ .size = 30 };
     const words = "क्षत्रिय";
     var stops: caret.Stops = .init(&fonts, style, words);
     var n: usize = 0;

@@ -23,7 +23,7 @@ The [changelog](../CHANGELOG.md) lists API changes and migration steps.
 | Keep my event loop | [Porting an app](porting.md), [surfaces](concepts/surfaces.md) and [event loop](concepts/loop.md) |
 | Make an Android app | [zui-roid](https://github.com/fakelozic/zui-roid), a package of its own. zui is for Linux: see [Platforms](../README.md#platforms) |
 | Know what belongs in zui, and take one piece alone | [What zui is](what-zui-is.md) |
-| Change the library | [What zui is](what-zui-is.md), [architecture](architecture.md), [contributing](../CONTRIBUTING.md) and [roadmap](../NEXT_PLAN.md) |
+| Change the library | [What zui is](what-zui-is.md), [architecture](architecture.md), [contributing](../CONTRIBUTING.md) [measuring](measuring.md) and [what is missing](missing.md) |
 
 ## Concepts
 
@@ -54,8 +54,6 @@ The [changelog](../CHANGELOG.md) lists API changes and migration steps.
 | [Layout](concepts/layout.md) | Immediate and flexible layout, minimum sizes, alignment, baselines, clipping, hit testing and custom drawing |
 | [The GPU painter](concepts/gpu.md) | Experimental: painting on the card through one locked process, and `os.confine` |
 
-Planned (PLAN.md §5.1): their own pages for focus and theming, as the phase 3a widgets grow.
-
 ## Decisions
 
 One short page per big decision: the context, what was decided, and what follows from it.
@@ -84,27 +82,26 @@ One short page per big decision: the context, what was decided, and what follows
 - [Compositors](compositors.md): how KWin, Hyprland and Mutter differ, and what zui does about it.
 - [Changelog](../CHANGELOG.md): what changed in each version, with migration notes.
 - [Contributing](../CONTRIBUTING.md): the check script, the rules, snippet markers, commit identity.
-- [Cleanup, 2026-12-13](cleanup-2026-12-13.md): what the cleanup after `c4a9aae` removed or merged,
-  why, and how to bring any of it back.
+- [Measuring](measuring.md): how a number about zui is taken, so that two of them can be compared.
+- [What is missing](missing.md): what zui doesn't do yet.
 
 ## Background
 
 - [The GPU plan, 2026-12-24](gpu-plan.md): the steps from here to windows painted on the card, each with its gate.
-- [Motion and tooling plan](motion-plan.md) covers animation primitives, replay tools and performance targets.
-- [Plan, 2026-12-09](../PLAN.md): goals, rules, design, phases, testing and risks.
+- [The first plan, 2026-12-09](../PLAN.md): goals, design and risks as they were seen before anything was built.
 - [Research, 2026-12-08](research-2026-12-08.md): where the code comes from, and the survey of
   other toolkits.
 - [Research, 2026-12-09: the widget core](research-2026-12-09-widget-core.md): how Clay, Dear ImGui,
   egui, dvui, GTK4, Slint, Flutter and others do layout, input, damage, frame memory, focus,
   animation, scrolling, test harnesses and theme tokens, with zui's phase 3a choices.
 - [Rune, 2026-12-10](research-2026-12-10-rune-lessons.md) covers GPU rendering and profiling.
-  Its platform and milestone proposals predate the [current plan](../NEXT_PLAN.md).
+  Its platform and milestone proposals are out of date.
 - [Rune follow-up, 2026-12-19](research-2026-12-19-rune-interaction.md) covers scroll anchoring,
   cancelled presses, motion audits, frame delivery, pointer handling and password fields.
 - [Research, 2026-12-19: runara](research-2026-12-19-runara-lessons.md): what zui can take from
   runara's damage history, editor text layout, text caches and GPU batching, and what to avoid.
 - [Five UI libraries, 2026-12-19](research-2026-12-19-ui-libraries.md) gives one experiment each
-  from Kirigami, Masonry, Gio, Parley and LVGL for the current Linux and Android plan.
+  from Kirigami, Masonry, Gio, Parley and LVGL for Linux and Android.
 - [Gio deep dive, 2026-12-19](research-2026-12-19-gio.md) traces list layout, nested scrolling,
   focus, touch and caret deadlines, with a 10,000-row headless probe.
 - [LVGL deep dive, 2026-12-19](research-2026-12-19-lvgl.md) tests damage merging, opaque coverage,

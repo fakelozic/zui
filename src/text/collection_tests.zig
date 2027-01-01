@@ -2,7 +2,8 @@
 
 const std = @import("std");
 const font_mod = @import("font.zig");
-const layout = @import("layout.zig");
+const face_mod = @import("face.zig");
+const fonts_mod = @import("fonts.zig");
 const read = @import("bytes.zig");
 
 const testing = std.testing;
@@ -42,7 +43,7 @@ fn number(gpa: std.mem.Allocator, out: *std.ArrayList(u8), n: u32) !void {
 test "each face of a collection is what the font is alone: letters, widths, kerning, weight" {
     const both = try make(testing.allocator, &.{ medium, bold });
     defer testing.allocator.free(both);
-    var fonts: layout.Fonts = .{};
+    var fonts: fonts_mod.Fonts = .{};
     try testing.expectEqual(0, try fonts.add(both));
     try testing.expectEqual(1, try fonts.addFace(both, 1));
     try testing.expectEqual(2, try fonts.add(medium));
@@ -86,7 +87,7 @@ test "a damaged collection is an error or a font, never a crash" {
         defer both[at] = old;
         both[at] = rnd.int(u8);
         const len = if (rnd.uintLessThan(u8, 4) == 0) rnd.uintLessThan(usize, both.len) else both.len;
-        const face = layout.Face.initFace(both[0..len], rnd.uintLessThan(u16, 3)) catch continue;
+        const face = face_mod.Face.initFace(both[0..len], rnd.uintLessThan(u16, 3)) catch continue;
         const a = face.font.glyphIndex('A');
         _ = face.font.advance(a);
         _ = face.kern(a, face.font.glyphIndex('V'));
@@ -105,7 +106,7 @@ test "the first face of a collection says its name and its axes, and takes a wei
     const one = try axes(variable);
     const first = try axes(both);
     try testing.expectEqualDeep(one.slice(), first.slice());
-    var fonts: layout.Fonts = .{};
+    var fonts: fonts_mod.Fonts = .{};
     _ = try fonts.addVariable(both, &.{.wght(650)});
     _ = try fonts.addVariable(variable, &.{.wght(650)});
     _ = try fonts.addFace(both, 1);

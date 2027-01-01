@@ -2,7 +2,7 @@
 
 19 December 2026 · [Gio e415f053](https://github.com/gioui/gio/tree/e415f0533582b3945f5fe8503a6a941adf5467e4)
 and zui `83ad206`. This follows up the [five-library survey](research-2026-12-19-ui-libraries.md)
-with current source and headless tests. The proposals use the [current milestones](../NEXT_PLAN.md).
+with current source and headless tests. The proposals use the [current milestones](https://github.com/fakelozic/zui/blob/180c2ac/NEXT_PLAN.md).
 
 **First choice for M4.** Calculate the visible rows directly, even when the user drags a thumb
 from one end of the list to the other. Let keyboard focus reach just beyond that range without

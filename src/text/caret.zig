@@ -10,15 +10,18 @@
 
 const std = @import("std");
 const layout = @import("layout.zig");
+const face_mod = @import("face.zig");
+const fonts_mod = @import("fonts.zig");
+const line_mod = @import("line.zig");
 const Letters = @import("field.zig").Letters;
 
 /// One letter as a reader sees it: its bytes, its left and right edge in logical pixels from the line's left end, and
 /// whether it runs from the right.
-pub const Letter = layout.Line.Place;
+pub const Letter = line_mod.Line.Place;
 
 /// Every letter of a line, in the order they are read.
 const Walk = struct {
-    line: layout.Line,
+    line: line_mod.Line,
     letters: Letters,
     at: usize,
     /// Several letters drawn as one, when that is what was met: they share its width evenly.
@@ -26,7 +29,7 @@ const Walk = struct {
     parts: u32,
     part: u32,
 
-    fn start(w: *Walk, fonts: *const layout.Fonts, style: layout.Style, words: []const u8) void {
+    fn start(w: *Walk, fonts: *const fonts_mod.Fonts, style: face_mod.Style, words: []const u8) void {
         w.line.start(fonts, style, words);
         w.letters = .{ .s = words };
         w.at = 0;
@@ -93,7 +96,7 @@ pub const Stops = struct {
     begun: bool = false,
 
     /// The stops of `words` drawn in `style`.
-    pub fn init(fonts: *const layout.Fonts, style: layout.Style, words: []const u8) Stops {
+    pub fn init(fonts: *const fonts_mod.Fonts, style: face_mod.Style, words: []const u8) Stops {
         var s: Stops = .{ .walk = undefined };
         s.walk.start(fonts, style, words);
         return s;
@@ -126,7 +129,7 @@ pub const Marks = struct {
     ahead: ?Letter = null,
 
     /// The pieces behind the bytes from `range[0]` to `range[1]`.
-    pub fn init(fonts: *const layout.Fonts, style: layout.Style, words: []const u8, range: [2]usize) Marks {
+    pub fn init(fonts: *const fonts_mod.Fonts, style: face_mod.Style, words: []const u8, range: [2]usize) Marks {
         var m: Marks = .{ .walk = undefined, .range = range };
         m.walk.start(fonts, style, words);
         return m;
@@ -161,7 +164,7 @@ pub const Marks = struct {
 };
 
 /// How far the caret before the byte `at` is from the left end of the line, logical pixels.
-pub fn xOf(fonts: *const layout.Fonts, style: layout.Style, words: []const u8, at: usize) f32 {
+pub fn xOf(fonts: *const fonts_mod.Fonts, style: face_mod.Style, words: []const u8, at: usize) f32 {
     var stops: Stops = .init(fonts, style, words);
     var x: f32 = 0;
     while (stops.next()) |s| {
@@ -172,7 +175,7 @@ pub fn xOf(fonts: *const layout.Fonts, style: layout.Style, words: []const u8, a
 }
 
 /// The letter at `x`, or the one at the end of the line that `x` is beyond. Null without letters.
-fn letterAt(fonts: *const layout.Fonts, style: layout.Style, words: []const u8, x: f32) ?Letter {
+fn letterAt(fonts: *const fonts_mod.Fonts, style: face_mod.Style, words: []const u8, x: f32) ?Letter {
     var walk: Walk = undefined;
     walk.start(fonts, style, words);
     var left: ?Letter = null;
@@ -188,28 +191,28 @@ fn letterAt(fonts: *const layout.Fonts, style: layout.Style, words: []const u8, 
 
 /// The byte the caret goes before for a press `x` logical pixels from the left end of the line: the
 /// nearest place between two letters.
-pub fn near(fonts: *const layout.Fonts, style: layout.Style, words: []const u8, x: f32) usize {
+pub fn near(fonts: *const fonts_mod.Fonts, style: face_mod.Style, words: []const u8, x: f32) usize {
     const l = letterAt(fonts, style, words, x) orelse return 0;
     return if ((x - l.left < l.right - x) != l.rtl) l.start else l.end;
 }
 
 /// Where the letter starts that is drawn `x` logical pixels from the left end of the line: the first or the
 /// last one for a point beside the text. For a double click.
-pub fn under(fonts: *const layout.Fonts, style: layout.Style, words: []const u8, x: f32) usize {
+pub fn under(fonts: *const fonts_mod.Fonts, style: face_mod.Style, words: []const u8, x: f32) usize {
     return if (letterAt(fonts, style, words, x)) |l| l.start else 0;
 }
 
 const testing = std.testing;
 
-fn testFonts() layout.Fonts {
-    var f: layout.Fonts = .{};
+fn testFonts() fonts_mod.Fonts {
+    var f: fonts_mod.Fonts = .{};
     _ = f.add(@embedFile("inter_medium")) catch unreachable;
     return f;
 }
 
 test "caret: every stop is as far as the letters before it are wide" {
     const fonts = testFonts();
-    for ([_]layout.Style{ .{}, .{ .size = 31.5 }, .{ .tabular = true }, .{ .spacing = 1.5 } }) |style| {
+    for ([_]face_mod.Style{ .{}, .{ .size = 31.5 }, .{ .tabular = true }, .{ .spacing = 1.5 } }) |style| {
         for ([_][]const u8{ "", "AVAVA To, 1174", "e\u{301}a\u{308}b", "a\u{200d}b", "caf\xe9s" }) |words| {
             var stops: Stops = .init(&fonts, style, words);
             var last: usize = 0;
@@ -227,7 +230,7 @@ test "caret: every stop is as far as the letters before it are wide" {
 
 test "caret: a point gives the nearest place, and the letter it is on" {
     const fonts = testFonts();
-    const style: layout.Style = .{ .size = 20 };
+    const style: face_mod.Style = .{ .size = 20 };
     const words = "me\u{301}W"; // m, é of three bytes, W
     const m = layout.measure(&fonts, style, "m");
     const e = xOf(&fonts, style, words, 4);

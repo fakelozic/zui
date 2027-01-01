@@ -7,7 +7,7 @@
 
 const std = @import("std");
 const Breaker = @import("unicode.zig").Breaker;
-const Chars = @import("layout.zig").Chars;
+const Chars = @import("chars.zig").Chars;
 const Class = @import("find.zig").Class;
 const secret_memory = @import("os").secret.allocator;
 

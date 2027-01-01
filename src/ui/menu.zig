@@ -31,10 +31,12 @@ const id_mod = @import("id.zig");
 const theme_mod = @import("theme.zig");
 const event_mod = @import("event.zig");
 const scroll_mod = @import("scroll.zig");
-const ui_mod = @import("ui.zig");
+const Ui = @import("ui.zig").Ui;
+const hands_mod = @import("hands.zig");
+const button_mod = @import("button.zig");
+const state_mod = @import("state.zig");
 const joined_mod = @import("joined.zig");
 
-const Ui = ui_mod.Ui;
 const Id = id_mod.Id;
 const Theme = theme_mod.Theme;
 const Rect = draw.Rect;
@@ -911,4 +913,45 @@ pub fn open(ui: *Ui, of: Id, at: At, items: []const Item, by_key: bool) ?*Open {
     ui.menus.wish = o;
     ui.menus.open = of;
     return o;
+}
+
+/// See `Ui.menuButton`.
+pub fn menuButton(ui: *Ui, words: []const u8, items: []const Item, options: button_mod.Options) ?u32 {
+    const id = id_mod.of(ui.scopeId(), options.key orelse words);
+    var o = options;
+    o.at_press = true;
+    o.held = options.held or ui.menus.open == id;
+    if (button_mod.button(ui, words, o)) if (state_mod.shown(ui, id)) |h| {
+        _ = open(ui, id, .{ .below = h.rect }, items, ui.focus_visible);
+    };
+    return ui.takePicked(id);
+}
+
+/// See `Ui.menuArea`.
+pub fn menuArea(ui: *Ui, key: []const u8, rect: draw.Rect) ?[2]f32 {
+    const last = ui.menus.last;
+    defer ui.menus.last = last;
+    const id = menuId(ui, key);
+    const st = ui.claim(id, .menu_area, key) orelse return null;
+    st.rect = rect;
+    ui.drawn(st);
+    const s = ui.menus.second orelse return null;
+    if (s.of != id or ui.took != .none or ui.click_len > 0) return null;
+    ui.menus.second = null;
+    hands_mod.caused(ui, .click, s.at);
+    return .{ s.x, s.y };
+}
+
+/// The id of the menu called `key` in the current scope: another one than a widget's of that name.
+pub fn menuId(ui: *const Ui, key: []const u8) Id {
+    return id_mod.of(ui.scopeId(), key) ^ 0x6d65_6e75_0000_0002;
+}
+
+/// See `Ui.takePicked`.
+pub fn takePicked(ui: *Ui, id: Id) ?u32 {
+    const p = ui.menus.picked orelse return null;
+    if (p.of != id or ui.took != .none or ui.click_len > 0) return null;
+    ui.menus.picked = null;
+    hands_mod.caused(ui, .click, p.at);
+    return p.id;
 }

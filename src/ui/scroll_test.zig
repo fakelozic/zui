@@ -5,7 +5,6 @@ const std = @import("std");
 const draw = @import("draw");
 const motion = @import("motion");
 const root = @import("root.zig");
-const event = @import("event.zig");
 const Scroll = @import("scroll.zig").Scroll;
 const testing = std.testing;
 

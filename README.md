@@ -111,7 +111,7 @@ text and drawing are zui's own.
 - Android changes and problems belong in that repository. zui has no Android window code, so
   that it can put Linux first ([decision 0006](docs/decisions/0006-android-in-its-own-package.md)).
 
-There is no X11, Windows, macOS or iOS version. The [roadmap](NEXT_PLAN.md) says what comes next.
+There is no X11, Windows, macOS or iOS version. [What is missing](docs/missing.md) says what zui doesn't do yet.
 
 ## Made with zui
 
@@ -158,8 +158,8 @@ that no app uses yet; the [design](PLAN.md) describes where it leads, for video 
 - [Architecture](docs/architecture.md) maps the modules, their imports and the boundary
   between the portable widget layer and each platform.
 - [Contributing](CONTRIBUTING.md) explains the test suite, checked snippets and API reference.
-- [Original design](PLAN.md) and [current roadmap](NEXT_PLAN.md) cover the project goals,
-  planned features and milestones.
+- [What is missing](docs/missing.md) lists what zui doesn't do yet, and the [first plan](PLAN.md)
+  what it set out to be.
 
 For a [repeatable measurement report](tools/measure/README.md), run
 `zig build measure -Doptimize=ReleaseSafe -- --all --trace`. The default without

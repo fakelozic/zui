@@ -1,16 +1,18 @@
 //! A line as it is seen: its glyphs where they are drawn, also where some of it runs from the right.
 //!
-//! `layout.Pen` goes through a text in the order it is read, always to the right, which is all that measuring, cutting
+//! `Pen` goes through a text in the order it is read, always to the right, which is all that measuring, cutting
 //! and wrapping need. For a line with Arabic or Hebrew in it, this puts what the pen gives where it belongs (bidi.zig).
 //! Any other line it hands through as it is.
 
-const std = @import("std");
 const bidi = @import("bidi.zig");
-const layout = @import("layout.zig");
+const chars_mod = @import("chars.zig");
+const face_mod = @import("face.zig");
+const fonts_mod = @import("fonts.zig");
+const pen_mod = @import("pen.zig");
 const unicode = @import("unicode.zig");
 
-const Pen = layout.Pen;
-const Placed = layout.Placed;
+const Pen = pen_mod.Pen;
+const Placed = pen_mod.Placed;
 
 /// Gives the glyphs of a line in the order they are read, each where it is seen.
 pub const Line = struct {
@@ -36,7 +38,7 @@ pub const Line = struct {
     pub const Place = struct { start: usize, end: usize, left: f32, right: f32, rtl: bool };
 
     /// Makes it the line `words` in `style`. In place, as it is some kilobytes.
-    pub fn start(l: *Line, fonts: *const layout.Fonts, style: layout.Style, words: []const u8) void {
+    pub fn start(l: *Line, fonts: *const fonts_mod.Fonts, style: face_mod.Style, words: []const u8) void {
         l.pen = .init(fonts, style, words);
         l.turned = style.direction == .rtl or bidi.any(words);
         l.at = .{ .start = 0, .end = 0, .left = 0, .right = 0, .rtl = false };
@@ -147,7 +149,7 @@ pub fn baseOf(direction: bidi.Base, words: []const u8) bidi.Level {
         .auto => {},
     }
     if (!bidi.any(words)) return 0;
-    var chars: layout.Chars = .{ .bytes = words };
+    var chars: chars_mod.Chars = .{ .bytes = words };
     var deep: usize = 0;
     while (chars.next()) |c| if (bidi.says(c.code, &deep)) |level| return level;
     return 0;

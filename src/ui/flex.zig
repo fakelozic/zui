@@ -16,13 +16,19 @@ const std = @import("std");
 const draw = @import("draw");
 const text = @import("text");
 const layout = @import("layout.zig");
-const ui_mod = @import("ui.zig");
+const Ui = @import("ui.zig").Ui;
+const image_mod = @import("image.zig");
+const flow_mod = @import("flow.zig");
+const types = @import("types.zig");
 const id_mod = @import("id.zig");
 const feel_mod = @import("feel.zig");
 const button_mod = @import("button.zig");
 
-const Ui = ui_mod.Ui;
+/// Draw-list keys of a flexible box's clip are its place key mixed with this.
+const clip_domain: u64 = 0x636c_6970_0000_0001;
 
+/// The same for the lines between a box's children, mixed with the key of the child after it.
+const line_domain: u64 = 0x6c69_6e65_0000_0001;
 /// The maximum number of lines a paragraph can display.
 pub const max_lines = 256;
 
@@ -160,12 +166,12 @@ pub const Progress = struct {
 };
 
 /// Pixels the app has, for `Ui.image`.
-pub const Picture = struct { pixels: draw.canvas.Image, style: ui_mod.Image };
+pub const Picture = struct { pixels: draw.canvas.Image, style: types.Image };
 
 /// The view's own paint function and what it paints from, for `Ui.custom`.
 pub const Custom = struct {
     ctx: *anyopaque,
-    paint: *const fn (*anyopaque, *Ui, ui_mod.Area) void,
+    paint: *const fn (*anyopaque, *Ui, types.Area) void,
     /// The id scope it was made in: widgets it makes get their ids there.
     scope: id_mod.Id,
 };
@@ -176,7 +182,7 @@ pub const Item = struct {
     key: u64,
     what: union(enum) {
         /// A row, column or stack: paints its surface and thin lines between its children (`lines`), and may clip them.
-        box: struct { clip: bool, lines: bool = false, surface: ?ui_mod.Surface = null },
+        box: struct { clip: bool, lines: bool = false, surface: ?types.Surface = null },
         /// One line of text (a label or heading), cut with "…" if its box is narrower.
         line: struct { style: text.Style, color: draw.Color, bytes: Span, width: f32 },
         /// Text wrapped at its box's width: `lines` is a part of `Region.lines` once solved.
@@ -364,4 +370,194 @@ pub fn extent(fonts: *const text.Fonts, style: text.Style, words: []const u8) [2
         }
     }
     return .{ full, @min(widest, full) };
+}
+
+/// A box as the solver takes it.
+fn nodeOf(f: types.Flex) layout.Node {
+    return .{
+        .dir = f.dir,
+        .w = f.w,
+        .h = f.h,
+        .pad = .{ .left = f.pad_x orelse f.pad, .right = f.pad_x orelse f.pad, .top = f.pad_y orelse f.pad, .bottom = f.pad_y orelse f.pad },
+        .gap = f.gap,
+        .align_x = axisAlign(f.align_x),
+        .align_y = if (f.baseline and f.dir == .row) .baseline else axisAlign(f.align_y),
+        .overflow_x = if (f.clip) .clip else .visible,
+        .overflow_y = if (f.clip) .clip else .visible,
+    };
+}
+
+fn axisAlign(a: types.Align) layout.Align {
+    return switch (a) {
+        .start => .start,
+        .center => .center,
+        .end => .end,
+    };
+}
+
+/// See `Ui.flex`.
+pub fn flex(ui: *Ui, style: types.Flex) void {
+    const r = &ui.region;
+    const what: @FieldType(Item, "what") = .{ .box = .{ .clip = style.clip, .lines = style.lines, .surface = style.surface } };
+    if (ui.flexible()) {
+        const parent = ui.container();
+        const key = flow_mod.childKey(ui, parent);
+        parent.count += 1;
+        // No room, no box: `end` closes only what has a place on the stack.
+        if (!flow_mod.push(ui)) return;
+        const index = r.open(ui.gpa, nodeOf(style), .{ .key = key, .what = what });
+        ui.stack[ui.depth - 1] = .{ .kind = .flex, .scope = ui.stack[ui.depth - 2].scope, .key = key, .node = index orelse 0 };
+        return;
+    }
+    if (r.painting) {
+        // Another region's `custom` is painting: its storage is in use. A scope keeps `end` balanced.
+        ui.fail(error.BadLayout);
+        return ui.scope(@as(u8, 0));
+    }
+    const parent = ui.container();
+    const at = flow_mod.peek(ui, parent);
+    const key = std.hash.Wyhash.hash(parent.key, std.mem.asBytes(&parent.count));
+    if (!flow_mod.push(ui)) return;
+    r.reset();
+    r.recording = true;
+    r.area = .{ .x = at[0], .y = at[1], .w = at[2], .h = @max((parent.bottom orelse @as(f32, @floatFromInt(ui.info.size[1]))) - at[1], 0) };
+    _ = r.open(ui.gpa, nodeOf(style), .{ .key = key, .what = what });
+    ui.stack[ui.depth - 1] = .{ .kind = .flex, .scope = ui.stack[ui.depth - 2].scope, .key = key, .node = 0, .root = true };
+}
+
+/// See `Ui.custom`.
+pub fn custom(ui: *Ui, leaf: types.Leaf, ctx: anytype, comptime paint: fn (@TypeOf(ctx), *Ui, types.Area) void) void {
+    const Ctx = @TypeOf(ctx);
+    if (@typeInfo(Ctx) != .pointer) @compileError("custom: ctx must be a pointer, such as the app's state");
+    const Paint = struct {
+        fn call(p: *anyopaque, u: *Ui, a: types.Area) void {
+            paint(@ptrCast(@alignCast(p)), u, a);
+        }
+    };
+    const c: Custom = .{ .ctx = @ptrCast(@constCast(ctx)), .paint = &Paint.call, .scope = ui.scopeId() };
+    if (ui.flexible()) {
+        const box: layout.Node = .{ .w = leaf.w, .h = leaf.h, .content = .{
+            .w = leaf.natural[0],
+            .h = leaf.natural[1],
+            .baseline = leaf.baseline,
+        } };
+        return record(ui, box, .{ .custom = c });
+    }
+    const most = ui.available();
+    const w = types.immediateSize(leaf.w, leaf.natural[0], most);
+    const h = types.immediateSize(leaf.h, leaf.natural[1], null);
+    const key = ui.placeKey();
+    paintCell(ui, ui.place(w, h), key, c);
+}
+
+/// The outermost `flex` ended: size and place its tree, give it its place in its parent, and
+/// draw it.
+pub fn finishRegion(ui: *Ui) void {
+    const r = &ui.region;
+    r.recording = false;
+    if (r.broken) return ui.fail(error.OutOfMemory);
+    r.solve(ui.gpa, ui.fonts) catch |e| return ui.fail(switch (e) {
+        error.OutOfMemory => error.OutOfMemory,
+        else => error.BadLayout,
+    });
+    const root = r.solver.boxes()[0].rect;
+    const placed = flow_mod.advance(ui, ui.container(), root.w, root.h, true);
+    r.painting = true;
+    defer r.painting = false;
+    paintRegion(ui, placed.x - root.x, placed.y - root.y);
+}
+
+/// Draws the region's items in tree order, each in its box moved by (`dx`, `dy`), with a clip
+/// around the children of each box that clips.
+fn paintRegion(ui: *Ui, dx: f32, dy: f32) void {
+    const r = &ui.region;
+    const nodes = r.tree.nodes.items;
+    const boxes = r.solver.boxes();
+    // Where each open clip ends: one past its box's last descendant.
+    var ends: [types.max_depth]u32 = undefined;
+    var clips: usize = 0;
+    for (r.items.items, boxes, 0..) |*item, b, iu| {
+        const i: u32 = @intCast(iu);
+        while (clips > 0 and ends[clips - 1] <= i) : (clips -= 1) ui.list.popClip() catch ui.fail(error.OutOfMemory);
+        const rect: draw.Rect = .{ .x = b.rect.x + dx, .y = b.rect.y + dy, .w = b.rect.w, .h = b.rect.h };
+        switch (item.what) {
+            .box => |*bx| {
+                if (bx.surface) |*sf| {
+                    ui.list.element(item.key) catch ui.fail(error.OutOfMemory);
+                    ui.list.box(rect, sf.style, sf.shadow) catch ui.fail(error.OutOfMemory);
+                }
+                if (bx.lines) linesBetween(ui, i, dx, dy);
+                if (bx.clip and clips < ends.len) {
+                    ui.list.element(item.key ^ clip_domain) catch ui.fail(error.OutOfMemory);
+                    ui.list.pushClip(rect) catch ui.fail(error.OutOfMemory);
+                    ends[clips] = nodes[i].end;
+                    clips += 1;
+                }
+            },
+            .line => |ln| {
+                ui.list.element(item.key) catch ui.fail(error.OutOfMemory);
+                _ = text.render.addMeasured(&ui.list, ui.fonts, ln.style, rect.x, rect.y, ln.color, r.bytesOf(ln.bytes), ln.width, Region.most(ln.width, rect.w)) catch
+                    ui.fail(error.OutOfMemory);
+            },
+            .paragraph => |p| {
+                ui.list.element(item.key) catch ui.fail(error.OutOfMemory);
+                const lh = ui.fonts.get(p.style.face).lineHeight(p.style.size);
+                for (r.lines.items[p.lines.start..][0..p.lines.len], 0..) |ln, k| {
+                    const top = rect.y + @as(f32, @floatFromInt(k)) * lh;
+                    addLine(ui, p.style, rect, top, p.color, r.bytesOf(ln.bytes), ln.width, ln.rtl);
+                }
+            },
+            .button => |*bt| bt.paint(ui, rect, bt),
+            .toggle => |*tg| tg.paint(ui, rect, tg),
+            .segmented => |*sg| sg.paint(ui, rect, sg),
+            .slider => |*sl| sl.paint(ui, rect, sl),
+            .progress => |*pb| pb.paint(ui, rect, pb),
+            .image => |*p| image_mod.paintImage(ui, rect, item.key, p),
+            .custom => |c| paintCell(ui, rect, item.key, c),
+        }
+    }
+    while (clips > 0) : (clips -= 1) ui.list.popClip() catch ui.fail(error.OutOfMemory);
+}
+
+/// A thin line between each two children of the box `of`, one device pixel or more and on whole ones.
+fn linesBetween(ui: *Ui, of: u32, dx: f32, dy: f32) void {
+    const nodes = ui.region.tree.nodes.items;
+    const n = &nodes[of];
+    if (n.dir == .stack) return;
+    const boxes = ui.region.solver.boxes();
+    const s = ui.info.scale;
+    const thin = s.line(1) / s.factor();
+    const r = boxes[of].rect;
+    var before = of + 1;
+    if (before >= n.end) return;
+    while (nodes[before].end < n.end) {
+        const next = nodes[before].end;
+        const a = boxes[before].rect;
+        const b = boxes[next].rect;
+        const at: draw.Rect = if (n.dir == .column)
+            .{ .x = r.x + n.pad.left + dx, .y = s.snap((a.y + a.h + b.y) / 2 + dy) / s.factor(), .w = @max(r.w - n.pad.left - n.pad.right, 0), .h = thin }
+        else
+            .{ .x = s.snap((a.x + a.w + b.x) / 2 + dx) / s.factor(), .y = r.y + n.pad.top + dy, .w = thin, .h = @max(r.h - n.pad.top - n.pad.bottom, 0) };
+        ui.list.element(ui.region.items.items[next].key ^ line_domain) catch return ui.fail(error.OutOfMemory);
+        ui.list.box(at, .{ .fill = ui.theme.rule }, null) catch return ui.fail(error.OutOfMemory);
+        before = next;
+    }
+}
+
+/// Runs a `custom` paint function in `rect`, with a column there for what it places.
+fn paintCell(ui: *Ui, rect: draw.Rect, key: u64, c: Custom) void {
+    if (!flow_mod.push(ui)) {
+        // The app writes no `end` for this one.
+        ui.overflow -= 1;
+        return;
+    }
+    const depth = ui.depth;
+    const overflow = ui.overflow;
+    ui.stack[depth - 1] = .{ .kind = .cell, .scope = c.scope, .key = key, .x = rect.x, .y = rect.y, .avail = rect.w };
+    c.paint(c.ctx, ui, .{ .rect = rect, .key = key });
+    if (ui.depth != depth or ui.overflow != overflow) {
+        ui.fail(error.Unbalanced);
+        ui.overflow = overflow;
+    }
+    ui.depth = depth - 1;
 }

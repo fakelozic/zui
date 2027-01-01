@@ -1,7 +1,7 @@
 # Five UI libraries worth studying for zui
 
 19 December 2026 · Source review for zui `83ad206`. Each section describes one idea to try
-and a test for it. These experiments fit the [current plan](../NEXT_PLAN.md) without introducing
+and a test for it. These experiments fit the [current plan](https://github.com/fakelozic/zui/blob/180c2ac/NEXT_PLAN.md) without introducing
 new runtime dependencies. The [widget survey](research-2026-12-09-widget-core.md) covers the
 earlier layout, focus, input and rendering decisions.
 

@@ -13,6 +13,9 @@ After the preview v0.0.1 comes 0.5.0.
   KWin: 9.6 MB instead of 17.4 for full HD, 33 instead of 65 at 4K. Back again, its first change is painted as small as it is. `Event.resting`
   says when to let go of more; `draw.Smaller.clear` and `draw.rest` (what drawing itself keeps) are new.
   **Migration** — a `switch` over every `surface.Event` has one more, `.resting`. `reclaim_hidden_ns = null` keeps everything, as before.
+- **Inside, each thing has a file of its own.** `ui.zig` and `text/layout.zig` are split, and the layers have two circles of files left instead
+  of five, both on purpose (docs/architecture.md). What an app calls is the same. **Migration** — only for names reached through a file:
+  `zui.ui.ui.max_pending` is `zui.ui.types.max_pending`, and `zui.text.layout.Face` is `zui.text.Face` (so are `Fonts`, `Style` and `Pen`; `Chars` is `zui.text.chars.Chars`).
 - **Large windows come in time at 120 Hz and more.** When a window is painted whole and that took too long, `zui.run` shares the next
   pictures between two or three threads, and goes back to one when it is quiet. See docs/concepts/drawing.md, "Several threads".
   New: `zui.runner.Sharing`, `Surface.beat`, `Output.refresh`, `os.Crew.ended`, `draw.replay_mod.giveBack`.

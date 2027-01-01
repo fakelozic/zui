@@ -1,9 +1,7 @@
 //! Tests of what lies over the rest of a window: `Ui.layer`, `Ui.modal`, `Ui.focusOn` and `Flex.surface`.
 
 const std = @import("std");
-const draw = @import("draw");
 const root = @import("root.zig");
-const event = @import("event.zig");
 
 const testing = std.testing;
 const Ui = root.Ui;
@@ -346,11 +344,11 @@ test "a frame that fails changes nothing of who has the keyboard and the window"
 test "more modals than there is room for, and a layer in a flexible box, are errors that keep every end balanced" {
     const Views = struct {
         fn many(ui: *Ui, _: *u8) void {
-            for (0..root.ui.max_modals + 1) |i| {
+            for (0..root.types.max_modals + 1) |i| {
                 ui.scope(i);
                 _ = ui.modal("m", .{});
             }
-            for (0..root.ui.max_modals + 1) |_| {
+            for (0..root.types.max_modals + 1) |_| {
                 ui.end();
                 ui.end();
             }

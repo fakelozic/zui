@@ -4,7 +4,7 @@
 and [Rune fe9b5cfd](https://github.com/anomalyco/rune/tree/fe9b5cfd5409a32d66958d3ecad4645197ae2c75).
 The question was how zui could have a better GPU UI than the toolkits people use today, without spending
 the computer's memory on it. Nothing here changes zui. The plan is a proposal, and the gate in
-[NEXT_PLAN](../NEXT_PLAN.md) for a GPU tier is still not met (section 7).
+[NEXT_PLAN](https://github.com/fakelozic/zui/blob/180c2ac/NEXT_PLAN.md) for a GPU tier is still not met (section 7).
 
 Labels used below. **Measured** means a trial program ran it on one PC (section 8 says how).
 **Source** means read in the project's own code or documents. **Proposal** means neither.

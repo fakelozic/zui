@@ -3114,7 +3114,6 @@ test "a catcher with a viewporter but no fractional scaling makes its own viewpo
 // ---- Lock surfaces ----
 
 const Lock = root.Lock;
-const LockEvent = root.lock.LockEvent;
 
 /// What a pump of the lock saw.
 const LockSeen = struct {
@@ -3565,7 +3564,6 @@ test "after a resize the spare buffer is readied too, once nothing was drawn for
 }
 
 const Popup = root.Popup;
-const popup_mod = root.popup;
 
 fn drawPopup(o: *Popup, color: u32) !root.Frame {
     const f = (try o.begin()) orelse return error.NoFrame;

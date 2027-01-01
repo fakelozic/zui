@@ -8,6 +8,9 @@ const draw = @import("draw");
 const font_mod = @import("font.zig");
 const variable = @import("variable.zig");
 const layout = @import("layout.zig");
+const chars_mod = @import("chars.zig");
+const face_mod = @import("face.zig");
+const fonts_mod = @import("fonts.zig");
 const render = @import("render.zig");
 const GlyphCache = @import("cache.zig").GlyphCache;
 const reference = @import("testing/inter_variable.zig");
@@ -17,12 +20,12 @@ const Color = draw.Color;
 const inter = @embedFile("inter_variable");
 const inter_medium = @embedFile("inter_medium");
 
-fn faceAt(i: usize) !layout.Face {
+fn faceAt(i: usize) !face_mod.Face {
     const at = reference.instances[i];
     return .initVariable(inter, &.{ .wght(at.wght), .opsz(at.opsz) });
 }
 
-fn glyphOf(face: *const layout.Face, char: []const u8) u16 {
+fn glyphOf(face: *const face_mod.Face, char: []const u8) u16 {
     return face.font.glyphIndex(std.unicode.utf8Decode(char) catch unreachable);
 }
 
@@ -148,10 +151,10 @@ test "kerning varies as fontTools says, over every lookup of the feature" {
 }
 
 test "a line is as wide as HarfBuzz lays it out" {
-    var fonts: layout.Fonts = .{};
+    var fonts: fonts_mod.Fonts = .{};
     for (reference.instances) |at| _ = try fonts.addVariable(inter, &.{ .wght(at.wght), .opsz(at.opsz) });
     for (reference.lines) |want| {
-        const style: layout.Style = .{ .face = @intCast(want.in), .size = 2048 };
+        const style: face_mod.Style = .{ .face = @intCast(want.in), .size = 2048 };
         const got = layout.measure(&fonts, style, want.words);
         // HarfBuzz rounds each advance and each kern to a whole unit of 2048.
         const glyphs: f32 = @floatFromInt(try std.unicode.utf8CountCodepoints(want.words));
@@ -196,7 +199,7 @@ test "a font whose line height varies gets its ascender and descender from MVAR"
         .{ .tag = "MVAR", .at = 20, .to = "hdsc" },
     });
     defer testing.allocator.free(bytes);
-    const face: layout.Face = try .initVariable(bytes, &.{ .wght(650), .opsz(24) });
+    const face: face_mod.Face = try .initVariable(bytes, &.{ .wght(650), .opsz(24) });
     try testing.expectApproxEqAbs(@as(f32, 1984 - 20.555), face.font.ascender, 0.01);
     try testing.expectApproxEqAbs(@as(f32, -494 + 48.401), face.font.descender, 0.01);
     try testing.expectApproxEqAbs((1984 - 20.555 + 494 - 48.401) / 2048.0 * 20, face.lineHeight(20), 0.001);
@@ -208,16 +211,16 @@ test "a font that varies in ways zui can't follow is refused, not drawn wrong" {
     const gpa = testing.allocator;
     const avar2 = try altered(gpa, &.{.{ .tag = "avar", .at = 0, .to = &.{ 0, 2 } }});
     defer gpa.free(avar2);
-    try testing.expectError(error.UnsupportedFont, layout.Face.initVariable(avar2, &.{.wght(500)}));
+    try testing.expectError(error.UnsupportedFont, face_mod.Face.initVariable(avar2, &.{.wght(500)}));
     const many = try altered(gpa, &.{.{ .tag = "fvar", .at = 8, .to = &.{ 0, variable.max_axes + 1 } }});
     defer gpa.free(many);
     try testing.expectError(error.UnsupportedFont, variable.axes(many));
     // Axes and deltas that disagree about how many there are.
     const uneven = try altered(gpa, &.{.{ .tag = "gvar", .at = 4, .to = &.{ 0, 3 } }});
     defer gpa.free(uneven);
-    try testing.expectError(error.BadFont, layout.Face.initVariable(uneven, &.{.wght(500)}));
+    try testing.expectError(error.BadFont, face_mod.Face.initVariable(uneven, &.{.wght(500)}));
     // The static API still reads all three at their defaults.
-    for ([_][]const u8{ avar2, many, uneven }) |bytes| _ = try layout.Face.init(bytes);
+    for ([_][]const u8{ avar2, many, uneven }) |bytes| _ = try face_mod.Face.init(bytes);
 }
 
 test "a value past an axis's end is at the end; anything else wrong is an error" {
@@ -233,10 +236,10 @@ test "a value past an axis's end is at the end; anything else wrong is an error"
     try testing.expectError(error.UnknownAxis, variable.Variation.init(inter, &.{.wdth(80)}));
     try testing.expectError(error.UnknownAxis, variable.Variation.init(inter, &.{.of("GRAD", 0)}));
     try testing.expectError(error.NotVariable, variable.Variation.init(inter_medium, &.{.wght(400)}));
-    try testing.expectError(error.BadFont, layout.Face.initVariable(inter[0..4000], &.{.wght(400)}));
+    try testing.expectError(error.BadFont, face_mod.Face.initVariable(inter[0..4000], &.{.wght(400)}));
 
     // Nothing is added, and a face that can't move stays where it was.
-    var fonts: layout.Fonts = .{};
+    var fonts: fonts_mod.Fonts = .{};
     try testing.expectError(error.NotVariable, fonts.addVariable(inter_medium, &.{}));
     try testing.expectEqual(@as(u8, 0), fonts.count);
     const face = try fonts.addVariable(inter, &.{.wght(321)});
@@ -244,19 +247,19 @@ test "a value past an axis's end is at the end; anything else wrong is an error"
     try testing.expectError(error.UnknownAxis, fonts.vary(face, &.{ .wght(700), .slnt(-8) }));
     try testing.expectEqual(before.variationKey(), fonts.get(face).variationKey());
     try testing.expectEqual(before.digit_advance, fonts.get(face).digit_advance);
-    while (fonts.count < layout.Fonts.max_faces) _ = try fonts.addVariable(inter, &.{});
+    while (fonts.count < fonts_mod.Fonts.max_faces) _ = try fonts.addVariable(inter, &.{});
     try testing.expectError(error.TooManyFaces, fonts.addVariable(inter, &.{}));
 }
 
 test "instances share the font's bytes, and add and byWeight still mean what they did" {
-    var fonts: layout.Fonts = .{};
+    var fonts: fonts_mod.Fonts = .{};
     // A variable font added the old way is drawn at its defaults, as before.
     const plain = try fonts.add(inter);
     const regular = try fonts.addVariable(inter, &.{});
     const body = try fonts.addVariable(inter, &.{ .wght(437), .opsz(15) });
     const title = try fonts.addVariable(inter, &.{ .wght(690), .opsz(32) });
     const medium = try fonts.add(inter_medium);
-    for ([_]layout.FaceId{ plain, regular, body, title }) |id| try testing.expectEqual(inter.ptr, fonts.get(id).font.data.ptr);
+    for ([_]face_mod.FaceId{ plain, regular, body, title }) |id| try testing.expectEqual(inter.ptr, fonts.get(id).font.data.ptr);
     try testing.expectEqual(@as(u32, 0), fonts.get(plain).variationKey());
     try testing.expectEqual(@as(u32, 0), fonts.get(regular).variationKey());
     try testing.expectEqual(@as(u16, 437), fonts.get(body).font.weight);
@@ -273,11 +276,11 @@ test "instances share the font's bytes, and add and byWeight still mean what the
         try testing.expectEqualSlices([2]f32, a.points[0..a.len], b.points[0..b.len]);
     }
     // Cheap enough to hold 16 of by value.
-    try testing.expect(@sizeOf(layout.Face) <= 640);
+    try testing.expect(@sizeOf(face_mod.Face) <= 640);
 }
 
 test "a weight between two named ones is between them, and each step shows" {
-    var fonts: layout.Fonts = .{};
+    var fonts: fonts_mod.Fonts = .{};
     const id = try fonts.addVariable(inter, &.{});
     var before: f32 = 0;
     var ink_before: f64 = 0;
@@ -295,8 +298,8 @@ test "a weight between two named ones is between them, and each step shows" {
 }
 
 /// Three instances of one font, at a size between the axis's ends.
-fn instances() !layout.Fonts {
-    var fonts: layout.Fonts = .{};
+fn instances() !fonts_mod.Fonts {
+    var fonts: fonts_mod.Fonts = .{};
     _ = try fonts.addVariable(inter, &.{ .wght(437), .opsz(15) });
     _ = try fonts.addVariable(inter, &.{ .wght(662.5), .opsz(26) });
     _ = try fonts.addVariable(inter, &.{ .wght(180), .opsz(32) });
@@ -313,7 +316,7 @@ test "measure, fit, wrap, a direct draw and a replay all agree on an instance" {
     defer list.deinit();
     const words = "AVATAR To 12:07 “Wävy” Tế end";
     for ([_]draw.Scale{ .one, .{ .per120 = 150 }, .{ .per120 = 180 } }) |scale| for (0..fonts.count) |id| {
-        const style: layout.Style = .{ .face = @intCast(id), .size = 15, .tabular = id == 1 };
+        const style: face_mod.Style = .{ .face = @intCast(id), .size = 15, .tabular = id == 1 };
         const full = layout.measure(&fonts, style, words);
         const size = scale.bufferSize(@intFromFloat(@ceil(full) + 20), 34);
         const pixels = try gpa.alloc(u32, @as(usize, size[0]) * size[1] * 2);
@@ -392,7 +395,7 @@ test "the cache keeps instances apart, finds them again, and allocates nothing o
     defer cache.deinit();
     const words = "Sphinx of black quartz";
     const draws = struct {
-        fn all(c: *GlyphCache, f: *const layout.Fonts, id: layout.FaceId, sum: *u64) !u64 {
+        fn all(c: *GlyphCache, f: *const fonts_mod.Fonts, id: face_mod.FaceId, sum: *u64) !u64 {
             const before = c.rasterised;
             sum.* = 0;
             for (words) |ch| {
@@ -483,7 +486,7 @@ test "a face that moves to another instance damages its text, and only that" {
 }
 
 /// Weights down one side, optical sizes down the other: what a variable font is for.
-fn typeScene(list: *draw.List, fonts: *const layout.Fonts) !void {
+fn typeScene(list: *draw.List, fonts: *const fonts_mod.Fonts) !void {
     list.reset();
     const paper: Color = .hex(0xf7f5f0);
     const ink: Color = .hex(0x1c1b19);
@@ -506,7 +509,7 @@ fn typeScene(list: *draw.List, fonts: *const layout.Fonts) !void {
 
 test "golden: weights, optical sizes, accents, kerning and tabular digits at 1x, 1.25x and 1.5x" {
     const gpa = testing.allocator;
-    var fonts: layout.Fonts = .{};
+    var fonts: fonts_mod.Fonts = .{};
     for ([_]f32{ 100, 233, 367, 437, 583, 741, 900 }) |w| _ = try fonts.addVariable(inter, &.{ .wght(w), .opsz(22) });
     _ = try fonts.addVariable(inter, &.{ .wght(420), .opsz(15) });
     _ = try fonts.addVariable(inter, &.{ .wght(420), .opsz(32) });
@@ -559,12 +562,12 @@ fn exercise(data: []const u8, settings: []const Coordinate, extra: []const u16) 
     if (variable.axes(data)) |found| {
         for (found.slice()) |axis| try testing.expect(axis.min <= axis.max);
     } else |_| {}
-    var fonts: layout.Fonts = .{};
+    var fonts: fonts_mod.Fonts = .{};
     const id = fonts.addVariable(data, settings) catch return;
     const face = fonts.get(id);
     var acc: [66 * 64]f32 = undefined;
     const sample = "AVaW éếÅ0179…½@";
-    var chars: layout.Chars = .{ .bytes = sample };
+    var chars: chars_mod.Chars = .{ .bytes = sample };
     var prev: u16 = 0;
     while (chars.next()) |c| {
         const glyph = face.font.glyphIndex(c.code);

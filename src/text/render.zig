@@ -10,26 +10,31 @@ const std = @import("std");
 const draw = @import("draw");
 const bidi = @import("bidi.zig");
 const layout = @import("layout.zig");
+const emoji_mod = @import("emoji.zig");
+const face_mod = @import("face.zig");
+const fonts_mod = @import("fonts.zig");
+const line_mod = @import("line.zig");
+const pen_mod = @import("pen.zig");
 const cache_mod = @import("cache.zig");
 const Picture = @import("pictures.zig").Picture;
 
 /// Adds one line of text whose line box's top-left is (`x`, `top`), in logical pixels. With
 /// `max_width`, text that doesn't fit is cut and ends in "…". Returns the width drawn.
-pub fn addText(l: *draw.List, fonts: *const layout.Fonts, style: layout.Style, x: f32, top: f32, color: draw.Color, words: []const u8, max_width: ?f32) error{OutOfMemory}!f32 {
+pub fn addText(l: *draw.List, fonts: *const fonts_mod.Fonts, style: face_mod.Style, x: f32, top: f32, color: draw.Color, words: []const u8, max_width: ?f32) error{OutOfMemory}!f32 {
     return addShown(l, fonts, style, x, top, color, if (max_width) |most| layout.fit(fonts, style, words, most) else uncut(words, layout.measure(fonts, style, words)));
 }
 
 /// Like `addText`, reusing the width measured for layout. Pass the result of `layout.measure`
 /// for these exact fonts, style and words. Measure again after changing a face with `Fonts.vary`.
 /// Only overflowing lines need a second pass through `layout.fit`. Returns the width drawn.
-pub fn addMeasured(l: *draw.List, fonts: *const layout.Fonts, style: layout.Style, x: f32, top: f32, color: draw.Color, words: []const u8, width: f32, max_width: ?f32) error{OutOfMemory}!f32 {
+pub fn addMeasured(l: *draw.List, fonts: *const fonts_mod.Fonts, style: face_mod.Style, x: f32, top: f32, color: draw.Color, words: []const u8, width: f32, max_width: ?f32) error{OutOfMemory}!f32 {
     // The question `layout.fit` asks, the same way round: a NaN doesn't fit.
     const fits = if (max_width) |most| width <= most else true;
     return addShown(l, fonts, style, x, top, color, if (fits) uncut(words, width) else layout.fit(fonts, style, words, max_width.?));
 }
 
 /// Adds the command for a line that has been laid out: the one place its bounds are worked out.
-fn addShown(l: *draw.List, fonts: *const layout.Fonts, style: layout.Style, x: f32, top: f32, color: draw.Color, shown: layout.Fit) error{OutOfMemory}!f32 {
+fn addShown(l: *draw.List, fonts: *const fonts_mod.Fonts, style: face_mod.Style, x: f32, top: f32, color: draw.Color, shown: layout.Fit) error{OutOfMemory}!f32 {
     const face = fonts.get(style.face);
     const width = shown.total;
     // Too narrow for even "…": nothing to draw.
@@ -66,14 +71,14 @@ fn uncut(words: []const u8, width: f32) layout.Fit {
 
 /// Where a line's ink can reach: its line box, with room for overhangs (italic tails, accents above
 /// the ascender) of a quarter em each side. Drawing is cut to this, so it must be generous.
-pub fn inkBounds(face: *const layout.Face, style: layout.Style, x: f32, top: f32, width: f32) draw.Rect {
+pub fn inkBounds(face: *const face_mod.Face, style: face_mod.Style, x: f32, top: f32, width: f32) draw.Rect {
     const pad = style.size * 0.25;
     return .{ .x = x - pad, .y = top - pad, .w = @max(width, 0) + 2 * pad, .h = face.lineHeight(style.size) + 2 * pad };
 }
 
 /// Draws text runs from fonts and a glyph cache. One per thread that draws.
 pub const Renderer = struct {
-    fonts: *const layout.Fonts,
+    fonts: *const fonts_mod.Fonts,
     cache: *cache_mod.GlyphCache,
 
     /// This renderer as what `draw.replay` takes.
@@ -101,7 +106,7 @@ pub const Renderer = struct {
     /// app that paints imperatively (lull's window, ryos's panel) rather than replaying a scene.
     /// Placed and cut exactly as `addText` places and cuts it (its line box's top-left at (`x`,
     /// `top`), "…" when `max_width` is too small). Returns the width drawn.
-    pub fn drawText(r: *Renderer, canvas: *draw.Canvas, style: layout.Style, x: f32, top: f32, color: draw.Color, words: []const u8, max_width: ?f32) f32 {
+    pub fn drawText(r: *Renderer, canvas: *draw.Canvas, style: face_mod.Style, x: f32, top: f32, color: draw.Color, words: []const u8, max_width: ?f32) f32 {
         const face = r.fonts.get(style.face);
         var run: draw.list.Text = .{
             .bounds = .{},
@@ -151,16 +156,16 @@ pub const Renderer = struct {
 
     /// Draws a run and returns how far the pen moved. From a `*const GlyphCache` it only looks
     /// glyphs up, and gives null at the first one that isn't there.
-    fn paint(fonts: *const layout.Fonts, cache: anytype, canvas: *draw.Canvas, run: *const draw.list.Text, words: []const u8) ?f32 {
+    fn paint(fonts: *const fonts_mod.Fonts, cache: anytype, canvas: *draw.Canvas, run: *const draw.list.Text, words: []const u8) ?f32 {
         // Apart, so that a line that runs from the left doesn't pay for the others.
         const turned = run.direction == .rtl or bidi.any(words);
-        return if (turned) paintLine(layout.Line, fonts, cache, canvas, run, words) else paintLine(layout.Pen, fonts, cache, canvas, run, words);
+        return if (turned) paintLine(line_mod.Line, fonts, cache, canvas, run, words) else paintLine(pen_mod.Pen, fonts, cache, canvas, run, words);
     }
 
-    fn paintLine(comptime Walk: type, fonts: *const layout.Fonts, cache: anytype, canvas: *draw.Canvas, run: *const draw.list.Text, words: []const u8) ?f32 {
+    fn paintLine(comptime Walk: type, fonts: *const fonts_mod.Fonts, cache: anytype, canvas: *draw.Canvas, run: *const draw.list.Text, words: []const u8) ?f32 {
         const timer = meter.start();
         defer meter.finish(.text_paint, timer);
-        const style: layout.Style = .{ .face = run.face, .size = run.size, .spacing = run.spacing, .tabular = run.tabular, .direction = run.direction };
+        const style: face_mod.Style = .{ .face = run.face, .size = run.size, .spacing = run.spacing, .tabular = run.tabular, .direction = run.direction };
         const ink: draw.canvas.Ink = .init(run.color.premultiplied(), canvas.tone);
         if (ink.color.a == 0) return layout.measure(fonts, style, words);
         const s = canvas.scale.factor();
@@ -172,7 +177,7 @@ pub const Renderer = struct {
         const part: u8 = if (run.moving) @intFromFloat(std.math.clamp((exact - @floor(exact)) * 256, 0, 255)) else 0;
         const face = fonts.get(run.face);
         const sized: cache_mod.GlyphCache.Sized = .of(run.face, face, px_size);
-        const turned = Walk == layout.Line;
+        const turned = Walk == line_mod.Line;
         var walk: Walk = if (turned) undefined else .init(fonts, style, words);
         if (turned) walk.start(fonts, style, words);
         const pen = if (turned) &walk.pen else &walk;
@@ -209,7 +214,7 @@ pub const Renderer = struct {
 
     /// Draws `glyph` of `face`, which is another font or that of a joined word, at `place` of a run: along it, and up.
     /// Up is in whole pixels, as the glyphs kept are at one height. As `paintEmoji` in all else.
-    noinline fn paintOther(face: *const layout.Face, id: layout.FaceId, cache: anytype, canvas: *draw.Canvas, run: *const draw.list.Text, glyph: u16, place: [2]f32, line: i32, part: u8, ink: *const draw.canvas.Ink) bool {
+    noinline fn paintOther(face: *const face_mod.Face, id: face_mod.FaceId, cache: anytype, canvas: *draw.Canvas, run: *const draw.list.Text, glyph: u16, place: [2]f32, line: i32, part: u8, ink: *const draw.canvas.Ink) bool {
         const s = canvas.scale.factor();
         const sized: cache_mod.GlyphCache.Sized = .of(id, face, run.size * s);
         const baseline = line -| draw.geom.toInt(@round(place[1] * s));
@@ -227,7 +232,7 @@ pub const Renderer = struct {
 
     /// Draws the emoji `glyph` at `x` of a run. False when the cache is one that is only looked at and hasn't got
     /// it. Apart from `paint`, so that letters don't pay for it.
-    noinline fn paintEmoji(font: *const layout.EmojiFont, cache: anytype, face: *const layout.Face, canvas: *draw.Canvas, run: *const draw.list.Text, glyph: u16, x: f32, baseline: i32, part: u8) bool {
+    noinline fn paintEmoji(font: *const emoji_mod.EmojiFont, cache: anytype, face: *const face_mod.Face, canvas: *draw.Canvas, run: *const draw.list.Text, glyph: u16, x: f32, baseline: i32, part: u8) bool {
         const s = canvas.scale.factor();
         const place = font.place(face, run.size, glyph);
         const picture = if (@TypeOf(cache) == *const cache_mod.GlyphCache)
@@ -310,7 +315,7 @@ fn between(here: u32, above: u32, up: u8) u32 {
 
 test "a glyph drawn between two rows keeps its ink, and its middle is where it should be" {
     const testing = std.testing;
-    var fonts: layout.Fonts = .{};
+    var fonts: fonts_mod.Fonts = .{};
     _ = try fonts.add(@embedFile("inter_medium"));
     var cache: cache_mod.GlyphCache = try .init(testing.allocator, .{});
     defer cache.deinit();
@@ -344,7 +349,7 @@ test "a glyph drawn between two rows keeps its ink, and its middle is where it s
 
 test "addMeasured adds exactly what addText adds: whole, cut, too narrow, and at a varied weight" {
     const testing = std.testing;
-    var fonts: layout.Fonts = .{};
+    var fonts: fonts_mod.Fonts = .{};
     _ = try fonts.add(@embedFile("inter_medium"));
     const varied = try fonts.addVariable(@embedFile("inter_variable"), &.{.wght(400)});
     var a: draw.List = .init(testing.allocator);
@@ -357,7 +362,7 @@ test "addMeasured adds exactly what addText adds: whole, cut, too narrow, and at
     for ([_]f32{ 400, 800, 437 }) |weight| {
         // The same face id, other widths: nothing may be kept from the last weight.
         try fonts.vary(varied, &.{.wght(weight)});
-        for ([_]layout.Style{
+        for ([_]face_mod.Style{
             .{ .size = 14 },
             .{ .face = varied, .size = 15 },
             .{ .face = varied, .size = 13.3, .spacing = 0.4, .tabular = true },
@@ -396,7 +401,7 @@ test "addMeasured adds exactly what addText adds: whole, cut, too narrow, and at
 
 test "numbers that make no sense never stop a text: size, place, width, spacing, scale" {
     const testing = std.testing;
-    var fonts: layout.Fonts = .{};
+    var fonts: fonts_mod.Fonts = .{};
     _ = try fonts.add(@embedFile("inter_medium"));
     var cache: cache_mod.GlyphCache = try .init(testing.allocator, .{});
     defer cache.deinit();
@@ -414,7 +419,7 @@ test "numbers that make no sense never stop a text: size, place, width, spacing,
     };
     const words = "Sæt 12:07 \u{2764} a\u{301}b";
     for (0..600) |_| {
-        const style: layout.Style = .{ .size = Pick.one(rnd, 30), .spacing = Pick.one(rnd, 1), .tabular = rnd.boolean() };
+        const style: face_mod.Style = .{ .size = Pick.one(rnd, 30), .spacing = Pick.one(rnd, 1), .tabular = rnd.boolean() };
         const most: ?f32 = if (rnd.boolean()) Pick.one(rnd, 100) else null;
         const x = Pick.one(rnd, 40);
         const y = Pick.one(rnd, 30);

@@ -18,19 +18,18 @@
 
 const std = @import("std");
 const draw = @import("draw");
-const ui_mod = @import("ui.zig");
+const Ui = @import("ui.zig").Ui;
+const types = @import("types.zig");
 const id_mod = @import("id.zig");
 const flex_mod = @import("flex.zig");
 const layout = @import("layout.zig");
-
-const Ui = ui_mod.Ui;
 
 /// How a progress bar is made.
 pub const Options = struct {
     /// Its id instead of its name, in the current scope.
     key: ?[]const u8 = null,
     /// How wide it is. `.fit`: as wide as the theme has a slider's rail.
-    width: ui_mod.Size = .grow,
+    width: types.Size = .grow,
     /// How thick it is, logical pixels.
     height: f32 = 6,
     /// False: drawn faded, for something that was stopped.

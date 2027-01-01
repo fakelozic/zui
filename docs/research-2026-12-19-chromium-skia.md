@@ -147,7 +147,7 @@ machine that runs them, and every aarch64 Android device has NEON. A package bui
 x86-64 would run the 4-lane SSE2 path. Its bytes are the same, since the tests compare vector and
 scalar output, but its speed is unmeasured. Measure that before building a dispatch table.
 
-**Hand-written assembly: no.** [NEXT_PLAN](../NEXT_PLAN.md) already forbids it, and the evidence
+**Hand-written assembly: no.** [NEXT_PLAN](https://github.com/fakelozic/zui/blob/180c2ac/NEXT_PLAN.md) already forbids it, and the evidence
 agrees. The gap to Skia's intrinsics was the data layout, which `@Vector` expresses. Exactness and
 equal bytes on x86 and ARM are easiest to keep with one source checked exhaustively on both
 (lesson 2026-12-11 in the knowledge bank already found that Zig keeps float operations in order).
@@ -460,7 +460,7 @@ come and go, test for that case.
 
 ## 6. Experiments
 
-Each runs the §2 measuring protocol of [NEXT_PLAN](../NEXT_PLAN.md), keeps the test floor, and is
+Each runs the §2 measuring protocol of [NEXT_PLAN](https://github.com/fakelozic/zui/blob/180c2ac/NEXT_PLAN.md), keeps the test floor, and is
 dropped if it misses its gate.
 
 **E1. An exact blend kernel with Skia's lane layout.** Rewrite `overWords` (and the coverage blends

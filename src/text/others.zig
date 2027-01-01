@@ -11,12 +11,11 @@
 
 const std = @import("std");
 const os = @import("os");
-const layout = @import("layout.zig");
+const face_mod = @import("face.zig");
 const memo = @import("memo.zig");
-const unicode = @import("unicode.zig");
 const variable = @import("variable.zig");
 
-const Face = layout.Face;
+const Face = face_mod.Face;
 
 /// A font file's bytes, and which of its faces.
 pub const File = struct { data: []const u8, index: u16 = 0 };
@@ -62,7 +61,7 @@ pub const Others = struct {
     }
 
     /// What `slot`'s face is numbered in the glyph cache.
-    pub fn id(slot: u8) layout.FaceId {
+    pub fn id(slot: u8) face_mod.FaceId {
         return first_id + slot;
     }
 

@@ -1,4 +1,4 @@
-//! zui: a small Wayland UI library for Zig 0.17.1. See PLAN.md for the design and docs/ for the guides.
+//! zui: a small Wayland UI library for Zig 0.17.1. The guides are in docs/.
 //!
 //! Each layer is its own build module and can import only the layers below it (PLAN.md §4.1).
 

@@ -24,7 +24,7 @@
 const std = @import("std");
 const draw = @import("draw");
 const text = @import("text");
-const ui_mod = @import("ui.zig");
+const Ui = @import("ui.zig").Ui;
 const id_mod = @import("id.zig");
 const theme_mod = @import("theme.zig");
 const feel_mod = @import("feel.zig");
@@ -32,8 +32,6 @@ const flex_mod = @import("flex.zig");
 const button_mod = @import("button.zig");
 const ring_mod = @import("ring.zig");
 const layout = @import("layout.zig");
-
-const Ui = ui_mod.Ui;
 
 /// How a toggle is made (`Ui.toggleWith`).
 pub const Options = struct {

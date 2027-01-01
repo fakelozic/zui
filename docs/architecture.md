@@ -1,8 +1,7 @@
 # Architecture
 
 Start with [`src/zui.zig`](../src/zui.zig) for the public API and
-[`build.zig`](../build.zig) for the import boundaries. The [design](../PLAN.md) explains
-the original plan. The map below describes the current checkout.
+[`build.zig`](../build.zig) for the import boundaries. The map below describes the current checkout.
 
 ## Layers
 
@@ -21,8 +20,7 @@ A Wayland app can keep its own event loop, or use `zui.run` to manage a single w
 The view layer has no window-system dependency. Both platform adapters drive it
 (zui-roid is a package of its own, see [decision 0006](decisions/0006-android-in-its-own-package.md)),
 and the [test harness](concepts/ui.md#testing-a-view-without-a-window) can drive it
-without opening a window. The [roadmap](../NEXT_PLAN.md) covers planned desktop
-integration and GPU rendering.
+without opening a window. [What is missing](missing.md) says what it doesn't do yet.
 
 ## Module map
 
@@ -59,13 +57,38 @@ module can `@import` only the modules it is given there, so a layer that reaches
 Inside a layer, files import each other by relative path, and a module can't import a file above
 its own root folder.
 
+Inside a layer the same holds without the compiler's help: a file takes what it needs from a smaller one, and doesn't need back what
+needs it. Two circles are there on purpose, because they are what makes the calls short:
+
+- **`Ui` and its widgets.** `ui.button("Save", .{})` is a method of `Ui`, and the button needs `Ui`.
+- **`List` and `Pen`.** `list.pen(...)` starts a shape in the list, and the pen writes into it.
+
+What a file and the one it needs both use goes into a third one (`ui/types.zig`, `text/face.zig`, `draw/region.zig`).
+
+## Inside `ui`
+
+`src/ui/ui.zig` has what an app calls, with its documentation, and what `Ui` remembers. The work is done beside it:
+
+| File | What it does |
+|---|---|
+| `types.zig` | What an app says to a `Ui` and hears from it: sizes, places, roles. Only data |
+| `state.zig` | What is kept of each widget between frames |
+| `hands.zig` | The pointer, the keys and typed text; clicks wait here until a view takes them |
+| `focus.zig` | Where the keyboard is: Tab, arrows, and what gets it when a widget goes |
+| `frame.zig` | The beginning and the end of a frame |
+| `flow.zig`, `flex.zig`, `layout.zig` | Columns and rows, placed at once; boxes sized together; and the arithmetic of those |
+| `words.zig`, `image.zig` | Lines and paragraphs; pictures |
+| `modal.zig` | A layer that has the window to itself |
+| `query.zig` | What is on the screen, for tests |
+| `button.zig`, `toggle.zig`, `slider.zig`, … | One widget each |
+
 Each layer has its own test step, `zig build test-<layer>`; `zig build test` runs them all, plus
 the tools' tests. Apps import one module, `zui`, or [only the layers they need](what-zui-is.md#one-brick-alone):
 each is offered under its name.
 
 ## Rules
 
-These come from PLAN.md §3 and the knowledge bank. Every change follows them.
+Every change follows them.
 
 - **Building blocks only.** No desktop, no style, no shell. See [what zui is](what-zui-is.md).
 - **Real screens first.** A widget or feature goes in when a real screen of an app needs it.

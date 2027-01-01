@@ -24,7 +24,8 @@ const read = @import("bytes.zig");
 const font_mod = @import("font.zig");
 const colr = @import("colr.zig");
 const Strikes = @import("strikes.zig").Strikes;
-const layout = @import("layout.zig");
+const chars_mod = @import("chars.zig");
+const face_mod = @import("face.zig");
 const unicode = @import("unicode.zig");
 const memo = @import("memo.zig");
 
@@ -224,7 +225,7 @@ pub const EmojiFont = struct {
     /// the answer when the font has no picture for it. `joined` when a joiner after another emoji comes
     /// before it. `first` is one that `unicode.maybeEmoji` lets through, or a character a selector or a
     /// keycap may follow.
-    pub fn find(f: *const EmojiFont, face: *const layout.Face, words: []const u8, first: layout.Char, joined: bool) ?Found {
+    pub fn find(f: *const EmojiFont, face: *const face_mod.Face, words: []const u8, first: chars_mod.Char, joined: bool) ?Found {
         const code = first.code;
         const what = unicode.emoji(code);
         const digit = code < 0x80;
@@ -260,7 +261,7 @@ pub const EmojiFont = struct {
     };
 
     /// How `glyph` sits among the letters of `face` at `size`.
-    pub fn place(f: *const EmojiFont, face: *const layout.Face, size: f32, glyph: u16) Place {
+    pub fn place(f: *const EmojiFont, face: *const face_mod.Face, size: f32, glyph: u16) Place {
         const em = f.font.units_per_em;
         const wide = f.font.advance(glyph) / em;
         const above = f.font.ascender / em;
@@ -286,7 +287,7 @@ pub const EmojiFont = struct {
     }
 
     /// The width of every letter in a monospace font, as a share of the em.
-    fn cell(face: *const layout.Face) ?f32 {
+    fn cell(face: *const face_mod.Face) ?f32 {
         const i = face.letter('i');
         const m = face.letter('M');
         const space = face.letter(' ');
@@ -325,13 +326,13 @@ fn regional(c: u21) bool {
 
 /// Whether an emoji may start at `first`, as far as can be said without a font to draw it from: false
 /// for nearly all text, so that text alone never has one looked for. The rest is as for `find`.
-pub fn maybe(face: *const layout.Face, words: []const u8, first: layout.Char, joined: bool) bool {
+pub fn maybe(face: *const face_mod.Face, words: []const u8, first: chars_mod.Char, joined: bool) bool {
     if (first.code >= 0x80) switch (unicode.emoji(first.code).kind) {
         .none => return false,
         .picture => return true,
         .text => if (joined or face.letter(first.code).glyph == 0) return true,
     };
-    var chars: layout.Chars = .{ .bytes = words, .at = first.end };
+    var chars: chars_mod.Chars = .{ .bytes = words, .at = first.end };
     const then = (chars.next() orelse return false).code;
     return switch (then) {
         as_picture, keycap => true,
@@ -349,10 +350,10 @@ const Sequence = struct {
     /// The first is asked to be text.
     text: bool = false,
 
-    fn read(words: []const u8, first: layout.Char) Sequence {
+    fn read(words: []const u8, first: chars_mod.Char) Sequence {
         var s: Sequence = .{};
         s.add(first);
-        var chars: layout.Chars = .{ .bytes = words, .at = first.end };
+        var chars: chars_mod.Chars = .{ .bytes = words, .at = first.end };
         if (regional(first.code)) {
             if (chars.next()) |c| if (regional(c.code)) s.add(c);
             return s;
@@ -377,7 +378,7 @@ const Sequence = struct {
         return s;
     }
 
-    fn add(s: *Sequence, c: layout.Char) void {
+    fn add(s: *Sequence, c: chars_mod.Char) void {
         s.codes[s.len] = c.code;
         s.ends[s.len] = c.end;
         s.len += 1;

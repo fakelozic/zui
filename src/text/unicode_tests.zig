@@ -5,13 +5,17 @@ const std = @import("std");
 const draw = @import("draw");
 const cache_mod = @import("cache.zig");
 const layout = @import("layout.zig");
+const chars_mod = @import("chars.zig");
+const face_mod = @import("face.zig");
+const fonts_mod = @import("fonts.zig");
+const pen_mod = @import("pen.zig");
 const render = @import("render.zig");
 const tables = @import("unicode_tables.zig");
 const unicode = @import("unicode.zig");
 
 const testing = std.testing;
-const Fonts = layout.Fonts;
-const Style = layout.Style;
+const Fonts = fonts_mod.Fonts;
+const Style = face_mod.Style;
 
 /// Inter Medium and Bold, and Inter Variable between two weights.
 fn testFonts() !Fonts {
@@ -51,7 +55,7 @@ test "every line of Unicode's GraphemeBreakTest.txt" {
 /// Where each cluster of `words` ends, in bytes.
 fn ends(words: []const u8, out: []usize) []usize {
     var breaker: unicode.Breaker = .{};
-    var chars: layout.Chars = .{ .bytes = words };
+    var chars: chars_mod.Chars = .{ .bytes = words };
     var n: usize = 0;
     while (chars.next()) |c| if (breaker.next(c.code) and c.start > 0) {
         out[n] = c.start;
@@ -118,8 +122,8 @@ test "a letter written with its marks apart is the letter: same glyph, place and
             for ([_]Style{ .{}, .{ .size = 13.3, .spacing = -0.4, .tabular = true } }) |plain| {
                 var style = plain;
                 style.face = @intCast(id);
-                var want: layout.Pen = .init(&fonts, style, one[0..a]);
-                var got: layout.Pen = .init(&fonts, style, parts[0..b]);
+                var want: pen_mod.Pen = .init(&fonts, style, one[0..a]);
+                var got: pen_mod.Pen = .init(&fonts, style, parts[0..b]);
                 for (0..3) |i| {
                     const x = want.next().?;
                     const y = got.next().?;
@@ -144,7 +148,7 @@ test "a mark the font has no letter for stays a glyph of its own" {
     const fonts = try testFonts();
     const face = fonts.get(0);
     for ([_]struct { []const u8, u21, u21 }{ .{ "x\u{323}", 'x', 0x323 }, .{ "\u{430}\u{301}", 0x430, 0x301 }, .{ " \u{301}", ' ', 0x301 } }) |case| {
-        var pen: layout.Pen = .init(&fonts, .{}, case[0]);
+        var pen: pen_mod.Pen = .init(&fonts, .{}, case[0]);
         try testing.expectEqual(face.letter(case[1]).glyph, pen.next().?.glyph);
         try testing.expectEqual(face.letter(case[2]).glyph, pen.next().?.glyph);
         try testing.expect(pen.next() == null);
@@ -260,7 +264,7 @@ test "a font without a space hides hidden characters too, not as its missing box
     var cache: cache_mod.GlyphCache = try .init(testing.allocator, .{});
     defer cache.deinit();
     for (hidden) |words| {
-        var pen: layout.Pen = .init(&fonts, .{}, words);
+        var pen: pen_mod.Pen = .init(&fonts, .{}, words);
         const placed = pen.next().?;
         try testing.expect(placed.glyph != 0);
         const glyph = cache.get(0, fonts.get(0), 16, placed.glyph, 0);
@@ -280,7 +284,7 @@ test "a Hangul filler the font has is drawn as the font has it; one it lacks is 
 test "a letter with two marks finds the font's one character for all three past one it lacks" {
     // "ệ" is "ẹ" and a circumflex, and "ẹ" is "e" and a dot below. The font has no "ẹ".
     const fonts = try interWith(&.{ .{ 'e', 0 }, .{ 0x1ec7, 0 } });
-    var pen: layout.Pen = .init(&fonts, .{}, "e\u{323}\u{302}e\u{323}");
+    var pen: pen_mod.Pen = .init(&fonts, .{}, "e\u{323}\u{302}e\u{323}");
     const whole = pen.next().?;
     try testing.expectEqual(@as(u21, 0x1ec7), whole.char.code);
     try testing.expectEqual(fonts.get(0).font.glyphIndex(0x1ec7), whole.glyph);
@@ -343,7 +347,7 @@ fn wrapSlowly(fonts: *const Fonts, style: Style, words: []const u8, max: f32, li
 }
 
 fn codeAt(words: []const u8, at: usize) u21 {
-    var chars: layout.Chars = .{ .bytes = words, .at = at };
+    var chars: chars_mod.Chars = .{ .bytes = words, .at = at };
     return chars.next().?.code;
 }
 

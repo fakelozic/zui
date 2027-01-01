@@ -19,15 +19,14 @@ const meter = @import("metrics");
 const std = @import("std");
 const draw = @import("draw");
 const text = @import("text");
-const ui_mod = @import("ui.zig");
+const Ui = @import("ui.zig").Ui;
+const types = @import("types.zig");
 const theme_mod = @import("theme.zig");
 const event = @import("event.zig");
 const slider_model = @import("slider_model.zig");
 const menu_mod = @import("menu.zig");
 const fonts_mod = @import("fonts.zig");
 const files = @import("files.zig");
-
-const Ui = ui_mod.Ui;
 
 /// Plays timed events into a view at any frame rate, to any instant, and writes down what happened.
 pub const replay = @import("replay.zig");
@@ -55,7 +54,7 @@ pub const Options = struct {
 };
 
 /// What went wrong in a harness call.
-pub const Error = ui_mod.Error || error{
+pub const Error = types.Error || error{
     /// No widget, or more than one, has that role and label.
     NotFound,
     /// `settle` ran out of frames before the UI went idle.
@@ -170,7 +169,7 @@ pub const Harness = struct {
 
     /// Builds one frame of `view(&ui, state)` at the fake clock's time, moves what scrolled and
     /// redraws the rest.
-    pub fn frame(h: *Harness, view: anytype, state: anytype) !ui_mod.Output {
+    pub fn frame(h: *Harness, view: anytype, state: anytype) !types.Output {
         h.ui.beginFrame(.{ .size = h.size, .scale = h.scale, .now = h.now });
         const view_timer = meter.start();
         view(&h.ui, state);
@@ -283,7 +282,7 @@ pub const Harness = struct {
     }
 
     /// The button labelled `label` in the frame on screen.
-    pub fn button(h: *Harness, label: []const u8) Error!ui_mod.Node {
+    pub fn button(h: *Harness, label: []const u8) Error!types.Node {
         return h.ui.find(.button, label) orelse error.NotFound;
     }
 
@@ -301,12 +300,12 @@ pub const Harness = struct {
     }
 
     /// The toggle labelled `label` in the frame on screen.
-    pub fn toggle(h: *Harness, label: []const u8) Error!ui_mod.Node {
+    pub fn toggle(h: *Harness, label: []const u8) Error!types.Node {
         return h.ui.find(.toggle, label) orelse error.NotFound;
     }
 
     /// The slider labelled `label` in the frame on screen.
-    pub fn slider(h: *Harness, label: []const u8) Error!ui_mod.Node {
+    pub fn slider(h: *Harness, label: []const u8) Error!types.Node {
         return h.ui.find(.slider, label) orelse error.NotFound;
     }
 
@@ -322,23 +321,23 @@ pub const Harness = struct {
     }
 
     /// The segmented control labelled `label` in the frame on screen.
-    pub fn segmented(h: *Harness, label: []const u8) Error!ui_mod.Node {
+    pub fn segmented(h: *Harness, label: []const u8) Error!types.Node {
         return h.ui.find(.segmented, label) orelse error.NotFound;
     }
 
     /// The choice labelled `label` of the segmented control labelled `group`, in the frame on screen.
-    pub fn choice(h: *Harness, group: []const u8, label: []const u8) Error!ui_mod.Node {
+    pub fn choice(h: *Harness, group: []const u8, label: []const u8) Error!types.Node {
         return h.ui.findChoice(group, label) orelse error.NotFound;
     }
 
     /// The picked choice of the segmented control labelled `group`; `error.NotFound` when none is.
-    pub fn picked(h: *Harness, group: []const u8) Error!ui_mod.Node {
+    pub fn picked(h: *Harness, group: []const u8) Error!types.Node {
         return h.ui.selectedChoice(group) orelse error.NotFound;
     }
 
     /// Moves to `n`, presses and releases at the centre of the part of it that shows, as a person
     /// would click it (`Node.target`).
-    pub fn clickNode(h: *Harness, n: ui_mod.Node) void {
+    pub fn clickNode(h: *Harness, n: types.Node) void {
         const c = n.target();
         h.move(c[0], c[1]);
         h.press(c[0], c[1]);
@@ -356,17 +355,17 @@ pub const Harness = struct {
     }
 
     /// The scroll area `key` in the frame on screen.
-    pub fn scrollArea(h: *Harness, key_name: []const u8) Error!ui_mod.Node {
+    pub fn scrollArea(h: *Harness, key_name: []const u8) Error!types.Node {
         return h.ui.find(.scroll, key_name) orelse error.NotFound;
     }
 
     /// The handle `key` in the frame on screen.
-    pub fn handle(h: *Harness, key_name: []const u8) Error!ui_mod.Node {
+    pub fn handle(h: *Harness, key_name: []const u8) Error!types.Node {
         return h.ui.find(.handle, key_name) orelse error.NotFound;
     }
 
     /// The text target `key` in the frame on screen.
-    pub fn textTarget(h: *Harness, key_name: []const u8) Error!ui_mod.Node {
+    pub fn textTarget(h: *Harness, key_name: []const u8) Error!types.Node {
         return h.ui.find(.text, key_name) orelse error.NotFound;
     }
 

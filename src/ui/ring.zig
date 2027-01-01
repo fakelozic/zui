@@ -8,9 +8,7 @@
 
 const std = @import("std");
 const draw = @import("draw");
-const ui_mod = @import("ui.zig");
-
-const Ui = ui_mod.Ui;
+const Ui = @import("ui.zig").Ui;
 
 /// Draws the ring of a control at `rect`, whose corners are `radius` and `exponent`. After everything else of it.
 pub fn paint(ui: *Ui, rect: draw.Rect, radius: f32, exponent: f32) error{OutOfMemory}!void {

@@ -158,50 +158,6 @@ pub fn putPair(face: Serial, left: u16, right: u16, kerning: f32) void {
 }
 
 const testing = std.testing;
-const layout = @import("layout.zig");
-
-test "what is remembered is what the font says, again and again, for every face and weight" {
-    var fonts: layout.Fonts = .{};
-    _ = try fonts.add(@embedFile("inter_medium"));
-    _ = try fonts.add(@embedFile("inter_bold"));
-    const varied = try fonts.addVariable(@embedFile("inter_variable"), &.{.wght(400)});
-    for ([_]f32{ 400, 640, 400, 555.5 }) |weight| {
-        try fonts.vary(varied, &.{.wght(weight)});
-        // More characters than the table holds, so they push each other out; twice, so that most
-        // answers come from the table.
-        for (0..2) |_| for (0..fonts.count) |id| {
-            const face = fonts.get(@intCast(id));
-            var left: u16 = 0;
-            for (32..1300) |ch| {
-                const code: u21 = @intCast(ch);
-                const glyph = face.font.glyphIndex(code);
-                for (0..2) |_| {
-                    const l = face.letter(code);
-                    try testing.expectEqual(glyph, l.glyph);
-                    try testing.expectEqual(face.font.advance(glyph), l.advance);
-                    const kerning = if (face.kerning) |*k| if (face.font.variation) |*v| k.pairVaried(left, glyph, v) else @as(f32, @floatFromInt(k.pair(left, glyph))) else 0;
-                    try testing.expectEqual(kerning, face.kern(left, glyph));
-                }
-                left = glyph;
-            }
-        };
-    }
-}
-
-test "a face keeps its number until its instance changes, and no two have the same" {
-    var fonts: layout.Fonts = .{};
-    const a = try fonts.addVariable(@embedFile("inter_variable"), &.{.wght(400)});
-    const b = try fonts.addVariable(@embedFile("inter_variable"), &.{.wght(400)});
-    const first = fonts.get(a).serial;
-    try testing.expect(first != 0 and first != fonts.get(b).serial);
-    try fonts.vary(a, &.{.wght(400)});
-    try testing.expectEqual(first, fonts.get(a).serial);
-    try fonts.vary(a, &.{.wght(401)});
-    const second = fonts.get(a).serial;
-    try testing.expect(second != first and second != fonts.get(b).serial);
-    try fonts.vary(a, &.{.wght(400)});
-    try testing.expect(fonts.get(a).serial != first and fonts.get(a).serial != second);
-}
 
 test "nothing is remembered for number 0" {
     putLetter(0, 'a', .{ .glyph = 7, .advance = 8 });

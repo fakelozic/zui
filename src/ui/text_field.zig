@@ -44,7 +44,8 @@
 const std = @import("std");
 const draw = @import("draw");
 const text = @import("text");
-const ui_mod = @import("ui.zig");
+const Ui = @import("ui.zig").Ui;
+const types = @import("types.zig");
 const id_mod = @import("id.zig");
 const event = @import("event.zig");
 const writing = @import("writing.zig");
@@ -52,7 +53,6 @@ const flex_mod = @import("flex.zig");
 const layout = @import("layout.zig");
 const drag_mod = @import("drag.zig");
 
-const Ui = ui_mod.Ui;
 const Press = writing.Press;
 const caret_width = writing.caret_width;
 const Words = text.Field;
@@ -127,7 +127,7 @@ pub const Options = struct {
     /// Words shown while it is empty.
     hint: []const u8 = "",
     /// How wide it is. `.fit`: as the theme has it, less where there is no room.
-    width: ui_mod.Size = .fit,
+    width: types.Size = .fit,
     /// The font and size of the words; null for the theme's.
     style: ?text.Style = null,
     /// Space between its edge and the words; null for the theme's.
@@ -183,7 +183,7 @@ pub fn textField(ui: *Ui, name: []const u8, f: *TextField, options: Options) Sai
         .baseline = (h - face.lineHeight(p.style.size)) / 2 + face.ascent(p.style.size),
     } };
     const Later = struct {
-        fn paintLater(ctx: *anyopaque, u: *Ui, area: ui_mod.Area) void {
+        fn paintLater(ctx: *anyopaque, u: *Ui, area: types.Area) void {
             paint(@ptrCast(@alignCast(ctx)), u, area);
         }
     };
@@ -409,7 +409,7 @@ const Line = struct {
 };
 
 /// Draws it in its place: from here on input finds it there.
-fn paint(f: *TextField, ui: *Ui, area: ui_mod.Area) void {
+fn paint(f: *TextField, ui: *Ui, area: types.Area) void {
     ui.placeState(f.plan.state, area.rect);
     if (f.plan.eye) |e| ui.placeState(e.state, eyeAt(area.rect));
     paintAll(f, ui, area) catch ui.fail(error.OutOfMemory);
@@ -420,7 +420,7 @@ fn eyeAt(rect: draw.Rect) draw.Rect {
     return .{ .x = rect.right() - eye_side - eye_wide, .y = rect.y + (rect.h - h) / 2, .w = eye_wide, .h = h };
 }
 
-fn paintAll(f: *TextField, ui: *Ui, area: ui_mod.Area) error{OutOfMemory}!void {
+fn paintAll(f: *TextField, ui: *Ui, area: types.Area) error{OutOfMemory}!void {
     const p = &f.plan;
     const l = &p.look;
     const list = &ui.list;

@@ -13,7 +13,17 @@ const std = @import("std");
 pub const font = @import("font.zig");
 /// Variable fonts: axes, coordinates and instances.
 pub const variable = @import("variable.zig");
-/// Faces, styles, measuring, the "…" cut and wrapping.
+/// One font at one weight, and how a run of text looks.
+pub const face = @import("face.zig");
+/// An app's faces.
+pub const fonts = @import("fonts.zig");
+/// The characters of a text, one after the other.
+pub const chars = @import("chars.zig");
+/// Lays a text out glyph by glyph.
+pub const pen = @import("pen.zig");
+/// The letters of a line where they are seen.
+pub const line = @import("line.zig");
+/// Measuring, the "…" cut and wrapping.
 pub const layout = @import("layout.zig");
 /// Which way the letters of a line run: Arabic and Hebrew from the right.
 pub const bidi = @import("bidi.zig");
@@ -59,11 +69,11 @@ pub const Axis = variable.Axis;
 /// Where to put an axis: `.wght(430)`, `.opsz(15)`, `.of("GRAD", 60)`.
 pub const Coordinate = variable.Coordinate;
 /// One font at one weight.
-pub const Face = layout.Face;
+pub const Face = face.Face;
 /// Which face in `Fonts`.
-pub const FaceId = layout.FaceId;
+pub const FaceId = face.FaceId;
 /// An app's faces.
-pub const Fonts = layout.Fonts;
+pub const Fonts = fonts.Fonts;
 /// A colour font for emoji: see `Fonts.emoji`.
 pub const EmojiFont = emoji.EmojiFont;
 /// Fonts for the letters an app's own lacks.
@@ -71,13 +81,13 @@ pub const others = @import("others.zig");
 /// Fonts for the letters an app's own lacks: see `Fonts.others`.
 pub const Others = others.Others;
 /// Face, size, spacing and tabular digits.
-pub const Style = layout.Style;
+pub const Style = face.Style;
 /// Text cut to fit, and whether "…" follows.
 pub const Fit = layout.Fit;
 /// Walks a string glyph by glyph.
-pub const Pen = layout.Pen;
+pub const Pen = pen.Pen;
 /// A line as it is seen: its glyphs where they are drawn, also those that run from the right.
-pub const Line = layout.Line;
+pub const Line = line.Line;
 /// Which way a text runs as a whole.
 pub const direction = layout.direction;
 /// Rasterised glyphs, kept.
@@ -112,10 +122,10 @@ pub const ellipsis = layout.ellipsis;
 /// to decide the break. A letter and a following accent, for instance, must stay together.
 pub fn graphemePrefix(words: []const u8, max_bytes: usize) []const u8 {
     if (words.len <= max_bytes) return words;
-    var chars: layout.Chars = .{ .bytes = words };
+    var it: chars.Chars = .{ .bytes = words };
     var breaker: @import("unicode.zig").Breaker = .{};
     var end: usize = 0;
-    while (chars.next()) |c| {
+    while (it.next()) |c| {
         if (c.start > max_bytes) break;
         if (breaker.next(c.code)) end = c.start;
     }

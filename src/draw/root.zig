@@ -96,7 +96,7 @@ pub const svgOk = pen.svgOk;
 /// One drawing command.
 pub const Command = list.Command;
 /// A set of dirty rectangles.
-pub const Region = damage.Region;
+pub const Region = @import("region.zig").Region;
 /// The damage tracker.
 pub const Damage = damage.Damage;
 /// What a frame changed, and the cheapest way to draw it.

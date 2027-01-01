@@ -33,8 +33,10 @@
 
 const std = @import("std");
 
-/// The `Ui` core: frames, input, focus, layout, text widgets, queries.
+/// `Ui` itself.
 pub const ui = @import("ui.zig");
+/// What an app says to a `Ui` and hears from it: sizes, places, roles, what a frame gives.
+pub const types = @import("types.zig");
 /// Widget ids.
 pub const id = @import("id.zig");
 /// The theme.
@@ -83,39 +85,39 @@ pub const testing = @import("testing.zig");
 /// One window's immediate-mode UI.
 pub const Ui = ui.Ui;
 /// How a `Ui` starts.
-pub const Options = ui.Options;
+pub const Options = types.Options;
 /// The frame being built: size, scale, time.
-pub const FrameInfo = ui.FrameInfo;
+pub const FrameInfo = types.FrameInfo;
 /// What a finished frame gives the platform.
-pub const Output = ui.Output;
+pub const Output = types.Output;
 /// What a frame can fail with.
-pub const Error = ui.Error;
+pub const Error = types.Error;
 /// How a column or row places its children.
-pub const Container = ui.Container;
+pub const Container = types.Container;
 /// How a column in a place of the app's own is made (`Ui.columnAt`).
-pub const ColumnAt = ui.ColumnAt;
+pub const ColumnAt = types.ColumnAt;
 /// An area that is pressed, as `Ui.pressArea` made it this frame.
 pub const Pressed = areas.Pressed;
 /// A box of a flexible region (`Ui.flex`).
-pub const Flex = ui.Flex;
+pub const Flex = types.Flex;
 /// How one axis of a flexible box or a `custom` leaf is sized.
-pub const Size = ui.Size;
+pub const Size = types.Size;
 /// What a box is drawn on (`Flex.surface`).
-pub const Surface = ui.Surface;
+pub const Surface = types.Surface;
 /// How `Ui.modal` takes the window.
-pub const ModalOptions = ui.ModalOptions;
+pub const ModalOptions = types.ModalOptions;
 /// What `Ui.modal` says in each build.
-pub const Modal = ui.Modal;
+pub const Modal = types.Modal;
 /// How a picture is shown (`Ui.image`).
-pub const Image = ui.Image;
+pub const Image = types.Image;
 /// How big something the app draws itself (`Ui.custom`) is.
-pub const Leaf = ui.Leaf;
+pub const Leaf = types.Leaf;
 /// Where a `custom` leaf ended up.
-pub const Area = ui.Area;
+pub const Area = types.Area;
 /// A stateful widget found by a query.
-pub const Node = ui.Node;
+pub const Node = types.Node;
 /// What a stateful widget is.
-pub const Role = ui.Role;
+pub const Role = types.Role;
 /// A widget id.
 pub const Id = id.Id;
 /// The look.

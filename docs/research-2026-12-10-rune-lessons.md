@@ -1,6 +1,6 @@
 # Architectural & Performance Lessons from `anomalyco/rune`
 
-> Historical study. The [current plan](../NEXT_PLAN.md) targets Linux and Android with CPU
+> Historical study. The [current plan](https://github.com/fakelozic/zui/blob/180c2ac/NEXT_PLAN.md) targets Linux and Android with CPU
 > rendering by default. Its milestone numbers supersede the ones below. See also the
 > [19 December follow-up](research-2026-12-19-rune-interaction.md) for the interaction tests.
 

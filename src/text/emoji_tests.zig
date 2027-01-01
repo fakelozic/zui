@@ -10,6 +10,9 @@ const draw = @import("draw");
 const os = @import("os");
 const font_mod = @import("font.zig");
 const layout = @import("layout.zig");
+const face_mod = @import("face.zig");
+const fonts_mod = @import("fonts.zig");
+const pen_mod = @import("pen.zig");
 const cache_mod = @import("cache.zig");
 const render = @import("render.zig");
 const colr = @import("colr.zig");
@@ -37,9 +40,9 @@ fn monoFont() ![]const u8 {
 }
 
 /// What pens make of `words`: "E" for a picture and "t" for a letter, with how many bytes each is.
-fn pieces(fonts: *const layout.Fonts, words: []const u8, buf: []u8) ![]const u8 {
+fn pieces(fonts: *const fonts_mod.Fonts, words: []const u8, buf: []u8) ![]const u8 {
     var w: std.Io.Writer = .fixed(buf);
-    var pen: layout.Pen = .init(fonts, .{ .size = 14 }, words);
+    var pen: pen_mod.Pen = .init(fonts, .{ .size = 14 }, words);
     var at: usize = 0;
     var start: usize = 0;
     while (pen.next()) |p| {
@@ -56,7 +59,7 @@ fn pieces(fonts: *const layout.Fonts, words: []const u8, buf: []u8) ![]const u8 
 
 test "emoji: which characters are one picture, and what stays text" {
     var font: EmojiFont = .init(noto);
-    var fonts: layout.Fonts = .{};
+    var fonts: fonts_mod.Fonts = .{};
     _ = try fonts.add(inter_medium);
     fonts.emoji = &font;
     // The premises: Inter has a letter for these, and none for those.
@@ -127,7 +130,7 @@ test "emoji: which characters are one picture, and what stays text" {
 
 test "emoji: any order of the characters that make them is read whole, in pieces that are never empty" {
     var font: EmojiFont = .init(noto);
-    var fonts: layout.Fonts = .{};
+    var fonts: fonts_mod.Fonts = .{};
     _ = try fonts.add(inter_medium);
     fonts.emoji = &font;
     const some = [_][]const u8{ "😀", "❤", "👩", "👨", "👧", "🏴", "🏳", "🌈", "1", "#", "a", " ", "🇫", "🇷", "🇩", "\u{200d}", "\u{200d}", "\u{fe0f}", "\u{fe0e}", "\u{20e3}", "🏽", "🏿", "\u{e0067}", "\u{e0062}", "\u{e007f}", "♂", "\u{301}", "\xf0\x9f" };
@@ -153,10 +156,10 @@ test "emoji: any order of the characters that make them is read whole, in pieces
 
 test "emoji: widths, cuts and lines take each as one" {
     var font: EmojiFont = .init(noto);
-    var fonts: layout.Fonts = .{};
+    var fonts: fonts_mod.Fonts = .{};
     _ = try fonts.add(inter_medium);
     fonts.emoji = &font;
-    const style: layout.Style = .{ .size = 20 };
+    const style: face_mod.Style = .{ .size = 20 };
     const one = layout.measure(&fonts, style, "😀");
     try testing.expect(one > 20 and one < 30);
     for ([_][]const u8{ family, "👍🏽", "🇫🇷", scotland, "1\u{fe0f}\u{20e3}", "❤\u{fe0f}" }) |s|
@@ -183,11 +186,11 @@ test "emoji: widths, cuts and lines take each as one" {
 test "emoji: two cells of a monospace font, and never outside the line's box" {
     var font: EmojiFont = .init(noto);
     const f = font.open().?;
-    var fonts: layout.Fonts = .{};
+    var fonts: fonts_mod.Fonts = .{};
     _ = try fonts.add(inter_medium);
     _ = try fonts.add(try monoFont());
     fonts.emoji = &font;
-    for ([_]layout.FaceId{ 0, 1 }) |id| for ([_]f32{ 9, 13, 16, 40 }) |size| {
+    for ([_]face_mod.FaceId{ 0, 1 }) |id| for ([_]f32{ 9, 13, 16, 40 }) |size| {
         const face = fonts.get(id);
         const glyph = f.find(face, "😀", .{ .code = 0x1f600, .start = 0, .end = 4 }, false).?.glyph;
         const place = f.place(face, size, glyph);
@@ -208,16 +211,16 @@ test "emoji: two cells of a monospace font, and never outside the line's box" {
 
 test "emoji: a glyph's x is where its cells start, so a line may be drawn in parts" {
     var font: EmojiFont = .init(noto);
-    var fonts: layout.Fonts = .{};
+    var fonts: fonts_mod.Fonts = .{};
     _ = try fonts.add(try monoFont());
     fonts.emoji = &font;
-    const style: layout.Style = .{ .size = 20 };
+    const style: face_mod.Style = .{ .size = 20 };
     const words = "ab😀" ++ family ++ "c";
     // A cell wide enough that a picture in two of them has room beside it.
     const place = font.open().?.place(fonts.get(0), 20, font.open().?.font.glyphIndex(0x1f600));
     try testing.expect(place.left > 0);
     const cell = layout.measure(&fonts, style, "a");
-    var pen: layout.Pen = .init(&fonts, style, words);
+    var pen: pen_mod.Pen = .init(&fonts, style, words);
     var cache: cache_mod.GlyphCache = try .init(testing.allocator, .{});
     defer cache.deinit();
     var r: render.Renderer = .{ .fonts = &fonts, .cache = &cache };
@@ -236,10 +239,10 @@ test "emoji: a glyph's x is where its cells start, so a line may be drawn in par
 
 test "emoji: ink is where the picture is" {
     var font: EmojiFont = .init(noto);
-    var fonts: layout.Fonts = .{};
+    var fonts: fonts_mod.Fonts = .{};
     _ = try fonts.add(inter_medium);
     fonts.emoji = &font;
-    const style: layout.Style = .{ .size = 100 };
+    const style: face_mod.Style = .{ .size = 100 };
     const alone = layout.ink(&fonts, style, "😀").?;
     const wide = layout.measure(&fonts, style, "😀");
     try testing.expect(alone.left > 0 and alone.right < wide and alone.right - alone.left > 80);
@@ -259,7 +262,7 @@ fn askNoto() ?[]const u8 {
 
 test "emoji: nothing is looked for until there is one, and then once, whatever thread meets it" {
     var font: EmojiFont = .{ .data = null, .ask = askNoto };
-    var fonts: layout.Fonts = .{};
+    var fonts: fonts_mod.Fonts = .{};
     _ = try fonts.add(inter_medium);
     fonts.emoji = &font;
     asked.store(0, .monotonic);
@@ -267,7 +270,7 @@ test "emoji: nothing is looked for until there is one, and then once, whatever t
         _ = layout.measure(&fonts, .{ .size = 13 }, s);
     try testing.expectEqual(0, asked.load(.monotonic));
     const Meet = struct {
-        fn run(f: *const layout.Fonts, out: *f32) void {
+        fn run(f: *const fonts_mod.Fonts, out: *f32) void {
             out.* = layout.measure(f, .{ .size = 13 }, "a " ++ family);
         }
     };
@@ -285,7 +288,7 @@ fn askNothing() ?[]const u8 {
 }
 
 test "emoji: with no font to use, all is as if none was asked for" {
-    var none: layout.Fonts = .{};
+    var none: fonts_mod.Fonts = .{};
     _ = try none.add(inter_medium);
     const words = "a 😀 " ++ family ++ " 1\u{fe0f}\u{20e3} ❤\u{fe0f}";
     var buf: [128]u8 = undefined;
@@ -311,7 +314,7 @@ test "emoji: with no font to use, all is as if none was asked for" {
 }
 
 test "emoji: a font of small pictures has the same ones, in the same places" {
-    var fonts: [2]layout.Fonts = @splat(.{});
+    var fonts: [2]fonts_mod.Fonts = @splat(.{});
     var font = [_]EmojiFont{ .init(noto), .init(strikes) };
     for (&fonts, &font) |*f, *e| {
         _ = try f.add(inter_medium);
@@ -348,7 +351,7 @@ test "emoji: a font of small pictures has the same ones, in the same places" {
 
 // ── Drawing ─────────────────────────────────────────────────────────────────────────────────
 
-fn scene(l: *draw.List, fonts: *const layout.Fonts, clock: []const u8) !void {
+fn scene(l: *draw.List, fonts: *const fonts_mod.Fonts, clock: []const u8) !void {
     l.reset();
     try l.element(1);
     _ = try render.addText(l, fonts, .{ .size = 20 }, 10, 6, Color.hex(0xf2f2f5), "Hey 😀 " ++ family ++ " 🇫🇷", null);
@@ -362,7 +365,7 @@ test "emoji: damaged parts match a full redraw, and steady frames allocate nothi
     var counting: testing.FailingAllocator = .init(testing.allocator, .{});
     const gpa = counting.allocator();
     var font: EmojiFont = .init(noto);
-    var fonts: layout.Fonts = .{};
+    var fonts: fonts_mod.Fonts = .{};
     _ = try fonts.add(inter_medium);
     fonts.emoji = &font;
     var cache: cache_mod.GlyphCache = try .init(gpa, .{});
@@ -405,7 +408,7 @@ test "emoji: damaged parts match a full redraw, and steady frames allocate nothi
 
 test "emoji: a line without one has the same pixels with a font for them and without" {
     var font: EmojiFont = .init(noto);
-    var fonts: layout.Fonts = .{};
+    var fonts: fonts_mod.Fonts = .{};
     _ = try fonts.add(inter_medium);
     var px: [2][300 * 30]u32 = @splat(@splat(0));
     for (&px, 0..) |*p, i| {
@@ -433,7 +436,7 @@ fn drawAt(r: *render.Renderer, baseline: f32, color: Color, moving: bool) Drawn 
 
 test "emoji: the same pixels at any row, between rows, and paler with the text" {
     var font: EmojiFont = .init(noto);
-    var fonts: layout.Fonts = .{};
+    var fonts: fonts_mod.Fonts = .{};
     _ = try fonts.add(inter_medium);
     fonts.emoji = &font;
     var cache: cache_mod.GlyphCache = try .init(testing.allocator, .{});
@@ -474,7 +477,7 @@ test "emoji: the same pixels at any row, between rows, and paler with the text" 
 
 test "emoji: threads draw from the cache only what is in it, and the same" {
     var font: EmojiFont = .init(noto);
-    var fonts: layout.Fonts = .{};
+    var fonts: fonts_mod.Fonts = .{};
     _ = try fonts.add(inter_medium);
     fonts.emoji = &font;
     var cache: cache_mod.GlyphCache = try .init(testing.allocator, .{});
@@ -520,7 +523,7 @@ test "emoji: threads draw from the cache only what is in it, and the same" {
 
 test "emoji: what can't be drawn is tried once, and threads that only look don't wait for it" {
     var font: EmojiFont = .init(noto);
-    var fonts: layout.Fonts = .{};
+    var fonts: fonts_mod.Fonts = .{};
     _ = try fonts.add(inter_medium);
     fonts.emoji = &font;
     const f = font.open().?;
@@ -558,7 +561,7 @@ test "emoji: what can't be drawn is tried once, and threads that only look don't
 
 test "emoji: the cache keeps to its limit, and forgets what it must" {
     var font: EmojiFont = .init(noto);
-    var fonts: layout.Fonts = .{};
+    var fonts: fonts_mod.Fonts = .{};
     _ = try fonts.add(inter_medium);
     fonts.emoji = &font;
     const f = font.open().?;
@@ -592,7 +595,7 @@ test "emoji: the cache keeps to its limit, and forgets what it must" {
 
 test "emoji: when memory runs out they are left out, and come when there is some" {
     var font: EmojiFont = .init(noto);
-    var fonts: layout.Fonts = .{};
+    var fonts: fonts_mod.Fonts = .{};
     _ = try fonts.add(inter_medium);
     fonts.emoji = &font;
     var full: Drawn = undefined;
@@ -625,7 +628,7 @@ fn golden(name: []const u8, l: *const draw.List, r: *render.Renderer, w: u32, h:
 
 test "golden: emoji among letters at 1×, 1.5× and 2×" {
     var font: EmojiFont = .init(noto);
-    var fonts: layout.Fonts = .{};
+    var fonts: fonts_mod.Fonts = .{};
     _ = try fonts.add(inter_medium);
     _ = try fonts.add(try monoFont());
     fonts.emoji = &font;
@@ -653,7 +656,7 @@ test "golden: emoji among letters at 1×, 1.5× and 2×" {
 
 test "golden: emoji from a font of small pictures, smaller, as large as they are, and larger" {
     var font: EmojiFont = .init(strikes);
-    var fonts: layout.Fonts = .{};
+    var fonts: fonts_mod.Fonts = .{};
     _ = try fonts.add(inter_medium);
     fonts.emoji = &font;
     var cache: cache_mod.GlyphCache = try .init(testing.allocator, .{});
@@ -675,7 +678,7 @@ test "golden: emoji from a font of small pictures, smaller, as large as they are
 
 test "golden: every kind of paint and every blend mode" {
     var font: EmojiFont = .init(paints);
-    var fonts: layout.Fonts = .{};
+    var fonts: fonts_mod.Fonts = .{};
     _ = try fonts.add(inter_medium);
     fonts.emoji = &font;
     var cache: cache_mod.GlyphCache = try .init(testing.allocator, .{});
@@ -818,10 +821,10 @@ fn exercise(data: []const u8, glyphs: []const u16) !void {
     var guard: Guard = .{};
     var font: EmojiFont = .init(data);
     const f = font.open() orelse return;
-    var fonts: layout.Fonts = .{};
+    var fonts: fonts_mod.Fonts = .{};
     _ = try fonts.add(inter_medium);
     fonts.emoji = &font;
-    const style: layout.Style = .{ .size = 12 };
+    const style: face_mod.Style = .{ .size = 12 };
     const words = "a😀 " ++ family ++ "🇫🇷" ++ scotland ++ "1\u{fe0f}\u{20e3}👩🏽\u{200d}🚀😎";
     _ = layout.measure(&fonts, style, words);
     _ = layout.ink(&fonts, style, words);

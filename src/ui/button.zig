@@ -23,15 +23,14 @@
 const std = @import("std");
 const draw = @import("draw");
 const text = @import("text");
-const ui_mod = @import("ui.zig");
+const Ui = @import("ui.zig").Ui;
+const types = @import("types.zig");
 const id_mod = @import("id.zig");
 const theme_mod = @import("theme.zig");
 const feel_mod = @import("feel.zig");
 const flex_mod = @import("flex.zig");
 const ring_mod = @import("ring.zig");
 const layout = @import("layout.zig");
-
-const Ui = ui_mod.Ui;
 
 /// What a button looks like.
 pub const Kind = enum {
@@ -65,11 +64,11 @@ pub const Options = struct {
     /// Empty, with a `symbol`: a square button with nothing but that.
     shows: ?[]const u8 = null,
     /// Its width. `.fit` is as wide as its words, or as `room`.
-    width: ui_mod.Size = .fit,
+    width: types.Size = .fit,
     /// How wide the widest words are that it may come to show: so it doesn't change its width with them.
     room: ?f32 = null,
     /// What it is, if more than a button. Up and Down press a `.dropdown` too.
-    role: ui_mod.Role = .button,
+    role: types.Role = .button,
     /// What a query gives as its `Node.value`.
     value: f32 = 0,
 };
@@ -98,7 +97,7 @@ pub fn button(ui: *Ui, name: []const u8, options: Options) bool {
     // In a flexible region it has no place yet: it takes its click now and is drawn where the
     // region puts it.
     const flexible = ui.flexible();
-    const w = if (flexible) 0 else @min(if (options.width.rule == .fit) natural else ui_mod.immediateSize(options.width, natural, ui.available()), ui.available());
+    const w = if (flexible) 0 else @min(if (options.width.rule == .fit) natural else types.immediateSize(options.width, natural, ui.available()), ui.available());
     // Drawn without state (a duplicate id), it is known by its place, as text is.
     const place_key = ui.placeKey();
     const rect: draw.Rect = if (flexible) .{} else ui.place(w, t.control_height);

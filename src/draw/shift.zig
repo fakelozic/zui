@@ -17,12 +17,11 @@ const std = @import("std");
 const geom = @import("geom.zig");
 const canvas = @import("canvas.zig");
 const list_mod = @import("list.zig");
-const damage = @import("damage.zig");
 
 const DeviceRect = geom.DeviceRect;
 const Scale = geom.Scale;
 const List = list_mod.List;
-const Region = damage.Region;
+const Region = @import("region.zig").Region;
 
 /// Pixels that go up or down: those of `area`, `dy` rows down (up when it is negative). What would
 /// leave `area` is dropped, and the rows it leaves behind have to be drawn.

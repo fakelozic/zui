@@ -13,7 +13,7 @@ const Ui = root.Ui;
 const Area = root.Area;
 const Harness = root.testing.Harness;
 const helpers = @import("test_helpers.zig");
-const max_depth = @import("ui.zig").max_depth;
+const max_depth = @import("types.zig").max_depth;
 const ms = std.time.ns_per_ms;
 
 const resize = helpers.resize;

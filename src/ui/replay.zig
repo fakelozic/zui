@@ -24,11 +24,10 @@
 const std = @import("std");
 const draw = @import("draw");
 const motion = @import("motion");
-const ui_mod = @import("ui.zig");
+const Ui = @import("ui.zig").Ui;
+const types = @import("types.zig");
 const event = @import("event.zig");
 const testing_mod = @import("testing.zig");
-
-const Ui = ui_mod.Ui;
 
 /// One event of a script.
 pub const Step = struct {
@@ -170,7 +169,7 @@ pub const Trace = struct {
         try j.beginArray();
     }
 
-    fn step(t: *Trace, s: Step, target: ?ui_mod.Node) !void {
+    fn step(t: *Trace, s: Step, target: ?types.Node) !void {
         var line = try t.entry();
         const j = &line;
         try field(j, "event", @tagName(s.do));
@@ -359,7 +358,7 @@ pub fn Replay(comptime State: type) type {
         fn step(r: *Self, s: Step) !void {
             const h = r.harness;
             h.now = r.origin.? + s.at;
-            var target: ?ui_mod.Node = null;
+            var target: ?types.Node = null;
             switch (s.do) {
                 .click => |label| {
                     target = try h.button(label);

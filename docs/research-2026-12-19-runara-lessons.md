@@ -23,7 +23,7 @@ images or with a custom fragment shader.
 
 In order of value to zui today.
 
-1. **Share single-line caret and selection geometry for [M5](../NEXT_PLAN.md#m5--text-editing).**
+1. **Share single-line caret and selection geometry for [M5](https://github.com/fakelozic/zui/blob/180c2ac/NEXT_PLAN.md#m5--text-editing).**
    Buzz measures every prefix on a click. One pass through `text.Pen` can supply all the positions.
    Keep Folio's long-line and wrapping machinery in Folio for now (§3.1).
 2. **Try selective splitting of damage.** The CPU replay probe found a win for a thin L and a

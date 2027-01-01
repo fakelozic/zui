@@ -85,7 +85,7 @@ overlaps, sparse overflow, diagonal movement, clips and translucent edges. Repla
 settings and list traces when available. Compare every result with a full redraw. Check
 random small regions against a pixel mask for missed pixels and overlapping output. Track
 rectangle count, painted area, command visits, steady allocations and p95/p99 time using
-the [measurement protocol](../NEXT_PLAN.md#2-budgets-evidence-and-measuring).
+the [measurement protocol](https://github.com/fakelozic/zui/blob/180c2ac/NEXT_PLAN.md#2-budgets-evidence-and-measuring).
 
 ## 3. Find where painting can safely start
 

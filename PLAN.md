@@ -1,15 +1,8 @@
-# zui: the plan
+# zui: the first plan
 
-The [motion and agent tooling plan](docs/motion-plan.md) expands the animation work in
-phase 3a. It covers the independent maths layer, its use in a view and how to verify both.
-
-Written 2026-12-09, revised the same day after a review (each point was checked against the code; see §12).
-Zig 0.17.1. **Status: approved 2026-12-09, with the §11 recommendations.** Wave 1 is in progress: phase 0, phase 1
-and the `draw` and `text` half of phase 2, built by three agents in parallel.
-**Update 2026-12-12:** phases 0 to 2 are done, and phase 3a has begun: the `Ui` core, the button, `zui.run` and the
-headless harness, compiled and tested as `examples/counter` (§4.2; [Widgets](docs/concepts/ui.md)). The motion
-plan is built too: `zui.motion`, its use in a view, replay, the API index and the evaluations, with results and what is
-still unmeasured in [Motion](docs/concepts/motion.md#results).
+**This is history.** Written on 9 December 2026, before anything was built, and kept because comments in the code point to its sections
+("PLAN.md §4.5"). Much of it came out differently. What zui is today is in [the docs](docs/README.md), what it still lacks in
+[what is missing](docs/missing.md).
 
 This plan builds on the [research](docs/research-2026-12-08.md). The research is still right about *what* to build
 from (our own code, not someone else's toolkit). This plan changes *how far* to go: the goal is now that **every

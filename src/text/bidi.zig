@@ -1,7 +1,7 @@
 //! Which way the letters of a line run: Arabic and Hebrew from the right, with the English words and the numbers
 //! inside them from the left. Unicode's rules (UAX #9, version 18), on characters alone: no font and no width in here.
 //!
-//! `levels` gives each character its level, `order` puts parts of a line where they are seen. layout.zig uses them
+//! `levels` gives each character its level, `order` puts parts of a line where they are seen. line.zig uses them
 //! for a line that has such letters (`Line`); any other line never comes here (`any`). Unicode's two test files are
 //! run in bidi_tests.zig.
 

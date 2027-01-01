@@ -28,7 +28,9 @@
 const meter = @import("metrics");
 const std = @import("std");
 const draw = @import("draw");
-const layout = @import("layout.zig");
+const emoji_mod = @import("emoji.zig");
+const face_mod = @import("face.zig");
+const fonts_mod = @import("fonts.zig");
 const grid_mod = @import("grid.zig");
 const Grid = grid_mod.Grid;
 const pictures_mod = @import("pictures.zig");
@@ -88,7 +90,7 @@ pub const GlyphCache = struct {
         top: i16 = 0,
     };
 
-    const Met = struct { face: layout.FaceId, variation: u32, zones: grid_mod.Zones };
+    const Met = struct { face: face_mod.FaceId, variation: u32, zones: grid_mod.Zones };
 
     /// Where the arena and scratch come from, as they grow.
     gpa: std.mem.Allocator,
@@ -204,14 +206,14 @@ pub const GlyphCache = struct {
 
     /// A face at a size, as the cache knows its glyphs: worked out once for a run of them.
     pub const Sized = struct {
-        id: layout.FaceId,
-        face: *const layout.Face,
+        id: face_mod.FaceId,
+        face: *const face_mod.Face,
         /// Device pixels an em, in sixteenths. 0: nothing is drawn at this size.
         size: u32,
         variation: u32,
 
         /// `face`, numbered `face_id`, at `px_size` device pixels an em.
-        pub fn of(face_id: layout.FaceId, face: *const layout.Face, px_size: f32) Sized {
+        pub fn of(face_id: face_mod.FaceId, face: *const face_mod.Face, px_size: f32) Sized {
             const some = px_size > 0 and px_size <= 4096;
             return .{ .id = face_id, .face = face, .size = if (some) @intFromFloat(@round(px_size * 16)) else 0, .variation = face.variationKey() };
         }
@@ -230,13 +232,13 @@ pub const GlyphCache = struct {
     }
 
     /// The picture of an emoji (`pictures.Pictures.get`).
-    pub fn picture(c: *GlyphCache, font: *const layout.EmojiFont, size: f32, glyph: u16, ink: draw.Color) ?pictures_mod.Picture {
+    pub fn picture(c: *GlyphCache, font: *const emoji_mod.EmojiFont, size: f32, glyph: u16, ink: draw.Color) ?pictures_mod.Picture {
         return c.pictures.get(.{ .gpa = c.gpa, .bytes = c.max_picture_bytes, .side = c.max_side }, font, size, glyph, ink);
     }
 
     /// Looks a glyph up and changes nothing: `get` for threads that share a cache nobody is adding
     /// to. Null when it isn't there; an empty one when it is known that it can't be drawn.
-    pub fn find(c: *const GlyphCache, face_id: layout.FaceId, face: *const layout.Face, px_size: f32, id: u16, quarter: u2) ?Glyph {
+    pub fn find(c: *const GlyphCache, face_id: face_mod.FaceId, face: *const face_mod.Face, px_size: f32, id: u16, quarter: u2) ?Glyph {
         return c.findIn(&.of(face_id, face, px_size), id, quarter);
     }
 
@@ -261,7 +263,7 @@ pub const GlyphCache = struct {
     /// The glyph `id` of `face` (numbered `face_id`) at `px_size` device pixels per em, its origin
     /// `quarter` quarters of a pixel right of a whole pixel. Null if it can't be drawn (too big, or a
     /// broken outline).
-    pub fn get(c: *GlyphCache, face_id: layout.FaceId, face: *const layout.Face, px_size: f32, id: u16, quarter: u2) ?Glyph {
+    pub fn get(c: *GlyphCache, face_id: face_mod.FaceId, face: *const face_mod.Face, px_size: f32, id: u16, quarter: u2) ?Glyph {
         return c.getIn(&.of(face_id, face, px_size), id, quarter);
     }
 
@@ -345,7 +347,7 @@ pub const GlyphCache = struct {
     const inked = 0.5 / 255.0;
 
     /// The shared heights of a face, measured at its first letter.
-    fn zonesOf(c: *GlyphCache, face_id: layout.FaceId, face: *const layout.Face) error{OutOfMemory}!*const grid_mod.Zones {
+    fn zonesOf(c: *GlyphCache, face_id: face_mod.FaceId, face: *const face_mod.Face) error{OutOfMemory}!*const grid_mod.Zones {
         const variation = face.variationKey();
         for (c.faces[0..@min(c.faces_met, c.faces.len)]) |*m| if (m.face == face_id and m.variation == variation) return &m.zones;
         // The oldest makes room: a weight that glides passes many.
@@ -358,7 +360,7 @@ pub const GlyphCache = struct {
 
     /// Rasterises into a box the outline fits in, then keeps only the inked part. The box used to be
     /// guessed from the advance, which cut off accents: they have none, and lie left of the pen.
-    fn raster(c: *GlyphCache, face_id: layout.FaceId, face: *const layout.Face, px_size: f32, id: u16, quarter: u2) error{ OutOfMemory, Refused }!Entry {
+    fn raster(c: *GlyphCache, face_id: face_mod.FaceId, face: *const face_mod.Face, px_size: f32, id: u16, quarter: u2) error{ OutOfMemory, Refused }!Entry {
         c.rasterised += 1;
         const f = &face.font;
         const per_unit = px_size / f.units_per_em;
@@ -445,7 +447,7 @@ pub const GlyphCache = struct {
 
 test "a glyph is rasterised once and then found" {
     const gpa = std.testing.allocator;
-    var fonts: layout.Fonts = .{};
+    var fonts: fonts_mod.Fonts = .{};
     _ = try fonts.add(@embedFile("inter_medium"));
     var cache: GlyphCache = try .init(gpa, .{ .slots = 64, .bytes = 64 * 1024, .max_side = 128 });
     defer cache.deinit();
@@ -466,7 +468,7 @@ test "a glyph is rasterised once and then found" {
 
 test "a full cache empties and keeps working" {
     const gpa = std.testing.allocator;
-    var fonts: layout.Fonts = .{};
+    var fonts: fonts_mod.Fonts = .{};
     _ = try fonts.add(@embedFile("inter_medium"));
     var cache: GlyphCache = try .init(gpa, .{ .slots = 16, .max_slots = 16, .bytes = 4096, .max_side = 96 });
     defer cache.deinit();
@@ -481,7 +483,7 @@ test "a full cache empties and keeps working" {
 test "the slot table grows past its start, so a big working set stays warm" {
     // zui review 2026-12-11, ZUI-14: 960 keys in a fixed 1024-slot table missed on every pass.
     const gpa = std.testing.allocator;
-    var fonts: layout.Fonts = .{};
+    var fonts: fonts_mod.Fonts = .{};
     _ = try fonts.add(@embedFile("inter_medium"));
     const face = fonts.get(0);
     // What `Options` says a slot costs.
@@ -507,7 +509,7 @@ test "sizes in one step of the key look the same, whichever came first" {
     // zui review 2026-12-11, ZUI-19: a miss drew the exact size, so the first size to come set
     // what the whole step looked like.
     const gpa = std.testing.allocator;
-    var fonts: layout.Fonts = .{};
+    var fonts: fonts_mod.Fonts = .{};
     _ = try fonts.add(@embedFile("inter_medium"));
     const face = fonts.get(0);
     var kept: [4096]u8 = undefined;
@@ -529,7 +531,7 @@ test "sizes in one step of the key look the same, whichever came first" {
 
 test "the cache starts with only its slots, and grows to what it draws" {
     const gpa = std.testing.allocator;
-    var fonts: layout.Fonts = .{};
+    var fonts: fonts_mod.Fonts = .{};
     _ = try fonts.add(@embedFile("inter_medium"));
     var cache: GlyphCache = try .init(gpa, .{});
     defer cache.deinit();
@@ -558,7 +560,7 @@ test "the cache starts with only its slots, and grows to what it draws" {
 }
 
 test "a glyph that can't be kept is skipped without emptying the cache" {
-    var fonts: layout.Fonts = .{};
+    var fonts: fonts_mod.Fonts = .{};
     _ = try fonts.add(@embedFile("inter_medium"));
     const face = fonts.get(0);
     const a = face.font.glyphIndex('a');
@@ -596,7 +598,7 @@ test "a glyph that can't be kept is skipped without emptying the cache" {
 
 test "a glyph that can't be drawn is tried once, and looking it up gives an empty one" {
     const gpa = std.testing.allocator;
-    var fonts: layout.Fonts = .{};
+    var fonts: fonts_mod.Fonts = .{};
     _ = try fonts.add(@embedFile("inter_medium"));
     const face = fonts.get(0);
     var cache: GlyphCache = try .init(gpa, .{ .slots = 16, .max_slots = 16, .max_side = 64 });
@@ -624,7 +626,7 @@ test "a glyph that can't be drawn is tried once, and looking it up gives an empt
 }
 
 test "a warm cache allocates nothing, and one out of memory skips the glyph" {
-    var fonts: layout.Fonts = .{};
+    var fonts: fonts_mod.Fonts = .{};
     _ = try fonts.add(@embedFile("inter_medium"));
     const face = fonts.get(0);
     // Every allocation after the slot table fails: nothing is drawn, nothing crashes.
@@ -647,7 +649,7 @@ test "a warm cache allocates nothing, and one out of memory skips the glyph" {
 
 test "a letter made of parts that lie over each other is as dark as one that isn't" {
     const gpa = std.testing.allocator;
-    var fonts: layout.Fonts = .{};
+    var fonts: fonts_mod.Fonts = .{};
     _ = try fonts.add(@embedFile("inter_variable"));
     var cache: GlyphCache = try .init(gpa, .{ .grid = .off });
     defer cache.deinit();
@@ -688,7 +690,7 @@ test "a letter made of parts that lie over each other is as dark as one that isn
 
 test "no ink is cut off: accents, which lie left of the pen, wide letters and big ones" {
     const gpa = std.testing.allocator;
-    var fonts: layout.Fonts = .{};
+    var fonts: fonts_mod.Fonts = .{};
     _ = try fonts.add(@embedFile("inter_medium"));
     _ = try fonts.add(@embedFile("inter_variable"));
     try fonts.vary(1, &.{.{ .tag = "wght".*, .value = 650 }});
@@ -738,7 +740,7 @@ test "no ink is cut off: accents, which lie left of the pen, wide letters and bi
 }
 
 test "a face whose heights couldn't be measured for lack of memory is measured when there is some" {
-    var fonts: layout.Fonts = .{};
+    var fonts: fonts_mod.Fonts = .{};
     _ = try fonts.add(@embedFile("inter_medium"));
     const face = fonts.get(0);
     const glyph = face.font.glyphIndex('x');

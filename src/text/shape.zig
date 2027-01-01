@@ -15,12 +15,13 @@ const std = @import("std");
 const builtin = @import("builtin");
 const os = @import("os");
 const bidi = @import("bidi.zig");
-const layout = @import("layout.zig");
+const chars_mod = @import("chars.zig");
+const face_mod = @import("face.zig");
 const others_mod = @import("others.zig");
 const read = @import("bytes.zig");
 const unicode = @import("unicode.zig");
 
-const Face = layout.Face;
+const Face = face_mod.Face;
 const Others = others_mod.Others;
 
 /// The library's file name.
@@ -227,7 +228,7 @@ inline fn same(c: u21, script: *const Script, part: Part) bool {
 
 /// The word of `text` that starts at `start`, if it is one that is laid out here. Of any other script, a letter with marks.
 pub fn scan(text: []const u8, start: usize) ?Word {
-    var chars: layout.Chars = .{ .bytes = text, .at = start };
+    var chars: chars_mod.Chars = .{ .bytes = text, .at = start };
     const first = chars.next() orelse return null;
     const script = scriptOf(first.code) orelse return marked(text, start, first.end);
     const part = partOf(first.code, script.rtl);
@@ -240,7 +241,7 @@ pub fn scan(text: []const u8, start: usize) ?Word {
         n += 1;
         if (n > most_chars) {
             end = pieceEnd(text, start, end);
-            var beside: layout.Chars = .{ .bytes = text, .at = end };
+            var beside: chars_mod.Chars = .{ .bytes = text, .at = end };
             for (0..most_beside) |_| {
                 const next = beside.next() orelse break;
                 if (!same(next.code, &script, part)) break;
@@ -261,7 +262,7 @@ pub fn scan(text: []const u8, start: usize) ?Word {
 
 /// The letter that ends at `end`, of a script that isn't laid out here, and its marks. Null without any.
 fn marked(text: []const u8, start: usize, end: usize) ?Word {
-    var chars: layout.Chars = .{ .bytes = text, .at = end };
+    var chars: chars_mod.Chars = .{ .bytes = text, .at = end };
     var to = end;
     for (1..most_chars) |_| {
         const c = chars.next() orelse break;
@@ -275,7 +276,7 @@ fn marked(text: []const u8, start: usize, end: usize) ?Word {
 /// Whether the last character before `to` starts something new to a reader, in a word that starts at `start`.
 noinline fn ends(text: []const u8, start: usize, to: usize) bool {
     var breaker: unicode.Breaker = .{};
-    var chars: layout.Chars = .{ .bytes = text[0..to], .at = start };
+    var chars: chars_mod.Chars = .{ .bytes = text[0..to], .at = start };
     var last = true;
     while (chars.next()) |c| last = breaker.next(c.code);
     return last;
@@ -285,7 +286,7 @@ noinline fn ends(text: []const u8, start: usize, to: usize) bool {
 /// is room.
 noinline fn pieceEnd(text: []const u8, start: usize, to: usize) usize {
     var breaker: unicode.Breaker = .{};
-    var chars: layout.Chars = .{ .bytes = text, .at = start };
+    var chars: chars_mod.Chars = .{ .bytes = text, .at = start };
     var whole = start;
     while (chars.next()) |c| {
         if (breaker.next(c.code)) whole = c.start;
@@ -301,7 +302,7 @@ fn touching(text: []const u8, start: usize, script: *const Script, part: Part) u
         if (at == 0) break;
         var from = at - 1;
         while (from > 0 and at - from < 4 and text[from] & 0xc0 == 0x80) from -= 1;
-        var chars: layout.Chars = .{ .bytes = text, .at = from };
+        var chars: chars_mod.Chars = .{ .bytes = text, .at = from };
         const c = chars.next().?;
         // Bad bytes, or another word.
         if (c.end != at or !same(c.code, script, part)) break;
@@ -479,7 +480,7 @@ fn choose(a: *const Ask, text: []const u8) ?Chosen {
 fn cluster(text: []const u8, at: *usize, codes: []u21) []const u21 {
     var n: usize = 0;
     var breaker: unicode.Breaker = .{};
-    var chars: layout.Chars = .{ .bytes = text, .at = at.* };
+    var chars: chars_mod.Chars = .{ .bytes = text, .at = at.* };
     while (chars.next()) |c| {
         if (breaker.next(c.code) and c.start != at.*) {
             at.* = c.start;

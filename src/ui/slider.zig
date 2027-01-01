@@ -37,7 +37,9 @@
 const std = @import("std");
 const draw = @import("draw");
 const text = @import("text");
-const ui_mod = @import("ui.zig");
+const Ui = @import("ui.zig").Ui;
+const types = @import("types.zig");
+const state_mod = @import("state.zig");
 const id_mod = @import("id.zig");
 const theme_mod = @import("theme.zig");
 const feel_mod = @import("feel.zig");
@@ -45,8 +47,6 @@ const flex_mod = @import("flex.zig");
 const ring_mod = @import("ring.zig");
 const layout = @import("layout.zig");
 const model = @import("slider_model.zig");
-
-const Ui = ui_mod.Ui;
 
 /// Writes a slider's value as words, into `buf` or as a text of its own ("Off").
 pub const Words = fn (buf: []u8, value: f32) []const u8;
@@ -69,7 +69,7 @@ pub const Options = struct {
     /// Write the value after the rail, in these words: `percent`, `whole`, or the app's own.
     show: ?*const Words = null,
     /// How wide all of it is. `.fit`: the rail as wide as the theme has it.
-    width: ui_mod.Size = .fit,
+    width: types.Size = .fit,
 };
 
 /// A value from 0 to 1 as "80%".
@@ -188,7 +188,7 @@ pub fn slider(ui: *Ui, label: []const u8, value: *f32, options: Options) bool {
 /// What the person did to it since the last build. True when that changed the value.
 ///
 /// Places are mapped with the rail of the frame on screen: it is what the pointer was aimed at.
-fn act(ui: *Ui, id: id_mod.Id, st: *const ui_mod.WidgetState, m: model.Model, value: *f32) bool {
+fn act(ui: *Ui, id: id_mod.Id, st: *const state_mod.WidgetState, m: model.Model, value: *f32) bool {
     var changed = false;
     if (!m.enabled) {
         if (heldBy(ui, id)) |g| changed = g.cancel(value);

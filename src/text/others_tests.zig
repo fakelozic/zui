@@ -4,11 +4,14 @@
 
 const std = @import("std");
 const testing = std.testing;
-const builtin = @import("builtin");
 const draw = @import("draw");
 const font_mod = @import("font.zig");
 const cff = @import("cff.zig");
 const layout = @import("layout.zig");
+const face_mod = @import("face.zig");
+const fonts_mod = @import("fonts.zig");
+const others_mod = @import("others.zig");
+const pen_mod = @import("pen.zig");
 const cache_mod = @import("cache.zig");
 const render = @import("render.zig");
 const unicode = @import("unicode.zig");
@@ -16,7 +19,7 @@ const facts = @import("testing/other_fonts.zig");
 const collection = @import("collection_tests.zig");
 
 const Font = font_mod.Font;
-const Others = layout.Others;
+const Others = others_mod.Others;
 const inter_medium = @embedFile("inter_medium");
 const inter_bold = @embedFile("inter_bold");
 const steps = @embedFile("testing/CffSteps.otf");
@@ -158,7 +161,7 @@ test "quadratic curves in place of a cubic one are never seen beside it" {
 
 const Kit = struct {
     others: Others,
-    fonts: layout.Fonts = .{},
+    fonts: fonts_mod.Fonts = .{},
 
     fn init(k: *Kit, files: []const []const u8) !void {
         k.* = .{ .others = .init(files) };
@@ -169,9 +172,9 @@ const Kit = struct {
 
 /// What a pen makes of `words`: the font each glyph is of ("." for the app's own, "?" for its box), and how many bytes
 /// it stands for. One more mark drawn for the same bytes isn't counted.
-fn pieces(fonts: *const layout.Fonts, words: []const u8, buf: []u8) ![]const u8 {
+fn pieces(fonts: *const fonts_mod.Fonts, words: []const u8, buf: []u8) ![]const u8 {
     var w: std.Io.Writer = .fixed(buf);
-    var pen: layout.Pen = .init(fonts, .{ .size = 14 }, words);
+    var pen: pen_mod.Pen = .init(fonts, .{ .size = 14 }, words);
     var at: usize = 0;
     while (pen.next()) |p| {
         if (at > 0 and p.char.end == at) continue;
@@ -205,7 +208,7 @@ test "a character is of one font with all its marks" {
     // Its marks have no width of their own.
     try testing.expectEqual(layout.measure(&k.fonts, .{}, "ว"), layout.measure(&k.fonts, .{}, "วั"));
     // Letter spacing goes after the whole of it: the mark stays over its letter.
-    var pen: layout.Pen = .init(&k.fonts, .{ .size = 20, .spacing = 5 }, "วั");
+    var pen: pen_mod.Pen = .init(&k.fonts, .{ .size = 20, .spacing = 5 }, "วั");
     const letter = pen.next().?;
     const end = pen.x;
     const mark = pen.next().?;
@@ -230,18 +233,18 @@ test "Korean written in parts, as a Mac names files, is whole syllables" {
 
 test "bold text gets bold letters, and a font of one weight is taken as it is" {
     var others: Others = .init(&.{han});
-    var fonts: layout.Fonts = .{ .others = &others };
+    var fonts: fonts_mod.Fonts = .{ .others = &others };
     const medium = try fonts.add(inter_medium);
     const bold = try fonts.add(inter_bold);
     var weights: [2]u16 = undefined;
-    for ([_]layout.FaceId{ medium, bold }, &weights) |face, *w| {
-        var pen: layout.Pen = .init(&fonts, .{ .face = face }, "漢");
+    for ([_]face_mod.FaceId{ medium, bold }, &weights) |face, *w| {
+        var pen: pen_mod.Pen = .init(&fonts, .{ .face = face }, "漢");
         w.* = others.face(pen.next().?.other).font.weight;
     }
     try testing.expectEqual([2]u16{ 500, 700 }, weights);
     var one: Others = .init(&.{han_static});
     fonts.others = &one;
-    var pen: layout.Pen = .init(&fonts, .{ .face = bold }, "漢");
+    var pen: pen_mod.Pen = .init(&fonts, .{ .face = bold }, "漢");
     try testing.expectEqual(1, pen.next().?.other);
 }
 
@@ -250,7 +253,7 @@ test "measure, fit and wrap agree with the pen in mixed text" {
     try k.init(&.{ han, thai });
     var joined: [200]u8 = undefined;
     const words = "AV漢字 Toひらがな。한국 วัดี \u{fffd}夹";
-    for ([_]layout.Style{ .{ .size = 14 }, .{ .size = 13.3, .spacing = 0.4, .tabular = true } }) |style| {
+    for ([_]face_mod.Style{ .{ .size = 14 }, .{ .size = 13.3, .spacing = 0.4, .tabular = true } }) |style| {
         const full = layout.measure(&k.fonts, style, words);
         var most: f32 = 0;
         while (most < full + 9) : (most += 1.7) {
@@ -297,7 +300,7 @@ test "a letter and a mark the font lacks go to another font together, if one has
     @memcpy(&bare, inter_medium);
     try hide(&bare, 0x302);
     var others: Others = .init(&.{ han, inter_bold });
-    var fonts: layout.Fonts = .{ .others = &others };
+    var fonts: fonts_mod.Fonts = .{ .others = &others };
     _ = try fonts.add(&bare);
     try testing.expectEqual(0, fonts.get(0).font.glyphIndex(0x302));
     var buf: [100]u8 = undefined;
@@ -328,7 +331,7 @@ test "threads that ask for the same letters get the same ones" {
     try k.init(&.{ han, thai });
     const words = "漢字文件夹报告วัดี한국x";
     const Job = struct {
-        fn run(fonts: *const layout.Fonts, wide: *f32) void {
+        fn run(fonts: *const fonts_mod.Fonts, wide: *f32) void {
             for (0..50) |_| wide.* = layout.measure(fonts, .{ .size = 17 }, words);
         }
     };
@@ -368,7 +371,7 @@ test "a replay paints them, whole and in parts, and nothing outside the line's b
 test "golden: letters from other fonts beside Inter, regular and bold, at 1× and 2×" {
     for ([_]u32{ 1, 2 }) |s| {
         var others: Others = .init(&.{ han, thai });
-        var fonts: layout.Fonts = .{ .others = &others };
+        var fonts: fonts_mod.Fonts = .{ .others = &others };
         _ = try fonts.add(inter_medium);
         _ = try fonts.add(inter_bold);
         var cache: cache_mod.GlyphCache = try .init(testing.allocator, .{});
@@ -382,7 +385,7 @@ test "golden: letters from other fonts beside Inter, regular and bold, at 1× an
         var c: draw.Canvas = .init(px, w, h, .argb8888, .whole(s));
         for (0..2) |i| {
             const y: f32 = @floatFromInt(4 + i * 46);
-            const face: layout.FaceId = @intCast(i);
+            const face: face_mod.FaceId = @intCast(i);
             _ = r.drawText(&c, .{ .face = face, .size = 16 }, 8, y, .black, "Report 报告 漢字文件夹 한국어", null);
             _ = r.drawText(&c, .{ .face = face, .size = 13 }, 8, y + 22, .black, "ひらがな、カタっー。 วัดี 写真", null);
         }
@@ -397,13 +400,13 @@ var fuzz_font: [han.len]u8 = undefined;
 fn exercise(data: []const u8) !void {
     var k: Kit = undefined;
     try k.init(&.{data});
-    const style: layout.Style = .{ .size = 12 };
+    const style: face_mod.Style = .{ .size = 12 };
     const words = "abcdefghijklmnop漢字、한각";
     _ = layout.measure(&k.fonts, style, words);
     _ = layout.ink(&k.fonts, style, words);
     var cache: cache_mod.GlyphCache = try .init(testing.allocator, .{ .slots = 64, .bytes = 1 << 16, .max_side = 256 });
     defer cache.deinit();
-    for ([_]?layout.Face{ layout.Face.init(data) catch null, layout.Face.initVariable(data, &.{.wght(600)}) catch null }) |maybe| {
+    for ([_]?face_mod.Face{ face_mod.Face.init(data) catch null, face_mod.Face.initVariable(data, &.{.wght(600)}) catch null }) |maybe| {
         const face = maybe orelse continue;
         for (0..@min(face.font.glyph_count, 24)) |g| _ = cache.get(1, &face, 20, @intCast(g), 1);
     }

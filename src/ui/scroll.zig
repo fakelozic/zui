@@ -34,11 +34,9 @@
 const std = @import("std");
 const draw = @import("draw");
 const motion = @import("motion");
-const ui_mod = @import("ui.zig");
+const Ui = @import("ui.zig").Ui;
 const id_mod = @import("id.zig");
 const model = @import("slider_model.zig");
-
-const Ui = ui_mod.Ui;
 
 /// How far one direction of something is scrolled, and how it moves there. `.{}` is at the start.
 pub const Scroll = struct {

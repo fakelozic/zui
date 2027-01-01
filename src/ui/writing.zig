@@ -4,12 +4,12 @@
 const std = @import("std");
 const draw = @import("draw");
 const text = @import("text");
-const ui_mod = @import("ui.zig");
+const Ui = @import("ui.zig").Ui;
+const types = @import("types.zig");
 const event = @import("event.zig");
 const drag_mod = @import("drag.zig");
 const theme_mod = @import("theme.zig");
 
-const Ui = ui_mod.Ui;
 const Id = @import("id.zig").Id;
 
 /// The colours and corners of a text field.
@@ -237,7 +237,7 @@ pub const Turn = struct {
 };
 
 /// How wide a field is that is placed at once.
-pub fn widthIn(ui: *Ui, width: ui_mod.Size) f32 {
+pub fn widthIn(ui: *Ui, width: types.Size) f32 {
     const room = ui.available();
     const v = switch (width.rule) {
         .fit => @min(ui.theme.field_width, room),

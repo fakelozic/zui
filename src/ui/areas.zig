@@ -4,12 +4,10 @@
 //! They draw nothing. `zui.parts.grid` is made with them, and shows how they go together.
 
 const draw = @import("draw");
-const ui_mod = @import("ui.zig");
+const Ui = @import("ui.zig").Ui;
 const id_mod = @import("id.zig");
 const typing = @import("typing.zig");
 const feel_mod = @import("feel.zig");
-
-const Ui = ui_mod.Ui;
 
 /// How an area that is pressed is made.
 pub const PressOptions = struct {

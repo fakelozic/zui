@@ -2,7 +2,7 @@
 
 19 December 2026 · [Rune at 2fc234b2](https://github.com/anomalyco/rune/tree/2fc234b29179c090b566f073af57c3a159b096d2)
 and zui at `83ad206`. This updates the [earlier renderer study](research-2026-12-10-rune-lessons.md)
-for the [current milestones](../NEXT_PLAN.md). The recommendations below are proposals.
+for the [current milestones](https://github.com/fakelozic/zui/blob/180c2ac/NEXT_PLAN.md). The recommendations below are proposals.
 The two probes ran in a temporary checkout with Zig 0.17.1. Neither changed the library.
 
 ## Keep a file in place when the directory changes (M4)

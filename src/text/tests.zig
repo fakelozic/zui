@@ -6,6 +6,9 @@ const testing = std.testing;
 const draw = @import("draw");
 const font_mod = @import("font.zig");
 const layout = @import("layout.zig");
+const chars_mod = @import("chars.zig");
+const face_mod = @import("face.zig");
+const fonts_mod = @import("fonts.zig");
 const cache_mod = @import("cache.zig");
 const render = @import("render.zig");
 
@@ -13,15 +16,15 @@ const Color = draw.Color;
 const inter_medium = @embedFile("inter_medium");
 const inter_bold = @embedFile("inter_bold");
 
-fn testFonts() !layout.Fonts {
-    var f: layout.Fonts = .{};
+fn testFonts() !fonts_mod.Fonts {
+    var f: fonts_mod.Fonts = .{};
     _ = try f.add(inter_medium);
     _ = try f.add(inter_bold);
     return f;
 }
 
 /// A settings row and a clock: the kinds of text zui's first screens show.
-fn textScene(l: *draw.List, fonts: *const layout.Fonts, clock: []const u8) !void {
+fn textScene(l: *draw.List, fonts: *const fonts_mod.Fonts, clock: []const u8) !void {
     l.reset();
     try l.element(1);
     _ = try render.addText(l, fonts, .{ .face = 1, .size = 20 }, 10, 6, Color.hex(0xf2f2f5), "Settings", null);
@@ -114,7 +117,7 @@ test "text: drawText paints what addText and a replay paint, cut or not" {
     defer testing.allocator.free(a_px);
     const b_px = try testing.allocator.alloc(u32, size[0] * size[1]);
     defer testing.allocator.free(b_px);
-    const style: layout.Style = .{ .size = 13, .spacing = 0.3 };
+    const style: face_mod.Style = .{ .size = 13, .spacing = 0.3 };
     // Compare a title drawn directly, as in Lull, against the spelling a widget might receive.
     // Exercise clipping with a decomposed accent and an invisible selector as well.
     const titles = [_][2][]const u8{
@@ -138,7 +141,7 @@ test "text: drawText paints what addText and a replay paint, cut or not" {
 }
 
 test "text: a 78 px face draws at 5x (the glyph cache's box limit)" {
-    var fonts: layout.Fonts = .{};
+    var fonts: fonts_mod.Fonts = .{};
     _ = try fonts.add(inter_medium);
     var cache: cache_mod.GlyphCache = try .init(testing.allocator, .{});
     defer cache.deinit();
@@ -148,7 +151,7 @@ test "text: a 78 px face draws at 5x (the glyph cache's box limit)" {
     try testing.expect(@as(f32, @floatFromInt(g.h)) > px_size * 0.6);
 }
 
-fn drawTextGolden(l: *draw.List, fonts: *const layout.Fonts) !void {
+fn drawTextGolden(l: *draw.List, fonts: *const fonts_mod.Fonts) !void {
     l.reset();
     try l.box(.{ .x = 0, .y = 0, .w = 200, .h = 84 }, .{ .fill = Color.hex(0x1b1b21) }, null);
     try textScene(l, fonts, "12:34");
@@ -184,14 +187,14 @@ var fuzz_font: [inter_medium.len]u8 = undefined;
 /// Everything the parser does with a font: open it, map characters, outline and rasterise
 /// glyphs, kern, measure. Must never crash, whatever the bytes.
 fn exercise(data: []const u8, extra_glyphs: []const u16) void {
-    var fonts: layout.Fonts = .{};
+    var fonts: fonts_mod.Fonts = .{};
     _ = fonts.add(data) catch return;
     const face = fonts.get(0);
     const f = &face.font;
     var acc: [66 * 64]f32 = undefined;
     var mask: [64 * 64]f32 = undefined;
     const sample = "AVaW0123456789…é€ €";
-    var chars: layout.Chars = .{ .bytes = sample };
+    var chars: chars_mod.Chars = .{ .bytes = sample };
     var prev: u16 = 0;
     while (chars.next()) |ch| {
         const id = f.glyphIndex(ch.code);
@@ -285,7 +288,7 @@ test "fuzz: TrueType parser (zig build test --fuzz)" {
 
 test "text: ink boxes a symbol by what shows, below the middle of the line box" {
     const fonts = try testFonts();
-    const style: layout.Style = .{ .size = 100 };
+    const style: face_mod.Style = .{ .size = 100 };
     const face = fonts.get(0);
     // "=" sits on the maths axis: its ink is above the baseline and its middle lower than the
     // middle of the line box (ascender to descender) that labels are usually centred by.
@@ -311,7 +314,7 @@ test "helpers paint the same pixels as one thread: cold, warm, clipped, with too
     const w = 1100;
     const h = 700;
     const os = @import("os");
-    var fonts: layout.Fonts = .{};
+    var fonts: fonts_mod.Fonts = .{};
     _ = try fonts.add(@embedFile("inter_medium"));
     const varied = try fonts.addVariable(@embedFile("inter_variable"), &.{.wght(430)});
     const want = try t.allocator.alloc(u32, w * h);
@@ -396,7 +399,7 @@ test "helpers paint the same pixels as one thread: cold, warm, clipped, with too
 }
 
 test "drawKnown draws only what the cache has, and leaves it as it was" {
-    var fonts: layout.Fonts = .{};
+    var fonts: fonts_mod.Fonts = .{};
     _ = try fonts.add(@embedFile("inter_medium"));
     var cache: cache_mod.GlyphCache = try .init(testing.allocator, .{});
     defer cache.deinit();

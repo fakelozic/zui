@@ -23,7 +23,7 @@ const draw = @import("draw");
 const surface = @import("surface");
 const input = @import("input");
 const ui = @import("ui");
-const run = @import("root.zig");
+const translate_mod = @import("translate.zig");
 
 const menu = ui.menu;
 const Place = surface.popup.Place;
@@ -162,8 +162,8 @@ pub const Popups = struct {
                 }
                 if (f.entered or f.moved) o.pointer(f.x + from[0], f.y + from[1], at);
                 if (f.scroll.any()) for (q.sheets) |one| if (one) |s| if (s.popup.surface.id == f.target()) {
-                    var buf: [run.max_events]ui.Event = undefined;
-                    for (run.translate(ev, f.target(), &buf)) |e| switch (e) {
+                    var buf: [translate_mod.max_events]ui.Event = undefined;
+                    for (translate_mod.translate(ev, f.target(), &buf)) |e| switch (e) {
                         .scroll => {
                             _ = s.ui.inputAt(.{ .pointer_move = .{ .x = f.x, .y = f.y } }, at);
                             _ = s.ui.inputAt(e, at);
@@ -173,8 +173,8 @@ pub const Popups = struct {
                 };
             },
             .key => |*k| {
-                var buf: [run.max_events]ui.Event = undefined;
-                const got = run.translate(ev, k.surface, &buf);
+                var buf: [translate_mod.max_events]ui.Event = undefined;
+                const got = translate_mod.translate(ev, k.surface, &buf);
                 if (got.len > 0) o.key(got[0].key, at);
                 if (k.down() and k.key != .space and !k.mods.ctrl and !k.mods.alt and !k.mods.super) o.typed(k.text(), at);
             },
