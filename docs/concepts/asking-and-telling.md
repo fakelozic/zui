@@ -8,6 +8,7 @@ delete all of them, and start a backup.
 | something was done, and can be taken back | `zui.parts.toast` with "Undo" | ready part |
 | something can't be taken back | `zui.parts.dialog` | ready part |
 | something takes a while | `ui.progressBar` | brick |
+| the window is to close, and something would be lost | `.may_close` in `zui.run` | |
 | a window has a few pages | `ui.tabs` | brick |
 | something of your own over the window | `ui.modal`, `ui.layer`, `Flex.surface` | bricks |
 
@@ -40,6 +41,7 @@ pub fn view(ui: *zui.Ui, s: *State) void {
             s.said.hide(ui);
         },
     };
+    if (s.leaving) stopAndClose(ui, s);
 }
 
 fn notes(ui: *zui.Ui, s: *State) void {
@@ -91,17 +93,42 @@ it at once and offer that. `Toast` is the window's one message: `say` copies the
 - The title is the whole question: "Delete 3 files?". People read the title and the buttons, and often nothing else.
 - Buttons whose words are too long to stand side by side go one above the other.
 
+## Before the window closes
+
+With `.may_close` in `zui.run` a window asks the app first, whoever wants it closed: the desktop, the bar, or the view. Say no only while something would be lost.
+
+<!-- snippet: examples/notes/main.zig#close -->
+```zig
+/// Not while a backup runs: `view` asks then, and closes the window itself.
+fn mayClose(s: *State) bool {
+    s.leaving = s.began != null;
+    return !s.leaving;
+}
+
+fn stopAndClose(ui: *zui.Ui, s: *State) void {
+    const over = if (seconds(ui, s)) |gone| gone >= 8 else true;
+    switch (if (over) .yes else parts.dialog(ui, "Stop the backup?", .{ .words = "What was copied so far is kept.", .yes = "Stop and close", .no = "Go on" })) {
+        .none => return,
+        .no => {},
+        .yes => {
+            s.began = null;
+            ui.askWindow(.close);
+        },
+    }
+    s.leaving = false;
+}
+```
+
 ## How far something is
 
 <!-- snippet: examples/notes/main.zig#backup -->
 ```zig
 fn backup(ui: *zui.Ui, s: *State) void {
-    const began = s.began orelse {
+    const gone = seconds(ui, s) orelse {
         ui.paragraph("Last backup: yesterday.", .{});
         if (ui.button("Back up now", .{ .kind = .primary })) s.began = ui.eventTime();
         return;
     };
-    const gone = @as(f32, @floatFromInt(ui.time() -| began)) / std.time.ns_per_s;
     if (gone < 2) {
         ui.label("Looking for what is new…", .{});
         return ui.progressBar("Backup", null, .{});

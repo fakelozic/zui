@@ -147,6 +147,46 @@ test "the counter runs on the scripted compositor and draws its button" {
     try testing.expectEqual(@as(usize, 0), comp.problem_count);
 }
 
+/// A page with something on it that isn't saved.
+const Unsaved = struct { saved: bool = false, asked: u32 = 0, asking: bool = false, told: u32 = 0 };
+
+fn mayClose(s: *Unsaved) bool {
+    s.asked += 1;
+    s.asking = !s.saved;
+    return s.saved;
+}
+
+fn unsavedView(u: *ui.Ui, s: *Unsaved) void {
+    u.label("{s}", .{if (s.asking) "Not saved" else "Words"});
+    if (!s.asking) return;
+    // As a person would, after reading it.
+    s.told += 1;
+    s.saved = true;
+    u.askWindow(.close);
+}
+
+test "a window with something unsaved stays open when it is to close, says so, and closes when the view asks again" {
+    const gpa = testing.allocator;
+    var comp: Compositor = .{ .close_after_frames = 1, .watchdog_ns = 10 * std.time.ns_per_s };
+    var display: surface.Display = undefined;
+    const conn = try comp.start();
+    display.initConn(conn) catch |err| {
+        comp.join() catch {};
+        return err;
+    };
+    var state: Unsaved = .{};
+    {
+        errdefer {
+            display.deinit();
+            comp.join() catch {};
+        }
+        try run.runOn(gpa, &display, Unsaved, &state, .{ .size = .{ 240, 140 }, .view = unsavedView, .may_close = mayClose }, &ui.Theme.dark);
+    }
+    display.deinit();
+    try comp.join();
+    try testing.expectEqual(Unsaved{ .saved = true, .asked = 2, .asking = false, .told = 1 }, state);
+}
+
 test "the counter settles after a resize and drains a burst of clicks before sleeping" {
     const gpa = testing.allocator;
     var comp: Compositor = .{ .watchdog_ns = 10 * std.time.ns_per_s };

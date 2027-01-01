@@ -23,6 +23,8 @@ pub const State = struct {
     said: parts.Toast = .{},
     /// When the backup began, and whether it still looks for what is new.
     began: ?u64 = null,
+    /// The window was to close during it.
+    leaving: bool = false,
 };
 
 /// Opens the window; returns when it is closed.
@@ -35,6 +37,7 @@ pub fn main(init: std.process.Init) !void {
         .min_size = .{ 320, 300 },
         .bar = parts.windowBar,
         .view = view,
+        .may_close = mayClose,
     });
 }
 
@@ -66,6 +69,7 @@ pub fn view(ui: *zui.Ui, s: *State) void {
             s.said.hide(ui);
         },
     };
+    if (s.leaving) stopAndClose(ui, s);
 }
 
 fn notes(ui: *zui.Ui, s: *State) void {
@@ -89,14 +93,39 @@ fn notes(ui: *zui.Ui, s: *State) void {
 }
 // end-snippet
 
+/// How long the backup has been going on.
+fn seconds(ui: *const zui.Ui, s: *const State) ?f32 {
+    return @as(f32, @floatFromInt(ui.time() -| (s.began orelse return null))) / std.time.ns_per_s;
+}
+
+// snippet: close
+/// Not while a backup runs: `view` asks then, and closes the window itself.
+fn mayClose(s: *State) bool {
+    s.leaving = s.began != null;
+    return !s.leaving;
+}
+
+fn stopAndClose(ui: *zui.Ui, s: *State) void {
+    const over = if (seconds(ui, s)) |gone| gone >= 8 else true;
+    switch (if (over) .yes else parts.dialog(ui, "Stop the backup?", .{ .words = "What was copied so far is kept.", .yes = "Stop and close", .no = "Go on" })) {
+        .none => return,
+        .no => {},
+        .yes => {
+            s.began = null;
+            ui.askWindow(.close);
+        },
+    }
+    s.leaving = false;
+}
+// end-snippet
+
 // snippet: backup
 fn backup(ui: *zui.Ui, s: *State) void {
-    const began = s.began orelse {
+    const gone = seconds(ui, s) orelse {
         ui.paragraph("Last backup: yesterday.", .{});
         if (ui.button("Back up now", .{ .kind = .primary })) s.began = ui.eventTime();
         return;
     };
-    const gone = @as(f32, @floatFromInt(ui.time() -| began)) / std.time.ns_per_s;
     if (gone < 2) {
         ui.label("Looking for what is new…", .{});
         return ui.progressBar("Backup", null, .{});
@@ -125,6 +154,31 @@ fn deleteFirst(h: *Harness) void {
     h.move(430, 103);
     h.press(430, 103);
     h.release(430, 103);
+}
+
+test "the window asks before it closes in the middle of a backup, and only then" {
+    var h: Harness = undefined;
+    try h.init(testing.allocator, .{ .size = .{ 480, 400 } });
+    defer h.deinit();
+    var s: State = .{};
+    try testing.expect(mayClose(&s));
+    s.began = h.now;
+    for ([_][]const u8{ "Go on", "Stop and close" }, [_]bool{ false, true }) |answer, closes| {
+        try testing.expect(!mayClose(&s));
+        try h.calm(view, &s);
+        h.advance(400 * ms);
+        try h.click(answer);
+        _ = try h.frame(view, &s);
+        try testing.expectEqual(closes, h.ui.takeWindowAsk() != null);
+        try testing.expectEqual(closes, mayClose(&s));
+        s.leaving = false;
+    }
+    // Done meanwhile: nothing to ask.
+    s.began = h.now;
+    try testing.expect(!mayClose(&s));
+    h.advance(9000 * ms);
+    _ = try h.frame(view, &s);
+    try testing.expect(h.ui.takeWindowAsk() != null and mayClose(&s));
 }
 
 test "a note is gone at once and comes back with Undo; all of them only after the question" {

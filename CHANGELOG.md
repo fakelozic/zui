@@ -11,6 +11,8 @@ After the preview v0.0.1 comes 0.5.0.
   the next picture as before. Tested on KWin, Mutter and ryo-cage with an NVIDIA card, not yet on AMD's or Intel's.
   For an app with a loop of its own: `Surface.lend`, `show` and `takeBack`, `Toplevel.show`, `surface.dmabuf`.
   **Migration** — for users of `zui.gpu`: a large picture crosses in tiles, so `Maker.make` may also say `.more`, and a painter and its apps have to be of the same version.
+  For tests: `surface.testing.Compositor.card` is a card of its own now, `.{}` instead of `true`.
+- **A window can stay open when it is to close:** `.may_close` in `zui.run` is asked first, for an app with something that isn't saved.
 - **A corner inside a corner has the same space all the way round.** A menu and its lit row, a segmented control and its choice, a control and its focus ring.
   New for your own: `draw.corner.inside` and `draw.corner.around`. Only for circles is the inner radius "the outer one less the gap", as it was here for
   every curve. For this, menus and dialogs are rounder (`Menu.radius` 18, was 11), and so are the track of a segmented control and the focus ring.

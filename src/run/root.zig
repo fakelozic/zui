@@ -60,6 +60,9 @@ pub fn Options(comptime State: type) type {
         frame: ?Frame = null,
         /// Draws the screen from the app's state. Called once per build; it must not block.
         view: *const fn (*ui.Ui, *State) void,
+        /// Asked each time the window is to close, whoever wants it: the desktop, its bar, or the view (`Ui.askWindow(.close)`). False keeps
+        /// it open, and the view is called to say why, such as that something isn't saved. Null: it closes.
+        may_close: ?*const fn (*State) bool = null,
         /// The look. Null follows the desktop, also while the app runs: dark or light, and more contrast. `ZUI_THEME`
         /// (`light` or `dark`) and `ZUI_CONTRAST` (`more` or `normal`) in the environment say otherwise.
         theme: ?*const ui.Theme = null,
@@ -248,6 +251,8 @@ pub fn Runner(comptime State: type) type {
         shown_by_card: bool = false,
         state: *State,
         view: *const fn (*ui.Ui, *State) void,
+        /// `Options.may_close`.
+        may_close: ?*const fn (*State) bool,
         /// The desktop's look, its place in the loop, and what of it doesn't count: `follow`.
         desk: ?struct { it: *Follow, slot: ?usize = null, wish: Wish } = null,
         /// The window was asked to close.
@@ -277,6 +282,7 @@ pub fn Runner(comptime State: type) type {
                 .smaller = .{ .gpa = gpa },
                 .state = state,
                 .view = options.view,
+                .may_close = options.may_close,
                 .bar = options.bar,
                 .own = options.bar != null or options.frame != null,
                 .title = options.title,
@@ -377,8 +383,13 @@ pub fn Runner(comptime State: type) type {
                 .menu => |at| try w.showMenu(r.seat.id, serial, @intFromFloat(at[0]), @intFromFloat(at[1])),
                 .minimize => try w.minimize(),
                 .maximize => try w.setMaximized(!w.states.maximized),
-                .close => r.closing = true,
+                .close => r.close(),
             }
+        }
+
+        fn close(r: *Self) void {
+            if (r.may_close) |may| if (!may(r.state)) return r.ui.refresh();
+            r.closing = true;
         }
 
         /// The edges resize before anything in the window hears of the press. True: this was one.
@@ -404,7 +415,7 @@ pub fn Runner(comptime State: type) type {
         pub fn handle(r: *Self, m: wl.Message) !void {
             _ = try r.display.handle(m);
             if (try r.window.handle(m)) |ev| switch (ev) {
-                .close => r.closing = true,
+                .close => r.close(),
                 else => {},
             };
             if (r.card) |c| try c.way.handle(c.it, m);

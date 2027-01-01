@@ -88,7 +88,7 @@ const Bench = struct {
 };
 
 fn scrolling(scale: u32, releases: surface.testing.Releases, size: [2]u32, kwin: bool) !void {
-    var b: Bench = .{ .comp = .{ .kwin = kwin, .card = true, .offer_subsurfaces = true, .screens = std.testing.allocator, .fractional_scale = scale, .releases = releases, .watchdog_ns = null } };
+    var b: Bench = .{ .comp = .{ .kwin = kwin, .card = .{}, .offer_subsurfaces = true, .screens = std.testing.allocator, .fractional_scale = scale, .releases = releases, .watchdog_ns = null } };
     try b.start(size);
     // Small steps, back and forth over where strips meet, far jumps, and both ends.
     for ([_]f64{ 0, 1, 3, 102, 103, 128, 257, 256, 119, 5000, 5150, 5090, 12_345_678, 1e9, 1e9 - 1, 7 }, 0..) |top, i| {
@@ -126,7 +126,7 @@ test "strips look like one picture in windows of odd sizes" {
 }
 
 test "another size, one picture of the whole window, and back" {
-    var b: Bench = .{ .comp = .{ .card = true, .offer_subsurfaces = true, .screens = std.testing.allocator, .fractional_scale = 150, .watchdog_ns = null } };
+    var b: Bench = .{ .comp = .{ .card = .{}, .offer_subsurfaces = true, .screens = std.testing.allocator, .fractional_scale = 150, .watchdog_ns = null } };
     try b.start(.{ 300, 420 });
     try b.show(500);
     try b.check();
@@ -153,7 +153,7 @@ test "another size, one picture of the whole window, and back" {
 }
 
 test "without a card or subsurfaces, or scaled by the desktop, the window is drawn as always" {
-    for ([_]Compositor{ .{}, .{ .offer_subsurfaces = true }, .{ .card = true, .offer_subsurfaces = true, .offer_fractional = false }, .{ .card = true, .offer_subsurfaces = true, .fractional_scale = 480 }, .{ .card = true, .offer_subsurfaces = true, .fractional_scale = 198 } }) |comp| {
+    for ([_]Compositor{ .{}, .{ .offer_subsurfaces = true }, .{ .card = .{}, .offer_subsurfaces = true, .offer_fractional = false }, .{ .card = true, .offer_subsurfaces = true, .fractional_scale = 480 }, .{ .card = true, .offer_subsurfaces = true, .fractional_scale = 198 } }) |comp| {
         var b: Bench = .{ .comp = comp };
         try b.start(.{ 300, 420 });
         try b.show(100);
@@ -163,7 +163,7 @@ test "without a card or subsurfaces, or scaled by the desktop, the window is dra
 }
 
 test "a small step of a scroll sends no picture at all" {
-    var b: Bench = .{ .comp = .{ .card = true, .offer_subsurfaces = true, .screens = std.testing.allocator, .watchdog_ns = null } };
+    var b: Bench = .{ .comp = .{ .card = .{}, .offer_subsurfaces = true, .screens = std.testing.allocator, .watchdog_ns = null } };
     try b.start(.{ 300, 420 });
     try b.show(1000);
     var before: u32 = 0;
@@ -177,7 +177,7 @@ test "a small step of a scroll sends no picture at all" {
 }
 
 test "a turn of the wheel runs to its end, and then the row under the pointer lights up" {
-    var b: Bench = .{ .comp = .{ .card = true, .offer_subsurfaces = true, .screens = std.testing.allocator } };
+    var b: Bench = .{ .comp = .{ .card = .{}, .offer_subsurfaces = true, .screens = std.testing.allocator } };
     try b.start(.{ 300, 420 });
     try b.show(0);
     var turn: zui.input.Frame = .{ .surface = b.window.surface.id, .x = 50, .y = 100, .moved = true };
