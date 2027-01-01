@@ -1264,7 +1264,10 @@ test "a late frame callback makes the window unseen once, and its arrival seen a
     const unseen = t.surface.check(asked + root.surface.unseen_ns) orelse return error.NoEvent;
     try testing.expect(!unseen.visible);
     try testing.expect(!t.visible());
-    try testing.expect(t.surface.check(asked + 10 * root.surface.unseen_ns) == null);
+    // Later it also rests, and then there is nothing more to wake for.
+    try testing.expect(t.surface.check(asked + root.surface.unseen_ns + 1) == null);
+    try testing.expect(t.surface.check(t.surface.deadline().?).? == .resting);
+    try testing.expect(t.surface.check(asked + 100 * root.surface.unseen_ns) == null);
     try testing.expect(t.surface.deadline() == null);
 
     try h.send(Compositor.sendFrames, .{@as(u32, 0)});
@@ -1648,20 +1651,20 @@ test "a hidden window's spare buffer goes after the delay, and no pixel is wrong
             try testing.expectEqual(@as(?u64, due), s.deadline());
             _ = s.check(due - 1);
             try testing.expect(s.pool.reclaimable());
-            _ = s.check(due);
-            // Done, and not asked for again: the loop sleeps with no timeout.
+            try testing.expect(s.check(due).? == .resting);
+            // Done and said, and not asked for again: the loop sleeps with no timeout.
             try testing.expect(!s.pool.reclaimable() and s.deadline() == null);
             const spare = 1 - s.pool.last_shown.?;
             try testing.expect(s.pool.age.fresh[spare] and !s.pool.age.fresh[1 - spare]);
             try pic.expectShown(&h);
             try pic.hide(&h, false);
             try pic.expectShown(&h);
+            try testing.expectEqualSlices(u32, pic.want, s.pool.pixels(spare));
 
-            // The first frame back is whole, as the compositor holds the other buffer. The next
-            // ones are small again.
-            for ([_]bool{ true, false, false }) |whole| {
+            // Coming back, the picture on the screen was copied into it: the first frame is as small as any other.
+            for (0..3) |_| {
                 const f = try pic.begin();
-                try testing.expectEqual(whole, f.redraw.area() == @as(u64, size[0]) * size[1]);
+                try testing.expect(f.redraw.area() < @as(u64, size[0]) * size[1] / 4);
                 try pic.paint();
                 _ = try h.pump(&pic.t);
                 try pic.expectShown(&h);
@@ -1682,8 +1685,9 @@ test "where the compositor releases at once, the second buffer is never drawn an
     const s = &pic.t.surface;
     try testing.expect(s.pool.age.fresh[1 - s.pool.last_shown.?]);
     try pic.hide(&h, true);
+    // The app hears that it rests all the same, once.
+    try testing.expect(s.check(s.deadline().?).? == .resting);
     try testing.expect(s.deadline() == null);
-    _ = s.check(s.hidden_since.? + five);
     try pic.hide(&h, false);
     // The last buffer shown is free, but kept: the frame back is as small as any other.
     const f = try pic.begin();
@@ -1781,17 +1785,17 @@ test "a reclaim leaves busy and handed-out buffers alone, and takes a late relea
     defer pic.deinit();
     const s = &pic.t.surface;
     const first = 1 - s.pool.last_shown.?;
-    // Both are with the compositor: nothing to do, and nothing to wake for.
+    // Both are with the compositor: nothing to give back yet.
     try pic.hide(&h, true);
     const late = s.hidden_since.? + 3 * five;
+    try testing.expect(s.check(late).? == .resting);
     try testing.expect(s.deadline() == null);
-    _ = s.check(late);
     try testing.expect(!s.pool.age.fresh[first]);
     // Released after the delay: due at once, done once.
     try h.send(Compositor.release, .{s.pool.buffers[first].id});
     _ = try h.pump(&pic.t);
     try testing.expect(s.deadline().? <= late);
-    _ = s.check(late);
+    try testing.expect(s.check(late) == null);
     try testing.expect(s.pool.age.fresh[first] and s.deadline() == null);
     try pic.expectShown(&h);
     try pic.hide(&h, false);
@@ -1804,8 +1808,8 @@ test "a reclaim leaves busy and handed-out buffers alone, and takes a late relea
     const f = try pic.begin();
     @memcpy(f.pixels, pic.want);
     try pic.hide(&h, true);
+    try testing.expect(s.check(os.sys.monoNs() + 10 * five).? == .resting);
     try testing.expect(s.deadline() == null);
-    _ = s.check(os.sys.monoNs() + 10 * five);
     try testing.expectEqualSlices(u32, pic.want, f.pixels);
     // Shown while hidden, it starts the delay again.
     const before = os.sys.monoNs();
@@ -1815,12 +1819,12 @@ test "a reclaim leaves busy and handed-out buffers alone, and takes a late relea
     try h.expectNoProblems();
 }
 
-test "by default a hidden window keeps its buffers and sets no deadline" {
+test "a hidden window told to keep its buffers does, and sets no deadline" {
     var h: Harness = .{};
     try h.start();
     defer h.finish() catch {};
     var pic: Picture = undefined;
-    try pic.init(&h, .{ 101, 67 }, .{});
+    try pic.init(&h, .{ 101, 67 }, .{ .reclaim_hidden_ns = null });
     defer pic.deinit();
     const s = &pic.t.surface;
     try pic.hide(&h, true);
@@ -1874,7 +1878,7 @@ test "a loop that checks before it wakes on the deadline sleeps once callbacks s
     try h.start();
     defer h.finish() catch {};
     var t: Toplevel = undefined;
-    try t.init(&h.display, .{ .size = .{ 24, 16 } });
+    try t.init(&h.display, .{ .size = .{ 24, 16 }, .surface = .{ .reclaim_hidden_ns = null } });
     defer t.deinit();
     const App = struct {
         display: *Display,

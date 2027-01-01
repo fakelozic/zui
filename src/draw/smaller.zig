@@ -40,6 +40,11 @@ pub const Smaller = struct {
         s.* = undefined;
     }
 
+    /// Lets go of every picture, for a window nobody sees: each is made again when it is drawn.
+    pub fn clear(s: *Smaller) void {
+        while (s.kept.items.len > 0) s.drop(s.kept.items.len - 1);
+    }
+
     /// `image` at the size of `dest`, if it is kept. Changes nothing: several threads may ask at once.
     pub fn look(s: *const Smaller, image: Image, dest: DeviceRect) ?Image {
         const key = keyOf(image, dest) orelse return null;
@@ -226,6 +231,21 @@ test "a picture is made at its second redraw, once, and goes when it is long uns
     for (0..Smaller.rounds + 1) |_| replay.replayAll(&c, &list, .{ .smaller = &s });
     try testing.expectEqual(0, s.kept.items.len);
     try testing.expectEqual(0, s.bytes);
+}
+
+test "a window nobody sees lets go of all of them, and makes them again" {
+    var pixels: [64 * 64]u32 = @splat(0xff336699);
+    var s: Smaller = .{ .gpa = testing.allocator };
+    defer s.deinit();
+    var l: list_mod.List = .init(testing.allocator);
+    defer l.deinit();
+    try l.image(.{ .rect = .{ .x = 0, .y = 0, .w = 20, .h = 20 }, .image = .{ .pixels = &pixels, .width = 64, .height = 64, .id = 1 } });
+    for (0..2) |_| {
+        for (0..2) |_| s.prepare(&l, .whole(40, 40), .one, &.{.whole(40, 40)});
+        try testing.expectEqual(20 * 20 * 4, s.bytes);
+        s.clear();
+        try testing.expect(s.bytes == 0 and s.kept.items.len == 0);
+    }
 }
 
 test "more pictures than there is room for: the oldest go, the ones on screen stay, and nothing leaks" {

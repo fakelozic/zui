@@ -372,35 +372,32 @@ answers no callbacks at all: how many sizes a compositing KWin sends per callbac
 holds a callback back until the resize's commit (which would make each size wait the full second),
 is not measured. Try it on a real KWin desktop before turning it on.
 
-### Giving back a hidden window's memory (experimental)
+### A hidden window gives memory back
 
-A window keeps both its buffers while hidden. `Options.reclaim_hidden_ns` (`.reclaim_hidden_ns`
-in `zui.run`) gives back the memory of the spare ones once the window has been hidden that long:
-suspended (minimised, another workspace), or its callbacks stopped. It runs in `check`, so an app
-that calls `check` and passes `deadline()` to its loop needs nothing more; with it off (null, the
-default) neither does anything new.
+A window has two pictures where the compositor keeps the one it shows (KWin). Hidden for five seconds (minimised, on another
+workspace, or its callbacks stopped), it gives the memory of the spare one back: half of what it holds in pictures.
+`Options.reclaim_hidden_ns` (`.reclaim_hidden_ns` in `zui.run`) says after how long, and null never. It runs in `check`, so an app that
+calls `check` and passes `deadline()` to its loop needs nothing more.
 
-- Only a buffer the compositor has released, that isn't the last one shown and isn't handed out
-  by `begin`, goes. Only pages wholly inside it go (the kernel's page size, not the target's
-  smallest), since two buffers can share one. The file keeps its size and the compositor is told
-  nothing.
-- That buffer is marked fresh first, so its next frame is drawn whole; a refusal from the kernel
-  costs a whole redraw, never a wrong pixel.
-- Coming back before the delay cancels it. A frame drawn while hidden starts the delay again, and
-  a buffer released after the delay is given back as it comes. With nothing to give back the
-  surface sets no deadline, so a hidden window sleeps.
+- Only a buffer the compositor has released goes, that isn't the last one shown and isn't handed out by `begin`. Only pages wholly
+  inside it go, as two buffers can share one.
+- `check` then says `Event.resting`, once for each time it is hidden. It is the moment to let go of what is quickly made again. `zui.run`
+  drops the pictures it keeps small (`draw.Smaller`, up to 8 MB).
+- Coming back sooner cancels it. A frame drawn while hidden starts the time again. Once it rests, a hidden window sleeps without a
+  timeout.
+- Coming back later, the picture on the screen is copied into the spare one before anything is drawn. The first change is then
+  painted as small as it is, however much is in the window.
 
-On virtual KWin 6.8.4 (minimise through the window, restore through a KWin script, 100 times each),
-a 1001×701 window went from 5,484 to 2,748 KiB of shared memory and a 1200×700 one from 6,564 to
-3,288 KiB, with one loop pass while hidden and no picture wrong. The first frame back was drawn
-whole, in at most 5.6 ms (ReleaseSafe, a plain scene of boxes); the next took 0.03 ms. Mutter
-releases each buffer at once, so zui draws every frame into the same one and the second is never
-touched: there is nothing to give back.
+In a private KWin 6.8.4 with the graphics card, a window full of text, ReleaseSafe, 2027-01-01. Lower is better in every column; the
+time is from the message that the window is seen again to the picture with its first change handed over, the middle of 20 rounds:
 
-The price is that first frame. At 2880×1800 a whole repaint took 5.84 ms without text in the
-Ghostty study, close to a 144 Hz refresh, so keep the delay at some seconds (5 is a start) and leave
-it off for windows that are shown and hidden often. Not yet measured: a real desktop's task-bar
-previews and Alt+Tab, fractional scale, and windows full of text.
+| Window | Memory of the app, open | Hidden | First picture back, all painted again | Copied (now) |
+|---|---|---|---|---|
+| 1920 × 1080 | 17.4 MB | 9.6 MB | 5.2 ms | 3.6 ms |
+| 3840 × 2160 | 64.8 MB | 33.4 MB | 15.5 ms | 8.9 ms |
+
+The old picture is on the screen until then, so nothing is black or empty. Mutter and ryo-cage give each buffer back at once, so there zui draws
+every frame into the same one, and the second is never touched: nothing to give back, and nothing to copy.
 
 ### Coming back to a hidden window, and what to look into
 
@@ -413,21 +410,17 @@ it, another workspace):
   (`r.window.states.suspended` in `update`), and a surface's frames wait for callbacks, which stop
   while nobody can see it. The configure that shows the window again is answered at once, so stale
   content (an animation's last frame, a clock's old second) shows only until that commit.
-- **Nothing is reloaded.** Fonts, the glyph cache, both buffers (unless `reclaim_hidden_ns` gave
-  one back) and the app's state stay in memory. A changed frame copies only its damage.
+- **Nothing is reloaded.** Fonts, the glyph cache, both buffers (after five seconds one,
+  `reclaim_hidden_ns`) and the app's state stay in memory. A changed frame copies only its damage.
 - **Focus is not visibility.** A window beside the focused one is still seen and keeps animating.
   Pause on `suspended` or the unseen rule (`window.visible()`), never on losing `activated`.
 - **Apps outside `zui.run` do this themselves.** lull's window handles `suspended` in its own loop
   (`setVisible`) because it predates `zui.run`. An app moved onto `zui.run` gets it for free
   (see [porting](../porting.md)).
 
-Ideas noted on 2026-12-20, none measured or built yet:
+Ideas noted on 2026-12-20:
 
-1. **Measure show-to-first-frame on a real KWin desktop.** Minimise and restore, Alt+Tab, switch
-   workspace. Record the time from the configure that shows the window to its next present, with
-   `reclaim_hidden_ns` off and on, at 1× and a fractional scale, for a window full of text. This
-   says whether anything below is worth doing. It fits M3 step 2 in
-   [NEXT_PLAN.md](../../NEXT_PLAN.md).
+1. ~~Measure how long the first picture back takes.~~ Done: the table above. Not yet measured on a fractional scale.
 2. **Memory pushed out while idle.** Under memory pressure, Linux may move an idle app's pages to
    swap (Fedora compresses them into zram). The first frame back then waits for the glyph cache,
    the fonts and the buffers to come back. Measure under pressure first (a memory-limited cgroup

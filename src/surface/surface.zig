@@ -20,11 +20,10 @@
 //! after `unseen_ns`, the surface counts as unseen (lull: the compositor stops frame callbacks for
 //! a window nobody can see) and says so once; the callback's arrival makes it seen again.
 //!
-//! Two opt-in options change what happens at the edges of that, both off until a real KWin has shown
-//! they pay (docs/concepts/surfaces.md): `Options.pace_resize` lets the sizes of an interactive
-//! resize wait for the callback too, and `Options.reclaim_hidden_ns` gives back the spare buffers'
-//! memory once the surface has been hidden that long. Both run on `deadline` and `check`, which an
-//! app calls anyway.
+//! Two options change what happens at the edges of that (docs/concepts/surfaces.md): `Options.reclaim_hidden_ns`
+//! gives back the spare buffers' memory once the surface has been hidden some seconds, and `Options.pace_resize`, off
+//! until a real KWin has shown that it pays, lets the sizes of an interactive resize wait for the callback too. Both
+//! run on `deadline` and `check`, which an app calls anyway.
 //!
 //! **Damage.** Logical pixels in, device pixels out: damage is in buffer (device) pixels, as
 //! `damage_buffer` takes it. A resize or a scale change damages everything. With several buffers,
@@ -82,6 +81,9 @@ pub const Event = union(enum) {
     /// callbacks stopped). Stop animating while unseen. A toplevel's suspended state comes with
     /// its `configure` instead: see `Toplevel.visible`.
     visible: bool,
+    /// Hidden for `Options.reclaim_hidden_ns`, and its spare buffers' memory was just given back. Let go of what is quickly
+    /// made again. Said once each time it is hidden; `visible` or a `configure` says it is back.
+    resting,
     /// The person asked to close the window (`xdg_toplevel.close`).
     close,
     /// The compositor took the surface away for good (`zwlr_layer_surface_v1.closed`). Destroy
@@ -121,13 +123,12 @@ pub const Options = struct {
     /// nothing; on, a size can show up to one refresh later. Whether it saves anything depends on
     /// how many sizes the compositor sends per refresh, which isn't measured on a real KWin.
     pace_resize: bool = false,
-    /// Experimental, off (null) by default. Once the surface has been hidden this long (suspended,
-    /// or its frame callbacks stopped; a frame drawn meanwhile starts the time again), `check`
-    /// gives back the memory of the buffers nobody needs (`shm.Pool.reclaim`): half of a hidden
-    /// window's pixels with two buffers. The price is the first frame after it comes back, drawn
-    /// whole when the compositor holds the other buffer (KWin). Keep it at some seconds, so
-    /// switching workspaces back and forth costs nothing; `std.time.ns_per_s * 5` is a start.
-    reclaim_hidden_ns: ?u64 = null,
+    /// Once the surface has been hidden this long (suspended, or its frame callbacks stopped; a frame
+    /// drawn meanwhile starts the time again), `check` gives back the memory of the buffers nobody
+    /// needs (`shm.Pool.reclaim`), half of a hidden window's pixels with two buffers, and says
+    /// `Event.resting`. Coming back, the picture on the screen is copied into it, which takes 9 ms at 4K
+    /// (`shm.Pool.prepare`). Some seconds, so switching workspaces back and forth costs nothing. Null never does.
+    reclaim_hidden_ns: ?u64 = 5 * std.time.ns_per_s,
 
     /// Whether `buffers` is a number a surface can have.
     pub fn valid(o: Options) bool {
@@ -226,6 +227,8 @@ pub const Surface = struct {
     /// Since when it has been hidden, or last drawn while hidden (monotonic ns); null when it isn't
     /// hidden. See `Options.reclaim_hidden_ns`.
     hidden_since: ?u64 = null,
+    /// `Event.resting` was said for this time hidden.
+    rested: bool = false,
     /// The viewport destination last sent, or the buffer scale last sent without a viewport.
     sent_destination: [2]u32 = .{ 0, 0 },
     sent_buffer_scale: u32 = 1,
@@ -331,10 +334,10 @@ pub const Surface = struct {
         }
         if (m.id == s.frame_callback and s.frame_callback != 0 and m.is(p.wl_callback)) {
             s.frame_callback = 0;
-            if (!s.wantsFrame()) s.pool.prepare();
+            if (!s.suspended and !s.wantsFrame()) s.pool.prepare();
             if (!s.seen) {
                 s.seen = true;
-                if (!s.suspended) s.hidden_since = null;
+                if (!s.suspended) s.hiddenSince(null);
                 return .{ .visible = true };
             }
             return .frame;
@@ -515,7 +518,13 @@ pub const Surface = struct {
     pub fn setSuspended(s: *Surface, on: bool) void {
         if (on == s.suspended) return;
         s.suspended = on;
-        if (!on) s.hidden_since = null else if (s.hidden_since == null) s.hidden_since = os.sys.monoNs();
+        if (on) {
+            if (s.hidden_since == null) s.hiddenSince(os.sys.monoNs());
+            return;
+        }
+        s.hiddenSince(null);
+        // The first picture back is then as small as what changed, also when the spare buffer was given back.
+        s.pool.prepare();
     }
 
     /// Whether drawing a frame now would be shown: configured, the compositor ready for one, and
@@ -601,7 +610,7 @@ pub const Surface = struct {
             s.frame_callback = callback;
             s.frame_asked = os.sys.monoNs();
         }
-        if (s.hidden_since != null) s.hidden_since = os.sys.monoNs();
+        if (s.hidden_since != null) s.hiddenSince(os.sys.monoNs());
         s.pool.shown(f.index, &s.changed(f.width, f.height));
         s.pool.markBusy(f.index);
         s.damage.clear();
@@ -665,13 +674,23 @@ pub const Surface = struct {
         var event: ?Event = null;
         if (s.unseenAt()) |at| if (now >= at) {
             s.seen = false;
-            if (s.hidden_since == null) s.hidden_since = now;
+            if (s.hidden_since == null) s.hiddenSince(now);
             event = .{ .visible = false };
         };
         if (s.reclaimAt()) |at| if (now >= at) {
             _ = s.pool.reclaim();
+            // One thing at a time: after `visible` it is said at the next check, which `deadline` asks for at once.
+            if (event == null and !s.rested) {
+                s.rested = true;
+                event = .resting;
+            }
         };
         return event;
+    }
+
+    fn hiddenSince(s: *Surface, at: ?u64) void {
+        s.hidden_since = at;
+        s.rested = false;
     }
 
     fn unseenAt(s: *const Surface) ?u64 {
@@ -679,12 +698,12 @@ pub const Surface = struct {
         return s.frame_asked + unseen_ns;
     }
 
-    /// Null also when there is nothing to give back: a hidden surface then sleeps with no timeout
-    /// until the compositor releases a buffer.
+    /// Null also once that was said and there is nothing to give back: a hidden surface then sleeps with no
+    /// timeout until the compositor releases a buffer.
     fn reclaimAt(s: *const Surface) ?u64 {
         const after = s.options.reclaim_hidden_ns orelse return null;
         const since = s.hidden_since orelse return null;
-        return if (s.pool.reclaimable()) since +| after else null;
+        return if (!s.rested or s.pool.reclaimable()) since +| after else null;
     }
 
     /// Sets the input region: only `rects` (logical surface pixels: x, y, w, h) take pointer and

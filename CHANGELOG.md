@@ -6,6 +6,10 @@ After the preview v0.0.1 comes 0.5.0.
 
 ## 0.5.0-dev (unreleased)
 
+- **Hidden windows give memory back.** Minimised or on another workspace for five seconds, a window keeps one picture instead of two on
+  KWin: 9.6 MB instead of 17.4 for full HD, 33 instead of 65 at 4K. Back again, its first change is painted as small as it is. `Event.resting`
+  says when to let go of more, and `draw.Smaller.clear` is new. **Migration** — a `switch` over every `surface.Event` has one more,
+  `.resting`. `reclaim_hidden_ns = null` keeps everything, as before.
 - **Large windows come in time at 120 Hz and more.** When a window is painted whole and that took too long, `zui.run` shares the next
   pictures between two or three threads, and goes back to one when it is quiet. See docs/concepts/drawing.md, "Several threads".
   New: `zui.runner.Sharing`, `Surface.beat`, `Output.refresh`, `os.Crew.ended`, `draw.replay_mod.giveBack`.

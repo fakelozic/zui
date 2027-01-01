@@ -87,9 +87,9 @@ pub fn Options(comptime State: type) type {
         /// Experimental: one frame per refresh while the window is being resized
         /// (`surface.Options.pace_resize`).
         pace_resize: bool = false,
-        /// Experimental: how long the window is hidden before its spare buffer's memory is given
-        /// back; null never does (`surface.Options.reclaim_hidden_ns`).
-        reclaim_hidden_ns: ?u64 = null,
+        /// How long the window is hidden before its spare buffer's memory is given back, and that of the pictures kept
+        /// small; null never does (`surface.Options.reclaim_hidden_ns`).
+        reclaim_hidden_ns: ?u64 = 5 * std.time.ns_per_s,
     };
 }
 
@@ -441,7 +441,7 @@ pub fn Runner(comptime State: type) type {
                     try r.chrome.markOpaque(&r.window, true);
                 }
             }
-            _ = r.window.surface.check(now);
+            if (r.window.surface.check(now)) |event| if (event == .resting) r.smaller.clear();
             const s = &r.window.surface;
             const size = r.window.size();
             const scale = s.wanted();
