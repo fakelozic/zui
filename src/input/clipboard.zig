@@ -25,7 +25,7 @@
 //! **Pictures** come and go as whole files, a PNG or a JPEG: what is in them is the app's business
 //! (`draw.png` reads the one kind). A screenshot has a few megabytes, so give `paste` room for them.
 //!
-//! **Not here:** the primary selection (middle-click paste).
+//! **The words picked last**, in any app, are beside it: `Clipboard.picked` (picked.zig), for pasting with the middle button.
 //!
 //! From ryos's tally (the paste that doesn't wait) and buzz (files). New here: sending without
 //! waiting, KDE's cut, and a pipe closed early by the other app, which used to end the program
@@ -35,13 +35,18 @@ const std = @import("std");
 const os = @import("os");
 const wl = @import("wl");
 
+const pipes = @import("pipes.zig");
+const Picked = @import("picked.zig").Picked;
+
 const p = wl.protocol;
 const sys = os.sys;
 const linux = std.os.linux;
+const Blob = pipes.Blob;
 
-/// How long the app we paste from may do nothing before the paste is given up. An app that reads what
-/// we copied may take its time: it only loses its place to another one, and only after this long.
-pub const patience_ns: u64 = 2 * std.time.ns_per_s;
+/// Another app's data on its way (pipes.zig).
+pub const Reading = pipes.Reading;
+/// See `pipes.patience_ns`.
+pub const patience_ns = pipes.patience_ns;
 
 /// The kinds of data known here.
 pub const Kind = enum(u3) {
@@ -73,7 +78,7 @@ pub const Kind = enum(u3) {
 const names = [_][]const []const u8{
     &.{"x-special/gnome-copied-files"},
     &.{"text/uri-list"},
-    &.{ "text/plain;charset=utf-8", "UTF8_STRING", "text/plain", "TEXT", "STRING" },
+    &@import("picked.zig").text_types,
     &.{"application/x-kde-cutselection"},
     &.{ "application/vnd.portal.filetransfer", "application/vnd.portal.files" },
     &.{"image/png"},
@@ -164,26 +169,6 @@ pub const Take = struct {
     move: bool = false,
 };
 
-/// Bytes on the clipboard: what the app copied may be replaced while another app still reads it.
-const Blob = struct {
-    users: u32 = 1,
-    bytes: []const u8,
-
-    fn make(gpa: std.mem.Allocator, bytes: []const u8) !*Blob {
-        const b = try gpa.create(Blob);
-        errdefer gpa.destroy(b);
-        b.* = .{ .bytes = try gpa.dupe(u8, bytes) };
-        return b;
-    }
-
-    fn drop(b: *Blob, gpa: std.mem.Allocator) void {
-        b.users -= 1;
-        if (b.users > 0) return;
-        gpa.free(b.bytes);
-        gpa.destroy(b);
-    }
-};
-
 /// What another app offers, and for each kind which of its MIME types (an index into `names`).
 const Offer = struct {
     id: u32 = 0,
@@ -218,19 +203,6 @@ const In = struct {
     dropped: bool = false,
 };
 
-/// One app reading what we copied.
-const Send = struct {
-    fd: sys.fd_t = -1,
-    blob: *Blob = undefined,
-    /// How much of it is written.
-    done: usize = 0,
-    /// When it last took something.
-    moved: u64 = 0,
-};
-/// The most reads at once. Some apps ask for every type there is at the same time, five for a text: that
-/// is room for three of them. One more takes the place of whoever has read nothing for longest.
-const max_sends = 16;
-
 /// The clipboard, through one seat. Pass every Wayland message to `handle`.
 pub const Clipboard = struct {
     gpa: std.mem.Allocator,
@@ -249,7 +221,10 @@ pub const Clipboard = struct {
     drag_event: ?DragEvent = null,
     in: In = .{},
     in_event: ?Incoming = null,
-    sends: [max_sends]Send = @splat(.{}),
+    /// What other apps are reading of ours.
+    reads: pipes.Out,
+    /// The words picked last, in any app.
+    picked: Picked = .{},
     /// Readable when an app that is reading what we copied can take more: put it in the loop once,
     /// and call `step`. It stays the same until `deinit`, and is never ready while nothing is sent.
     fd: sys.fd_t = -1,
@@ -263,32 +238,34 @@ pub const Clipboard = struct {
     /// must not end us.
     pub fn init(gpa: std.mem.Allocator, conn: *wl.Conn, globals: *const wl.Globals, seat: u32) Error!Clipboard {
         os.signals.ignorePipe();
-        var c: Clipboard = .{ .gpa = gpa, .conn = conn };
-        c.fd = @intCast(try sys.check(linux.epoll_create1(linux.EPOLL.CLOEXEC)));
-        errdefer sys.close(c.fd);
+        var c: Clipboard = .{ .gpa = gpa, .conn = conn, .reads = try .init(gpa) };
+        errdefer c.reads.deinit();
+        c.fd = c.reads.fd;
         var random: [8]u8 = undefined;
         _ = try sys.check(linux.getrandom(&random, random.len, 0));
         c.mark = markOf(std.mem.readInt(u64, &random, .little));
         c.manager = try globals.bind(conn, p.wl_data_device_manager, 3) orelse 0;
         if (c.manager != 0 and seat != 0) c.device = try p.wl_data_device_manager.get_data_device(conn, c.manager, seat);
+        c.picked = try .init(conn, globals, seat);
         return c;
     }
 
     /// Lets everything go. What we copied is gone unless a clipboard manager kept it (Plasma's
     /// does). `Reading`s are their owner's to end.
     pub fn deinit(c: *Clipboard) void {
-        for (&c.sends) |*s| if (s.fd >= 0) c.stop(s);
+        c.picked.deinit(c.gpa, c.conn);
+        c.reads.deinit();
         c.forgetOwn();
         c.forget(&c.out.own);
         for (&c.offers) |o| if (o.id != 0) p.wl_data_offer.destroy(c.conn, o.id) catch {};
         if (c.device != 0 and c.conn.version(c.device) >= 2) p.wl_data_device.release(c.conn, c.device) catch {};
-        if (c.fd >= 0) sys.close(c.fd);
-        c.* = .{ .gpa = c.gpa, .conn = c.conn };
+        c.* = .{ .gpa = c.gpa, .conn = c.conn, .reads = .{ .gpa = c.gpa } };
     }
 
     /// Takes the clipboard's messages; ignores any other.
     pub fn handle(c: *Clipboard, m: wl.Message) wl.Error!void {
-        if (c.device == 0 or m.id == 0) return;
+        if (m.id == 0 or try c.picked.handle(c.gpa, c.conn, m, &c.reads)) return;
+        if (c.device == 0) return;
         if (m.id == c.device) return c.onDevice(try m.decode(p.wl_data_device));
         if (c.offer(m.id)) |o| switch (try m.decode(p.wl_data_offer)) {
             .offer => |e| if (std.mem.eql(u8, e.mime_type, &c.mark)) {
@@ -600,75 +577,37 @@ pub const Clipboard = struct {
         try c.drop(id);
     }
 
-    /// An app asks for what we copied or drag. Most of the time the pipe takes it all at once.
+    /// An app asks for what we copied or drag.
     fn give(c: *Clipboard, own: *const Own, fd: sys.fd_t, mime: []const u8, now: u64) void {
         const blob = (if (Kind.of(mime)) |k| own.data[@backingInt(k)] else null) orelse return sys.close(fd);
-        const s = c.freeSend(now) orelse return sys.close(fd);
-        sys.setNonblocking(fd, true) catch return sys.close(fd);
-        blob.users += 1;
-        s.* = .{ .fd = fd, .blob = blob, .moved = now };
-        if (!c.write(s, now)) return;
-        var event: linux.epoll_event = .{ .events = linux.EPOLL.OUT, .data = .{ .fd = fd } };
-        _ = sys.check(linux.epoll_ctl(c.fd, linux.EPOLL.CTL_ADD, fd, &event)) catch c.stop(s);
-    }
-
-    /// A place for one more app to read from. When all are taken, whoever took nothing for longest gives
-    /// its place up if that is past `patience_ns`: it hangs, or was forgotten.
-    fn freeSend(c: *Clipboard, now: u64) ?*Send {
-        var idle = &c.sends[0];
-        for (&c.sends) |*s| {
-            if (s.fd < 0) return s;
-            if (s.moved < idle.moved) idle = s;
-        }
-        if (now -| idle.moved < patience_ns) return null;
-        c.stop(idle);
-        return idle;
-    }
-
-    /// Writes what the other app has room for. False once it is over: all written, or the app
-    /// gone. One that only waits (a pager, a slow remote desktop) isn't cut off for it: it would take
-    /// the part it has for the whole. It costs a descriptor, and `fd` says when it goes. Only when
-    /// every place is taken does the one that waited longest give up its own (`freeSend`).
-    fn write(c: *Clipboard, s: *Send, now: u64) bool {
-        while (s.done < s.blob.bytes.len) {
-            const n = sys.write(s.fd, s.blob.bytes[s.done..]) catch |err| switch (err) {
-                error.Interrupted => continue,
-                error.WouldBlock => return true,
-                else => break,
-            };
-            s.done += n;
-            s.moved = now;
-        }
-        c.stop(s);
-        return false;
-    }
-
-    fn stop(c: *Clipboard, s: *Send) void {
-        // Taken out by hand: the app that sent us this end may still have it open, and then
-        // closing ours alone leaves it in the set. (Fails when it was never put in, which is fine.)
-        _ = linux.epoll_ctl(c.fd, linux.EPOLL.CTL_DEL, s.fd, null);
-        sys.close(s.fd);
-        s.blob.drop(c.gpa);
-        s.* = .{};
+        c.reads.give(blob, fd, now);
     }
 
     /// Carries on with what other apps are reading. Call it on every update; it does nothing while
     /// nothing is being read.
     pub fn step(c: *Clipboard, now: u64) void {
-        for (&c.sends) |*s| if (s.fd >= 0) {
-            _ = c.write(s, now);
-        };
+        c.reads.step(now);
     }
 
-    /// How many are still reading what we copied.
+    /// How many are still reading what we copied or picked.
     pub fn sending(c: *const Clipboard) usize {
-        var n: usize = 0;
-        for (&c.sends) |*s| n += @intFromBool(s.fd >= 0);
-        return n;
+        return c.reads.sending();
     }
 
     fn ownThere(c: *const Clipboard) bool {
         return c.own.source != 0 and c.own_there;
+    }
+
+    // ── what is picked ───────────────────────────────────────────────────────────────────────
+
+    /// These words were picked in this app, for the middle button to paste anywhere: see `Picked.put`.
+    pub fn pick(c: *Clipboard, words: []const u8, serial: u32) Picked.Error!void {
+        try c.picked.put(c.gpa, c.conn, words, serial);
+    }
+
+    /// Asks for the words picked last, in this app or another, to paste them: see `Picked.paste`.
+    pub fn pastePicked(c: *Clipboard, most: usize) Picked.Error!?Reading {
+        return c.picked.paste(c.gpa, c.conn, most);
     }
 
     // ── pasting ──────────────────────────────────────────────────────────────────────────────
@@ -709,59 +648,10 @@ pub const Clipboard = struct {
     /// Asks another app for `kind`, which `o` has.
     fn ask(c: *Clipboard, o: *const Offer, kind: Kind, most: usize) PasteError!Reading {
         const i = @backingInt(kind);
-        var ends: [2]sys.fd_t = undefined;
-        _ = try sys.check(linux.pipe2(&ends, .{ .CLOEXEC = true }));
+        const ends = try pipes.open();
         errdefer sys.close(ends[0]);
-        // Only our end: the other app's is a pipe as it expects one, which waits.
-        sys.setNonblocking(ends[0], true) catch |err| {
-            sys.close(ends[1]);
-            return err;
-        };
         // The connection closes the writing end once it is sent, or if it can't be.
         try p.wl_data_offer.receive(c.conn, o.id, names[i][o.has[i]], @fromBackingInt(ends[1]));
-        return .{ .gpa = c.gpa, .fd = ends[0], .most = most, .until = sys.monoNs() + patience_ns };
-    }
-};
-
-/// Data on its way from another app, which writes it into `fd` and closes its end when done. The
-/// app's loop waits on `fd` until `until`, and calls `step` each time it wakes. To drop a paste
-/// that is no longer wanted, `deinit` it.
-pub const Reading = struct {
-    gpa: std.mem.Allocator,
-    /// The reading end of the pipe, for `poll`; the Reading closes it.
-    fd: sys.fd_t,
-    /// What has arrived so far.
-    got: std.ArrayList(u8) = .empty,
-    /// The most bytes taken: past them `step` fails with `TooBig`.
-    most: usize,
-    /// When it is given up, monotonic ns, unless more arrives: then `step` fails with `TimedOut`.
-    until: u64,
-
-    /// What `step` can fail with. After any of them there is nothing to paste.
-    pub const Error = sys.Error || error{ OutOfMemory, TooBig, TimedOut };
-
-    /// Ends it, whole or not, wipes what arrived (it may be a password) and frees it.
-    pub fn deinit(r: *Reading) void {
-        if (r.fd >= 0) sys.close(r.fd);
-        r.fd = -1;
-        std.crypto.secureZero(u8, r.got.items);
-        r.got.deinit(r.gpa);
-        r.got = .empty;
-    }
-
-    /// Takes what has arrived, without waiting. True once it is all in `got`.
-    pub fn step(r: *Reading, now: u64) Error!bool {
-        while (true) {
-            try r.got.ensureUnusedCapacity(r.gpa, 4096);
-            const n = sys.read(r.fd, r.got.unusedCapacitySlice()) catch |err| switch (err) {
-                error.WouldBlock => return if (now >= r.until) error.TimedOut else false,
-                error.Interrupted => continue,
-                else => return err,
-            };
-            if (n == 0) return true;
-            r.got.items.len += n;
-            r.until = now +| patience_ns;
-            if (r.got.items.len > r.most) return error.TooBig;
-        }
+        return .init(c.gpa, ends[0], most);
     }
 };

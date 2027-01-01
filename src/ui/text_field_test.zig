@@ -300,6 +300,141 @@ test "text field: a paste that comes late goes to the field that asked, or nowhe
     try c.expect("Ada", "");
 }
 
+test "text field: the middle button pastes what was picked last, where it is pressed, and the clipboard stays" {
+    var c: Scene = undefined;
+    try c.init(.{}, small);
+    defer c.deinit();
+    const h = &c.h;
+    try h.setClipboard("copied");
+    try c.clickAt(0);
+    _ = h.typeText("one two");
+    try c.settle();
+    const city = (try h.textTarget("City")).rect;
+    const pad = c.s.city.plan.pad;
+
+    // Nothing is picked: it only brings typing there.
+    h.middleClick(city.x + pad, city.y + 10);
+    try c.settle();
+    try testing.expect(c.s.city.on and !c.s.name.on);
+    try testing.expectEqualStrings("", c.s.city.text());
+
+    // A double click picks a word.
+    try c.clickAt(1);
+    try c.clickAt(1);
+    try c.settle();
+    try c.expect("one two", "one");
+    try testing.expectEqualStrings("one", h.picked_words.items);
+    h.middleClick(city.right() - pad, city.y + 10);
+    try c.settle();
+    try testing.expectEqualStrings("one", c.s.city.text());
+    try testing.expectEqualStrings("copied", h.clipboard.items);
+    try testing.expect(c.s.city.on and !c.s.name.on);
+
+    // Before the first letter, not where the caret was, as one line, and one step to undo.
+    try h.setPicked("x\ny ");
+    h.middleClick(city.x + pad, city.y + 10);
+    try c.settle();
+    try testing.expectEqualStrings("x y one", c.s.city.text());
+    h.tap(.undo, .{ .ctrl = true });
+    try c.settle();
+    try testing.expectEqualStrings("one", c.s.city.text());
+
+    // Typed before it in the same frame, and while the left button is held.
+    _ = h.typeText("!");
+    h.middleClick(city.right() - pad, city.y + 10);
+    try c.settle();
+    try testing.expect(std.mem.endsWith(u8, c.s.city.text(), "x y "));
+    const was = c.s.city.text().len;
+    try c.pressAt(0);
+    h.middleClick(city.x + pad, city.y + 10);
+    try c.settle();
+    h.release(city.x + pad, city.y + 10);
+    try c.settle();
+    try testing.expectEqual(was, c.s.city.text().len);
+
+    // A field that is switched off takes nothing.
+    c.s.enabled = false;
+    h.ui.refresh();
+    try c.settle();
+    const at = try c.spot(0);
+    h.middleClick(at[0], at[1]);
+    try c.settle();
+    try testing.expectEqualStrings("one two", c.s.name.text());
+}
+
+test "text field: what is picked is handed on once it is over, with the pointer and with Shift" {
+    var c: Scene = undefined;
+    try c.init(.{}, small);
+    defer c.deinit();
+    const h = &c.h;
+    try c.clickAt(0);
+    _ = h.typeText("one two");
+    try c.settle();
+    try c.pressAt(0);
+    const end = try c.spot(7);
+    h.move(end[0], end[1]);
+    try c.settle();
+    try c.expect("one two", "one two");
+    try testing.expectEqualStrings("", h.picked_words.items);
+    h.release(end[0], end[1]);
+    try c.settle();
+    try testing.expectEqualStrings("one two", h.picked_words.items);
+
+    h.tap(.home, .{});
+    h.hold(.{ .shift = true });
+    for (0..3) |_| h.tap(.right, .{ .shift = true });
+    try c.settle();
+    try c.expect("one two", "one");
+    try testing.expectEqualStrings("one two", h.picked_words.items);
+    h.hold(.{});
+    try c.settle();
+    try testing.expectEqualStrings("one", h.picked_words.items);
+    // Shift alone, as for a capital letter, needs no frame.
+    h.hold(.{ .shift = true });
+    h.hold(.{});
+    try testing.expect(!h.ui.needsFrame());
+    h.tap(.select_all, .{ .ctrl = true });
+    try c.settle();
+    try testing.expectEqualStrings("one two", h.picked_words.items);
+
+    // A click picks nothing and leaves what was picked elsewhere. So does coming with Tab, though all is marked then.
+    try h.setPicked("elsewhere");
+    try c.clickAt(7);
+    try c.settle();
+    h.tap(.tab, .{});
+    try c.settle();
+    h.tap(.tab, .{ .shift = true });
+    try c.settle();
+    try c.expect("one two", "one two");
+    try testing.expectEqualStrings("elsewhere", h.picked_words.items);
+
+    // Picked and copied in one frame: both are served.
+    h.tap(.select_all, .{ .ctrl = true });
+    h.tap(.copy, .{ .ctrl = true });
+    try c.settle();
+    try testing.expectEqualStrings("one two", h.picked_words.items);
+    try testing.expectEqualStrings("one two", h.clipboard.items);
+}
+
+test "text field: switched off the middle button does nothing, and nothing picked is handed on" {
+    var c: Scene = undefined;
+    try c.init(.{}, small);
+    defer c.deinit();
+    const h = &c.h;
+    h.ui.setMiddlePaste(false);
+    try h.setPicked("elsewhere");
+    const at = try c.spot(0);
+    h.middleClick(at[0], at[1]);
+    try c.settle();
+    try testing.expect(!c.s.name.on);
+    try c.clickAt(0);
+    _ = h.typeText("one");
+    h.tap(.select_all, .{ .ctrl = true });
+    try c.settle();
+    try c.expect("one", "one");
+    try testing.expectEqualStrings("elsewhere", h.picked_words.items);
+}
+
 test "text field: Tab comes to it with everything picked, a click and a new window don't" {
     for (layouts) |flexible| {
         var c: Scene = undefined;
@@ -758,7 +893,7 @@ test "a password is dots until the eye is pressed, and dots again after Enter an
     }
 }
 
-test "a password can't be copied or cut, and nothing of it is undone" {
+test "a password can't be copied, cut or pasted with the middle button elsewhere, and nothing of it is undone" {
     var s: Login = .{};
     defer s.deinit();
     var h: Harness = undefined;
@@ -777,6 +912,7 @@ test "a password can't be copied or cut, and nothing of it is undone" {
             h.tap(key, .{ .ctrl = true });
             _ = try h.settle(Login.view, &s);
             try testing.expectEqualStrings("from elsewhere", h.clipboard.items);
+            try testing.expectEqualStrings("", h.picked_words.items);
         }
         try testing.expectEqualStrings("one two", s.password.text());
     }

@@ -72,6 +72,9 @@ pub fn Options(comptime State: type) type {
         /// dead keys and Compose (`input.Options.compose`), and what they type goes to `Ui.inputText`. Text
         /// fields (`Ui.textField`) need it: it brings them the clipboard too. False (buttons only): keys by position, and the library is never loaded.
         text: bool = false,
+        /// With `text`: the middle button pastes the words picked last in any app, and what is picked here is handed on. Null
+        /// follows the desktop.
+        middle_paste: ?bool = null,
         /// With `text`: whose Compose sequences. Null takes the locale from the environment in
         /// `run`, and "C" in `runOn`.
         compose: ?input.compose.Source = null,
@@ -92,7 +95,8 @@ pub const Error = surface.loop.Error || surface.toplevel.Error || input.seat.Err
 /// `state` is the app's own; `options.view` draws it.
 pub fn run(init: std.process.Init, comptime State: type, state: *State, options: Options(State)) !void {
     const environ: os.Environ = .of(init.minimal.environ);
-    const wish: Wish = .of(environ, options.theme != null, options.motion);
+    var wish: Wish = .of(environ, options.theme != null, options.motion);
+    wish.middle_paste = if (options.text) options.middle_paste else false;
     // Asked first: the desktop answers while the window is made.
     var desk: Follow = if (wish.whole()) .{} else .init(init.gpa, environ, .{});
     defer desk.deinit();
@@ -121,6 +125,8 @@ pub const Wish = struct {
     strong: ?bool = null,
     /// Things move, or not.
     motion: ?bool = null,
+    /// The middle button pastes, or not.
+    middle_paste: ?bool = null,
 
     /// What the environment says (`ZUI_THEME`, `ZUI_CONTRAST`), for an app that has its own theme or not.
     pub fn of(environ: os.Environ, own: bool, motion: ?bool) Wish {
@@ -139,7 +145,7 @@ pub const Wish = struct {
 
     /// Nothing is left to ask the desktop.
     pub fn whole(w: Wish) bool {
-        return (w.own or (w.light != null and w.strong != null)) and w.motion != null;
+        return (w.own or (w.light != null and w.strong != null)) and w.motion != null and w.middle_paste != null;
     }
 };
 
@@ -236,6 +242,7 @@ pub fn Runner(comptime State: type) type {
             r.renderer = .{ .fonts = r.fonts, .cache = &r.cache };
             r.ui = .init(gpa, .{ .fonts = r.fonts, .theme = options.theme orelse theme, .motion = options.motion orelse true });
             errdefer r.ui.deinit();
+            r.ui.setMiddlePaste(options.middle_paste orelse true);
             r.popups = .{ .gpa = gpa, .display = display, .text = r.renderer.textRenderer(), .tone = options.tone };
             // Keys by position are all buttons and focus need (Tab, Enter, Space, Escape), so
             // libxkbcommon is loaded only for typing.
@@ -281,6 +288,7 @@ pub fn Runner(comptime State: type) type {
             const now = d.it.now;
             if (!d.wish.own) r.ui.setTheme(.of(.{ .light = d.wish.light orelse !now.dark, .strong = d.wish.strong orelse now.strong }));
             r.ui.setMotion(d.wish.motion orelse !now.still);
+            r.ui.setMiddlePaste(d.wish.middle_paste orelse now.middle_paste);
         }
 
         /// Takes every Wayland message: the display's, the window's, the seat's.
@@ -442,6 +450,11 @@ pub const FieldClipboard = struct {
     pub fn serve(c: *FieldClipboard, u: *ui.Ui, serial: u32) void {
         switch (u.takeClip() orelse return) {
             .copy => |words| c.it.copy(.{ .text = words }, serial) catch {},
+            .pick => |words| c.it.pick(words, serial) catch {},
+            .paste_picked => {
+                c.drop();
+                c.reading = c.it.pastePicked(most) catch return;
+            },
             .paste => {
                 c.drop();
                 switch (c.it.paste(.text, most) catch return) {

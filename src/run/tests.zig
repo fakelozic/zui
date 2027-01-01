@@ -514,11 +514,20 @@ test "the window looks as the desktop does while it is open, but for what is set
 test "what the environment settles, and when the desktop isn't asked at all" {
     const block = [_:null]?[*:0]const u8{ "ZUI_THEME=dark", "ZUI_CONTRAST=more" };
     try testing.expectEqual(run.Wish{ .light = false, .strong = true }, run.Wish.of(.{ .block = &block }, false, null));
-    try testing.expect(run.Wish.of(.{ .block = &block }, false, true).whole());
+    var all: run.Wish = .of(.{ .block = &block }, false, true);
+    // The middle button is left to ask for, unless the app says or has no text fields.
+    try testing.expect(!all.whole());
+    all.middle_paste = false;
+    try testing.expect(all.whole());
     const none = [_:null]?[*:0]const u8{"ZUI_THEME=blue"};
     const wish: run.Wish = .of(.{ .block = &none }, false, null);
     try testing.expectEqual(run.Wish{}, wish);
-    try testing.expect(!wish.whole() and !run.Wish.of(.{ .block = &none }, true, null).whole() and run.Wish.of(.{ .block = &none }, true, false).whole());
+    try testing.expect(!wish.whole());
+    for ([_]?bool{ null, false }) |moves| {
+        var own: run.Wish = .of(.{ .block = &none }, true, moves);
+        own.middle_paste = true;
+        try testing.expectEqual(moves != null, own.whole());
+    }
 }
 
 test "a suspended window builds nothing, gives its spare buffer back, and catches up in one build" {
@@ -1150,6 +1159,24 @@ test "a text field's clipboard: another app's text comes when it is ready, and o
         try pump.build(&h, &s, &c);
         try pump.build(&h, &s, &c);
         try testing.expectEqualStrings("abc dabc d", s.name.text());
+
+        // What is picked goes out when it is over, and the middle button brings it, over the desktop like another app's.
+        try h.setPicked("not this one");
+        const handed = k.comp.picked_count;
+        h.tap(.select_all, .{ .ctrl = true });
+        try pump.build(&h, &s, &c);
+        try pump.all(&k, &c);
+        try testing.expectEqual(handed + 1, k.comp.picked_count);
+        const field = (try h.textTarget("Name")).rect;
+        h.middleClick(field.right() - 12, field.y + 10);
+        try pump.build(&h, &s, &c);
+        try testing.expect(c.reading != null);
+        try pump.all(&k, &c);
+        try c.update(&h.ui, &loop, os.sys.monoNs());
+        try pump.build(&h, &s, &c);
+        try testing.expectEqualStrings("abc dabc dabc dabc d", s.name.text());
+        h.tap(.undo, .{ .ctrl = true });
+        try pump.build(&h, &s, &c);
 
         // An app that never answers is given up.
         try k.send(input.testing.Compositor.offerSelection, .{@as([]const []const u8, &.{"text/plain"})});

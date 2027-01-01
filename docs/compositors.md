@@ -21,6 +21,7 @@ from a comment or a check in the apps' code, without a test on a real compositor
 | `wp-fractional-scale` + `wp-viewporter` | v1 + v1 (sandbox) | not checked | v1 + v1 (sandbox) | the whole-number scale |
 | `xdg-output` | v3 (sandbox) | not checked | v3 (sandbox) | names from `wl_output` v4; sizes from the mode |
 | `wp-cursor-shape` | v2 (sandbox) | not checked | v2 (sandbox) | the cursor can only be hidden or left as it is |
+| `primary-selection` (the middle button pastes) | v1 (sandbox); not offered when the person switched it off | not checked | v1 (sandbox); `dbus.look.Look.middle_paste` says whether they want it, and newest GNOME says no from the start | nothing is picked and nothing pasted |
 | `xdg-shell`, `wl_seat` | v6, v11 (sandbox) | not checked | v7, v10 (sandbox) | (required) |
 
 Sources: "(sandbox)" means `wayland-info` (the versions offered) and zui's own `examples/probe`

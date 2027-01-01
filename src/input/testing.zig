@@ -123,6 +123,8 @@ pub const Compositor = struct {
     shape_version: u32 = 2,
     /// The `wl_data_device_manager` version offered (the clipboard); 0 offers none.
     data_version: u32 = 3,
+    /// The primary selection's manager is offered (the words picked last); false is a desktop that has it switched off.
+    picks: bool = true,
     /// The last drag the client started.
     drag: Drag = .{},
     /// What another app dragged over the client last.
@@ -193,6 +195,16 @@ pub const Compositor = struct {
     selected: u32 = 0,
     /// See `selected`.
     selected_serial: u32 = 0,
+    /// The client's device for picked words (0: none).
+    picked_device: u32 = 0,
+    /// The client's source of picked words made last, and how often it gave one.
+    picked_source: u32 = 0,
+    /// See `picked_source`.
+    picked_count: u32 = 0,
+    /// How many types the client's source comes as.
+    picked_types: u32 = 0,
+    /// What of ours is picked now (0: none, or another app's).
+    picked_now: u32 = 0,
     /// The offers another app's clipboard was sent as that the client destroyed.
     offers_destroyed: u32 = 0,
     /// The client accepted a MIME type of something dragged over it.
@@ -208,7 +220,7 @@ pub const Compositor = struct {
     /// How many problems were seen (only the first 8 are kept).
     problem_count: usize = 0,
 
-    offers: [4]wl.testing.Offer = undefined,
+    offers: [5]wl.testing.Offer = undefined,
 
     /// Starts the fake on its thread and returns the client's end.
     pub fn start(comp: *Compositor) !wl.Conn {
@@ -225,6 +237,10 @@ pub const Compositor = struct {
         }
         if (comp.data_version > 0) {
             comp.offers[n] = .{ .interface = &p.wl_data_device_manager.interface, .version = comp.data_version };
+            n += 1;
+        }
+        if (comp.picks) {
+            comp.offers[n] = .{ .interface = &p.zwp_primary_selection_device_manager_v1.interface, .version = 1 };
             n += 1;
         }
         comp.fake = .{ .globals = comp.offers[0..n], .on_request = onRequest, .on_bind = onBind, .context = comp };
@@ -383,6 +399,28 @@ pub const Compositor = struct {
         try comp.fake.post(p.wl_data_device, comp.data_device, .{ .selection = .{ .id = id } });
         if (comp.selected != 0) try comp.fake.post(p.wl_data_source, comp.selected, .{ .cancelled = .{} });
         comp.selected = 0;
+    }
+
+    /// Something was picked in another app, with `mimes`; none: what was picked is gone.
+    pub fn offerPicked(comp: *Compositor, mimes: []const []const u8) anyerror!void {
+        if (comp.picked_now != 0) try comp.fake.post(p.zwp_primary_selection_source_v1, comp.picked_now, .{ .cancelled = .{} });
+        comp.picked_now = 0;
+        try comp.sendPicked(mimes);
+    }
+
+    fn sendPicked(comp: *Compositor, mimes: []const []const u8) !void {
+        if (comp.picked_device == 0) return error.NoPickedDevice;
+        const D = p.zwp_primary_selection_device_v1;
+        if (mimes.len == 0) return comp.fake.post(D, comp.picked_device, .{ .selection = .{ .id = 0 } });
+        const id = try comp.fake.conn.create(&p.zwp_primary_selection_offer_v1.interface, 1);
+        try comp.fake.post(D, comp.picked_device, .{ .data_offer = .{ .offer = id } });
+        for (mimes) |m| try comp.fake.post(p.zwp_primary_selection_offer_v1, id, .{ .offer = .{ .mime_type = m } });
+        try comp.fake.post(D, comp.picked_device, .{ .selection = .{ .id = id } });
+    }
+
+    /// Another app asks for the words picked in the client, as `askSource` does for what it copied.
+    pub fn askPicked(comp: *Compositor, mime: []const u8, fd: os.sys.fd_t) anyerror!void {
+        try comp.fake.post(p.zwp_primary_selection_source_v1, comp.picked_source, .{ .send = .{ .mime_type = mime, .fd = @fromBackingInt(fd) } });
     }
 
     /// Empties the clipboard: an app cleared it, or quit.
@@ -624,6 +662,35 @@ pub const Compositor = struct {
             } else if (eq(name, "start_drag")) {
                 comp.drag = .{ .source = args[0].object, .origin = args[1].object, .icon = args[2].object, .serial = args[3].uint, .actions = comp.drag.actions, .count = comp.drag.count + 1 };
             } else if (eq(name, "release")) comp.data_device_released = true;
+        } else if (m.is(p.zwp_primary_selection_device_manager_v1)) {
+            const args = try m.args(&buf);
+            if (eq(name, "get_device")) comp.picked_device = args[0].new_id else if (eq(name, "create_source")) {
+                comp.picked_source = args[0].new_id;
+                comp.picked_types = 0;
+            }
+        } else if (m.is(p.zwp_primary_selection_source_v1)) {
+            if (eq(name, "offer")) comp.picked_types += 1 else if (comp.picked_now == m.id) comp.picked_now = 0;
+        } else if (m.is(p.zwp_primary_selection_device_v1)) {
+            const args = try m.args(&buf);
+            if (eq(name, "set_selection")) {
+                const was = comp.picked_now;
+                comp.picked_now = args[0].object;
+                comp.picked_count += 1;
+                if (was != 0) try comp.fake.post(p.zwp_primary_selection_source_v1, was, .{ .cancelled = .{} });
+                // It is offered to everyone, the app it comes from too.
+                try comp.sendPicked(&.{"text/plain;charset=utf-8"});
+            } else comp.picked_device = 0;
+        } else if (m.is(p.zwp_primary_selection_offer_v1)) {
+            if (eq(name, "destroy")) return false;
+            const args = try m.args(&buf);
+            if (comp.takeAsked()) |fd| os.sys.close(fd);
+            const mime = args[0].string orelse "";
+            comp.asked_mime_len = @min(mime.len, comp.asked_mime_buf.len);
+            @memcpy(comp.asked_mime_buf[0..comp.asked_mime_len], mime[0..comp.asked_mime_len]);
+            const fd = @backingInt(args[1].fd);
+            // A compositor passes the client's own question on to it.
+            if (comp.picked_now != 0) try comp.askPicked(mime, fd) else comp.asked_fd = fd;
+            return true;
         } else if (m.is(p.wl_data_offer)) {
             const args = try m.args(&buf);
             if (m.id == comp.incoming.offer) try comp.onIncoming(name, args);

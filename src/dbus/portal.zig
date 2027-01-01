@@ -30,7 +30,8 @@ pub const portal_path = "/org/freedesktop/portal/desktop";
 pub const settings_interface = "org.freedesktop.portal.Settings";
 /// The namespace the appearance settings live in.
 pub const appearance_namespace = "org.freedesktop.appearance";
-/// GNOME's own settings, which its portal and GTK's pass on under their own names. Only `enable-animations` is read here.
+/// GNOME's own settings, which its portal and GTK's pass on under their own names: `enable-animations` and
+/// `gtk-enable-primary-paste` are read here.
 pub const gnome_namespace = "org.gnome.desktop.interface";
 /// The portal's error for a setting it doesn't have.
 pub const not_found = "org.freedesktop.portal.Error.NotFound";
@@ -115,12 +116,14 @@ pub const Changed = struct {
     contrast: bool = false,
     /// `still` changed.
     still: bool = false,
+    /// `middle_paste` changed.
+    middle_paste: bool = false,
     /// `own` changed.
     own: bool = false,
 
     /// True if anything changed: the app redraws with its new theme.
     pub fn any(c: Changed) bool {
-        return c.color_scheme or c.accent or c.contrast or c.still or c.own;
+        return c.color_scheme or c.accent or c.contrast or c.still or c.middle_paste or c.own;
     }
 };
 
@@ -136,6 +139,8 @@ pub const Key = enum {
     still,
     /// GNOME's `enable-animations`, which says the same the other way round. Where only GTK's portal answers, nothing else does.
     animations,
+    /// GNOME's `gtk-enable-primary-paste`: the middle button pastes.
+    middle_paste,
 
     /// The key's name in the portal.
     pub fn name(k: Key) []const u8 {
@@ -145,13 +150,14 @@ pub const Key = enum {
             .contrast => "contrast",
             .still => "reduced-motion",
             .animations => "enable-animations",
+            .middle_paste => "gtk-enable-primary-paste",
         };
     }
 
     /// The namespace it lives in.
     pub fn namespace(k: Key) []const u8 {
         return switch (k) {
-            .animations => gnome_namespace,
+            .animations, .middle_paste => gnome_namespace,
             else => appearance_namespace,
         };
     }
@@ -186,6 +192,8 @@ pub const Appearance = struct {
     still: bool = false,
     less_motion: bool = false,
     no_animations: bool = false,
+    /// The middle button pastes the words picked last. True unless the person switched it off.
+    middle_paste: bool = true,
     /// What the desktop's own setting says; none until it has said something.
     own: Numbers = .{},
     /// That setting. Name it before `start`, and it is asked for too.
@@ -329,6 +337,10 @@ pub const Appearance = struct {
                 },
                 .still => changed.still = a.calm(false, a.no_animations),
                 .animations => changed.still = a.calm(a.less_motion, false),
+                .middle_paste => {
+                    changed.middle_paste = !a.middle_paste;
+                    a.middle_paste = true;
+                },
                 .accent => {
                     changed.accent = a.accent != null;
                     a.accent = null;
@@ -377,6 +389,12 @@ pub const Appearance = struct {
                     if (!std.mem.eql(u8, sig, "b")) return .{};
                     const on = r.boolean() catch return .{};
                     changed.still = a.calm(a.less_motion, !on);
+                },
+                .middle_paste => {
+                    if (!std.mem.eql(u8, sig, "b")) return .{};
+                    const on = r.boolean() catch return .{};
+                    changed.middle_paste = on != a.middle_paste;
+                    a.middle_paste = on;
                 },
                 .accent => {
                     if (!std.mem.eql(u8, sig, "(ddd)")) return .{};

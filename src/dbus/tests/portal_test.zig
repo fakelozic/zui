@@ -34,6 +34,7 @@ fn pump(c: *Conn, a: *portal.Appearance) !portal.Changed {
         all.accent = all.accent or ch.accent;
         all.contrast = all.contrast or ch.contrast;
         all.still = all.still or ch.still;
+        all.middle_paste = all.middle_paste or ch.middle_paste;
     }
     return all;
 }
@@ -45,7 +46,7 @@ fn expectRead(member: []const u8, key: []const u8) !wire.Message {
     try testing.expectEqualStrings(portal.portal_name, m.destination);
     try testing.expectEqualStrings(portal.portal_path, m.path);
     var r = m.body();
-    const gnome = std.mem.eql(u8, key, "enable-animations");
+    const gnome = std.mem.eql(u8, key, "enable-animations") or std.mem.eql(u8, key, "gtk-enable-primary-paste");
     try testing.expectEqualStrings(if (gnome) portal.gnome_namespace else portal.appearance_namespace, try r.string());
     try testing.expectEqualStrings(key, try r.string());
     return m;
@@ -93,6 +94,7 @@ test "ReadOne gives the scheme, accent, contrast and less motion; the rules ask 
     replyCount(&m, 1, false);
     m = try expectRead("ReadOne", "enable-animations");
     replyAnimations(&m, true, false);
+    _ = try expectRead("ReadOne", "gtk-enable-primary-paste");
     const changed = try pump(&c, &a);
     try testing.expect(changed.color_scheme and changed.accent and changed.contrast and changed.any() and a.still);
     try testing.expect(a.known);
@@ -139,8 +141,8 @@ test "an older portal without ReadOne is read with Read, whose value comes wrapp
     defer fake.stop(&c);
     var a: portal.Appearance = .{};
     try testing.expect(a.start(&c));
-    var asks: [5]wire.Message = undefined;
-    for (&asks, [_][]const u8{ "color-scheme", "accent-color", "contrast", "reduced-motion", "enable-animations" }) |*ask, key| ask.* = try expectRead("ReadOne", key);
+    var asks: [6]wire.Message = undefined;
+    for (&asks, [_][]const u8{ "color-scheme", "accent-color", "contrast", "reduced-motion", "enable-animations", "gtk-enable-primary-paste" }) |*ask, key| ask.* = try expectRead("ReadOne", key);
     // The reads are kept in the fake's buffer; answer each with UnknownMethod.
     for (&asks) |*ask| fake.failFrom(portal_owner, ask, bus.errors.unknown_method, "no ReadOne here");
     _ = try pump(&c, &a);
@@ -154,8 +156,11 @@ test "an older portal without ReadOne is read with Read, whose value comes wrapp
     replyCount(&m, 0, true);
     m = try expectRead("Read", "enable-animations");
     replyAnimations(&m, false, true);
+    m = try expectRead("Read", "gtk-enable-primary-paste");
+    replyAnimations(&m, false, true); // a yes or no too
     const changed = try pump(&c, &a);
     try testing.expect(changed.color_scheme and changed.accent and !changed.contrast and a.still);
+    try testing.expect(changed.middle_paste and !a.middle_paste);
     try testing.expectEqual(portal.ColorScheme.prefer_light, a.color_scheme);
     try testing.expectEqual(@as(f64, 1), a.accent.?.r);
 }
@@ -167,7 +172,7 @@ test "SettingChanged is followed only from the portal, and only for appearance" 
     var a: portal.Appearance = .{};
     try testing.expect(a.start(&c));
     // Settings the portal doesn't have: defaults stay, nothing changes.
-    for ([_][]const u8{ "color-scheme", "accent-color", "contrast", "reduced-motion", "enable-animations" }) |key| {
+    for ([_][]const u8{ "color-scheme", "accent-color", "contrast", "reduced-motion", "enable-animations", "gtk-enable-primary-paste" }) |key| {
         const m = try expectRead("ReadOne", key);
         fake.failFrom(portal_owner, &m, portal.not_found, "not set");
     }
@@ -223,7 +228,7 @@ test "either way to ask for less motion counts, and both have to be over" {
     defer fake.stop(&c);
     var a: portal.Appearance = .{};
     try testing.expect(a.start(&c));
-    for ([_][]const u8{ "color-scheme", "accent-color", "contrast", "reduced-motion", "enable-animations" }) |key| {
+    for ([_][]const u8{ "color-scheme", "accent-color", "contrast", "reduced-motion", "enable-animations", "gtk-enable-primary-paste" }) |key| {
         fake.failFrom(portal_owner, &(try expectRead("ReadOne", key)), portal.not_found, "not set");
     }
     _ = try pump(&c, &a);
@@ -256,7 +261,7 @@ test "a restarted portal is believed under its new name, and read again" {
     defer fake.stop(&c);
     var a: portal.Appearance = .{};
     try testing.expect(a.start(&c));
-    for ([_][]const u8{ "color-scheme", "accent-color", "contrast", "reduced-motion", "enable-animations" }) |key| {
+    for ([_][]const u8{ "color-scheme", "accent-color", "contrast", "reduced-motion", "enable-animations", "gtk-enable-primary-paste" }) |key| {
         const m = try expectRead("ReadOne", key);
         replyCount(&m, 0, false);
     }
@@ -306,6 +311,7 @@ test "an old portal's late answer can't undo the new one's, and keys it lacks go
     replyCount(&contrast, 1, false);
     replyCount(&(try expectRead("ReadOne", "reduced-motion")), 1, false);
     replyAnimations(&(try expectRead("ReadOne", "enable-animations")), false, false);
+    replyAnimations(&(try expectRead("ReadOne", "gtk-enable-primary-paste")), false, false);
     _ = try pump(&c, &a);
     try testing.expect(a.accent != null and a.contrast == .high and a.still);
     // The portal restarts while its answer about the scheme is still on its way (zui review
@@ -326,8 +332,9 @@ test "an old portal's late answer can't undo the new one's, and keys it lacks go
     fake.failFrom(":1.21", &(try expectRead("ReadOne", "contrast")), portal.not_found, "no such key");
     fake.failFrom(":1.21", &(try expectRead("ReadOne", "reduced-motion")), portal.not_found, "no such key");
     fake.failFrom(":1.21", &(try expectRead("ReadOne", "enable-animations")), portal.not_found, "no such key");
+    fake.failFrom(":1.21", &(try expectRead("ReadOne", "gtk-enable-primary-paste")), portal.not_found, "no such key");
     const changed = try pump(&c, &a);
-    try testing.expect(changed.color_scheme and changed.accent and changed.contrast and changed.still);
+    try testing.expect(changed.color_scheme and changed.accent and changed.contrast and changed.still and changed.middle_paste and a.middle_paste);
     try testing.expectEqual(portal.ColorScheme.prefer_light, a.color_scheme);
     try testing.expect(a.accent == null);
     try testing.expect(a.contrast == .normal and !a.still);

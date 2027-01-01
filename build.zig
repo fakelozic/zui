@@ -560,6 +560,7 @@ pub const protocol_files = [_][]const u8{
     "xdg-activation-v1",
     "xdg-output-unstable-v1",
     "xdg-foreign-unstable-v2",
+    "primary-selection-unstable-v1",
     "wlr-layer-shell-unstable-v1",
     "ext-session-lock-v1",
     "viewporter",

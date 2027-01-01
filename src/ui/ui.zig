@@ -790,6 +790,14 @@ pub const Ui = struct {
                 ui.movePointer(.{ .x = pr.x, .y = pr.y });
                 menu_mod.stirTip(ui, .acted, at);
                 if (pr.button == .left) ui.press(pr.x, pr.y, at);
+                if (pr.button == .middle and ui.clip.middle and ui.active == null and !ui.early(at)) if (ui.hitTest(pr.x, pr.y)) |id| {
+                    if (ui.shown(id)) |st| if (st.role == .text and st.enabled and st.drags) {
+                        ui.focus = id;
+                        ui.focus_visible = false;
+                        ui.clip.press = .{ .of = id, .x = pr.x };
+                        ui.needs = true;
+                    };
+                };
                 if (pr.button == .right) if (ui.topmost(pr.x, pr.y, .menu_area)) |id| {
                     ui.menus.second = .{ .of = id, .x = pr.x, .y = pr.y, .at = at };
                     ui.needs = true;
@@ -827,8 +835,8 @@ pub const Ui = struct {
                 ui.onKey(k, at);
             },
             .modifiers => |m| {
-                // A password field says it.
-                if (m.caps != ui.mods.caps) ui.needs = true;
+                // A password field says it. And with Shift up the picking is over.
+                if (m.caps != ui.mods.caps or (ui.clip.later and !m.shift)) ui.needs = true;
                 ui.mods = m;
             },
             .window_focus => |in| {
@@ -1072,6 +1080,22 @@ pub const Ui = struct {
         const words = ui.clip.pastedInto(id) orelse return null;
         ui.caused(.typing, null);
         return words;
+    }
+
+    /// Where in the text field `id` the middle button went down, across the window.
+    pub fn middlePress(ui: *Ui, id: Id) ?f32 {
+        const at = ui.clip.press orelse return null;
+        // One wish at a time, and after what was typed before it.
+        if (at.of != id or ui.clip.wants != .nothing or ui.took == .click) return null;
+        ui.clip.press = null;
+        ui.caused(.typing, null);
+        return at.x;
+    }
+
+    /// Whether the middle button pastes into text fields, as it does unless this says no: what was picked last in any app, and
+    /// what is picked here is handed on for the others. `zui.run` follows the desktop (`Options.middle_paste`).
+    pub fn setMiddlePaste(ui: *Ui, on: bool) void {
+        ui.clip.middle = on;
     }
 
     /// What a text field wants of the clipboard, once: for the platform, after `endFrame` (`zui.run` does it).
@@ -1374,7 +1398,12 @@ pub const Ui = struct {
             ui.needs = true;
         };
 
-        // The same for what was picked in a menu, and for a press of the right button.
+        // The same for what was picked in a menu, and for a press of the right or the middle button.
+        if (ui.clip.press != null) if (ui.took == .none) {
+            ui.clip.press = null;
+        } else {
+            ui.needs = true;
+        };
         if (ui.took == .none) {
             ui.menus.picked = null;
             ui.menus.second = null;

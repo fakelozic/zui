@@ -49,6 +49,10 @@ pub const repeat = @import("repeat.zig");
 pub const cursor = @import("cursor.zig");
 /// Copying and pasting.
 pub const clipboard = @import("clipboard.zig");
+/// The words picked last, for the middle button.
+pub const picked = @import("picked.zig");
+/// Bytes between two apps, without waiting.
+pub const pipes = @import("pipes.zig");
 /// The events the seat hands out.
 pub const event = @import("event.zig");
 /// The seat.
@@ -114,6 +118,8 @@ test {
     std.testing.refAllDecls(testing.Compositor);
     std.testing.refAllDecls(Clipboard);
     std.testing.refAllDecls(clipboard.Reading);
+    std.testing.refAllDecls(picked.Picked);
+    std.testing.refAllDecls(pipes.Out);
     _ = @import("tests.zig");
     _ = @import("typing_tests.zig");
     _ = @import("clipboard_tests.zig");

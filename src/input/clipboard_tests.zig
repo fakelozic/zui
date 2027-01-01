@@ -392,19 +392,19 @@ test "with every place taken, one more reader waits its turn, or takes that of o
     @memset(big, 'x');
     try b.clip.copy(.{ .text = big }, 1);
     try b.pump();
-    var readers: [b.clip.sends.len]sys.fd_t = undefined;
+    var readers: [b.clip.reads.sends.len]sys.fd_t = undefined;
     for (&readers) |*r| r.* = try b.reader("text/plain", 4096);
     defer for (readers) |r| sys.close(r);
     try testing.expectEqual(readers.len, b.clip.sending());
     // They all read lately, however slow this machine is: the next one gets nothing.
-    for (&b.clip.sends) |*s| s.moved = sys.monoNs();
+    for (&b.clip.reads.sends) |*s| s.moved = sys.monoNs();
     const early = try b.reader("text/plain", 4096);
     defer sys.close(early);
     const none = try readAll(early);
     defer gpa.free(none);
     try testing.expectEqual(0, none.len);
     // One of them has hung for long.
-    b.clip.sends[5].moved -|= 2 * patience;
+    b.clip.reads.sends[5].moved -|= 2 * patience;
     const next = try b.reader("text/plain", null);
     defer sys.close(next);
     const whole = try readAll(next);
@@ -470,7 +470,7 @@ test "more readers than there is room for: the last gets nothing, not a part" {
     @memset(big, 'x');
     try b.clip.copy(.{ .text = big }, 1);
     try b.pump();
-    var readers: [b.clip.sends.len + 1]sys.fd_t = undefined;
+    var readers: [b.clip.reads.sends.len + 1]sys.fd_t = undefined;
     for (&readers) |*fd| fd.* = try b.reader("text/plain", 4096);
     defer for (readers) |fd| sys.close(fd);
     const last = try readAll(readers[readers.len - 1]);
@@ -953,4 +953,99 @@ test "after `clear` there is nothing, also before the compositor says so, and wh
     try testing.expectEqual(.none, std.meta.activeTag(try b.clip.paste(.text, 64)));
     try b.pump();
     try testing.expect(!b.clip.has(.text));
+}
+
+test "what is picked in another app is pasted in the best form, and the clipboard stays as it is" {
+    var b: Bench = undefined;
+    try b.init(.{});
+    defer b.deinit();
+    try testing.expect(!b.clip.picked.has());
+    try testing.expectEqual(null, try b.clip.pastePicked(100));
+    try b.send(Compositor.offerPicked, .{&[_][]const u8{"image/png"}});
+    try testing.expect(!b.clip.picked.has());
+    try b.send(Compositor.offerPicked, .{&[_][]const u8{ "STRING", "text/plain", "UTF8_STRING" }});
+    try testing.expect(b.clip.picked.has() and !b.clip.has(.text));
+    var r = (try b.clip.pastePicked(100)).?;
+    defer r.deinit();
+    try b.pump();
+    try testing.expectEqualStrings("UTF8_STRING", b.h.comp.askedMime());
+    const other = b.h.comp.takeAsked() orelse return error.NothingAsked;
+    _ = try sys.write(other, "Grüße");
+    try testing.expect(!try r.step(sys.monoNs()));
+    sys.close(other);
+    try testing.expect(try r.step(sys.monoNs()));
+    try testing.expectEqualStrings("Grüße", r.got.items);
+    try b.send(Compositor.offerPicked, .{&[_][]const u8{}});
+    try testing.expect(!b.clip.picked.has());
+}
+
+test "what is picked here goes to every app that asks, this one too, until another app picks something" {
+    const before = try openFds();
+    {
+        var b: Bench = undefined;
+        try b.init(.{});
+        defer b.deinit();
+        try b.clip.pick("", 7);
+        try b.pump();
+        try testing.expectEqual(0, b.h.comp.picked_count);
+        const long = try gpa.alloc(u8, 300_000);
+        defer gpa.free(long);
+        for (long, 0..) |*c, i| c.* = 'a' + @as(u8, @intCast(i % 26));
+        try b.clip.pick("first", 7);
+        try b.clip.pick(long, 8);
+        try b.pump();
+        try testing.expectEqual(2, b.h.comp.picked_count);
+        try testing.expectEqual(root.picked.text_types.len, b.h.comp.picked_types);
+        try testing.expect(b.clip.picked.has());
+        // More than a pipe holds at once, and both ends are ours.
+        var r = (try b.clip.pastePicked(1 << 20)).?;
+        defer r.deinit();
+        try b.pump();
+        for (0..1000) |_| {
+            b.clip.step(sys.monoNs());
+            if (try r.step(sys.monoNs())) break;
+        } else return error.NoEnd;
+        try testing.expectEqualStrings(long, r.got.items);
+        try testing.expectEqual(0, b.clip.sending());
+        // A type that isn't text gets nothing, and an end.
+        var ends: [2]sys.fd_t = undefined;
+        _ = try sys.check(linux.pipe2(&ends, .{ .CLOEXEC = true }));
+        defer sys.close(ends[0]);
+        try b.send(Compositor.askPicked, .{ "image/png", ends[1] });
+        const nothing = try readAll(ends[0]);
+        defer gpa.free(nothing);
+        try testing.expectEqualStrings("", nothing);
+        // Somebody reads slowly while another app picks: it gets all of it still.
+        var slow: [2]sys.fd_t = undefined;
+        _ = try sys.check(linux.pipe2(&slow, .{ .CLOEXEC = true }));
+        defer sys.close(slow[0]);
+        try b.send(Compositor.askPicked, .{ "text/plain", slow[1] });
+        try testing.expectEqual(1, b.clip.sending());
+        try b.send(Compositor.offerPicked, .{&[_][]const u8{"text/plain"}});
+        try testing.expect(b.clip.picked.words == null and b.clip.picked.source == 0);
+        try sys.setNonblocking(slow[0], true);
+        var got: usize = 0;
+        var buf: [32 << 10]u8 = undefined;
+        for (0..1000) |_| {
+            const n = sys.read(slow[0], &buf) catch |err| if (err == error.WouldBlock) {
+                b.clip.step(sys.monoNs());
+                continue;
+            } else return err;
+            if (n == 0) break;
+            got += n;
+        } else return error.NoEnd;
+        try testing.expectEqual(long.len, got);
+    }
+    try testing.expectEqual(before, try openFds());
+}
+
+test "where the desktop has it switched off nothing is picked and nothing comes, and the clipboard works" {
+    var b: Bench = undefined;
+    try b.init(.{ .picks = false });
+    defer b.deinit();
+    try b.clip.pick("words", 7);
+    try testing.expectEqual(null, try b.clip.pastePicked(100));
+    try b.clip.copy(.{ .text = "copied" }, 7);
+    try b.pump();
+    try testing.expect(b.clip.has(.text) and b.h.comp.picked_count == 0);
 }

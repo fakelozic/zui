@@ -68,6 +68,8 @@ pub const TextField = struct {
     press: Press = .{},
     /// A password's letters are to be seen.
     shown: bool = false,
+    /// The person picked words that the middle button doesn't know of yet.
+    fresh: bool = false,
     plan: Plan = .{},
 
     /// Gives its memory back: `gpa` is the `Ui`'s.
@@ -213,9 +215,19 @@ pub const Clip = struct {
         copy: []const u8,
         /// Bring what is there (`Ui.paste`).
         paste,
+        /// These words were picked: they are to be what the middle button pastes, in every app.
+        pick: []const u8,
+        /// Bring the words picked last, in any app (`Ui.paste`).
+        paste_picked,
     };
 
-    wants: enum { nothing, copy, paste } = .nothing,
+    wants: enum { nothing, copy, paste, pick, paste_picked } = .nothing,
+    /// The middle button pastes, and what is picked is handed on for it (`Ui.setMiddlePaste`).
+    middle: bool = true,
+    /// A field has picked words to hand on when Shift goes up.
+    later: bool = false,
+    /// Where it went down, until that field has its turn.
+    press: ?struct { of: Id, x: f32 } = null,
     /// Who asked to paste.
     field: Id = 0,
     words: std.ArrayList(u8) = .empty,
@@ -233,6 +245,7 @@ pub const Clip = struct {
     /// A new frame: a wish nobody took is forgotten, and so is what a field has pasted.
     pub fn begin(c: *Clip, gpa: std.mem.Allocator) void {
         c.wants = .nothing;
+        c.later = false;
         if (c.words.capacity > 0) c.words.clearAndFree(gpa);
         if (!c.arrived and c.pasted.capacity > 0) c.pasted.clearAndFree(gpa);
     }
@@ -244,6 +257,8 @@ pub const Clip = struct {
             .nothing => null,
             .copy => .{ .copy = c.words.items },
             .paste => .paste,
+            .pick => .{ .pick = c.words.items },
+            .paste_picked => .paste_picked,
         };
     }
 
@@ -266,10 +281,10 @@ pub const Clip = struct {
         c.arrived = false;
     }
 
-    fn copy(c: *Clip, gpa: std.mem.Allocator, words: []const u8) bool {
+    fn copy(c: *Clip, gpa: std.mem.Allocator, words: []const u8, as: @FieldType(Clip, "wants")) bool {
         c.words.clearRetainingCapacity();
         c.words.appendSlice(gpa, words) catch return false;
-        c.wants = .copy;
+        c.wants = as;
         return true;
     }
 };
@@ -426,15 +441,23 @@ fn act(ui: *Ui, name: []const u8, f: *TextField, options: *const Options) Said {
     }
     // One wish at a time, so that each finds the clipboard as the last one left it.
     while (ui.clip.wants == .nothing) switch (ui.fieldInput(id) orelse break) {
-        .drag => |d| line.drag(d),
+        .drag => |d| {
+            line.drag(d);
+            // Once, when it is over.
+            if (d.phase == .release) f.fresh = true;
+            line.hand(options);
+        },
         .typed => |typed| {
             // Two clicks with something typed in between are two.
             if (!f.press.held) f.press.clicks = 0;
             switch (typed) {
                 .text => |words| f.field.put(ui.gpa, words),
-                .key => |k| if (!editLine(&f.field, ui.gpa, k, !f.plan.dots and text.direction(f.text()) == .rtl)) switch (k.key) {
+                .key => |k| if (picks(k)) {
+                    _ = editLine(&f.field, ui.gpa, k, !f.plan.dots and text.direction(f.text()) == .rtl);
+                    f.fresh = true;
+                } else if (!editLine(&f.field, ui.gpa, k, !f.plan.dots and text.direction(f.text()) == .rtl)) switch (k.key) {
                     .copy, .cut => if (f.field.picked().len > 0 and options.secret == null) {
-                        if (ui.clip.copy(ui.gpa, f.field.picked()) and k.key == .cut) f.field.put(ui.gpa, "");
+                        if (ui.clip.copy(ui.gpa, f.field.picked(), .copy) and k.key == .cut) f.field.put(ui.gpa, "");
                     },
                     .paste => {
                         ui.clip.wants = .paste;
@@ -449,10 +472,27 @@ fn act(ui: *Ui, name: []const u8, f: *TextField, options: *const Options) Said {
             }
         },
     };
+    line.hand(options);
+    if (ui.middlePress(id)) |x| {
+        f.press = .{ .x = x };
+        f.field.place(line.near(), false);
+        ui.clip.wants = .paste_picked;
+        ui.clip.field = id;
+    }
     line.pullAlong();
     said.changed = f.field.changes != before;
     if (options.secret) |*words| secretEnd(ui, f, eye, words);
     return said;
+}
+
+/// A key that picks words, and not one that moves or writes.
+fn picks(k: event.KeyEvent) bool {
+    if (!k.down or k.mods.alt or k.mods.super) return false;
+    return switch (k.key) {
+        .select_all => true,
+        .left, .right, .home, .end => k.mods.shift,
+        else => false,
+    };
 }
 
 /// What is at the end of a password field: the eye, and the sign for Caps Lock.
@@ -552,6 +592,18 @@ const Line = struct {
             .move => if (p.held) l.reach(),
             .release, .cancel => p.held = false,
         }
+    }
+
+    /// Hands on what was picked, for the middle button: once the picking is over, so not while the button or Shift is held.
+    /// Never a password.
+    fn hand(l: Line, options: *const Options) void {
+        const clip = &l.ui.clip;
+        if (!l.f.fresh or l.f.press.held or clip.wants != .nothing) return;
+        clip.later = l.ui.mods.shift;
+        if (clip.later) return;
+        l.f.fresh = false;
+        const words = l.f.field.picked();
+        if (words.len > 0 and clip.middle and options.secret == null) _ = clip.copy(l.ui.gpa, words, .pick);
     }
 
     /// Picks up to the pointer.

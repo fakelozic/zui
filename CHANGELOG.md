@@ -6,6 +6,11 @@ After the preview v0.0.1 comes 0.5.0.
 
 ## 0.5.0-dev (unreleased)
 
+- **The middle button pastes** what was picked last in any app into a text field, and what is picked there can be pasted elsewhere.
+  Never a password, and only where the person has it switched on. An app that draws its own text has `Clipboard.pick` and
+  `Clipboard.pastePicked`, and `dbus.look.Look.middle_paste` is the desktop's switch. `run.Options.middle_paste` decides it for one app.
+  **Migration** — a `switch` over what `Ui.takeClip` gives has two more, `.pick` and `.paste_picked`, and one over `portal.Key` has
+  `.middle_paste`. `run.Wish.whole` is false until `middle_paste` is settled too.
 - **Open and save with the desktop's own window.** `Ui.chooseFiles` opens KDE's, GNOME's or whichever there is, in front of the app's, and
   `Ui.chosenIn` has what was chosen. `run.FileWindow` does it for an app with its own loop. Under them: `dbus.choose`, and
   `surface.Toplevel.exportHandle`, a name for a window that other programs can use. Needs `xdg-desktop-portal`, which every desktop

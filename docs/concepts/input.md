@@ -463,6 +463,18 @@ const Clip = struct {
   `Clipboard.init` does.
 - What the app copied goes when it exits, unless a clipboard manager kept it (Plasma's does).
 
+### What the middle button pastes
+
+Linux has a second, smaller clipboard: the words picked last, in any app, which the middle button pastes. Nobody copies them, and
+the clipboard stays as it is. [Text fields](text-field.md) do it by themselves. An app that draws its own text, such as a terminal:
+
+- calls `clipboard.pick(words, seat.lastSerial())` once, when the selecting drag is over, and never with a password;
+- calls `clipboard.pastePicked(most)` when the middle button goes down. It gives a `Reading` like any other paste, also for the app's
+  own words, or null when nothing is picked.
+
+A person can switch this off. KDE then doesn't offer it, and both calls do nothing. GNOME only says so in its settings:
+`dbus.look.Look.middle_paste` has it, and the app does neither when it is false.
+
 ## Dragging files and text into other apps
 
 `Clipboard.drag` hands what the pointer holds to the compositor, which carries it over every
@@ -570,7 +582,6 @@ that every pointer frame has one owner.
 
 ## What isn't there yet
 
-- **Pictures** on the clipboard, and the **primary selection** (middle-click paste).
 - **Input methods** (`text-input-v3`, and preedit: the accent shown while a sequence goes on).
   Commits are the place their text will come from.
 - **More than one seat.**

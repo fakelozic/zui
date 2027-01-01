@@ -30,6 +30,8 @@ pub const Look = struct {
     still: bool = false,
     /// More contrast, for `ui.Theme.of`.
     strong: bool = false,
+    /// The middle button pastes the words picked last in any app. Only GNOME's setting says no here: KDE then doesn't offer them.
+    middle_paste: bool = true,
     /// What `Options.own` asked for; empty anywhere else.
     own: portal.Numbers = .{},
 };
@@ -171,7 +173,7 @@ pub const Follow = struct {
             const a = &l.appearance;
             // A desktop of its own always says which. Where nobody answers it stays dark.
             const light = a.color_scheme == .prefer_light or (!f.ours and a.known and a.color_scheme == .no_preference);
-            f.now = .{ .dark = !light, .still = a.still, .strong = a.contrast == .high, .own = a.own };
+            f.now = .{ .dark = !light, .still = a.still, .strong = a.contrast == .high, .middle_paste = a.middle_paste, .own = a.own };
         } else if (f.folder != null) {
             var buf: [4096]u8 align(8) = undefined;
             while ((sys.read(f.fd, &buf) catch 0) > 0) {}
@@ -429,15 +431,19 @@ test "GNOME and the others are asked over the portal too: light unless they say 
         var r = m.body();
         const space = try r.string();
         const key = try r.string();
-        try std.testing.expectEqualStrings(if (std.mem.eql(u8, key, "enable-animations")) portal.gnome_namespace else portal.appearance_namespace, space);
+        try std.testing.expectEqualStrings(if (std.mem.eql(u8, key, "enable-animations") or std.mem.eql(u8, key, "gtk-enable-primary-paste")) portal.gnome_namespace else portal.appearance_namespace, space);
         if (std.mem.eql(u8, key, "accent-color") or std.mem.eql(u8, key, "enable-animations")) {
             fake.failFrom(":1.20", &m, portal.not_found, "");
             continue;
         }
         var w = fake.replyFrom(":1.20", &m, "v");
-        say(&w, 0);
+        if (std.mem.eql(u8, key, "gtk-enable-primary-paste")) {
+            w.variant("b");
+            w.boolean(true);
+            fake.send(&w);
+        } else say(&w, 0);
     }
-    try eq(5, asked);
+    try eq(6, asked);
     f.settle(std.time.ns_per_s);
     try eq(Look{ .dark = false }, f.now);
     for ([_]struct { []const u8, u32, Look }{
@@ -454,6 +460,17 @@ test "GNOME and the others are asked over the portal too: light unless they say 
         say(&s, case[1]);
         try std.testing.expect(f.again());
         try eq(case[2], f.now);
+    }
+    // The middle button, while the app runs.
+    for ([_]bool{ false, true }) |on| {
+        var s = fake.signal(":1.20", portal.portal_path, portal.settings_interface, "SettingChanged", "ssv");
+        s.string(portal.gnome_namespace);
+        s.string("gtk-enable-primary-paste");
+        s.variant("b");
+        s.boolean(on);
+        fake.send(&s);
+        try std.testing.expect(f.again());
+        try eq(on, f.now.middle_paste);
     }
 }
 

@@ -61,6 +61,10 @@ pub fn view(ui: *zui.Ui, s: *State) void {
 | Ctrl+C, X, V | copy, cut, paste; Ctrl+Insert, Shift+Delete and Shift+Insert too |
 | Ctrl+Z, Ctrl+Shift+Z or Ctrl+Y | undo and redo |
 
+**The middle button** pastes what was picked last, in any app, where it is pressed, and leaves the clipboard as it is. What is picked
+in a field is handed on for the other apps once the button or Shift is let go; a password never is. The desktop says whether the
+person wants this: KDE and GNOME have a switch for it. `.middle_paste` in `zui.run` decides it for one app.
+
 The letters of the shortcuts go by the person's keyboard layout. What is pasted becomes one line, of 1000 bytes at most.
 
 A letter is what people see as one: an emoji or an accent is never cut in two. The caret stays in sight, and a field
@@ -167,7 +171,8 @@ does.
 
 1. Give the `Ui` the seat's events (`runner.translate`) and what the seat commits as typed (`Ui.inputText`).
 2. Keep a `runner.FieldClipboard`. It has `handle`, `update`, `serve` and `wait`, for the four places in the loop.
-3. Show a caret as the pointer while `Ui.overText()`: `seat.setCursor(.text)`.
+3. Call `Ui.setMiddlePaste` with what the desktop says (`dbus.look.Look.middle_paste`), when it changes.
+4. Show a caret as the pointer while `Ui.overText()`: `seat.setCursor(.text)`.
 
 An app without a `Ui` uses [`zui.Field`](find.md#the-line-people-type-in), the line alone. `zui.text.caret` says where
 the letters are in it, for a click.
@@ -199,10 +204,10 @@ try testing.expectEqualStrings("sao", s.note.text());
 
 `h.typeText` types, `h.tap(.copy, …)` and the others are the shortcuts, and `h.hold(.{ .shift = true })` holds Shift for
 a click. `h.clipboard` is the clipboard; `h.setClipboard` puts something there, as another app would.
+`h.setPicked` and `h.middleClick` do the same for the middle button, and `h.picked_words` is what it would paste.
 
 ## Not yet
 
 - Typing Chinese, Japanese and Korean: that needs an input method (`text-input-v3`).
 - Text that runs from the right starts at the field's left edge all the same.
-- Pasting with the middle button.
 - Password fields, and text of several lines.

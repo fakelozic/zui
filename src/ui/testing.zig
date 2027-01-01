@@ -94,6 +94,8 @@ pub const Harness = struct {
     damage_total: draw.Region = .{},
     /// The clipboard: what a text field copied last, or what the test put there, for the next one that pastes.
     clipboard: std.ArrayList(u8) = .empty,
+    /// What was picked last, in a text field or by the test (`setPicked`): the middle button pastes it.
+    picked_words: std.ArrayList(u8) = .empty,
     /// What the file window that is open asks for (`chooseFiles`).
     asked: ?*const files.Ask = null,
     /// The menu that is open, if one is: `pick` goes through it.
@@ -131,6 +133,7 @@ pub const Harness = struct {
         if (h.menu) |o| o.destroy();
         h.ui.deinit();
         h.clipboard.deinit(h.gpa);
+        h.picked_words.deinit(h.gpa);
         h.cache.deinit();
         h.smaller.deinit();
         h.gpa.free(h.pixels);
@@ -183,6 +186,8 @@ pub const Harness = struct {
         if (h.ui.takeClip()) |wish| switch (wish) {
             .copy => |words| try h.setClipboard(words),
             .paste => h.ui.paste(h.clipboard.items),
+            .pick => |words| try h.setPicked(words),
+            .paste_picked => if (h.picked_words.items.len > 0) h.ui.paste(h.picked_words.items),
         };
         if (h.ui.takeFileAsk()) |ask| h.asked = ask;
         if (h.ui.takeMenu()) |o| {
@@ -379,6 +384,19 @@ pub const Harness = struct {
     pub fn setClipboard(h: *Harness, words: []const u8) !void {
         h.clipboard.clearRetainingCapacity();
         try h.clipboard.appendSlice(h.gpa, words);
+    }
+
+    /// Picks words in another app.
+    pub fn setPicked(h: *Harness, words: []const u8) !void {
+        h.picked_words.clearRetainingCapacity();
+        try h.picked_words.appendSlice(h.gpa, words);
+    }
+
+    /// The middle button goes down and up at (x, y).
+    pub fn middleClick(h: *Harness, x: f32, y: f32) void {
+        h.move(x, y);
+        _ = h.send(.{ .pointer_press = .{ .x = x, .y = y, .button = .middle } });
+        _ = h.send(.{ .pointer_release = .{ .x = x, .y = y, .button = .middle } });
     }
 
     /// Chooses these paths in the file window that is open, as the person would. None: they close it.
