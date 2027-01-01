@@ -7,9 +7,12 @@ Inside zui there are two boxes: **bricks** (`src/ui`: button, text, row, switch,
 row, dropdown and others), which are built only from public bricks. [What zui is](docs/what-zui-is.md) has the rules,
 [the architecture](docs/architecture.md) the modules, [CONTRIBUTING.md](CONTRIBUTING.md) the tests.
 
+zui also draws on Android phones, through [zui-roid](https://github.com/fakelozic/zui-roid). So its code for ARM processors stays, although PCs with ARM are for later.
+
 ## How we work
 
-These hold for every change in every one of these repos, without anyone having to say them again. Who can't keep one says so, and why.
+These hold for every change in zui, ryokenstein, ryos and tape, without anyone having to say them again. Who can't keep one
+says so, and why. They are the same in these four: change them in all.
 
 **Think like a scientist and build like an engineer.** A scientist says what they expect, tries to prove it wrong, and believes the result. An engineer knows
 what a part must carry, what it costs, and how it breaks, before building on it. Be thorough: read the whole of what you change and who uses it, and
@@ -23,11 +26,12 @@ think it through to the end before the first line.
    or more, and memory that is slow beside its processor.
 3. **Carry nothing old.** The oldest Linux is 7.0. Computers are x86-64, and Intel and AMD count the same, processors and graphics cards alike, and NVIDIA's cards
    with them. We build for 2020 and newer (Intel's 10th generation); the oldest that has to work is from 2017 (Intel's 8th, and AMD's of that age).
-   ARM computers come later, perhaps RISC-V too: no work for them yet, and what runs on phones today stays. Nothing is written, kept or made slower for what is
-   older. When a decision changes, what was there because of the old one goes too, the way rule 4 says. Nothing in the code is sacred: rewriting and
-   deleting are allowed. Only a person's own files and settings are never lost.
+   ARM computers come later, perhaps RISC-V too: no work for them yet. Nothing is written, kept or made slower for what is older. When a decision changes,
+   what was there because of the old one goes too, the way rule 4 says. Nothing in the code is sacred: rewriting and deleting are allowed. Only a
+   person's own files and settings are never lost.
 4. **Take away before you add, and never silently.** Ask first what can go. One way to do a thing, one place where it is decided, one check where
-   something comes in. Each part has one job, and is connected where it should be and nowhere else. What goes needs a reason and proof: who used it,
+   something comes in. Each part has one job, and is connected where it should be and nowhere else. Words too: before one text goes into several files or
+   repos, ask for each of them whether it belongs there. What goes needs a reason and proof: who used it,
    what is better without it in numbers (speed, memory, size, lines), and the tests that show nothing else was lost. **Something a person can
    notice, or that was agreed on, goes only after whoever decides was told: what goes, why, and what takes its place.** Without an answer it stays.
    Every removal is named in the message of its commit, and in the changelog where there is one.
@@ -71,4 +75,4 @@ What is still wished for RyOS, its desktop and its apps is in [LIST.md](https://
 split it: zui gets the block, the desktop or the app the rest. Example: pasting with the middle mouse button is in zui, and
 the switch to turn it off is in Settings.
 
-From "How we work" on, this file is the same in every one of these repos. Change it in all of them.
+This map is the same in every one of these repos. Change it in all of them.
