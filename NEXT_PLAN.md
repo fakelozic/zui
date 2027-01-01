@@ -8,7 +8,7 @@ the ledger [docs/cleanup-2026-12-13.md](docs/cleanup-2026-12-13.md).
 with the least CPU, memory, battery and idle cost, and written and checked reliably by people and
 coding agents.
 
-**Platforms.** Linux 6.0 and later: KDE Plasma on Wayland (KWin) first. Android comes second, in
+**Platforms.** Linux 7.0 and later: KDE Plasma on Wayland (KWin) first. Android comes second, in
 [zui-roid](https://github.com/fakelozic/zui-roid). No code for older kernels, X11, Windows or iOS.
 
 **Never.** No unconditional GPU, no hand-written assembly, no new framework or platform, no app

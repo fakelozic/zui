@@ -17,7 +17,7 @@ see [Platforms](#platforms).
 
 ## Run the counter
 
-Use **Zig 0.17.1** on Linux 6.0 or newer with glibc. Building and testing work without
+Use **Zig 0.17.1** on Linux 7.0 or newer with glibc. Building and testing work without
 a display. To open the window, run the last command in a Wayland session.
 
 ```sh
@@ -83,7 +83,7 @@ After `zig build examples`, run an example from `zig-out/bin/`.
 
 ### Linux
 
-Linux is what zui is made, tested and measured for. It needs Linux 6.0 or newer, glibc and a
+Linux is what zui is made, tested and measured for. It needs Linux 7.0 or newer, glibc and a
 Wayland compositor. It draws on the CPU into shared memory, and supports fractional scaling,
 layer surfaces, session locks and blur where the compositor provides them. See the
 [compositor notes](docs/compositors.md) for KWin, Mutter and Hyprland.

@@ -6,7 +6,7 @@ standalone counter with the tagged release.
 
 ## What it runs on
 
-Use **Zig 0.17.1** (`zig version`), Linux 6.0 or newer and glibc. Building and running the
+Use **Zig 0.17.1** (`zig version`), Linux 7.0 or newer and glibc. Building and running the
 headless tests work without a display. Opening a window requires a Wayland session.
 See [Compositors](compositors.md) for what was tested on KWin and Mutter.
 
