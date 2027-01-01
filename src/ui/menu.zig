@@ -221,6 +221,13 @@ pub const Open = struct {
         return o;
     }
 
+    /// It is the menu of a dropdown `wide` wide: at least as wide, and it begins at the row `chosen`.
+    pub fn chooses(o: *Open, wide: f32, chosen: ?usize) void {
+        const l = &o.levels[0];
+        l.size[0] = @max(l.size[0], @ceil(wide));
+        if (chosen) |row| l.lit = if (l.items[row].pickable()) row else l.lit;
+    }
+
     /// Frees it.
     pub fn destroy(o: *Open) void {
         o.arena.deinit();
@@ -499,7 +506,13 @@ pub const Open = struct {
     /// The platform says where it put `level`, in the window's own logical pixels.
     pub fn placed(o: *Open, level: usize, box: Rect) void {
         const l = &o.levels[level];
-        if (l.box) |old| if (std.meta.eql(old, box)) return;
+        if (l.box) |old| {
+            if (std.meta.eql(old, box)) return;
+        } else if (l.lit) |row| {
+            // It opens with that row in sight.
+            l.scroll.limit(l.size[1] - box.h);
+            l.scroll.jump(topOf(&o.theme.menu, l.items, row) + o.theme.menu.row / 2 - box.h / 2);
+        }
         l.box = box;
         // The row it belongs to reaches over to it.
         if (level > 0) o.levels[level - 1].changed = true;
@@ -884,10 +897,14 @@ pub fn stirTip(ui: *Ui, what: enum { moved, acted }, at: ?u64) void {
 }
 
 /// What `Ui.openMenu` does.
-pub fn open(ui: *Ui, of: Id, at: At, items: []const Item, by_key: bool) void {
-    if (items.len == 0) return;
-    const o = Open.create(ui.gpa, of, at, items, by_key, ui.fonts, ui.theme) catch return ui.fail(error.OutOfMemory);
+pub fn open(ui: *Ui, of: Id, at: At, items: []const Item, by_key: bool) ?*Open {
+    if (items.len == 0) return null;
+    const o = Open.create(ui.gpa, of, at, items, by_key, ui.fonts, ui.theme) catch {
+        ui.fail(error.OutOfMemory);
+        return null;
+    };
     if (ui.menus.wish) |old| old.destroy();
     ui.menus.wish = o;
     ui.menus.open = of;
+    return o;
 }

@@ -1,7 +1,7 @@
-# Controls: toggles, segmented choices and sliders
+# Controls: toggles, segmented choices, dropdowns and sliders
 
 Use a **toggle** for a Boolean setting, a **segmented control** to select
-one option from a short list, and a **slider** for a number between two ends. Your app owns the
+one option from a short list, a **dropdown** for a longer one, and a **slider** for a number between two ends. Your app owns the
 value. Pass a pointer to the Boolean, selected index or number so the control can update it.
 
 ```zig
@@ -68,12 +68,15 @@ pub fn view(ui: *zui.Ui, s: *State) void {
 | Call | Value | Options |
 |---|---|---|
 | `toggle(label, &on)` | `*bool` | none |
-| `toggleWith(label, &on, .{ .key, .enabled })` | `*bool` | a key for a label that changes or repeats; disabled |
+| `toggleWith(label, &on, .{ .key, .enabled, .show_label })` | `*bool` | a key for a label that changes or repeats; disabled; hide its label |
 | `segmented(label, &index, &choices, .{ .key, .enabled, .show_label })` | `*usize` | a key; the whole control disabled; hide its own label |
+| `dropdown(name, &index, &choices, .{ .key, .enabled, .width, .none })` | `*usize` | a key; disabled; how wide it is; what it shows when nothing is chosen |
 | `slider(label, &number, .{ .min, .max, .step, .show, .width, .key, .enabled, .show_label })` | `*f32` | its two ends (0 and 1); the distance between its values; the value in words; how wide it is |
 
 A `Choice` has a `label`, an optional `key` (its id instead of the label: for translations, or
 two choices with one label) and `enabled`.
+
+A row with a name, a note and a control, and more about dropdowns: [A settings page](settings-page.md).
 
 ## What a segmented control shows for any index
 

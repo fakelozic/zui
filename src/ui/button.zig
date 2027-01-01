@@ -56,22 +56,48 @@ pub const Options = struct {
     at_press: bool = false,
     /// It looks pressed: what it opened is open.
     held: bool = false,
+    /// A small arrow at its end: for one that opens a menu (`Ui.menuButton`).
+    arrow: bool = false,
+};
+
+/// What is different about a button that shows something else than its name: a dropdown (dropdown.zig).
+pub const Extra = struct {
+    role: ui_mod.Role = .button,
+    /// What it says, if not its name.
+    words: ?[]const u8 = null,
+    /// How wide the widest words are that it may have to say, if not these; and how wide it is.
+    widest: ?f32 = null,
+    width: ui_mod.Size = .fit,
+    /// What a query gives as its value.
+    value: f32 = 0,
 };
 
 /// Ids of button elements in the draw list are the widget's id mixed with this, so they don't
 /// meet the place-based keys of text.
 const paint_domain: u64 = 0x6275_7474_6f6e_0001;
 
+/// Beside the words of a button with an arrow, and the arrow itself: logical pixels.
+const arrow_pad: f32 = 12;
+const arrow_gap: f32 = 8;
+const arrow_size: f32 = 10;
+
 /// What `Ui.button` does.
 pub fn button(ui: *Ui, label: []const u8, options: Options) bool {
+    return make(ui, label, options, .{});
+}
+
+/// A button called `name`, which may show something else.
+pub fn make(ui: *Ui, name: []const u8, options: Options, extra: Extra) bool {
     const t = ui.theme;
-    const id = id_mod.of(ui.scopeId(), options.key orelse label);
+    const id = id_mod.of(ui.scopeId(), options.key orelse name);
     const style: text.Style = .{ .face = ui.faces.button, .size = t.button.size };
+    const label = extra.words orelse name;
     const label_w = text.measure(ui.fonts, style, label);
+    const natural = widthFor(t, extra.widest orelse label_w, options.arrow);
     // In a flexible region it has no place yet: it takes its click now and is drawn where the
     // region puts it.
     const flexible = ui.flexible();
-    const w = if (flexible) 0 else @min(widthFor(t, label_w), ui.available());
+    const w = if (flexible) 0 else @min(if (extra.width.rule == .fit) natural else ui_mod.immediateSize(extra.width, natural, ui.available()), ui.available());
     // Drawn without state (a duplicate id), it is known by its place, as text is.
     const place_key = ui.placeKey();
     const rect: draw.Rect = if (flexible) .{} else ui.place(w, t.control_height);
@@ -82,7 +108,7 @@ pub fn button(ui: *Ui, label: []const u8, options: Options) bool {
     var ring = false;
     var key = place_key;
     var state: ?u32 = null;
-    if (ui.claim(id, .button, label)) |st| {
+    if (ui.claim(id, extra.role, name)) |st| {
         key = id ^ paint_domain;
         state = @intCast((@intFromPtr(st) - @intFromPtr(ui.states.items.ptr)) / @sizeOf(ui_mod.WidgetState));
         if (!flexible) {
@@ -91,6 +117,7 @@ pub fn button(ui: *Ui, label: []const u8, options: Options) bool {
         }
         st.enabled = options.enabled;
         st.focusable = options.enabled;
+        st.value = extra.value;
         const took = ui.clicked(id);
         if (options.enabled) {
             clicked = took;
@@ -113,9 +140,9 @@ pub fn button(ui: *Ui, label: []const u8, options: Options) bool {
         const face = ui.fonts.get(style.face);
         const lh = face.lineHeight(style.size);
         // As wide as it is elsewhere, and never so narrow that its label is cut.
-        const node: layout.Node = .{ .content = .{
-            .w = widthFor(t, label_w),
-            .min_w = label_w + 2 * t.control_pad,
+        const node: layout.Node = .{ .w = extra.width, .content = .{
+            .w = natural,
+            .min_w = if (extra.words != null) @min(natural, 2 * t.control_min_width) else @min(label_w + sides(t, options.arrow), natural),
             .h = t.control_height,
             .baseline = (t.control_height - lh) / 2 + face.ascent(style.size),
         } };
@@ -126,6 +153,7 @@ pub fn button(ui: *Ui, label: []const u8, options: Options) bool {
             .label_w = label_w,
             .kind = options.kind,
             .enabled = options.enabled,
+            .arrow = options.arrow,
             .shown = shown,
             .ring = ring,
             .state = state,
@@ -152,7 +180,7 @@ fn paintPlaced(ui: *Ui, rect: draw.Rect, b: *const flex_mod.Button) void {
         ui.drawn(st);
     }
     ui.list.element(b.key) catch return ui.fail(error.OutOfMemory);
-    paint(ui, rect, ui.region.bytesOf(b.label), b.label_w, .{ .kind = b.kind, .enabled = b.enabled }, b.shown, b.ring) catch
+    paint(ui, rect, ui.region.bytesOf(b.label), b.label_w, .{ .kind = b.kind, .enabled = b.enabled, .arrow = b.arrow }, b.shown, b.ring) catch
         ui.fail(error.OutOfMemory);
 }
 
@@ -160,12 +188,17 @@ fn paintPlaced(ui: *Ui, rect: draw.Rect, b: *const flex_mod.Button) void {
 /// behind it, before it is made.
 pub fn widthOf(ui: *const Ui, label: []const u8) f32 {
     const t = ui.theme;
-    return widthFor(t, text.measure(ui.fonts, .{ .face = ui.faces.button, .size = t.button.size }, label));
+    return widthFor(t, text.measure(ui.fonts, .{ .face = ui.faces.button, .size = t.button.size }, label), false);
 }
 
 /// How wide a button is around a label `label_w` wide, where there is room.
-fn widthFor(t: *const theme_mod.Theme, label_w: f32) f32 {
-    return @max(label_w + 2 * t.control_pad, t.control_min_width);
+fn widthFor(t: *const theme_mod.Theme, label_w: f32, arrow: bool) f32 {
+    return @max(label_w + sides(t, arrow), t.control_min_width);
+}
+
+/// How much wider it is than its label.
+fn sides(t: *const theme_mod.Theme, arrow: bool) f32 {
+    return if (arrow) arrow_pad + arrow_gap + arrow_size + arrow_pad else 2 * t.control_pad;
 }
 
 /// The colours a button shows: its kind's tokens mixed by hover and press, faded when disabled.
@@ -223,15 +256,20 @@ fn paint(ui: *Ui, rect: draw.Rect, label: []const u8, label_w: f32, options: Opt
     }, shadow);
 
     // The label, centred; cut with "…" when the button is narrower than it.
-    const room = @max(rect.w - 2 * t.control_pad, 0);
+    const beside = sides(t, options.arrow);
+    const room = @max(rect.w - beside, 0);
     const style: text.Style = .{ .face = ui.faces.button, .size = t.button.size };
     const face = ui.fonts.get(style.face);
     // Asked the way the width was made: `label_w <= room` can be false by a rounding step in a
     // button made exactly wide enough, and cut "Reset" to "Res…" (variable fonts, 2026-12-12).
-    const whole = label_w + 2 * t.control_pad <= rect.w;
-    const x = if (whole) rect.x + (rect.w - label_w) / 2 else rect.x + t.control_pad;
+    const whole = label_w + beside <= rect.w;
+    const x = if (options.arrow) rect.x + arrow_pad else if (whole) rect.x + (rect.w - label_w) / 2 else rect.x + t.control_pad;
     const top = rect.y + (rect.h - face.lineHeight(style.size)) / 2;
     _ = try text.render.addMeasured(&ui.list, ui.fonts, style, x, top, l.text, label, label_w, if (whole) null else room);
+    if (options.arrow) {
+        const at: draw.Rect = .{ .x = rect.right() - arrow_pad - arrow_size, .y = rect.y + (rect.h - arrow_size) / 2, .w = arrow_size, .h = arrow_size };
+        try ui.list.svg(at, .{ 10, 10 }, "M1.5 3.25l3.5 3.5l3.5-3.5", .{ .stroke = if (options.enabled) l.text.mix(l.fill.on(t.background), 0.25) else l.text, .stroke_width = 1.5 });
+    }
 
     if (ring) try ring_mod.paint(ui, rect, t.radius, t.exponent);
 }

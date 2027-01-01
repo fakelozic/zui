@@ -5,6 +5,10 @@ Every change an app might notice, newest first. Breaking changes say how to migr
 
 ## 0.2.0-dev (unreleased)
 
+- Settings pages: `Ui.setting` is a row with a name, a note and a control, and `Ui.dropdown` a choice from a menu. See
+  docs/concepts/settings-page.md and the `settings` example. `Ui.note` writes quieter words, a toggle can hide its label
+  (`.show_label = false`), and `ButtonOptions.arrow` gives a button that opens a menu its arrow. `Theme` has `note` and `rule`.
+  **Migration** — a `switch` over every `ui.Role` has one more, `.dropdown`.
 - The oldest Linux zui promises to run on is 7.0, the one Ubuntu 26.04 came with. It was 6.0. **Migration** — on Debian 13, take the
   newer kernel from its backports.
 - A text field for passwords: `Ui.textField` with `.secret = .{}`. Dots, an eye to show the letters, no copying, a word about Caps

@@ -158,6 +158,10 @@ pub const Theme = struct {
     heading: TextStyle = .{ .size = 20, .weight = 700 },
     /// A button's label.
     button: TextStyle = .{ .size = 14, .weight = 500 },
+    /// Quieter words that explain something (`Ui.note`), in `dim`.
+    note: TextStyle = .{ .size = 13, .weight = 400 },
+    /// The thin line between the rows of a settings page. The default is faint on dark and on light.
+    rule: Color = .hexAlpha(0x808694, 0.28),
 
     /// How long the hover tint takes to come in, and to go, in ns.
     hover_in_ns: u64 = 90 * std.time.ns_per_ms,
@@ -206,6 +210,7 @@ pub const Theme = struct {
         for ([_]*ButtonColors{ &s.normal, &s.plain, &s.track, &s.menu.colors }) |b| b.border = edge;
         s.primary.border = t.primary.fill.mix(t.text, 0.5);
         s.chosen_edge = t.primary.fill.mix(t.text, 0.7);
+        s.rule = edge;
         s.focus_width = t.focus_width + 1;
         return s;
     }

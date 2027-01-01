@@ -46,7 +46,8 @@ pub fn view(ui: *zui.Ui, s: *State) void {
 
 | Call | What it does |
 |---|---|
-| `ui.menuButton(words, items, options)` | a button that opens a menu below it when it is pressed |
+| `ui.menuButton(words, items, options)` | a button that opens a menu below it when it is pressed; `.arrow = true` gives it a small arrow |
+| `ui.dropdown(name, &index, choices, options)` | one of several, chosen from a menu: see [A settings page](settings-page.md#a-choice-from-a-menu) |
 | `ui.contextMenu(key, rect, items)` | opens one where the right button is pressed in `rect` |
 | `ui.menuArea(key, rect)` | says where the right button was pressed, for a menu that depends on what is there |
 | `ui.openMenu(key, at, items)` | opens one from code, below a rectangle or at a point |
@@ -54,7 +55,7 @@ pub fn view(ui: *zui.Ui, s: *State) void {
 | `ui.menuOpen(key)` | whether that menu is open |
 | `ui.tip(words)` | a tip for the widget made just before |
 
-The first two and `pickedIn` give the `id` of the row that was picked, once, and null otherwise.
+`menuButton`, `contextMenu` and `pickedIn` give the `id` of the row that was picked, once, and null otherwise.
 
 A menu keeps a copy of its items. The view may build them anew each time, and they may change while the menu is open:
 that shows the next time it opens.

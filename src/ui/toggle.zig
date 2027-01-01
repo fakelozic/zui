@@ -42,6 +42,8 @@ pub const Options = struct {
     key: ?[]const u8 = null,
     /// False: drawn faded, and it never flips.
     enabled: bool = true,
+    /// Draw its label before the switch. False still names it for queries: in a `Ui.setting`, which says it already.
+    show_label: bool = true,
 };
 
 /// Ids of toggle elements in the draw list are the widget's id mixed with this.
@@ -52,9 +54,10 @@ const paint_domain: u64 = 0x746f_6767_6c65_0001;
 const slack: f32 = 0.01;
 
 /// What `Ui.toggle` and `Ui.toggleWith` do.
-pub fn toggle(ui: *Ui, label: []const u8, value: *bool, options: Options) bool {
+pub fn toggle(ui: *Ui, name: []const u8, value: *bool, options: Options) bool {
     const t = ui.theme;
-    const id = id_mod.of(ui.scopeId(), options.key orelse label);
+    const id = id_mod.of(ui.scopeId(), options.key orelse name);
+    const label: []const u8 = if (options.show_label) name else "";
     const style = labelStyle(ui);
     const label_w = text.measure(ui.fonts, style, label);
     const flexible = ui.flexible();
@@ -68,7 +71,7 @@ pub fn toggle(ui: *Ui, label: []const u8, value: *bool, options: Options) bool {
     var key = place_key;
     var state: ?u32 = null;
     var knob: f32 = if (value.*) 1 else 0;
-    if (ui.claim(id, .toggle, label)) |st| {
+    if (ui.claim(id, .toggle, name)) |st| {
         key = id ^ paint_domain;
         state = @intCast((@intFromPtr(st) - @intFromPtr(ui.states.items.ptr)) / @sizeOf(ui_mod.WidgetState));
         if (!flexible) {

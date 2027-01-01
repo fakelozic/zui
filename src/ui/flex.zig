@@ -67,6 +67,7 @@ pub const Button = struct {
     label_w: f32,
     kind: button_mod.Kind,
     enabled: bool,
+    arrow: bool,
     shown: feel_mod.Shown,
     ring: bool,
     /// Its index in `Ui.states`, or null when it is drawn without state.
@@ -156,8 +157,8 @@ pub const Item = struct {
     /// Its element key in the draw list: its place in its parent, as for text.
     key: u64,
     what: union(enum) {
-        /// A row, column or stack: paints nothing, but may clip its children.
-        box: struct { clip: bool },
+        /// A row, column or stack: paints nothing but a thin line along its top (`rule`), and may clip its children.
+        box: struct { clip: bool, rule: bool = false },
         /// One line of text (a label or heading), cut with "…" if its box is narrower.
         line: struct { style: text.Style, color: draw.Color, bytes: Span, width: f32 },
         /// Text wrapped at its box's width: `lines` is a part of `Region.lines` once solved.

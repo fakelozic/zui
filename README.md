@@ -37,7 +37,7 @@ includes a headless test that drives the same view with both inputs. Run
   buttons, labels, rows, columns and motion. Follow the [app setup](docs/getting-started.md#adding-zui-to-an-app)
   to start a project with the release.
 - **[0.2.0-dev](CHANGELOG.md)** is the development checkout. It adds flexible layout,
-  paragraphs, toggles, segmented controls, sliders, text fields, scrolling, menus, desktop fonts, clipboard
+  paragraphs, toggles, segmented controls, dropdowns, sliders, text fields, scrolling, menus, desktop fonts, clipboard
   support and drag and drop.
   Pin a commit if your app uses these features.
 
@@ -53,6 +53,7 @@ After `zig build examples`, run an example from `zig-out/bin/`.
 | [counter](examples/counter/main.zig) | Change a value, move focus with Tab and [test the view](docs/concepts/ui.md#testing-a-view-without-a-window). |
 | [layout](examples/layout/main.zig) | Resize a settings window and watch [flexible regions](docs/concepts/layout.md) share space and wrap text. |
 | [controls](examples/controls/main.zig) | Toggle a setting and choose a panel position with the [keyboard or pointer](docs/concepts/controls.md). |
+| [settings](examples/settings/main.zig) | Make a [settings page](docs/concepts/settings-page.md) narrow, and choose a font from a menu. |
 | [list](examples/list/main.zig) | Scroll ten thousand lines with the [wheel, the touchpad or the bar](docs/concepts/scrolling.md). |
 | [files](examples/files/main.zig) | Click in a list while [new files come in above](docs/concepts/scrolling.md#rows-that-change-places). |
 | [form](examples/form/main.zig) | Type, pick words with the pointer, copy and paste in a [text field](docs/concepts/text-field.md). |

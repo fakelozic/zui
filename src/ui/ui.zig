@@ -54,6 +54,8 @@ const feel_mod = @import("feel.zig");
 const button_mod = @import("button.zig");
 const toggle_mod = @import("toggle.zig");
 const segmented_mod = @import("segmented.zig");
+const dropdown_mod = @import("dropdown.zig");
+const setting_mod = @import("setting.zig");
 const slider_mod = @import("slider.zig");
 const text_field_mod = @import("text_field.zig");
 const slider_model = @import("slider_model.zig");
@@ -109,7 +111,8 @@ pub const max_paragraph = 4096;
 const clip_domain: u64 = 0x636c_6970_0000_0001;
 
 /// A `custom` leaf's size outside a flexible region, where only the width has a parent to grow in.
-fn immediateSize(s: Size, natural: f32, most: ?f32) f32 {
+/// A size where there is nothing to share out: `most` is what is left, or null.
+pub fn immediateSize(s: Size, natural: f32, most: ?f32) f32 {
     const v = switch (s.rule) {
         .fixed => |v| v,
         .fit => natural,
@@ -142,6 +145,8 @@ pub const Role = enum {
     menu_area,
     /// A row of an open menu.
     item,
+    /// One of several, chosen from a menu (`Ui.dropdown`): `Node.value` is its place in the list.
+    dropdown,
 };
 
 /// How a `Ui` starts.
@@ -526,7 +531,7 @@ pub const Ui = struct {
     /// Opens past `max_depth`, so their `end`s still balance.
     overflow: u32 = 0,
     /// Faces for the theme's text styles, picked at `beginFrame`.
-    faces: struct { body: text.FaceId = 0, heading: text.FaceId = 0, button: text.FaceId = 0 } = .{},
+    faces: struct { body: text.FaceId = 0, heading: text.FaceId = 0, button: text.FaceId = 0, note: text.FaceId = 0 } = .{},
 
     /// The pointer's position over the window; null when outside.
     pointer: ?event_mod.Point = null,
@@ -584,6 +589,8 @@ pub const Ui = struct {
     shown_scale: draw.Scale = .one,
     /// The flexible region of this build (flex.zig): kept between frames for its storage.
     region: flex_mod.Region = .{},
+    /// The container the last settings row went into, and how many children that had then (setting.zig).
+    after_setting: struct { key: u64 = 0, count: u32 = 0 } = .{},
 
     /// A UI whose memory comes from `gpa`.
     pub fn init(gpa: std.mem.Allocator, options: Options) Ui {
@@ -869,7 +876,14 @@ pub const Ui = struct {
             // A segmented control's choice takes the arrows along its row, Home and End. Up and
             // Down are left alone: they will move between rows and scroll.
             .left, .right, .home, .end => if (k.down and plain and !k.mods.shift) ui.moveChoice(k.key, at),
-            .backspace, .delete, .up, .down, .select_all, .copy, .cut, .paste, .undo, .redo, .other => {},
+            // They open a dropdown: its choices are above and below each other.
+            .up, .down => if (k.down and !k.repeat and plain and !k.mods.shift) if (ui.focusedEnabled()) |f| {
+                if (ui.shown(f).?.role != .dropdown) return;
+                ui.addClick(f, at);
+                ui.focus_visible = true;
+                ui.needs = true;
+            },
+            .backspace, .delete, .select_all, .copy, .cut, .paste, .undo, .redo, .other => {},
         }
     }
 
@@ -1068,6 +1082,11 @@ pub const Ui = struct {
         return null;
     }
 
+    /// Where the frame on screen shows widget `id`, if it does.
+    pub fn shownAt(ui: *const Ui, id: Id) ?draw.Rect {
+        return if (ui.shown(id)) |h| h.rect else null;
+    }
+
     fn focusedEnabled(ui: *const Ui) ?Id {
         const f = ui.focus orelse return null;
         const st = ui.shown(f) orelse return null;
@@ -1181,10 +1200,12 @@ pub const Ui = struct {
         ui.list.reset();
         ui.marks.clearRetainingCapacity();
         ui.region.reset();
+        ui.after_setting = .{};
         ui.faces = .{
             .body = ui.fonts.byWeight(ui.theme.body.weight),
             .heading = ui.fonts.byWeight(ui.theme.heading.weight),
             .button = ui.fonts.byWeight(ui.theme.button.weight),
+            .note = ui.fonts.byWeight(ui.theme.note.weight),
         };
         ui.depth = 1;
         ui.stack[0] = .{
@@ -1582,6 +1603,11 @@ pub const Ui = struct {
     /// ui.paragraph("{s}", .{s.note}); // takes the rest, and wraps in it
     /// ```
     pub fn flex(ui: *Ui, style: Flex) void {
+        ui.openBox(style.node(), style.clip, false);
+    }
+
+    /// A box of a flexible region; with `rule`, a thin line along its top.
+    pub fn openBox(ui: *Ui, like: layout.Node, clip: bool, rule: bool) void {
         const r = &ui.region;
         if (ui.flexible()) {
             const parent = ui.container();
@@ -1589,7 +1615,7 @@ pub const Ui = struct {
             parent.count += 1;
             // No room, no box: `end` closes only what has a place on the stack.
             if (!ui.push()) return;
-            const index = r.open(ui.gpa, style.node(), .{ .key = key, .what = .{ .box = .{ .clip = style.clip } } });
+            const index = r.open(ui.gpa, like, .{ .key = key, .what = .{ .box = .{ .clip = clip, .rule = rule } } });
             ui.stack[ui.depth - 1] = .{ .kind = .flex, .scope = ui.stack[ui.depth - 2].scope, .key = key, .node = index orelse 0 };
             return;
         }
@@ -1605,7 +1631,7 @@ pub const Ui = struct {
         r.reset();
         r.recording = true;
         r.area = .{ .x = at[0], .y = at[1], .w = at[2], .h = @max(@as(f32, @floatFromInt(ui.info.size[1])) - at[1], 0) };
-        _ = r.open(ui.gpa, style.node(), .{ .key = key, .what = .{ .box = .{ .clip = style.clip } } });
+        _ = r.open(ui.gpa, like, .{ .key = key, .what = .{ .box = .{ .clip = clip, .rule = rule } } });
         ui.stack[ui.depth - 1] = .{ .kind = .flex, .scope = ui.stack[ui.depth - 2].scope, .key = key, .node = 0, .root = true };
     }
 
@@ -1647,8 +1673,15 @@ pub const Ui = struct {
     /// region it grows to take the width its neighbours leave (never narrower than its widest
     /// word) and is wrapped once, at that width. Elsewhere it wraps at `available`.
     pub fn paragraph(ui: *Ui, comptime fmt: []const u8, args: anytype) void {
-        const style: text.Style = .{ .face = ui.faces.body, .size = ui.theme.body.size };
-        const color = ui.theme.text;
+        ui.wrapped(.{ .face = ui.faces.body, .size = ui.theme.body.size }, ui.theme.text, fmt, args);
+    }
+
+    /// Like `paragraph`, in the theme's smaller and quieter letters: what explains something, and needn't be read.
+    pub fn note(ui: *Ui, comptime fmt: []const u8, args: anytype) void {
+        ui.wrapped(.{ .face = ui.faces.note, .size = ui.theme.note.size }, ui.theme.dim, fmt, args);
+    }
+
+    fn wrapped(ui: *Ui, style: text.Style, color: draw.Color, comptime fmt: []const u8, args: anytype) void {
         const r = &ui.region;
         const span = ui.formatInto(max_paragraph, fmt, args) orelse return;
         const words = r.bytesOf(span);
@@ -1675,6 +1708,25 @@ pub const Ui = struct {
         for (r.wrapped[0..n], widths[0..n], 0..) |ln, w, k| {
             flex_mod.addLine(ui, style, rect, rect.y + @as(f32, @floatFromInt(k)) * lh, color, ln, w, flex_mod.runsLeft(words, ln));
         }
+    }
+
+    /// Opens a row of a settings page; close it with `end`. What it is called, and a note under that, are on the left; what
+    /// you put in, one control as a rule, is on the right, or under them where the page is narrow. A thin line parts it from the
+    /// row before. See `SettingOptions`.
+    ///
+    /// ```zig
+    /// ui.setting("Text size", .{ .note = "Of menus and windows." });
+    /// defer ui.end();
+    /// _ = ui.segmented("Text size", &s.size, &sizes, .{ .show_label = false });
+    /// ```
+    pub fn setting(ui: *Ui, name: []const u8, options: setting_mod.Options) void {
+        setting_mod.setting(ui, name, options);
+    }
+
+    /// One of several, chosen from a menu: it shows the one that is chosen now, `choices[index.*]`. True in the build in which
+    /// the person picked another. `words` isn't drawn: put it in front, or use `setting`. See `DropdownOptions`.
+    pub fn dropdown(ui: *Ui, words: []const u8, index: *usize, choices: []const segmented_mod.Choice, options: dropdown_mod.Options) bool {
+        return dropdown_mod.dropdown(ui, words, index, choices, options);
     }
 
     /// Whether the next child goes into a flexible region (`flex`): it gets its place when the
@@ -1752,7 +1804,7 @@ pub const Ui = struct {
     }
 
     /// The innermost column, row, flexible box or custom box.
-    fn container(ui: *Ui) *Open {
+    pub fn container(ui: *Ui) *Open {
         var d = ui.depth;
         while (d > 1 and ui.stack[d - 1].kind == .scope) d -= 1;
         return &ui.stack[d - 1];
@@ -1869,11 +1921,14 @@ pub const Ui = struct {
             while (clips > 0 and ends[clips - 1] <= i) : (clips -= 1) ui.list.popClip() catch ui.fail(error.OutOfMemory);
             const rect: draw.Rect = .{ .x = b.rect.x + dx, .y = b.rect.y + dy, .w = b.rect.w, .h = b.rect.h };
             switch (item.what) {
-                .box => |bx| if (bx.clip and clips < ends.len) {
-                    ui.list.element(item.key ^ clip_domain) catch ui.fail(error.OutOfMemory);
-                    ui.list.pushClip(rect) catch ui.fail(error.OutOfMemory);
-                    ends[clips] = nodes[i].end;
-                    clips += 1;
+                .box => |bx| {
+                    if (bx.rule) ui.ruleAt(item.key, rect.x, rect.y, rect.w);
+                    if (bx.clip and clips < ends.len) {
+                        ui.list.element(item.key ^ clip_domain) catch ui.fail(error.OutOfMemory);
+                        ui.list.pushClip(rect) catch ui.fail(error.OutOfMemory);
+                        ends[clips] = nodes[i].end;
+                        clips += 1;
+                    }
                 },
                 .line => |ln| {
                     ui.list.element(item.key) catch ui.fail(error.OutOfMemory);
@@ -1896,6 +1951,13 @@ pub const Ui = struct {
             }
         }
         while (clips > 0) : (clips -= 1) ui.list.popClip() catch ui.fail(error.OutOfMemory);
+    }
+
+    /// A thin line, one device pixel or more, on whole ones.
+    fn ruleAt(ui: *Ui, key: u64, x: f32, y: f32, w: f32) void {
+        const s = ui.info.scale;
+        ui.list.element(key) catch return ui.fail(error.OutOfMemory);
+        ui.list.box(.{ .x = x, .y = s.snap(y) / s.factor(), .w = w, .h = s.line(1) / s.factor() }, .{ .fill = ui.theme.rule }, null) catch ui.fail(error.OutOfMemory);
     }
 
     /// Runs a `custom` paint function in `rect`, with a column there for what it places.
@@ -2019,7 +2081,8 @@ pub const Ui = struct {
         return window_buttons_mod.show(ui, where, style);
     }
 
-    fn line(ui: *Ui, style: theme_mod.TextStyle, face: text.FaceId, color: draw.Color, words: []const u8) void {
+    /// One line of words in the container: in a flexible region it is cut with "…" if it gets less than its width.
+    pub fn line(ui: *Ui, style: theme_mod.TextStyle, face: text.FaceId, color: draw.Color, words: []const u8) void {
         const ts: text.Style = .{ .face = face, .size = style.size };
         if (ui.flexible()) {
             // Kept whole until the region is placed; cut with "…" if it gets less than its width.
@@ -2108,7 +2171,9 @@ pub const Ui = struct {
         var o = options;
         o.at_press = true;
         o.held = options.held or ui.menus.open == id;
-        if (button_mod.button(ui, words, o)) if (ui.shown(id)) |h| menu_mod.open(ui, id, .{ .below = h.rect }, items, ui.focus_visible);
+        if (button_mod.button(ui, words, o)) if (ui.shown(id)) |h| {
+            _ = menu_mod.open(ui, id, .{ .below = h.rect }, items, ui.focus_visible);
+        };
         return ui.takePicked(id);
     }
 
@@ -2137,7 +2202,7 @@ pub const Ui = struct {
 
     /// Opens a menu with a copy of `items`; what is picked comes out of `pickedIn` with the same key.
     pub fn openMenu(ui: *Ui, key: []const u8, at: menu_mod.At, items: []const menu_mod.Item) void {
-        menu_mod.open(ui, menuId(ui, key), at, items, false);
+        _ = menu_mod.open(ui, menuId(ui, key), at, items, false);
     }
 
     /// The id of the row that was picked in the menu `openMenu` opened with this key, once.
@@ -2154,7 +2219,8 @@ pub const Ui = struct {
         return id_mod.of(ui.scopeId(), key) ^ 0x6d65_6e75_0000_0002;
     }
 
-    fn takePicked(ui: *Ui, id: Id) ?u32 {
+    /// What was picked in the menu opened for the widget `id`, once.
+    pub fn takePicked(ui: *Ui, id: Id) ?u32 {
         const p = ui.menus.picked orelse return null;
         if (p.of != id or ui.took != .none or ui.click_len > 0) return null;
         ui.menus.picked = null;
@@ -2281,7 +2347,7 @@ pub const Ui = struct {
 /// Whether widgets of `role` have a hover and press that fade.
 fn feels(role: Role) bool {
     return switch (role) {
-        .button, .toggle, .segment => true,
+        .button, .toggle, .segment, .dropdown => true,
         // A slider stays lit off its rail while it is held: it sees to that itself.
         .handle, .text, .segmented, .slider, .scroll, .menu_area, .item => false,
     };
