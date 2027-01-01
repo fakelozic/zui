@@ -71,6 +71,8 @@ to `os`, `draw`, `text` or `ui` can break it: before a release, run its `scripts
 
 ## The rules, in short
 
+[How we work](AGENTS.md#how-we-work) comes first, here and in every repo beside this one. What only zui needs:
+
 - Zig **0.17.1**. Zig breaks APIs in every release, and most of what models and blog posts know
   is older. Read the Zig knowledge bank first (kept outside this repo: its README, the 0.17
   cheatsheet and `lessons.md`) and trust it, and the installed std source, over memory.
