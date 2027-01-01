@@ -258,7 +258,7 @@ pub const Pool = struct {
 
     /// Copied at a time: small enough that the memory is still in the processor's cache when it is written.
     const batch = 256 * 1024;
-    /// `MADV_POPULATE_WRITE` (Linux 5.14), which std doesn't name.
+    /// `MADV_POPULATE_WRITE`, which std doesn't name.
     const populate_write = 23;
 
     /// Readies buffer `index` to be drawn: moves the pixels that only scrolled since it was last

@@ -33,11 +33,10 @@ pub const Rules = struct {
     files: []const [*:0]const u8 = &.{},
 };
 
-/// Which locks hold. A kernel older than 5.13, or one built without them, has less.
+/// Which locks hold. A kernel built or started without one of them has less.
 pub const Held = struct {
-    /// Files are out of reach, and with a newer kernel so are TCP (version 4), other programs' signals and abstract
-    /// sockets (6) and UDP (10): Landlock. Before its version 8 it locks in the calling thread and its children only. If
-    /// there are other threads then, and `Rules.files` leaves the opening of files to it, this is false.
+    /// Files are out of reach, on every thread, and so are TCP, other programs' signals and abstract sockets, and with Linux's newer
+    /// versions of it UDP: Landlock.
     files: bool,
     /// Only the named calls work, on every thread (seccomp).
     calls: bool,
@@ -53,7 +52,7 @@ pub const Held = struct {
 /// The most a list of calls and devices may hold.
 pub const max_calls = 64;
 
-/// Locks this process in. It can't be undone, and every child has it too, and every thread as `Held` says. Look at what `Held` says before
+/// Locks this process in, with all its threads and every child. It can't be undone. Look at what `Held` says before
 /// going on.
 pub fn lock(rules: Rules) Held {
     std.debug.assert(rules.calls.len <= max_calls and rules.devices.len <= max_calls);
@@ -68,48 +67,26 @@ pub fn lock(rules: Rules) Held {
 /// `struct landlock_ruleset_attr`, as far as version 6.
 const Ruleset = extern struct { files: u64, net: u64, scoped: u64 };
 
-/// Landlock, with no exceptions but these files.
+/// Landlock, with no exceptions but these files. Linux 7.0 brought its version 8, the first that reaches every thread.
 fn shutFiles(except: []const [*:0]const u8) bool {
     const only_version = 1;
     const version = linux.syscall3(.landlock_create_ruleset, 0, 0, only_version);
-    if (linux.errno(version) != .SUCCESS or version == 0) return false;
-    // Each version knows more rights, and refuses a name it doesn't know.
-    const file_rights: u6 = switch (version) {
-        1 => 13,
-        2 => 14, // moving between folders
-        3, 4 => 15, // cutting files short
-        5...8 => 16, // speaking to devices opened later
-        else => 17, // connecting to sockets that have a path
-    };
+    if (linux.errno(version) != .SUCCESS or version < 8) return false;
+    // A later version knows more rights, and an older one refuses a name it doesn't know.
+    const file_rights: u6 = if (version >= 9) 17 else 16; // the last: connecting to sockets that have a path
     const set: Ruleset = .{
         .files = (@as(u64, 1) << file_rights) - 1,
         // TCP, then UDP too: bind and connect.
-        .net = if (version >= 10) 0b1111 else if (version >= 4) 0b11 else 0,
-        .scoped = if (version >= 6) 0b11 else 0, // abstract sockets, signals
+        .net = if (version >= 10) 0b1111 else 0b11,
+        .scoped = 0b11, // abstract sockets, signals
     };
-    const size: usize = if (version >= 6) 24 else if (version >= 4) 16 else 8;
-    const made = linux.syscall3(.landlock_create_ruleset, @intFromPtr(&set), size, 0);
+    const made = linux.syscall3(.landlock_create_ruleset, @intFromPtr(&set), @sizeOf(Ruleset), 0);
     if (linux.errno(made) != .SUCCESS) return false;
     const fd: sys.fd_t = @intCast(made);
     defer sys.close(fd);
     for (except) |path| if (!leaveOpen(fd, set.files, path)) return false;
     const every_thread = 1 << 3;
-    if (!enough(version, except.len, otherThreads())) return false;
-    return linux.errno(linux.syscall2(.landlock_restrict_self, made, if (version >= 8) every_thread else 0)) == .SUCCESS;
-}
-
-/// Whether Landlock can do what is asked of it. Where seccomp refuses to open any file, on every thread, it is the second
-/// lock, and may be missing on some. Where files may be opened it is the only one.
-fn enough(version: usize, exceptions: usize, others: bool) bool {
-    return version >= 8 or exceptions == 0 or !others;
-}
-
-/// Whether this process has more threads than the calling one: a graphics driver starts some. True if nobody says.
-fn otherThreads() bool {
-    var about: linux.Statx = undefined;
-    // A folder for each, and two links more.
-    if (linux.errno(linux.statx(linux.AT.FDCWD, "/proc/self/task", 0, .{ .NLINK = true }, &about)) != .SUCCESS) return true;
-    return about.nlink != 3;
+    return linux.errno(linux.syscall2(.landlock_restrict_self, made, every_thread)) == .SUCCESS;
 }
 
 /// Takes one file out of the lock. A file that isn't there needs no exception. A folder gets none: all in it would have it.
@@ -257,22 +234,6 @@ test "a filter lets through the calls it names, and nothing else" {
     // Another machine's numbers end the process, and so would x86-64's other table: its numbers are no call here.
     try std.testing.expectEqual(RET.KILL_PROCESS, answerTo(&p, 0, here ^ 1, none));
     try std.testing.expectEqual(Program.refuse, answerTo(&p, 0x4000_0000 | @as(u32, @intCast(@backingInt(linux.SYS.read))), here, none));
-}
-
-test "Landlock is enough only where it holds" {
-    // Files that may be opened, by a thread it doesn't reach.
-    try std.testing.expect(!enough(7, 1, true));
-    try std.testing.expect(enough(7, 1, false) and enough(7, 0, true) and enough(8, 1, true));
-    var go: std.atomic.Value(u32) = .init(0);
-    const thread = try std.Thread.spawn(.{}, struct {
-        fn wait(g: *std.atomic.Value(u32)) void {
-            while (g.load(.acquire) == 0) std.atomic.spinLoopHint();
-        }
-    }.wait, .{&go});
-    const others = otherThreads();
-    go.store(1, .release);
-    thread.join();
-    try std.testing.expect(others);
 }
 
 test "a folder is no file to leave open" {

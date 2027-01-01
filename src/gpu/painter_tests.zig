@@ -414,22 +414,11 @@ test "a file from an app never gets as far as the painter" {
     const h = try House.open();
     var l = try h.app();
     defer l.close();
-    const pass_rights = 83;
-    var on: c_int = 1;
-    var len: linux.socklen_t = @sizeOf(c_int);
-    const kernel_can = linux.errno(linux.getsockopt(l.fd, linux.SOL.SOCKET, pass_rights, std.mem.asBytes(&on), &len)) == .SUCCESS;
     const file = try sys.eventFd();
     defer sys.close(file);
-    const before = openFiles();
     const one: talk.Ask = .{ .kind = 2, .width = 8, .height = 8, .buffer = 1, .layouts = 1, .serial = 5 };
-    if (kernel_can) {
-        try testing.expectError(error.Closed, talk.send(l.fd, std.mem.asBytes(&one), &.{file}));
-        try testing.expectEqual(linux.E.PERM, sys.last);
-    } else {
-        try talk.send(l.fd, std.mem.asBytes(&one), &.{file});
-        try h.painter.turn(0);
-        try testing.expectEqual(before + 1, openFiles()); // its eventfd for the window, and no more
-    }
+    try testing.expectError(error.Closed, talk.send(l.fd, std.mem.asBytes(&one), &.{file}));
+    try testing.expectEqual(linux.E.PERM, sys.last);
     try h.close();
 }
 

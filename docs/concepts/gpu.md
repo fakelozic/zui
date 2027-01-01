@@ -108,9 +108,8 @@ A frame that is too much is `refused`, and the app may go on. Anything that no w
 `zui.os.confine.lock` is what the painter uses, and any program can. Afterwards it can open no file, reach no network, start no
 program, and make only the kernel calls it named. What is open stays open. It can't be undone.
 
-Lock before you start threads. Before Landlock's version 8 the lock on files holds for the thread that asks and what it starts,
-not for threads that run already; `held.files` is false when that leaves a file open to them. Files a driver must open again are
-named in `.files`: the painter names `/dev/nvidiactl`, and nothing else, when it runs on NVIDIA's own driver.
+It holds for every thread, also those that run already. Files a driver must open again are named in `.files`: the painter names
+`/dev/nvidiactl`, and nothing else, when it runs on NVIDIA's own driver.
 
 ```zig
 const held = zui.os.confine.lock(.{ .calls = &.{ .read, .write, .ppoll, .close, .exit_group } });

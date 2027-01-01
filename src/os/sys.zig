@@ -424,6 +424,10 @@ pub fn unixAddressIn(dir: ?[]const u8, name: []const u8) error{NameTooLong}!linu
     return addr;
 }
 
+/// `MFD_NOEXEC_SEAL`, which std doesn't name: a file in memory that can never be made a program. A system that is locked down
+/// (`vm.memfd_noexec=2`) gives no other.
+pub const memfd_noexec_seal = 0x0008;
+
 /// A shared-memory file (memfd) of `size` bytes, close-on-exec, to hand to another process (a
 /// `wl_shm` pool). `name` only shows in `/proc/<pid>/fd`. Its pages cost nothing until touched.
 pub fn sharedMemory(name: [*:0]const u8, size: usize) Error!fd_t {
@@ -432,7 +436,7 @@ pub fn sharedMemory(name: [*:0]const u8, size: usize) Error!fd_t {
         last = .FBIG;
         return error.Failed;
     }
-    const fd: fd_t = @intCast(try check(linux.memfd_create(name, linux.MFD.CLOEXEC)));
+    const fd: fd_t = @intCast(try check(linux.memfd_create(name, linux.MFD.CLOEXEC | memfd_noexec_seal)));
     errdefer close(fd);
     _ = try check(linux.ftruncate(fd, @intCast(size)));
     return fd;

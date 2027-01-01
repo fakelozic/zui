@@ -400,8 +400,8 @@ pub fn Painter(comptime Hand: type) type {
     };
 }
 
-/// Tells the kernel that nobody may send files over `fd`, or over a connection to it. Before Linux 6.16 it can't be told, and
-/// drops them when the painter reads (`talk.nextAsk`).
+/// Tells the kernel that nobody may send files over `fd`, or over a connection to it. Should it refuse, they are dropped when the
+/// painter reads (`talk.nextAsk`).
 fn refuseFiles(fd: sys.fd_t) void {
     const pass_rights = 83;
     const no: c_int = 0;

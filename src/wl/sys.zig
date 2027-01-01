@@ -70,7 +70,7 @@ pub const unixAddress = os.sys.unixAddressIn;
 
 /// A shared-memory file of `size` bytes, close-on-exec.
 pub fn sharedMemory(name: [*:0]const u8, size: usize) Error!fd_t {
-    const fd: fd_t = @intCast(try check(linux.memfd_create(name, linux.MFD.CLOEXEC)));
+    const fd: fd_t = @intCast(try check(linux.memfd_create(name, linux.MFD.CLOEXEC | os.sys.memfd_noexec_seal)));
     errdefer close(fd);
     _ = try check(linux.ftruncate(fd, @intCast(size)));
     return fd;

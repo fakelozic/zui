@@ -76,8 +76,9 @@ After the preview v0.0.1 comes 0.5.0.
   docs/concepts/settings-page.md and the `settings` example. `Ui.note` writes quieter words, a toggle can hide its label
   (`.show_label = false`), and `ButtonOptions.arrow` gives a button that opens a menu its arrow. `Theme` has `note` and `rule`.
   **Migration** — a `switch` over every `ui.Role` has one more, `.dropdown`.
-- The oldest Linux zui promises to run on is 7.0, the one Ubuntu 26.04 came with. It was 6.0. **Migration** — on Debian 13, take the
-  newer kernel from its backports.
+- The oldest Linux zui promises to run on is 7.0, the one Ubuntu 26.04 came with. It was 6.0. Its tests pass on 7.0.2, and what
+  was there for older ones is gone: `os.confine` needs Landlock's version 8 and then holds for every thread, and memory handed to the
+  compositor can never be made a program. **Migration** — on Debian 13, take the newer kernel from its backports.
 - A text field for passwords: `Ui.textField` with `.secret = .{}`. Dots, an eye to show the letters, no copying, a word about Caps
   Lock, and memory that never reaches the disk (`zui.Field.hide`, `os.secret`). See docs/concepts/text-field.md, "Passwords", and the
   `login` example. `ui.event.Mods` has `caps`.

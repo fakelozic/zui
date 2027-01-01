@@ -227,11 +227,7 @@ pub const Desk = struct {
 
     /// Makes one, and the file to hand to the app: of this size for good, and never to be run.
     pub fn make() sys.Error!struct { Desk, sys.fd_t } {
-        const no_exec_seal = 0x0008;
-        const flags = linux.MFD.CLOEXEC | linux.MFD.ALLOW_SEALING;
-        // Before Linux 6.3 there is no such flag.
-        const fd: sys.fd_t = @intCast(sys.check(linux.memfd_create("zui-desk", flags | no_exec_seal)) catch
-            try sys.check(linux.memfd_create("zui-desk", flags)));
+        const fd: sys.fd_t = @intCast(try sys.check(linux.memfd_create("zui-desk", linux.MFD.CLOEXEC | linux.MFD.ALLOW_SEALING | sys.memfd_noexec_seal)));
         errdefer sys.close(fd);
         _ = try sys.check(linux.ftruncate(fd, size));
         const seals = linux.F.SEAL_SHRINK | linux.F.SEAL_GROW | linux.F.SEAL_SEAL;

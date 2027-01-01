@@ -1,7 +1,7 @@
 //! A check that `os.confine.lock` holds: what the process had open still works, and it can open, reach and start
 //! nothing. Its own program, because a lock can't be taken off again. Run by `zig build test-os`.
 //!
-//! Exit 0: a pass, or a kernel without these locks. Other codes name the first case that failed.
+//! Exit 0: a pass, or a kernel started without these locks. Other codes name the first case that failed.
 
 const std = @import("std");
 const os = @import("os");
@@ -42,7 +42,7 @@ pub fn main() u8 {
     const parent = linux.getppid();
 
     const held = os.confine.lock(.{ .calls = &.{ .read, .close, .mmap, .munmap, .mprotect, .futex, .openat, .socket, .connect, .kill, .exit, .exit_group, .getpid, .sched_yield }, .files = &.{ "/dev/null", "/dev/no such thing" } });
-    // An old kernel, or a build in a sandbox that has no locks to give.
+    // A build in a sandbox that has no locks to give.
     if (!held.calls) return 0;
 
     // `openat` and `socket` are named on purpose, so that Landlock has to refuse them by itself.

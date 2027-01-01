@@ -244,8 +244,8 @@ fn aboveStdio(fd: sys.fd_t) sys.Error!sys.fd_t {
 }
 
 /// Marks every descriptor above 2 close-on-exec in one call (`close_range` with
-/// `CLOSE_RANGE_CLOEXEC`). False where a seccomp sandbox refuses it (zui needs Linux 6.x, which
-/// always has it, but a sandbox can still say no).
+/// `CLOSE_RANGE_CLOEXEC`). False where a seccomp sandbox refuses it (Linux always
+/// has it, but a sandbox can still say no).
 fn closeRangeOnExec() bool {
     const rc = linux.close_range(3, std.math.maxInt(sys.fd_t), .{ .UNSHARE = false, .CLOEXEC = true });
     return linux.errno(rc) == .SUCCESS;
@@ -450,11 +450,7 @@ test "stdout and stderr can be swapped onto each other's descriptor numbers" {
 
 test "an exit descriptor wakes poll when the child ends, and programs are found on PATH" {
     const pid = try spawn(bin.sh, &.{ "sh", "-c", "exit 3" }, .{ .environ = test_env.get() });
-    const fd = exitFd(pid) catch {
-        // A kernel before 5.3: nothing to test here.
-        _ = try wait(pid);
-        return error.SkipZigTest;
-    };
+    const fd = try exitFd(pid);
     defer sys.close(fd);
     var fds = [_]linux.pollfd{.{ .fd = fd, .events = linux.POLL.IN, .revents = 0 }};
     try sys.poll(&fds, 10 * std.time.ns_per_s);
