@@ -2179,7 +2179,8 @@ inline fn whichAny(comptime T: type, a: Which(T)) bool {
     return if (T == f32) a else @reduce(.Or, a);
 }
 
-fn clampExponent(e: f32) f32 {
+/// `e` as shapes use it: within `exponent_range`.
+pub fn clampExponent(e: f32) f32 {
     if (!(e == e)) return g2_exponent;
     return std.math.clamp(e, exponent_range[0], exponent_range[1]);
 }
@@ -2883,11 +2884,14 @@ const ShadowTiles = struct {
         w: u32,
         h: u32,
 
+        /// So many sigmas in from its edge a shadow is as dark as in its middle, to an eighth of a step of 255. (Until 2027 it was 5.7, where
+        /// not even an f32 differs. A menu with a soft shadow is narrower than that, and had a mask of its own for every width while it grew.)
+        const even = 3.3;
+
         fn across(key: *const Key) Axis {
             const o = key.owner;
             const b = key.blur;
-            // `erf` has saturated at both edges for every step.
-            return .init(key.w, o.cx, o.hw - @max(o.r, 1), b.cx, b.hw - b.r - 4.01 * b.sigma / std.math.sqrt1_2);
+            return .init(key.w, o.cx, o.hw - @max(o.r, 1), b.cx, b.hw - b.r - even * b.sigma);
         }
 
         fn down(key: *const Key) Axis {
@@ -5769,6 +5773,25 @@ test "a panel's big shadow at 200% is kept, and takes no card's place" {
     try testing.expect(!c.shadowCached(panel, style, cast(0)));
     // One of another size is the same but for its middle.
     try testing.expect(c.shadowCached(.{ .x = 9, .y = 30, .w = 371, .h = 215 }, style, cast(2)));
+}
+
+test "a menu that grows open has one shadow, at 100, 150 and 200%, not one for every size" {
+    const cache = try testing.allocator.create(PaintCache);
+    defer testing.allocator.destroy(cache);
+    const pixels = try testing.allocator.alloc(u32, 480 * 700);
+    defer testing.allocator.free(pixels);
+    for ([_]u32{ 120, 180, 240 }) |per| {
+        var c = Canvas.init(pixels, 480, 700, .xrgb8888, .{ .per120 = per });
+        cache.* = .{};
+        c.cache = cache;
+        const style: BoxStyle = .{ .radius = 18, .fill = .white };
+        const sh: Shadow = .{ .dy = 7, .blur = 22, .color = .black };
+        c.shadowOf(.{ .x = 28, .y = 21, .w = 130, .h = 120 }, style, sh);
+        for (0..8) |i| {
+            const more: f32 = @floatFromInt(i * 7);
+            try testing.expect(c.shadowCached(.{ .x = 28, .y = 21, .w = 130 + more, .h = 120 + 2 * more }, style, sh));
+        }
+    }
 }
 
 test "a picture's thin line stays when it is drawn small" {

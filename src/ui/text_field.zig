@@ -514,7 +514,7 @@ fn paintAll(f: *TextField, ui: *Ui, area: types.Area) error{OutOfMemory}!void {
 /// The eye, crossed out while the letters can be read, and an arrow for Caps Lock before it.
 fn paintEnd(list: *draw.List, ui: *const Ui, p: *const Plan, r: draw.Rect, lit: bool, ring: bool, shown: bool, shows: f32) error{OutOfMemory}!void {
     const l = &p.look;
-    if (lit) try list.box(r, .{ .radius = 5, .exponent = 3.3, .fill = l.text.withAlpha(0.1) }, null);
+    if (lit) try list.box(r, .{ .radius = ui.theme.radius, .exponent = ui.theme.exponent, .fill = l.text.withAlpha(0.1) }, null);
     const ink = (if (lit) l.text else l.hint).fade(shows);
     const style: draw.canvas.PathStyle = .{ .stroke = ink, .stroke_width = 1.5 };
     const box: draw.Rect = .{ .x = r.x + (r.w - sign) / 2, .y = r.y + (r.h - sign) / 2, .w = sign, .h = sign };
@@ -523,5 +523,5 @@ fn paintEnd(list: *draw.List, ui: *const Ui, p: *const Plan, r: draw.Rect, lit: 
     else
         "M1.5 8c1.5-2.9 3.8-4.4 6.5-4.4s5 1.5 6.5 4.4c-1.5 2.9-3.8 4.4-6.5 4.4s-5-1.5-6.5-4.4ZM10.1 8a2.1 2.1 0 1 1-4.2 0a2.1 2.1 0 1 1 4.2 0Z", style);
     if (p.caps) try list.svg(.{ .x = r.x - eye_side - sign, .y = box.y, .w = sign, .h = sign }, .{ 16, 16 }, "M8 2.5l5 5.3h-2.6v2.7h-4.8v-2.7h-2.6ZM5.6 13.3h4.8", .{ .stroke = l.text.fade(shows), .stroke_width = 1.5 });
-    if (ring) try list.box(r, .{ .radius = 5, .exponent = 3.3, .fill = .transparent, .border = .{ .width = ui.theme.focus_width, .color = ui.theme.focus } }, null);
+    if (ring) try list.box(r, .{ .radius = ui.theme.radius, .exponent = ui.theme.exponent, .fill = .transparent, .border = .{ .width = ui.theme.focus_width, .color = ui.theme.focus } }, null);
 }

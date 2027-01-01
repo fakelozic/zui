@@ -247,7 +247,7 @@ fn mix(a: draw.Color, b: draw.Color, t: f32) draw.Color {
 fn paint(ui: *Ui, rect: draw.Rect, label: []const u8, label_w: f32, options: Options, shown: feel_mod.Shown, ring: bool) error{OutOfMemory}!void {
     const t = ui.theme;
     const l = look(t, options.kind, options.enabled, shown.hover, shown.press);
-    const shadow: ?draw.Shadow = if (l.shadow.isClear()) null else .{ .dy = 1, .blur = 3, .color = l.shadow };
+    const shadow: ?draw.Shadow = if (l.shadow.isClear()) null else .{ .dy = t.shadow_dy, .blur = t.shadow_blur, .color = l.shadow };
     try ui.list.box(rect, .{
         .radius = t.radius,
         .exponent = t.exponent,

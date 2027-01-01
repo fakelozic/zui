@@ -539,3 +539,30 @@ test "slider: pictures in both themes: at rest, held, with the keyboard on it, d
         }
     }
 }
+
+test "slider: with no thumb it is a bar that fills up, and is dragged and used with keys as ever" {
+    for (layouts) |flexible| inline for (.{ "dark", "light" }) |name| {
+        var theme = if (comptime std.mem.eql(u8, name, "dark")) root.Theme.dark else root.Theme.light;
+        theme.slider_thumb = 0;
+        theme.slider_rail = 20;
+        var h: Harness = undefined;
+        try h.init(testing.allocator, .{ .size = .{ 420, 140 }, .theme = theme, .motion = false });
+        defer h.deinit();
+        var s: Page = .{ .flexible = flexible, .volume = 0, .corner = 24 };
+        _ = try h.settle(Page.view, &s);
+        // Full, empty and half: each pixel of the bar is a different value, out to its ends.
+        const n = try h.slider("Volume");
+        h.move(n.rect.x + n.rect.w / 4, n.rect.y + n.rect.h / 2);
+        h.press(n.rect.x + n.rect.w / 4, n.rect.y + n.rect.h / 2);
+        _ = try h.settle(Page.view, &s);
+        try testing.expectApproxEqAbs(@as(f32, 0.25), s.volume, 1e-4);
+        h.release(n.rect.x + n.rect.w / 2, n.rect.y);
+        _ = try h.settle(Page.view, &s);
+        try testing.expectApproxEqAbs(@as(f32, 0.5), s.volume, 1e-4);
+        h.tap(.tab, .{});
+        h.tap(.left, .{});
+        _ = try h.settle(Page.view, &s);
+        try testing.expect(s.corner == 23 or s.volume < 0.5);
+        if (!flexible) try h.expectGolden("ui-slider-bar-" ++ name);
+    };
+}

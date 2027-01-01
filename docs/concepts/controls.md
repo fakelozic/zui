@@ -164,6 +164,66 @@ They use theme tokens:
 
 `toggle.look` and `button.shade` give the same colours to an app that draws its own controls.
 
+**A slider's look.** `slider_rail` is how thick the rail is, `slider_thumb` how big the knob. A thick rail and a thumb of 0 make a bar that fills
+up, with everything else as before.
+
+**A corner in a corner.** Where something round lies in something round, the space between them is as wide round the corner as along the
+sides. `draw.corner.inside(radius, gap, exponent)` gives the inner radius, `draw.corner.around` the outer one. Only for circles is it
+"radius less gap". In zui's own curve (exponent 5) each pixel of gap takes 2.26 from the radius, so a small outer corner leaves a sharp one
+inside. That is why menus have a radius of 18, and why the track of a segmented control is a little rounder than a button. Your own
+cards and rows can use the same two.
+
+## A control of your own
+
+Where the look isn't enough, make the control: the parts that take the pointer and the keys are public, and they draw nothing. These are nine
+bars that are a volume ([the example](../../examples/own/main.zig)):
+
+<!-- snippet: examples/own/main.zig#bars -->
+```zig
+/// Nine bars, `value` of them lit. True when the person changed it.
+fn bars(ui: *zui.Ui, name: []const u8, value: *u8) bool {
+    ui.scope(name);
+    defer ui.end();
+    const at = ui.place(count * step - (step - wide), high);
+    const before = value.*;
+
+    // The keyboard: Tab stops here, and the arrows come as `typed`.
+    const keys = ui.keyArea("keys", at);
+    while (ui.typed(keys)) |typed| switch (typed) {
+        .key => |k| switch (k.key) {
+            .left, .down => value.* -|= 1,
+            .right, .up => value.* = @min(value.* + 1, count),
+            .home => value.* = 0,
+            .end => value.* = count,
+            else => {},
+        },
+        .text => {},
+    };
+    // The pointer: a press anywhere on it, and then wherever it goes.
+    const hand = ui.handle("hand", at);
+    while (ui.dragged(hand)) |d| {
+        if (d.phase == .grab) ui.focusOn("keys");
+        const along = (d.x - at.x + step / 2) / step;
+        if (d.phase != .cancel) value.* = @trunc(std.math.clamp(along, 0, count));
+    }
+
+    // The look is all the app's.
+    const t = ui.theme;
+    ui.list.element(hand.id) catch |e| ui.fail(e);
+    for (0..count) |i| {
+        const n: f32 = @floatFromInt(i);
+        const h = 12 + n * (high - 12) / (count - 1);
+        const fill = if (i >= value.*) t.track.fill else if (hand.held) t.primary.pressed else if (hand.hovered) t.primary.hover else t.primary.fill;
+        ui.list.box(.{ .x = at.x + n * step, .y = at.bottom() - h, .w = wide, .h = h }, .{ .radius = 5, .exponent = t.exponent, .fill = fill }, null) catch |e| ui.fail(e);
+    }
+    if (keys.ring) ui.focusRing(at, t.radius);
+    return value.* != before;
+}
+```
+
+Drag them, or press Tab and use the arrows. The drag goes on outside the bars and the keyboard goes to what was pressed, as with every
+control of zui.
+
 ## Testing
 
 The headless harness finds controls by role and label:

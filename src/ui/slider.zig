@@ -152,7 +152,7 @@ pub fn slider(ui: *Ui, label: []const u8, value: *f32, options: Options) bool {
         least.label_w = dots;
         const node: layout.Node = .{ .w = options.width, .content = .{
             .w = natural,
-            .min_w = widthOf(t, least, 3 * t.slider_thumb),
+            .min_w = widthOf(t, least, 3 * @max(t.slider_thumb, t.slider_rail)),
             .h = t.control_height,
             .baseline = (t.control_height - face.lineHeight(style.size)) / 2 + face.ascent(style.size),
         } };
@@ -340,15 +340,25 @@ fn paint(ui: *Ui, rect: draw.Rect, a: Arranged, p: Parts, l: Look) error{OutOfMe
         _ = try text.render.addMeasured(&ui.list, ui.fonts, style, rect.right() - p.words_w, top, color, p.words, p.words_w, null);
 
     const show_most: f32 = if (l.enabled) 1 else t.disabled_fill;
-    const d = @min(t.slider_thumb, @min(a.rail.w, a.rail.h));
-    if (d <= 0) return;
+    if (!(a.rail.w > 0 and a.rail.h > 0)) return;
+    const d = @max(@min(t.slider_thumb, @min(a.rail.w, a.rail.h)), 0);
     const centre = model.Rail.inside(a.rail.x, a.rail.w, d).centre(l.fraction);
     const mid = rect.y + rect.h / 2;
-    const h = @min(t.slider_rail, d);
+    const h = @min(t.slider_rail, a.rail.h);
     const line: draw.Rect = .{ .x = a.rail.x, .y = mid - h / 2, .w = a.rail.w, .h = h };
     try ui.list.box(line, .{ .radius = h / 2, .exponent = draw.circle_exponent, .fill = t.track.border.fade(show_most) }, null);
     const full: draw.Rect = .{ .x = line.x, .y = line.y, .w = centre - line.x, .h = h };
     const accent = if (t.chosen_edge.isClear()) t.primary.fill else t.chosen_edge;
+    if (d == 0) {
+        // No thumb: the rail itself is filled up to the value, and ends there in a straight line.
+        if (full.w > 0) {
+            try ui.list.pushClip(full);
+            try ui.list.box(line, .{ .radius = h / 2, .exponent = draw.circle_exponent, .fill = accent.fade(show_most) }, null);
+            try ui.list.popClip();
+        }
+        if (l.ring) try ring_mod.paint(ui, line, h / 2, draw.circle_exponent);
+        return;
+    }
     try ui.list.box(full, .{ .radius = h / 2, .exponent = draw.circle_exponent, .fill = accent.fade(show_most) }, null);
 
     const ground = t.background.withAlpha(1);
@@ -358,7 +368,7 @@ fn paint(ui: *Ui, rect: draw.Rect, a: Arranged, p: Parts, l: Look) error{OutOfMe
         const halo = thumb.inset(-4 * glow);
         try ui.list.box(halo, .{ .radius = halo.w / 2, .exponent = draw.circle_exponent, .fill = accent.fade(0.32 * glow) }, null);
     }
-    const shadow: ?draw.Shadow = if (l.enabled) .{ .dy = 1, .blur = 2, .color = .hexAlpha(0x000000, 0.25) } else null;
+    const shadow: ?draw.Shadow = if (l.enabled) t.knob_shadow else null;
     try ui.list.box(thumb, .{
         .radius = d / 2,
         .exponent = draw.circle_exponent,

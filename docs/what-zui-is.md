@@ -38,6 +38,20 @@ things were missing: a button that shows other words than its name (`ButtonOptio
 (`menu.At.choice`), and thin lines between the children of a box (`Flex.lines`, for the settings rows). Now every app has those.
 In the same way the dialog brought `Ui.modal` (the window belongs to one thing until it goes) and `Flex.surface` (a box with a ground).
 
+## zui helps, and doesn't make you
+
+An app looks the way its makers want. zui brings a look that is good when nothing is said, and no look that has to be kept. So:
+
+1. **A look is a value that can be changed:** colours, corners, sizes, shadows, motion, in `Theme` or in the call. Fixed today are only
+   small things: the signs (an arrow, the eye in a password field) and the round ends of knobs, rails and progress bars.
+2. **Zero is a value too.** No shadow, no thumb on a slider, no motion, sharp corners: all of these work.
+3. **What a brick does is there without how it looks.** Something that is dragged (`Ui.handle`), pressed (`Ui.pressArea`), typed into
+   (`Ui.textTarget`) or has the arrow keys (`Ui.keyArea`), and the drawing beside it. So an app makes its own slider and it still works as
+   people expect: [a control of your own](concepts/controls.md#a-control-of-your-own).
+4. **Nobody is told off.** zui can say that two colours are hard to tell apart (`Theme.faults`), when asked. It never changes them.
+
+Something an app wants and can't do because zui decided it is a fault in zui.
+
 ## One brick alone
 
 Each layer is a module that an app can take without the others. It brings only what it stands on:

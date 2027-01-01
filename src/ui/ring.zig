@@ -15,9 +15,10 @@ pub fn paint(ui: *Ui, rect: draw.Rect, radius: f32, exponent: f32) error{OutOfMe
     const t = ui.theme;
     const out = t.focus_gap + t.focus_width;
     const whole = rect.inset(-out);
+    const round = draw.corner.around(radius, out, exponent);
     const wanted = whole.snap(ui.info.scale);
-    if (!std.meta.eql(wanted.meet(ui.clipNow()), wanted)) return within(ui, whole, radius + out, exponent, t.focus_gap, t.background);
-    try ui.list.box(whole, .{ .radius = radius + out, .exponent = exponent, .border = .{ .width = t.focus_width, .color = t.focus } }, null);
+    if (!std.meta.eql(wanted.meet(ui.clipNow()), wanted)) return within(ui, whole, round, exponent, t.focus_gap, t.background);
+    try ui.list.box(whole, .{ .radius = round, .exponent = exponent, .border = .{ .width = t.focus_width, .color = t.focus } }, null);
 }
 
 /// Draws a ring along the inside of `whole`, or of what the window and the clips let show of it, and a line of
@@ -33,8 +34,8 @@ pub fn within(ui: *Ui, whole: draw.Rect, radius: f32, exponent: f32, gap: f32, b
     const inner = at.inset(width);
     // As round as the ring is where the most cut side is now.
     const cut = @max(@max(at.x - whole.x, whole.right() - at.right()), @max(at.y - whole.y, whole.bottom() - at.bottom()));
-    const round = @max(radius - cut, 0);
+    const round = draw.corner.inside(radius, cut, exponent);
     if (inner.w > 0 and inner.h > 0)
-        try ui.list.box(inner, .{ .radius = @max(round - width, 0), .exponent = exponent, .border = .{ .width = @max(gap, draw.Border.hairline), .color = between.withAlpha(1) } }, null);
+        try ui.list.box(inner, .{ .radius = draw.corner.inside(round, width, exponent), .exponent = exponent, .border = .{ .width = @max(gap, draw.Border.hairline), .color = between.withAlpha(1) } }, null);
     try ui.list.box(at, .{ .radius = round, .exponent = exponent, .border = .{ .width = width, .color = t.focus } }, null);
 }

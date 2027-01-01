@@ -375,8 +375,9 @@ fn paint(ui: *Ui, rect: draw.Rect, sg: *const flex_mod.Segmented) error{OutOfMem
         _ = try text.render.addMeasured(&ui.list, ui.fonts, style, rect.x, top, if (sg.enabled) t.text else t.disabled_text, r.bytesOf(sg.label), sg.label_w, flex_mod.Region.most(sg.label_w, a.label_room));
     }
 
+    const round = trackRadius(t);
     try ui.list.box(a.track, .{
-        .radius = t.radius,
+        .radius = round,
         .exponent = t.exponent,
         .fill = t.track.fill.fade(fade),
         .border = .{ .width = 1, .color = t.track.border.fade(fade) },
@@ -434,7 +435,13 @@ fn paint(ui: *Ui, rect: draw.Rect, sg: *const flex_mod.Segmented) error{OutOfMem
         try name(ui, a, seg, i, if (!seg.enabled) quiet else if (own) toggle_mod.blend(t.track.text, t.primary.text, cover(pill, i)) else t.track.text);
     };
     // Focus: a ring just inside the focused choice's edge, and the track between it and the selection.
-    for (segs, 0..) |seg, i| if (seg.ring) try ring_mod.within(ui, a.slice(i), t.radius, t.exponent, t.track_inset - t.focus_width, t.track.fill);
+    for (segs, 0..) |seg, i| if (seg.ring) try ring_mod.within(ui, a.slice(i), round, t.exponent, t.track_inset - t.focus_width, t.track.fill);
+}
+
+/// The choices have the corners of a control, a little smaller. The track goes evenly around them.
+fn trackRadius(t: *const theme_mod.Theme) f32 {
+    const inner = t.radius - t.track_inset;
+    return if (inner > 0) draw.corner.around(inner, t.track_inset, t.exponent) else t.radius;
 }
 
 /// A choice's label, centred; cut with "…" only below the floor.

@@ -620,7 +620,7 @@ pub const Open = struct {
         try o.rows(ui, l, level, full);
         const veil = 1 - std.math.clamp((l.grown - 0.3) / 0.7, 0, 1);
         try list.element(rows_domain +% 3);
-        try list.box(over, .{ .radius = @max(m.radius - 2, 0), .exponent = t.exponent, .fill = m.colors.fill.withAlpha(m.colors.fill.a * veil) }, null);
+        try list.box(over, .{ .radius = draw.corner.inside(m.radius, 2, t.exponent), .exponent = t.exponent, .fill = m.colors.fill.withAlpha(m.colors.fill.a * veil) }, null);
         try list.popClip();
     }
 
@@ -659,7 +659,7 @@ pub const Open = struct {
                 try list.box(.{ .x = r.x + 6, .y = s.onPixel(r.y + 2), .w = r.w - 12, .h = s.line(1) / s.factor() }, .{ .fill = m.colors.border }, null);
                 continue;
             }
-            if (l.lit == n) try list.box(if (l.sub == n) o.joined(level, r) else r, .{ .radius = @max(m.radius - m.pad, 0), .exponent = t.exponent, .fill = m.colors.hover }, null);
+            if (l.lit == n) try list.box(if (l.sub == n) o.joined(level, r) else r, .{ .radius = draw.corner.inside(m.radius, m.pad, t.exponent), .exponent = t.exponent, .fill = m.colors.hover }, null);
             const middle = r.y + r.h / 2;
             if (item.chosen) try list.box(.{ .x = r.x + 2, .y = middle - 6, .w = 2, .h = 12 }, .{ .radius = 1, .exponent = draw.circle_exponent, .fill = accent }, null);
             const quiet = if (item.enabled) t.dim else t.disabled_text;

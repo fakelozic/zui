@@ -57,3 +57,30 @@ pub fn bodyLine(h: *const Harness) f32 {
 pub fn bodyWidth(h: *const Harness, words: []const u8) f32 {
     return text.measure(h.ui.fonts, .{ .face = h.ui.faces.body, .size = h.ui.theme.body.size }, words);
 }
+
+/// The last box drawn at exactly `rect` in the frame on screen.
+pub fn boxAt(h: *const Harness, rect: draw.Rect) ?draw.list.Box {
+    var out: ?draw.list.Box = null;
+    for (h.ui.list.commands.items) |*cmd| switch (cmd.*) {
+        .box => |b| if (@abs(b.rect.x - rect.x) + @abs(b.rect.y - rect.y) + @abs(b.rect.w - rect.w) + @abs(b.rect.h - rect.h) < 0.01) {
+            out = b;
+        },
+        else => {},
+    };
+    return out;
+}
+
+/// Fails unless the space between `outer` and `inner`, drawn in its top left corner, is as wide round the corner as along the
+/// sides, and `inner` isn't sharp.
+pub fn expectEven(outer: draw.list.Box, inner: draw.list.Box) !void {
+    const of = struct {
+        fn f(b: draw.list.Box) draw.canvas.Shape {
+            const fine: draw.Scale = .whole(4);
+            return .init(b.rect.snap(fine), fine.px(b.style.radius), b.style.exponent);
+        }
+    }.f;
+    const band = draw.corner.band(of(outer), of(inner), .top_left);
+    errdefer std.debug.print("the gap is {d} by {d}, and {d} across the corner (radii {d} and {d})\n", .{ band.side_x / 4, band.side_y / 4, band.diagonal / 4, outer.style.radius, inner.style.radius });
+    try std.testing.expect(@abs(band.diagonal - (band.side_x + band.side_y) / 2) / 4 < 0.15);
+    try std.testing.expect(inner.style.radius >= 2);
+}

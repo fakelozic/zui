@@ -6,6 +6,16 @@ After the preview v0.0.1 comes 0.5.0.
 
 ## 0.5.0-dev (unreleased)
 
+- **A corner inside a corner has the same space all the way round.** A menu and its lit row, a segmented control and its choice, a control and its focus ring.
+  New for your own: `draw.corner.inside` and `draw.corner.around`. Only for circles is the inner radius "the outer one less the gap", as it was here for
+  every curve. For this, menus and dialogs are rounder (`Menu.radius` 18, was 11), and so are the track of a segmented control and the focus ring.
+  **Migration** — a theme with another `exponent` than 5 wants a smaller `menu.radius`: 13 for 3.3, 11 for circles.
+- **A menu's shadow is softer and wider** (`shadow_dy` 7, was 4; `shadow_blur` 22, was 14), one shadow as before. The window of a menu is 10 pixels larger on each side for it, and while it
+  opens a picture costs 0.83 ms at 200 %, was 0.47.
+- **The shadow of a box is used again for other sizes sooner**, from 3.3 sigmas inside its edge, was 5.7: a menu or a small card that grows needs fewer of its own.
+- **More of the look is the app's:** `shadow_dy` and `shadow_blur` for buttons, `knob_shadow` for switches and sliders, `radius` and `exponent` for the window buttons'
+  plate; the eye of a password field has the theme's corners. A slider with `slider_thumb` 0 is a bar that fills up (it drew nothing before), and its rail may be thicker than its thumb.
+  `examples/own` is a control made by the app: [how](docs/concepts/controls.md#a-control-of-your-own).
 - **Words that were measured are remembered.** How wide a text is and where its lines end is asked several times for every picture, mostly for the same
   words. A click costs half of what it did (405 to 193 thousand instructions), one changed label 219 to 113. A text of 12 bytes or more that was
   never there before costs about 20 ns more, and a list with more different texts than are remembered (some hundred) up to 3 % more. It needs 16 KB

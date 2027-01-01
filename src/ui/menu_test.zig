@@ -4,6 +4,7 @@ const std = @import("std");
 const draw = @import("draw");
 const root = @import("root.zig");
 const menu = @import("menu.zig");
+const helpers = @import("test_helpers.zig");
 
 const testing = std.testing;
 const Ui = root.Ui;
@@ -387,9 +388,7 @@ test "a menu lower than its rows scrolls to the one the keys go to" {
 test "menus and tips look as they should, light and dark" {
     for ([_]root.Theme{ .dark, .light }, [_][]const u8{ "menu-dark", "menu-light" }) |theme, name| for ([_]draw.Scale{ .one, .{ .per120 = 180 } }, [_][]const u8{ "", "-150" }) |scale, tail| {
         var h: Harness = undefined;
-        var mine = theme;
-        mine.exponent = 3.3;
-        try h.init(testing.allocator, .{ .size = .{ 400, 230 }, .theme = mine, .scale = scale });
+        try h.init(testing.allocator, .{ .size = .{ 400, 230 }, .theme = theme, .scale = scale });
         defer h.deinit();
         const o = try Open.create(testing.allocator, 7, .{ .point = .{ 0, 0 } }, &rows, true, &h.fonts, &h.theme);
         defer o.destroy();
@@ -421,6 +420,29 @@ test "menus and tips look as they should, light and dark" {
         _ = try h.settle(View.tip, {});
         try h.expectGolden(try std.fmt.bufPrint(&buf, "{s}-tip{s}", .{ name, tail }));
     };
+}
+
+test "a lit row follows its menu's corner, with the same space all the way round" {
+    for ([_][2]f32{ .{ draw.circle_exponent, 11 }, .{ 3.3, 13 }, .{ draw.g2_exponent, 18 } }) |look| {
+        var theme: root.Theme = .dark;
+        theme.exponent = look[0];
+        theme.menu.radius = look[1];
+        var h: Harness = undefined;
+        try h.init(testing.allocator, .{ .size = .{ 400, 230 }, .theme = theme });
+        defer h.deinit();
+        const o = try Open.create(testing.allocator, 7, .{ .point = .{ 0, 0 } }, &rows, true, &h.fonts, &h.theme);
+        defer o.destroy();
+        const box: draw.Rect = .{ .x = 20, .y = 16, .w = o.levels[0].size[0], .h = o.levels[0].size[1] };
+        const View = struct {
+            fn view(ui: *Ui, open: *Open) void {
+                open.paint(ui, 0, .{ .x = 20, .y = 16, .w = open.levels[0].size[0], .h = open.levels[0].size[1] });
+            }
+        };
+        _ = try h.settle(View.view, o);
+        const pad = theme.menu.pad;
+        const row = helpers.boxAt(&h, .{ .x = box.x + pad, .y = box.y + pad, .w = box.w - 2 * pad, .h = theme.menu.row }).?;
+        try helpers.expectEven(helpers.boxAt(&h, box).?, row);
+    }
 }
 
 test "only the two rows that change are drawn again when another is lit" {
@@ -509,9 +531,7 @@ test "a menu and the one beside it are one shape, wherever they meet" {
     };
     for (cases) |c| {
         var h: Harness = undefined;
-        var mine = c.theme;
-        mine.exponent = 3.3;
-        try h.init(testing.allocator, .{ .size = .{ 420, 300 }, .theme = mine, .scale = c.scale });
+        try h.init(testing.allocator, .{ .size = .{ 420, 300 }, .theme = c.theme, .scale = c.scale });
         defer h.deinit();
         const o = try Open.create(testing.allocator, 7, .{ .point = .{ 0, 0 } }, &rows, true, &h.fonts, &h.theme);
         defer o.destroy();

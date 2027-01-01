@@ -4,10 +4,36 @@
 //! `band` measures the first and `clearance` the second, both on `canvas.Shape`, the shape boxes
 //! are drawn with. For tests and design, not for drawing: they search, in f64.
 //!
+//! `inside` and `around` say which radius makes the band even in the first place. They are quick.
+//!
 //! From the window frames of ryos's folio (`band`) and tally (`clearance`).
 
 const std = @import("std");
-const Shape = @import("canvas.zig").Shape;
+const canvas = @import("canvas.zig");
+const Shape = canvas.Shape;
+
+/// The radius of a box that lies `gap` inside one with corners of `radius`, so that the gap is as wide round the corner as
+/// along the sides. Both have the corner exponent `exponent`; for circles (2) it is `radius - gap`. 0 where the outer corner
+/// isn't round enough for a round one in it: make the outer one rounder, or the gap smaller.
+pub fn inside(radius: f32, gap: f32, exponent: f32) f32 {
+    return @max(radius - gap * perGap(exponent), 0);
+}
+
+/// The radius of a box that lies `gap` around one with corners of `radius`, with the same width all the way round: `inside`
+/// the other way. A sharp corner stays sharp.
+pub fn around(radius: f32, gap: f32, exponent: f32) f32 {
+    return if (radius > 0) @max(radius + gap * perGap(exponent), 0) else 0;
+}
+
+/// How much smaller the radius gets for each pixel of gap. A superellipse goes nearer its corner than a circle does, by
+/// `1 - 2^(-1/e)` of its radius along each side, so less of the radius is seen and more of it has to go.
+fn perGap(exponent: f32) f32 {
+    // The common ones, without `pow`: a picture asks for several.
+    if (exponent == canvas.circle_exponent) return 1;
+    if (exponent == canvas.g2_exponent) return 2.2626071;
+    const e = canvas.clampExponent(exponent);
+    return (1 - std.math.sqrt1_2) / (1 - std.math.pow(f32, 0.5, 1 / e));
+}
 
 /// The nearest distance from a point to `window`'s edge round one corner, in device pixels, and
 /// negative when the corner cuts the point off. The point is (`u`, `v`) in the corner's own frame:
@@ -130,18 +156,18 @@ pub fn band(window: Shape, inner: Shape, at: Corner) Band {
 fn outTo(window: Shape, u: f64, v: f64, dx: f64, dy: f64) f64 {
     const R: f64 = window.r;
     const E: f64 = window.e;
-    const inside = struct {
-        fn at(rr: f64, ee: f64, x: f64, y: f64) bool {
+    const shape = struct {
+        fn holds(rr: f64, ee: f64, x: f64, y: f64) bool {
             if (x < 0 or y < 0) return false;
             if (x >= rr or y >= rr) return true;
             return std.math.pow(f64, (rr - x) / rr, ee) + std.math.pow(f64, (rr - y) / rr, ee) <= 1;
         }
-    }.at;
+    }.holds;
     var lo: f64 = 0;
     var hi: f64 = u + v + 1;
     for (0..80) |_| {
         const mid = (lo + hi) / 2;
-        if (inside(R, E, u + mid * dx, v + mid * dy)) lo = mid else hi = mid;
+        if (shape(R, E, u + mid * dx, v + mid * dy)) lo = mid else hi = mid;
     }
     return (lo + hi) / 2;
 }
@@ -172,6 +198,31 @@ test "clearance finds the nearest point of the window's edge" {
             try testing.expectApproxEqAbs(if (off) -best else best, clearance(window, p[0], p[1]), 1e-4);
         }
     }
+}
+
+test "a corner inside or around another leaves the same gap all the way round" {
+    for ([_]f32{ 2, 2.3784142, 3.3, 4, 5, 8 }) |e| for ([_]f32{ 2, 3, 5, 8 }) |gap| {
+        errdefer std.debug.print("exponent {d}, gap {d}\n", .{ e, gap });
+        const factor = perGap(e);
+        for ([_]f32{ 2, 6, 12 }) |small| {
+            const big = around(small, gap, e);
+            try testing.expectApproxEqAbs(small, inside(big, gap, e), 1e-3);
+            try testing.expectApproxEqAbs(small + gap * factor, big, 1e-3);
+            // Twice as large, as on a fine screen: nothing is lost to whole pixels.
+            const window = shapeOf(.{ .w = 200, .h = 160 }, .whole(2), big, e);
+            const box: geom.Rect = .{ .x = gap, .y = gap, .w = 200 - 2 * gap, .h = 160 - 2 * gap };
+            const even = band(window, shapeOf(box, .whole(2), small, e), .top_left);
+            try testing.expectApproxEqAbs(2 * gap, even.diagonal, 0.05);
+            // The radius less the gap is right for circles only.
+            const before = band(window, shapeOf(box, .whole(2), big - gap, e), .top_left);
+            try testing.expect(even.uneven() <= before.uneven() + 1e-3);
+            if (e >= 3.3) try testing.expect(before.uneven() > 0.4);
+        }
+    };
+    // Sharp stays sharp, and no radius is below 0 or not a number.
+    try testing.expectEqual(0, around(0, 4, 5));
+    try testing.expectEqual(0, inside(3, 5, 5));
+    for ([_]f32{ 0, 0.5, std.math.inf(f32), std.math.nan(f32) }) |e| try testing.expect(inside(20, 3, e) >= 0 and around(3, 3, e) > 3);
 }
 
 test "the band between concentric circles is even, and pinched when the inner corner is square" {

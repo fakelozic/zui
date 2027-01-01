@@ -43,8 +43,9 @@ pub const ButtonColors = struct {
 pub const Menu = struct {
     /// What they are drawn on (`fill`), the row that is lit (`hover`), their words, edge and shadow.
     colors: ButtonColors,
-    /// Their corners. A lit row's follow them.
-    radius: f32 = 11,
+    /// Their corners. A lit row's follow them: the space between the two is as wide round the corner as along the sides
+    /// (`draw.corner.inside`). For circles (`Theme.exponent` 2), 11 looks as round as 18 does here.
+    radius: f32 = 18,
     /// Space between the edge and the rows.
     pad: f32 = 5,
     /// How high a row is.
@@ -70,9 +71,9 @@ pub const Menu = struct {
     /// How long a row's own menu takes to go back into the row.
     close_ns: u64 = 90 * std.time.ns_per_ms,
     /// How far the shadow is moved down, and how soft it is.
-    shadow_dy: f32 = 4,
+    shadow_dy: f32 = 7,
     /// See `shadow_dy`.
-    shadow_blur: f32 = 14,
+    shadow_blur: f32 = 22,
 
     /// See `Menu.join`.
     pub const Join = enum {
@@ -109,6 +110,12 @@ pub const Theme = struct {
     radius: f32 = 8,
     /// Corner exponent (5: G2, 2: circular).
     exponent: f32 = draw.g2_exponent,
+    /// How far down a button's shadow is moved, and how soft it is. Its colour is the button's (`ButtonColors.shadow`).
+    shadow_dy: f32 = 1,
+    /// See `shadow_dy`.
+    shadow_blur: f32 = 3,
+    /// Under the knob of a switch and the thumb of a slider. Null for none.
+    knob_shadow: ?draw.Shadow = .{ .dy = 1, .blur = 2, .color = .hexAlpha(0x000000, 0.25) },
     /// Height of a button.
     control_height: f32 = 36,
     /// Space between a button's edge and its label.
@@ -140,9 +147,9 @@ pub const Theme = struct {
     label_gap: f32 = 12,
     /// How wide a slider's rail is where there is room.
     slider_width: f32 = 160,
-    /// How thick a slider's rail is.
+    /// How thick a slider's rail is. Thick and with no thumb (`slider_thumb` 0), it is a bar that fills up.
     slider_rail: f32 = 4,
-    /// How wide and high a slider's thumb is.
+    /// How wide and high a slider's thumb is. 0 for none.
     slider_thumb: f32 = 14,
     /// How wide a text field is where there is room.
     field_width: f32 = 200,

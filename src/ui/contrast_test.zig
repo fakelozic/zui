@@ -310,7 +310,9 @@ test "the focus ring is seen on all four sides, however little room there is, an
             _ = try h.settle(One.view, &s);
             const at = h.ui.focused().?.rect;
             const size = theme.switch_size;
-            const got = if (what != .toggle) ringed(&h, at, 0.5) else ringed(&h, .{ .x = at.right() - size[0], .y = at.y + (at.h - size[1]) / 2, .w = size[0], .h = size[1] }, 0.1);
+            // The track's corners begin 6 pixels from the middle.
+            const straight: f32 = if (what == .segmented) 0.3 else 0.5;
+            const got = if (what != .toggle) ringed(&h, at, straight) else ringed(&h, .{ .x = at.right() - size[0], .y = at.y + (at.h - size[1]) / 2, .w = size[0], .h = size[1] }, 0.1);
             if (here) try testing.expect(got[0] == 1) else try testing.expect(got[1] == 0);
         }
     };

@@ -220,7 +220,7 @@ fn paint(ui: *Ui, rect: draw.Rect, label: []const u8, label_w: f32, knob: f32, e
     const travel = @max(sw.w - 2 * t.track_inset - d, 0);
     const k = std.math.clamp(knob, 0, 1);
     const knob_rect: draw.Rect = .{ .x = sw.x + t.track_inset + travel * k, .y = sw.y + t.track_inset, .w = d, .h = d };
-    const shadow: ?draw.Shadow = if (enabled) .{ .dy = 1, .blur = 2, .color = .hexAlpha(0x000000, 0.25) } else null;
+    const shadow: ?draw.Shadow = if (enabled) t.knob_shadow else null;
     try ui.list.box(knob_rect, .{ .radius = d / 2, .exponent = 2, .fill = l.knob }, shadow);
     if (ring) try ring_mod.paint(ui, sw, round, 2);
 }

@@ -146,6 +146,9 @@ pub const Style = struct {
     lit: Color,
     /// What lies under the sign then.
     plate: Color,
+    /// The corners of that plate.
+    radius: f32 = 5,
+    exponent: f32 = 3.3,
     /// The window is the one in use.
     active: bool = true,
     maximized: bool = false,
@@ -184,7 +187,7 @@ pub fn draw(on: anytype, which: Button, r: Rect, s: Style) !void {
     const list = @TypeOf(on) == *draw_mod.List;
     const over = std.math.clamp(s.over, 0, 1);
     if (over > 0) {
-        const plate: draw_mod.BoxStyle = .{ .radius = 5, .exponent = 3.3, .fill = s.plate.fade(over) };
+        const plate: draw_mod.BoxStyle = .{ .radius = s.radius, .exponent = s.exponent, .fill = s.plate.fade(over) };
         if (list) try on.box(r, plate, null) else on.box(r, plate);
     }
     const plain = if (s.active) s.ink else s.ink.fade(quiet);

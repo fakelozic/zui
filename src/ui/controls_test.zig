@@ -1163,6 +1163,45 @@ const Pictures = struct {
     }
 };
 
+test "segmented and the focus ring: the space between two round corners is as wide round them as along the sides" {
+    for ([_]f32{ draw.circle_exponent, 3.3, draw.g2_exponent }) |exponent| for ([_]f32{ 6, 8, 12 }) |radius| {
+        var theme: root.Theme = .dark;
+        theme.exponent = exponent;
+        theme.radius = radius;
+        var h: Harness = undefined;
+        try h.init(testing.allocator, .{ .size = .{ 440, 290 }, .theme = theme, .motion = false });
+        defer h.deinit();
+        var s: Pictures = .{};
+        _ = try h.settle(Pictures.view, &s);
+        s.panel = 0;
+        h.ui.needs = true;
+        _ = try h.settle(Pictures.view, &s);
+        const first = (try h.choice("Panel position", "Left")).rect;
+        const chosen = helpers.boxAt(&h, first.inset(theme.track_inset)).?;
+        const track = for (h.ui.list.commands.items) |*cmd| switch (cmd.*) {
+            .box => |b| if (@abs(b.rect.x - first.x) < 0.01 and @abs(b.rect.y - first.y) < 0.01 and b.rect.w > 2 * first.w) break b,
+            else => {},
+        } else return error.NoTrack;
+        try helpers.expectEven(track, chosen);
+
+        const Alone = struct {
+            fn view(ui: *Ui, _: void) void {
+                ui.column(.{ .pad = 20 });
+                defer ui.end();
+                _ = ui.button("Save", .{});
+            }
+        };
+        h.ui.invalidate();
+        h.tap(.tab, .{});
+        _ = try h.settle(Alone.view, {});
+        h.tap(.tab, .{});
+        _ = try h.settle(Alone.view, {});
+        const button = (try h.button("Save")).rect;
+        const ring = helpers.boxAt(&h, button.inset(-theme.focus_gap - theme.focus_width)) orelse return error.NoRing;
+        try helpers.expectEven(ring, helpers.boxAt(&h, button).?);
+    };
+}
+
 test "pictures: controls in both themes at 1x, 1.5x and 2x: on, off, disabled, picked, hovered, held, focused" {
     inline for (.{ "dark", "light" }) |name| {
         const theme = if (comptime std.mem.eql(u8, name, "dark")) root.Theme.dark else root.Theme.light;
