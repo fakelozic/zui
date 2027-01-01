@@ -490,11 +490,6 @@ pub const Environ = struct {
         while (names.next()) |one| if (std.ascii.eqlIgnoreCase(one, name)) return true;
         return false;
     }
-
-    /// Whether it runs on RyOS's desktop, which calls itself Ryokenstein.
-    pub fn onRyos(env: Environ) bool {
-        return env.onDesktop("Ryokenstein");
-    }
 };
 
 /// An app's own folder under an XDG base: `$<xdg_var>/<app>`, or `$HOME/<fallback>/<app>` when
@@ -515,11 +510,11 @@ test "a name that is empty or holds = is never set" {
 }
 
 test "the desktop is one of the names between the colons" {
-    const block = [_:null]?[*:0]const u8{"XDG_CURRENT_DESKTOP=GNOME:ryokenstein"};
+    const block = [_:null]?[*:0]const u8{"XDG_CURRENT_DESKTOP=GNOME:example"};
     const env: Environ = .{ .block = &block };
-    try std.testing.expect(env.onDesktop("gnome") and env.onRyos());
-    try std.testing.expect(!env.onDesktop("KDE") and !env.onDesktop("ryo"));
-    try std.testing.expect(!Environ.empty.onRyos());
+    try std.testing.expect(env.onDesktop("gnome") and env.onDesktop("Example"));
+    try std.testing.expect(!env.onDesktop("KDE") and !env.onDesktop("exam"));
+    try std.testing.expect(!Environ.empty.onDesktop("Example"));
 }
 
 test "the environment is read from the block it was given" {

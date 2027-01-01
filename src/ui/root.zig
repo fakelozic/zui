@@ -42,10 +42,6 @@ pub const event = @import("event.zig");
 pub const anim = @import("anim.zig");
 /// Drags of a `Ui.handle`.
 pub const drag = @import("drag.zig");
-/// A choice from a menu.
-pub const dropdown = @import("dropdown.zig");
-/// A row of a settings page.
-pub const setting = @import("setting.zig");
 /// Typing into text targets: what waits, and what one take gives.
 pub const typing = @import("typing.zig");
 /// How a button feels, without drawing it: for apps with their own renderer.
@@ -123,10 +119,6 @@ pub const Choice = segmented.Choice;
 pub const WindowButtons = window_buttons.WindowButtons;
 /// How a segmented control is made.
 pub const SegmentedOptions = segmented.Options;
-/// How a dropdown is made (`Ui.dropdown`).
-pub const DropdownOptions = dropdown.Options;
-/// How a row of a settings page is made (`Ui.setting`).
-pub const SettingOptions = setting.Options;
 /// How a slider is made.
 pub const SliderOptions = slider.Options;
 /// A line of text people type in, as the app keeps it (`Ui.textField`).
@@ -160,6 +152,5 @@ test {
     _ = @import("scroll_test.zig");
     _ = @import("text_field_test.zig");
     _ = @import("menu_test.zig");
-    _ = @import("setting_test.zig");
     _ = window_buttons;
 }

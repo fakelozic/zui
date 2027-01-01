@@ -128,8 +128,8 @@ pub const Display = struct {
     blur: bool = false,
     /// The compositor is KWin: it reads a blur region from the window geometry's corner.
     kwin: bool = false,
-    /// The desktop gives every window its corners and its edge itself (RyOS). A window that did so too would show
-    /// two curves that never quite meet, so `Chrome` leaves both to the desktop.
+    /// The desktop gives every window its corners and its edge itself: it says so with `ZUI_EDGES=desktop` in the environment of
+    /// its apps. A window that did so too would show two curves that never quite meet, so `Chrome` leaves both to the desktop.
     frames: bool = false,
     stamps: u64 = 0,
     outputs_buf: [max_outputs]Output = undefined,
@@ -145,7 +145,7 @@ pub const Display = struct {
     pub fn init(d: *Display, environ: os.Environ) Error!void {
         var conn = try wl.Conn.open(environ);
         errdefer conn.deinit();
-        d.* = .{ .conn = conn, .activation_token = environ.get("XDG_ACTIVATION_TOKEN"), .frames = environ.onRyos() };
+        d.* = .{ .conn = conn, .activation_token = environ.get("XDG_ACTIVATION_TOKEN"), .frames = drawsEdges(environ) };
         try d.setup();
     }
 
@@ -399,3 +399,15 @@ const Collect = struct {
         }
     }
 };
+
+/// Whether the desktop says that it draws every window's corners and edge.
+fn drawsEdges(environ: os.Environ) bool {
+    return std.mem.eql(u8, environ.get("ZUI_EDGES") orelse return false, "desktop");
+}
+
+test "only a desktop that says so draws the edges" {
+    for ([_][*:0]const u8{ "ZUI_EDGES=desktop", "ZUI_EDGES=app", "ZUI_EDGES=", "HOME=/nowhere" }, [_]bool{ true, false, false, false }) |line, yes| {
+        const block = [_:null]?[*:0]const u8{line};
+        try std.testing.expectEqual(yes, drawsEdges(.{ .block = &block }));
+    }
+}

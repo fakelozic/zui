@@ -47,7 +47,7 @@ pub fn view(ui: *zui.Ui, s: *State) void {
 | Call | What it does |
 |---|---|
 | `ui.menuButton(words, items, options)` | a button that opens a menu below it when it is pressed; `.arrow = true` gives it a small arrow |
-| `ui.dropdown(name, &index, choices, options)` | one of several, chosen from a menu: see [A settings page](settings-page.md#a-choice-from-a-menu) |
+| `zui.parts.dropdown(ui, name, &index, choices, options)` | one of several, chosen from a menu: see [A settings page](settings-page.md#a-choice-from-a-menu) |
 | `ui.contextMenu(key, rect, items)` | opens one where the right button is pressed in `rect` |
 | `ui.menuArea(key, rect)` | says where the right button was pressed, for a menu that depends on what is there |
 | `ui.openMenu(key, at, items)` | opens one from code, below a rectangle or at a point |

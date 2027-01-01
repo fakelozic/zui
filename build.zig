@@ -1,7 +1,8 @@
 //! zui's build. `zig build test` runs every test; `zig build test-<layer>` runs one layer's tests.
 //!
 //! Each layer is its own module, so a layer can import only the layers it is given here: the build
-//! enforces "each layer works without the ones above it" (PLAN.md §4.1). Apps import one module, `zui`.
+//! enforces "each layer works without the ones above it" (PLAN.md §4.1). Apps import one module, `zui`,
+//! or only the layers they need.
 //!
 //! Each layer has its own section below. When several people (or agents) work at once, each edits
 //! only its own section and re-reads this file right before every edit.
@@ -149,6 +150,15 @@ pub fn build(b: *std.Build) void {
     ui.addAnonymousImport("inter_bold", .{ .root_source_file = b.path("assets/fonts/Inter-Bold.ttf") });
     ui.addAnonymousImport("inter_variable", .{ .root_source_file = b.path("assets/fonts/InterVariable.ttf") });
 
+    // ── parts: ready parts ───────────────────────────────────────────────────────────────────────
+    // Made from the bricks, and given no more than an app has of them: `ui`, `text` and `draw`. Nothing below
+    // may import it (docs/what-zui-is.md).
+    const parts = ctx.layer("parts", &.{
+        .{ .name = "draw", .module = draw },
+        .{ .name = "text", .module = text },
+        .{ .name = "ui", .module = ui },
+    });
+
     // ── run: zui.run, the Wayland adapter ────────────────────────────────────────────────────────
     // The easy path: a window, the seat and `Loop`, driving a `ui.Ui`. Linux-only, like the
     // layers it joins; `ui` stays portable.
@@ -183,6 +193,7 @@ pub fn build(b: *std.Build) void {
             .{ .name = "input", .module = input },
             .{ .name = "motion", .module = motion },
             .{ .name = "ui", .module = ui },
+            .{ .name = "parts", .module = parts },
             .{ .name = "run", .module = run_layer },
         },
     });
@@ -412,7 +423,7 @@ pub fn build(b: *std.Build) void {
         .optimize = ctx.optimize,
         .imports = &.{.{ .name = "zui", .module = zui }},
     });
-    inline for (.{ "motion", "ui", "run" }) |name| api_module.addAnonymousImport(name ++ ".json", .{ .root_source_file = b.path("docs/api/" ++ name ++ ".json") });
+    inline for (.{ "motion", "ui", "parts", "run" }) |name| api_module.addAnonymousImport(name ++ ".json", .{ .root_source_file = b.path("docs/api/" ++ name ++ ".json") });
     const api_test = b.addRunArtifact(b.addTest(.{ .name = "test-api", .root_module = api_module, .filters = ctx.filters }));
     b.top_level_steps.get("api-check").?.step.dependOn(&api_test.step);
     ctx.test_all.dependOn(&api_test.step);
@@ -450,6 +461,8 @@ const Ctx = struct {
             .imports = imports,
         });
         ctx.addTests(name, module);
+        // An app can take one layer without the rest: `zui_dep.module("motion")`.
+        ctx.b.modules.put(ctx.b.graph.arena, name, module) catch @panic("OOM");
         return module;
     }
 
@@ -597,7 +610,6 @@ fn wlLayer(ctx: Ctx, wl: *std.Build.Module) void {
     // What `protocols` finds through the dependency: the scanner, and this very `wl` module (the
     // one `zui` imports), so app protocols and zui's share one `Conn` type.
     b.addNamedLazyPath("zui-scanner", scanner.getEmittedBin());
-    b.modules.put(b.graph.arena, "wl", wl) catch @panic("OOM");
 
     var xmls: [protocol_files.len]std.Build.LazyPath = undefined;
     inline for (protocol_files, &xmls) |name, *xml| xml.* = b.path("protocols/" ++ name ++ ".xml");

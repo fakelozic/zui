@@ -44,6 +44,8 @@ pub const motion = @import("motion");
 /// and a headless test harness. Portable: it imports only `draw`, `text`
 /// and `motion`.
 pub const ui = @import("ui");
+/// Ready parts made from those bricks: a dropdown, a row of a settings page. No brick needs them.
+pub const parts = @import("parts");
 /// One window's immediate-mode UI (`ui.Ui`): what an app's view draws into.
 pub const Ui = ui.Ui;
 /// The easy path's pieces: `Options`, `Runner`, and `translate` (seat events to UI events).

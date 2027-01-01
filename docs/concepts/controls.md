@@ -70,7 +70,7 @@ pub fn view(ui: *zui.Ui, s: *State) void {
 | `toggle(label, &on)` | `*bool` | none |
 | `toggleWith(label, &on, .{ .key, .enabled, .show_label })` | `*bool` | a key for a label that changes or repeats; disabled; hide its label |
 | `segmented(label, &index, &choices, .{ .key, .enabled, .show_label })` | `*usize` | a key; the whole control disabled; hide its own label |
-| `dropdown(name, &index, &choices, .{ .key, .enabled, .width, .none })` | `*usize` | a key; disabled; how wide it is; what it shows when nothing is chosen |
+| `zui.parts.dropdown(ui, name, &index, &choices, .{ .key, .enabled, .width, .none })` | `*usize` | a key; disabled; how wide it is; what it shows when nothing is chosen |
 | `slider(label, &number, .{ .min, .max, .step, .show, .width, .key, .enabled, .show_label })` | `*f32` | its two ends (0 and 1); the distance between its values; the value in words; how wide it is |
 
 A `Choice` has a `label`, an optional `key` (its id instead of the label: for translations, or

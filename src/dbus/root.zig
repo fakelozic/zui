@@ -7,7 +7,7 @@
 //! - `bus`: the bus's own methods (names, match rules), replies matched to their calls, and a
 //!   `Server` that dispatches calls to the app's objects, with Properties and Introspectable.
 //! - `portal`: the desktop's colour scheme, accent colour and contrast, followed as they change.
-//! - `look`: dark or light on KDE and RyOS, and RyOS's own colours, with one descriptor for the app's loop.
+//! - `look`: dark or light, less motion and more contrast on any desktop, with one descriptor for the app's loop.
 //! - `tray`: a tray icon with a menu (StatusNotifierItem and dbusmenu), with clicks, scrolls and
 //!   menu choices coming back as events.
 //! - `files`: files for apps in a sandbox, which can't open their paths (the FileTransfer portal).
@@ -25,7 +25,7 @@ pub const conn = @import("conn.zig");
 pub const bus = @import("bus.zig");
 /// The desktop's colour scheme, accent colour and contrast, from the freedesktop portal.
 pub const portal = @import("portal.zig");
-/// What the desktop looks like: dark or light, and RyOS's own colours, followed as they change.
+/// What the desktop looks like: dark or light, moving or still, followed as it changes.
 pub const look = @import("look.zig");
 /// A tray icon with a menu: StatusNotifierItem and com.canonical.dbusmenu, from lull.
 pub const tray = @import("tray.zig");

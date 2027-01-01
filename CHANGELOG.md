@@ -2,10 +2,26 @@
 
 Every change an app might notice, newest first. Breaking changes say how to migrate. Versions are
 `v0.x.y` until 1.0; before 1.0 a minor version may break things, and each break is listed here.
+After the preview v0.0.1 comes 0.5.0.
 
-## 0.2.0-dev (unreleased)
+## 0.5.0-dev (unreleased)
 
-- Settings pages: `Ui.setting` is a row with a name, a note and a control, and `Ui.dropdown` a choice from a menu. See
+- **zui is building blocks, and only that.** [What zui is](docs/what-zui-is.md) says what goes in and what doesn't. For this:
+  - **Ready parts have a box of their own**, `zui.parts`, made only from what every app can use. The dropdown and the settings row are
+    there. **Migration** — `ui.dropdown(…)` is `zui.parts.dropdown(ui, …)`, and `ui.setting(…)` is `zui.parts.setting(ui, …)`. The thin
+    lines between the rows come from the box around them: `ui.flex(.{ .w = .grow, .lines = true })`.
+  - **New bricks for it:** `Flex.lines` draws thin lines between a box's children, and `Flex.pad_x` and `pad_y` pad two sides alone. A
+    button can show other words than its name (`.shows`, `.room`, `.width`, `.role`, `.value`). `Ui.openMenu` takes `.{ .choice = rect }` for a
+    menu that is as wide as its button and begins at the chosen row. A menu opened with the keyboard below something begins with a row
+    lit. **Migration** — a `switch` over `ui.menu.At` has one more.
+  - **Each layer can be taken alone:** `zui_dep.module("motion")`, `"draw"`, `"text"` and so on.
+  - **The Glow look is gone from `zui.draw`.** It is the style of RyOS. **Migration** — take the module `look` from
+    [ryokenstein](https://github.com/fakelozic/ryokenstein/tree/main/ryo-style/look).
+  - **No desktop of ours is named in the code.** `dbus.look.Follow.init` has a third argument, `.{}`; with `.own` it also reads the
+    setting of a desktop that has colours of its own, and `Look.own` has them as plain numbers. **Migration** — `portal.Colors` is now
+    `portal.Own` (what to ask) and `portal.Numbers` (the answer), and `os.sys.onRyos` is `os.sys.onDesktop("Ryokenstein")`. A desktop that
+    draws the edges of its windows itself starts apps with `ZUI_EDGES=desktop`.
+- Settings pages: `parts.setting` is a row with a name, a note and a control, and `parts.dropdown` a choice from a menu. See
   docs/concepts/settings-page.md and the `settings` example. `Ui.note` writes quieter words, a toggle can hide its label
   (`.show_label = false`), and `ButtonOptions.arrow` gives a button that opens a menu its arrow. `Theme` has `note` and `rule`.
   **Migration** — a `switch` over every `ui.Role` has one more, `.dropdown`.
@@ -407,12 +423,12 @@ Every change an app might notice, newest first. Breaking changes say how to migr
 - The scripted Wayland compositor now reads the correct pixels after a resize
   when the client reuses a shared-memory pool ID.
 
-## v0.1.0 (2026-12-13)
+### Until 13 December 2026
 
-This release includes the 25 fixes from the review of v0.0.1. The new `zui.version`
+This has the 25 fixes from the review of v0.0.1. The new `zui.version`
 constant gives the package version linked into an app.
 
-### Text layout and rendering
+#### Text layout and rendering
 
 - `text.wrap` avoids rescanning the remaining paragraph for every line when a combining
   accent or a zero-width space leaves the pen in place. A font or spacing setting that can
@@ -427,7 +443,7 @@ constant gives the package version linked into an app.
   and text. Clipped lines still use the usual ellipsis and kerning rules.
 - The Zig package now includes [third-party notices](THIRD_PARTY.md), with the Unicode data notice.
 
-### Typing (opt-in)
+#### Typing (opt-in)
 
 `zui.run` handles keys by position unless you enable typing. The lower-level `input.Seat`
 continues to load libxkbcommon for keyboard layouts by default. Both APIs leave Compose
@@ -449,7 +465,7 @@ tables unloaded until requested.
   whose sequences (the environment's locale in `run`, "C" in `runOn`). `runner.stampMs` times a
   commit as `stamp` times an event.
 
-### Wayland
+#### Wayland
 
 - A surface has at most one frame callback out. A configure answered before the callback came keeps
   the one still out instead of asking for another (KWin, Mutter and wlroots answer them all together
@@ -463,7 +479,7 @@ tables unloaded until requested.
   its own `Options`. Also `Surface.waiting`, `Surface.setSuspended`, `shm.Pool.reclaim` and
   `Pool.reclaimable`. See [Surfaces](docs/concepts/surfaces.md#interactive-resizing-experimental).
 
-### Breaking
+#### Breaking
 
 - `ui.Ui` hands out clicks in the order they came, one per build across all widgets. It used to count
   them per widget, so "Years, Days" between two frames could arrive as "Days, Years". `ui.ui.max_pending`
@@ -498,7 +514,7 @@ tables unloaded until requested.
   fit, nothing is drawn: `cut` is true, `dots` false and `text` empty. Code that builds a `Fit`
   itself must give both.
 
-### Added
+#### Added
 
 - `zig build bench-canvas -Doptimize=ReleaseSafe` times clears, full redraws and small updates
   at 1080p and 4K. Opaque fills use the target's vector width. Large redraws of boxes and
@@ -570,12 +586,10 @@ tables unloaded until requested.
 - `os.log.setApp`: the app's name on stderr for lines before `log.start`.
 - `os.sync.Counter.reached`; `text.Pen.kern`; `text.GlyphCache.Options.max_slots`.
 
-### Fixed
+#### Fixed
 
 - A drag now reaches the release point even if the final coordinates arrive only on button up.
   Repeating the last position no longer changes the speed of a fling.
-- The counter setup fetches the `v0.1.0` tag, which has the widgets, motion and `zui.run`. The
-  `v0.0.1` tag predates them, and motion no longer needs a local checkout.
 - `examples/hello` no longer spins a core while its window is hidden (its frame callbacks withheld):
   it calls `surface.check` before it wakes for `surface.deadline`.
 - A button made exactly as wide as its label could cut it ("Res…" for "Reset") when the label's
@@ -612,7 +626,7 @@ tables unloaded until requested.
 - `log` hides the home folder wherever its name ends (`'/home/someone'`, `/home/someone: ...`),
   not only before a "/" or at the end of the line.
 
-### Docs
+#### Docs
 
 - One tray per D-Bus connection; serve the tray and the app's own objects with one `Server`
   (docs/porting.md).

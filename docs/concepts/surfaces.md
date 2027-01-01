@@ -550,7 +550,7 @@ const Frameless = struct {
 - It has no shadow and doesn't work with a `margin`. Moving the window is the app's: call
   `window.move` for a press on whatever should drag it.
 
-On RyOS the desktop rounds every window and draws its edge itself. There `Chrome.rounded` is always
+Some desktops round every window and draw its edge themselves, and say so with `ZUI_EDGES=desktop`. There `Chrome.rounded` is always
 false and `finish` leaves the picture as it is, so fill the window to its corners. Nothing in the app
 has to ask which desktop it is.
 

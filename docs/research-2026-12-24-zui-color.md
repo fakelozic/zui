@@ -77,11 +77,11 @@ The least risky change is to update the guarantee and add regression cases first
 
 ## 3. The Glow palette
 
-ZUI has two color systems. [Glow](../src/draw/glow.zig#L13) is an optional palette for custom screens. [Theme](../src/ui/theme.zig#L43) supplies the stock widgets. There is no automatic mapping between them. Glow uses blue and orange alongside cool neutrals and separate status colors. The widgets use blue for their primary action. Both can work. A screen combining them should explicitly decide which hue carries the primary action and which denotes selection.
+ZUI has two color systems. [Glow](https://github.com/fakelozic/ryokenstein/tree/main/ryo-style/look) is an optional palette for custom screens. [Theme](../src/ui/theme.zig#L43) supplies the stock widgets. There is no automatic mapping between them. Glow uses blue and orange alongside cool neutrals and separate status colors. The widgets use blue for their primary action. Both can work. A screen combining them should explicitly decide which hue carries the primary action and which denotes selection.
 
 ### What holds up
 
-The [Glow tests](../src/draw/glow.zig#L310) check eight foregrounds on four surfaces in three states per appearance. I repeated those 192 pair checks using the actual premultiplied bytes. Both palettes pass the intended 4.5∶1 floor.
+The [Glow tests](https://github.com/fakelozic/ryokenstein/tree/main/ryo-style/look) check eight foregrounds on four surfaces in three states per appearance. I repeated those 192 pair checks using the actual premultiplied bytes. Both palettes pass the intended 4.5∶1 floor.
 
 | Appearance | Weakest intended pair | Contrast | If hover is painted over selection on that surface |
 |---|---|---:|---:|
@@ -97,7 +97,7 @@ The orange fill is a good example of theme-specific foregrounds. Dark Glow uses 
 - **Selection.** The selection wash against the four base surfaces ranges from 1.10∶1 to 1.15∶1. The orange line against the selected surface reaches at least 4.55∶1. Retain the documented 2 px marker even on narrow or clipped rows. Use a check or shape when a mark could be mistaken for another state.
 - **Status colors.** Light Glow’s `good` and `bad` are only 1.037∶1 apart in luminance. Orange `hot` and green `good` are 1.005∶1 apart. Each can be readable against the background while a red dot and green dot still become ambiguous in grayscale. Label success and failure or use a check and an error symbol. Charts also need markers, direct labels or line patterns.
 - **Depth.** Dark `flat` is `#1A1C24` and `pop` is `#1A1C25`. That is a single blue-channel step, about 1.001∶1. A menu can disappear into a card if fill alone carries the separation. Add a distinct outline, spacing or a reliable shadow where these meet. Avoid globally brightening every elevated surface.
-- **Supporting text.** On the weakest dark selection, using `sub` instead of `dim` raises contrast to 5.60∶1. On the weakest light selection, `sub` reaches 5.13∶1. For important status text, `txt` plus a colored symbol gives 8.50∶1 and 8.56∶1 respectively. Try these existing roles before changing the palette. Keep a solid plate under writing where the decorative [Glow light](../src/draw/glow.zig#L1) would otherwise show through.
+- **Supporting text.** On the weakest dark selection, using `sub` instead of `dim` raises contrast to 5.60∶1. On the weakest light selection, `sub` reaches 5.13∶1. For important status text, `txt` plus a colored symbol gives 8.50∶1 and 8.56∶1 respectively. Try these existing roles before changing the palette. Keep a solid plate under writing where the decorative [Glow light](https://github.com/fakelozic/ryokenstein/tree/main/ryo-style/look) would otherwise show through.
 
 **Daylight stress model.** For a hypothetical SDR panel emitting 0.12 nits at black and 120 at white, I computed emitted luminance as `0.12 + 119.88 × Y` with sRGB relative luminance Y. Dark Glow’s `bg` and `flat` have a physical luminance ratio of 1.91∶1 in darkness. Adding 3 nits of uniform reflected light to each reduces it to 1.19∶1. This illustrates how a gentle surface step can disappear. It is a different quantity from a WCAG ratio. The model does not measure the BenQ or map its brightness setting of 57 to nits.
 
@@ -256,5 +256,5 @@ for name, base, pressed, inks in [
 - [Canvas](../src/draw/canvas.zig#L5419) — extend the opaque border test with 50% and 88% translucent fills over both extrema. Separate the existing opaque guarantee from the new handling of known and unknown backgrounds.
 - [Theme](../src/ui/theme.zig#L312) — retain the current byte-blend cases, add a linear final-blend stress case and check the actual fallback chosen by the caller. Add a custom accent whose text fails after `stronger()`.
 - [Run](../src/run/tests.zig#L427) and [surface](../src/surface/tests.zig#L2164) — verify the chosen background on a default XRGB window and a custom ARGB window when blur or increased contrast changes during a frame.
-- [Glow](../src/draw/glow.zig#L310) — test the combined interaction at the row renderer. A selected row gaining hover must retain its selection color, readable text and marker. Keep status distinguishable without hue.
+- [Glow](https://github.com/fakelozic/ryokenstein/tree/main/ryo-style/look) — test the combined interaction at the row renderer. A selected row gaining hover must retain its selection color, readable text and marker. Keep status distinguishable without hue.
 - [PNG](../src/draw/png.zig#L207) — if a tagged export is introduced, assert the metadata and the decoded sample values independently.

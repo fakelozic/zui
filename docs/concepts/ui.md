@@ -10,9 +10,8 @@ The code is in `src/ui/` (portable: it imports only `draw`,
 ## The first app
 
 The [complete counter](../../examples/counter/main.zig) imports `std` and `zui` and
-includes a headless test. Here are its state, entry point and view. If you use
-v0.1.0, copy the [release source](https://github.com/fakelozic/zui/blob/v0.1.0/examples/counter/main.zig)
-when following the [build instructions](../getting-started.md#adding-zui-to-an-app).
+includes a headless test. Here are its state, entry point and view. The
+[build instructions](../getting-started.md#adding-zui-to-an-app) say how to make an app of it.
 
 <!-- snippet: examples/counter/main.zig#counter -->
 ```zig
@@ -249,7 +248,6 @@ dark or light, and more contrast. So do motion and fades without `.motion`.
 |---|---|---|---|
 | KDE | its colour scheme | animation speed at "instant" | it has no such switch |
 | GNOME, and others with a settings portal | the portal's `color-scheme`; light when nobody chose | `reduced-motion`, or GNOME's `enable-animations` off | `contrast` |
-| RyOS | Settings | not yet | Settings |
 
 `ZUI_THEME=light` or `dark`, and `ZUI_CONTRAST=more` or `normal`, in the environment are stronger than the desktop.
 An app that has `.theme` and `.motion` doesn't ask it at all. Glass goes with more contrast: no desktop has a switch for it alone.

@@ -85,7 +85,13 @@ refused() {
     zig build painter -Doptimize=ReleaseFast 2>&1 | grep -q "error: build the painter with"
 }
 
+# zui is for every desktop (docs/what-zui-is.md): our own may be named in comments, never in what runs.
+names_no_desktop_of_ours() {
+    ! grep -rniE 'ryos|ryokenstein|ryo-' src --include='*.zig' | grep -vE '^[^:]+:[0-9]+:[[:space:]]*//' | grep -iE '^[^:]+:[0-9]+:([^/]|/[^/])*(ryos|ryokenstein|ryo-)'
+}
+
 step "zig fmt --check" zig fmt --check build.zig src tools tests examples evals
+step "no desktop of ours is named in the code" names_no_desktop_of_ours
 step "tests and motion evaluations" tests
 step "ReleaseSafe build and tests" release
 step "ThreadSanitizer" races

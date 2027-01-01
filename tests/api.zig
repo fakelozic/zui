@@ -6,13 +6,14 @@ const std = @import("std");
 const zui = @import("zui");
 const testing = std.testing;
 
-const files = [_][]const u8{ @embedFile("motion.json"), @embedFile("ui.json"), @embedFile("run.json") };
+const files = [_][]const u8{ @embedFile("motion.json"), @embedFile("ui.json"), @embedFile("parts.json"), @embedFile("run.json") };
 
 /// Where to start, and what to give the generic ones to have something to look at.
 const roots = .{
     .{ "zui.motion", zui.motion },
     .{ "zui.ui", zui.ui },
     .{ "zui.Ui", zui.Ui },
+    .{ "zui.parts", zui.parts },
     .{ "zui.runner", zui.runner },
     .{ "zui.ui.testing.Replay()", zui.ui.testing.Replay(struct {}) },
     .{ "zui.runner.Runner()", zui.runner.Runner(struct {}) },

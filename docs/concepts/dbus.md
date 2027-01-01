@@ -15,7 +15,7 @@ the desktop's dark or light theme, and how tests stay off the real bus. The code
   buffer. It never blocks.
 - **`dbus.bus`** has the bus's own methods (names, match rules), a small table that matches
   replies to calls, and a `Server` that dispatches method calls to the app's objects.
-- **`dbus.look`** follows dark or light, less motion and more contrast on any desktop, and RyOS's own colours, for an app's loop.
+- **`dbus.look`** follows dark or light, less motion and more contrast on any desktop, for an app's loop.
 - **`dbus.portal`** reads the desktop's colour scheme, accent colour, contrast and wish for less motion, and follows
   them as they change.
 - **`dbus.tray`** is a tray icon with a menu: a StatusNotifierItem and its dbusmenu, as lull
@@ -206,17 +206,28 @@ returns which values changed, so the app restyles only then.
 ### Looking like the desktop, whichever it is
 
 An app that only wants to look right uses `dbus.look.Follow` instead. It has one descriptor for the
-app's loop and one answer, `now`: `dark`, `still` (nothing moves), `strong` (more contrast) and `colors`. Hand the first three to
+app's loop and one answer, `now`: `dark`, `still` (nothing moves), `strong` (more contrast) and `own`. Hand the first three to
 `ui.Theme.of` and `Ui.setMotion`. `zui.run` does all this by itself.
 
-- On **RyOS** (`XDG_CURRENT_DESKTOP` has `Ryokenstein`) it asks the portal, for RyOS's own setting too:
-  `colors` in `org.ryokenstein.appearance`, an `au` of six 0xRRGGBB (`portal.Colors`). Hand it to
-  `draw.glow.with` ([The Glow look](drawing.md#the-glow-look)). `ours` is true, which means that the look is
-  chosen in Settings: leave the app's own switch for light and dark away.
 - On **KDE** it reads and watches `kdeglobals`: that is there at once, and needs no bus. Where the file names no colour, because
   nobody has chosen one yet or a Flatpak can't see it, it asks the portal.
 - **Everywhere else** it asks the portal. Who chose neither dark nor light gets light there, as from other apps. Without a session
   bus it reads `kdeglobals`, and without that file the desktop counts as dark.
+
+**An app that belongs to one desktop** can ask for a setting that only this desktop has, such as all the colours it is drawn
+with:
+
+```zig
+var look: dbus.look.Follow = .init(gpa, environ, .{ .own = .{
+    .desktop = "Example", // as in XDG_CURRENT_DESKTOP; nobody else is asked
+    .namespace = "org.example.appearance",
+    .key = "colors",
+} });
+```
+
+`look.ours` says whether this is that desktop, and `look.now.own.slice()` has the setting's numbers (an `au`, up to 16). What they
+mean is between the desktop and its apps. Where the look is chosen in the desktop's settings, leave the app's own switch for
+light and dark away.
 
 Call `init` early and `settle` right before the first frame: the portal answers while the app loads its
 fonts, and the first frame has the right colours. It waits for 150 ms at most.

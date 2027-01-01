@@ -1,7 +1,6 @@
 # zui documentation
 
-These guides cover **0.2.0-dev** with Zig 0.17.1. For code pinned to the release,
-use the [v0.1.0 documentation](https://github.com/fakelozic/zui/tree/v0.1.0/docs).
+These guides cover **0.5.0-dev** with Zig 0.17.1. If your app has an older commit, read the guides of that commit.
 The [changelog](../CHANGELOG.md) lists API changes and migration steps.
 
 ## Start here
@@ -20,7 +19,8 @@ The [changelog](../CHANGELOG.md) lists API changes and migration steps.
 | Test a view without a display | [Headless harness](concepts/ui.md#testing-a-view-without-a-window) and [motion replay](concepts/motion.md) |
 | Keep my event loop | [Porting an app](porting.md), [surfaces](concepts/surfaces.md) and [event loop](concepts/loop.md) |
 | Make an Android app | [zui-roid](https://github.com/fakelozic/zui-roid), a package of its own. zui is for Linux: see [Platforms](../README.md#platforms) |
-| Change the library | [Architecture](architecture.md), [contributing](../CONTRIBUTING.md) and [roadmap](../NEXT_PLAN.md) |
+| Know what belongs in zui, and take one piece alone | [What zui is](what-zui-is.md) |
+| Change the library | [What zui is](what-zui-is.md), [architecture](architecture.md), [contributing](../CONTRIBUTING.md) and [roadmap](../NEXT_PLAN.md) |
 
 ## Concepts
 
@@ -68,7 +68,7 @@ One short page per big decision: the context, what was decided, and what follows
 - **API reference:** `zig build docs` writes it to `zig-out/docs` from the doc comments. Open
   `zig-out/docs/index.html` through a local web server (for example `python3 -m http.server -d
   zig-out/docs`); browsers won't load its WebAssembly from a `file://` page.
-- **The API as data:** [motion](api/motion.json), [ui](api/ui.json) and [run](api/run.json) list every public
+- **The API as data:** [motion](api/motion.json), [ui](api/ui.json), [parts](api/parts.json) and [run](api/run.json) list every public
   name of those layers with its signature, fields, doc comment, source line and tested examples, for
   programs and coding agents. `zig build api` writes them from the source; `zig build api-check`
   compares them with the source and the compiler.
@@ -119,4 +119,4 @@ One short page per big decision: the context, what was decided, and what follows
 - [Colour across displays, 2026-12-24](research-2026-12-24-digital-color.md) explains why two screens differ, and how to check a palette on both.
 - [Shadows, 2026-12-24](research-2026-12-24-shadows.md) reviews how shadows are drawn, with the faults found then.
 - [Small icons, 2026-12-24](research-2026-12-24-icon-rendering.md) is about keeping them sharp at every size.
-- [Dialogs, permissions and errors, 2026-12-24](research-2026-12-24-dialog-copy.md) has the rules for the words in RyOS and its apps.
+- [Dialogs, permissions and errors, 2026-12-24](research-2026-12-24-dialog-copy.md) has rules for the words in an app.

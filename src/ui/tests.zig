@@ -668,7 +668,7 @@ test "a frame that runs out of memory is reported, and the next one is whole" {
 }
 
 test "failed placement keeps the previous button clickable" {
-    // v0.1.0 published the failed frame's rectangles: the click at the button's shown place was lost.
+    // It once published the failed frame's rectangles: the click at the button's shown place was lost.
     const Case = struct {
         fail: bool = false,
         count: usize = 0,

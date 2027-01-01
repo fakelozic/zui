@@ -751,32 +751,6 @@ test "golden: icon paths" {
     try renderGolden("icons", .xrgb8888, Color.hex(0x202024), 104, 40, drawIcons);
 }
 
-test "the Glow look's light, painted once and laid in a pane's corner" {
-    const glow = @import("glow.zig");
-    var painter: glow.Painter = .{ .gpa = testing.allocator };
-    defer painter.deinit();
-    var pixels: [240 * 200]u32 = undefined;
-    var canvas: Canvas = .init(&pixels, 240, 200, .xrgb8888, .{ .per120 = 150 });
-    const pane: Rect = .{ .w = 192, .h = 160 };
-    var first: u64 = 0;
-    for (0..2) |i| {
-        // snippet: glow
-        const c = glow.colors(true);
-        canvas.fillRect(pane.snap(canvas.scale), c.bg);
-        const size = 0.5;
-        const box = (Rect{ .x = pane.x, .y = pane.bottom() - glow.Picture.tall * size, .w = pane.w, .h = glow.Picture.tall * size }).snapped(canvas.scale);
-        const across = box.snap(canvas.scale);
-        // Does nothing when this picture is painted already.
-        try painter.want(.{ .width = across.width(), .height = across.height(), .scale = canvas.scale.factor(), .dark = true, .size = size });
-        canvas.image(box, 0, 2, painter.image(), 1);
-        // end-snippet
-        if (i == 0) first = painter.id else try testing.expectEqual(first, painter.id);
-    }
-    const ground = glow.dark.bg.premultiplied().pixel() | 0xff000000;
-    try testing.expectEqual(ground, pixels[0]);
-    try testing.expect(pixels[pixels.len - 1] != ground);
-}
-
 test "a symbol from its SVG's path and from code are the same, and round at any size" {
     var a: List = .init(testing.allocator);
     defer a.deinit();
@@ -981,32 +955,6 @@ test "a shadow that isn't seen is not painted, and a wide one keeps square corne
         one.r = t[0];
         try testing.expectApproxEqAbs(t[2], Cast.of(.{ .spread = t[1] }, .one).shape(one).r, 1e-3);
     }
-}
-
-test "the Glow look in a desktop's own colours keeps its greys, and the light is painted in them" {
-    const glow = @import("glow.zig");
-    const green: glow.Accent = .{ .hot = 0x7fcf9a, .hot_ink = 0x101112, .cool = 0x7fcf9a, .blue = 0x30a060, .deep = 0x0a2a16, .warm = 0xe0ffe8 };
-    for ([_]bool{ true, false }) |is_dark| {
-        const own = glow.colors(is_dark);
-        try testing.expectEqual(own.*, glow.with(is_dark, null));
-        const c = glow.with(is_dark, green);
-        try testing.expectEqual(Color.hex(0x7fcf9a), c.hot);
-        try testing.expectEqual(c.hot, c.sel.withAlpha(1));
-        inline for (.{ "bg", "ink", "txt", "sub", "dim", "hair", "flat", "elev", "pop", "fade", "bad", "good", "track" }) |name| try testing.expectEqual(@field(own, name), @field(c, name));
-    }
-    var painter: glow.Painter = .{ .gpa = testing.allocator };
-    defer painter.deinit();
-    var pic: glow.Picture = .{ .width = 320, .height = 232, .scale = 1, .dark = true };
-    try painter.want(pic);
-    const first = painter.id;
-    pic.accent = green;
-    try painter.want(pic);
-    try testing.expect(painter.id != first);
-    var sum: [3]u64 = @splat(0);
-    for (painter.pixels) |p| for (&sum, [_]u5{ 16, 8, 0 }) |*s, by| {
-        s.* += p >> by & 0xff;
-    };
-    try testing.expect(sum[1] > sum[0] and sum[1] > sum[2]);
 }
 
 test "damage: reordering long lists finds overlaps across runs and in the short last run" {

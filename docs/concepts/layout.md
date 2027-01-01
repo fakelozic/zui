@@ -7,7 +7,7 @@ approaches in the same view.
 
 - `column` and `row` place children in order, with padding and a gap. Use
   `place`, `available` and `placeKey` when custom drawing needs a rectangle
-  immediately. This is the layout API available in v0.1.0.
+  immediately.
 - `ui.flex` records each child's sizing requirements. When the outermost flexible
   region ends, fixed children keep their size, growing children share the
   remaining space and paragraphs wrap to their assigned width. Use
@@ -107,6 +107,9 @@ so heights are worked out after every width is known, from the inside out.
   row, and children without a baseline are centred; `.align_y` is not used.
 - `.dir = .stack` puts children on top of each other, each aligned on its own, the last drawn
   last: a badge over a picture, a label over a meter.
+- `.pad` is the space inside all four edges; `.pad_x` and `.pad_y` change it for the sides, or for top and bottom.
+- `.lines = true` draws a thin line (`Theme.rule`) between the children of a column or row, in the middle of the gap. None
+  before the first, and none after the last.
 
 ## Clips and input
 
@@ -117,7 +120,6 @@ that are entirely clipped. Hiding a focused button cancels a pending Space press
 
 This holds everywhere, not only in regions: hits are tested against the clips a widget was
 drawn under (`draw.List.pushClip` too), in device pixels after snapping, as the pixels are.
-In zui 0.1.0, a `handle` drawn under a clip also took presses on its hidden part.
 
 ## Drawing your own thing in a box
 

@@ -1,6 +1,6 @@
 # zui: the next plan
 
-The forward plan from zui main `c4a9aae` (0.2.0-dev) and the 2026-12-13 cleanup. The design and
+The forward plan from zui main `c4a9aae` and the 2026-12-13 cleanup. The design and
 phases are in [PLAN.md](PLAN.md). What the cleanup removed, and how to bring each part back, is in
 the ledger [docs/cleanup-2026-12-13.md](docs/cleanup-2026-12-13.md).
 
@@ -363,7 +363,7 @@ starting point, and a broken answer that fails with its reason.
 
 ## 6. Boundaries
 
-- **Downstream.** Lull and Tape pin zui 0.1.0 (`012bb93`); Still and Tempo share `33e0f25` in
+- **Downstream.** Lull and Tape pin zui `012bb93`; Still and Tempo share `33e0f25` in
   zroid-tools. Buzz (files), Glance (pictures) and Tally (calculator) are in RyOS's repo under
   `apps/`, pinned to `037b6e0`. A pin moves only after a milestone that app needs has passed its gates,
   in that app's repo, with its own tests.

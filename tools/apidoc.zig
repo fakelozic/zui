@@ -33,6 +33,7 @@ const Allocator = std.mem.Allocator;
 const modules = [_]struct { []const u8, []const u8 }{
     .{ "motion", "src/motion/root.zig" },
     .{ "ui", "src/ui/root.zig" },
+    .{ "parts", "src/parts/root.zig" },
     .{ "run", "src/run/root.zig" },
 };
 
@@ -40,6 +41,7 @@ const modules = [_]struct { []const u8, []const u8 }{
 const outputs = [_]struct { file: []const u8, under: []const u8, about: []const u8 }{
     .{ .file = "docs/api/motion.json", .under = "src/motion/", .about = "zui.motion: animation as maths, usable with any renderer and loop" },
     .{ .file = "docs/api/ui.json", .under = "src/ui/", .about = "zui.Ui, the widgets and the headless test harness" },
+    .{ .file = "docs/api/parts.json", .under = "src/parts/", .about = "zui.parts: ready parts made from the widgets" },
     .{ .file = "docs/api/run.json", .under = "src/run/", .about = "zui.run and zui.runner: a window on Wayland" },
 };
 

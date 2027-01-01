@@ -52,12 +52,12 @@ surface grows around the window, see [Surfaces](concepts/surfaces.md)), `move`, 
 `showMenu` after a press. `Chrome` puts them together for a window without a title bar: rounded
 corners, resize grips and moving. Seen in lull and tape.
 
-### RyOS draws every window's corners and edge
+### A desktop that draws every window's corners and edge
 
-RyOS rounds every window and draws a line around it. A window that did the same would show two
-curves that never quite meet. So on RyOS (`os.Environ.onRyos`) `Display.frames` is set, and `Chrome`
-cuts no corners and draws no outline; the edges still resize. Seen in Ghost Kitty and Glance
-(2026-12-27).
+Some desktops round every window and draw a line around it. A window that did the same would show two
+curves that never quite meet. No protocol says so, therefore such a desktop sets `ZUI_EDGES=desktop` in the
+environment of its apps. Then `Display.frames` is set, and `Chrome` cuts no corners and draws no outline; the
+edges still resize. Seen with Ghost Kitty and Glance on RyOS (2026-12-27).
 
 ### Frame callbacks stop for hidden windows
 

@@ -1,6 +1,5 @@
 //! Helpers shared by the UI package's own test files (`controls_test.zig`, `flex_test.zig` and
-//! `layout_compat.zig`). Not part of `ui.testing`, which is public. Everything here works with the
-//! v0.1.0 harness too, so `layout_compat.zig` can still be run against that release.
+//! `layout_compat.zig`). Not part of `ui.testing`, which is public.
 
 const std = @import("std");
 const draw = @import("draw");

@@ -258,8 +258,8 @@ ordinary applications.
 
 ## 5. Glow and layered rows
 
-[Glow](../src/draw/glow.zig#L12) is the optional shared app palette, separate from `ui.Theme`.
-Its [contrast test](../src/draw/glow.zig#L310) checks eight foregrounds on four base surfaces
+[Glow](https://github.com/fakelozic/ryokenstein/tree/main/ryo-style/look) is the optional shared app palette, separate from `ui.Theme`.
+Its [contrast test](https://github.com/fakelozic/ryokenstein/tree/main/ryo-style/look) checks eight foregrounds on four base surfaces
 and a selection over the window. This is a good start. The two translucent colours `fade`
 and `sel` can also be drawn on cards, raised surfaces and popups.
 

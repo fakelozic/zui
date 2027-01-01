@@ -1,8 +1,8 @@
-//! Tests of the settings row (setting.zig) and the dropdown (dropdown.zig).
+//! Tests of the ready parts, through the headless harness an app has too.
 
 const std = @import("std");
-const draw = @import("draw");
-const root = @import("root.zig");
+const root = @import("ui");
+const parts = @import("root.zig");
 
 const testing = std.testing;
 const Ui = root.Ui;
@@ -21,7 +21,7 @@ const Page = struct {
     fn view(ui: *Ui, p: *Page) void {
         if (p.in_flex) ui.flex(.{ .w = .grow, .pad = 10 }) else ui.column(.{ .pad = 10 });
         defer ui.end();
-        if (ui.dropdown("Which", &p.at, p.choices, .{ .enabled = p.enabled, .width = p.width, .none = "None" })) p.changed += 1;
+        if (parts.dropdown(ui, "Which", &p.at, p.choices, .{ .enabled = p.enabled, .width = p.width, .none = "None" })) p.changed += 1;
     }
 };
 
@@ -129,38 +129,25 @@ test "a long dropdown opens with the chosen row in the middle" {
 }
 
 const Rows = struct {
-    heading: bool = false,
-
-    fn view(ui: *Ui, r: *Rows) void {
-        ui.flex(.{ .w = .grow, .pad = 10 });
+    fn view(ui: *Ui, _: *Rows) void {
+        ui.flex(.{ .w = .grow, .pad = 10, .lines = true });
         defer ui.end();
         for ([_][]const u8{ "One", "Two", "Three" }, 0..) |name, i| {
-            if (r.heading and i == 2) ui.heading("More");
-            ui.setting(name, .{ .note = if (i == 1) "A note that is long enough to take two lines or more in this window." else "" });
+            parts.setting(ui, name, .{ .note = if (i == 1) "A note that is long enough to take two lines or more in this window." else "" });
             defer ui.end();
             _ = ui.button(name, .{});
         }
     }
 };
 
-fn lines(list: *const draw.List) usize {
-    var n: usize = 0;
-    for (list.commands.items) |*c| if (c.* == .box and c.box.rect.h <= 1) {
-        n += 1;
-    };
-    return n;
-}
-
-test "settings rows are parted by a line, but not before the first and not after something else" {
+test "a settings row has its control at the right, in the middle of it" {
     var r: Rows = .{};
     var h: Harness = undefined;
     try h.init(testing.allocator, .{ .size = .{ 460, 400 } });
     defer h.deinit();
-    try testing.expectEqual(2, lines((try h.frame(Rows.view, &r)).list));
-    r.heading = true;
-    try testing.expectEqual(1, lines((try h.frame(Rows.view, &r)).list));
-    // In the middle of its row, beside a note of any length.
+    _ = try h.frame(Rows.view, &r);
     const one = (try h.button("One")).rect;
+    try testing.expectEqual(450, one.right());
     try testing.expectEqual(10 + 27, one.y + one.h / 2);
 }
 

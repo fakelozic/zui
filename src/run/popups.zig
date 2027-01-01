@@ -292,7 +292,7 @@ pub const Popups = struct {
         } else at: {
             const in = insideOf(parent);
             break :at switch (o.at) {
-                .below => |r| blk: {
+                .below, .choice => |r| blk: {
                     var p: Place = .below(.{ near(r.x - in[0]), near(r.y - in[1]), near(r.w), near(r.h) }, size);
                     p.offset = .{ 0, 4 };
                     break :blk p;

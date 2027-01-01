@@ -784,7 +784,7 @@ test "flex: a frame that can't be laid out fails; the frame on screen keeps its 
     try testing.expectEqual(knob.rect, h.ui.held().?.rect);
     try testing.expectEqual(down.rect, (try h.button("Down")).rect);
     // The knob is let go, Enter activates the focused Down, and a click on Up where it is shown
-    // counts (v0.1.0 lost it): each once, in order.
+    // counts (it was lost once): each once, in order.
     h.release(k[0], k[1]);
     h.tap(.enter, .{});
     try h.click("Up");
@@ -1297,4 +1297,64 @@ test "flex: each text of a paragraph starts at its own side, and all its lines s
         };
         try testing.expect(turned >= 2 and right <= 148.01);
     }
+}
+
+const Lined = struct {
+    dir: root.Flex.Dir = .column,
+    n: usize = 3,
+
+    fn view(ui: *Ui, l: *Lined) void {
+        ui.flex(.{ .dir = l.dir, .w = .fixed(200), .h = .fixed(100), .pad_x = 10, .pad_y = 4, .gap = 6, .lines = true });
+        defer ui.end();
+        for (0..l.n) |i| {
+            ui.scope(i);
+            defer ui.end();
+            // Boxes and plain children alike; what is in a child isn't parted.
+            if (i == 1) ui.flex(.{ .pad = 1 });
+            defer if (i == 1) ui.end();
+            ui.label("a", .{});
+            if (i == 1) ui.label("b", .{});
+        }
+    }
+};
+
+test "thin lines part a box's children in the middle of the gap, and nothing else" {
+    for ([_]root.Flex.Dir{ .column, .row, .stack }) |dir| for ([_]u32{ 120, 150, 240 }) |scale| for (0..4) |n| {
+        var l: Lined = .{ .dir = dir, .n = n };
+        var h: Harness = undefined;
+        try h.init(testing.allocator, .{ .size = .{ 300, 200 }, .scale = .{ .per120 = scale } });
+        defer h.deinit();
+        const out = try h.frame(Lined.view, &l);
+        const f = @as(f32, @floatFromInt(scale)) / 120;
+        var words: [8]draw.Rect = undefined;
+        var seen: usize = 0;
+        var lines: [8]draw.Rect = undefined;
+        var count: usize = 0;
+        for (out.list.commands.items) |*c| switch (c.*) {
+            .box => |b| {
+                lines[count] = b.rect;
+                count += 1;
+            },
+            .text => |*t| {
+                words[seen] = .{ .x = t.x, .y = t.baseline, .w = 0, .h = 0 };
+                seen += 1;
+            },
+            else => {},
+        };
+        try testing.expectEqual(if (dir == .stack) 0 else n -| 1, count);
+        for (lines[0..count], 0..) |r, i| {
+            const along = if (dir == .column) r.y else r.x;
+            // On whole device pixels, and one of them thick.
+            try testing.expectApproxEqAbs(@round(along * f), along * f, 0.01);
+            try testing.expectApproxEqAbs(@max(@round(f), 1), (if (dir == .column) r.h else r.w) * f, 0.01);
+            if (dir == .column) {
+                try testing.expectEqual([2]f32{ 10, 180 }, .{ r.x, r.w });
+                const after = words[if (i == 0) 1 else 3];
+                try testing.expect(words[if (i == 0) 0 else 2].y < r.y and r.y < after.y);
+            } else {
+                try testing.expectEqual([2]f32{ 4, 92 }, .{ r.y, r.h });
+                try testing.expect(words[if (i == 0) 0 else 1].x < r.x and r.x < words[if (i == 0) 1 else 3].x);
+            }
+        }
+    };
 }

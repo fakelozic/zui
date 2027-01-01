@@ -52,37 +52,31 @@ The image goes to `.zig-cache/73.png` and the trace goes to standard output.
 
 ## Adding zui to an app
 
-### Use the release
-
 For a new app, run `zig init` in an empty directory. For an existing app, start in
-the directory containing `build.zig.zon`. If the project already has a local
-`.path` dependency on zui, read the [checkout instructions](#use-a-development-checkout)
-before fetching a release.
+the directory containing `build.zig.zon`.
+
+### Pin a commit
+
+Until 0.5.0 is released, an app names the commit it was built with. Put the full
+64-character ID of a [commit on GitHub](https://github.com/fakelozic/zui/commits/main) after the `#`;
+a short one can cause a “ref not found” error.
 
 ```sh
-zig fetch --save "git+https://github.com/fakelozic/zui#v0.1.0"
+zig fetch --save "git+https://github.com/fakelozic/zui#COMMIT"
 ```
 
 Zig adds a `.zui` dependency with a URL and package hash to `build.zig.zon`.
 It unpacks dependencies into `zig-pkg/`. Add that directory to `.gitignore` and
 keep the manifest in version control.
 
-### Use a development checkout
+### Use a local checkout
 
-Choose this route for [flexible layout](concepts/layout.md), [toggles and segmented
-controls](concepts/controls.md) or [clipboard transfers](concepts/input.md#the-clipboard).
-Run `zig init` first if you are starting in an empty directory.
+Put the app and zui side by side. Add `.zui = .{ .path = "../zui" },` inside `.dependencies`
+in `build.zig.zon`. If `.zui` already exists, replace that entire entry.
 
-- **Local development.** Put the app and zui checkouts side by side. Add
-  `.zui = .{ .path = "../zui" },` inside `.dependencies` in `build.zig.zon`.
-  If `.zui` already exists, replace that entire entry.
-- **Share a pinned build.** In the fetch command above, replace `v0.1.0` with the
-  full 64-character commit ID from `git rev-parse HEAD` in a published zui checkout.
-  Short IDs can cause a “ref not found” error.
-- **Switch from a local path to a URL.** Zig 0.17.1 can write the URL into the
-  existing `.path` field if you run `zig fetch --save` over it. Instead, run
-  `zig fetch <url>` to get the package hash, then replace the path entry with
-  `.url` and `.hash` fields.
+To switch back to a commit, run `zig fetch <url>` to get the package hash, then replace the path
+entry with `.url` and `.hash` fields. Zig 0.17.1 can write the URL into the existing `.path`
+field if you run `zig fetch --save` over it.
 
 ### Configure the build
 
@@ -112,10 +106,8 @@ pub fn build(b: *std.Build) void {
 
 ### Build and run
 
-For a new project, copy the matching counter into `src/main.zig`.
-
-- **v0.1.0** — use [the counter from the release](https://github.com/fakelozic/zui/blob/v0.1.0/examples/counter/main.zig).
-- **Development** — use [the counter from your checkout](../examples/counter/main.zig).
+For a new project, copy the [counter](../examples/counter/main.zig) into `src/main.zig`, from the same
+commit as your dependency.
 
 Run `zig build`, then `./zig-out/bin/counter` in a Wayland session. The executable name
 comes from `.name` in the build file above. To check which library your app linked,
@@ -125,7 +117,7 @@ read `zui.version`.
 
 | Symptom | What to check |
 |---|---|
-| Missing `zui.os.signal_stack_size` | The development counter uses a helper added after v0.1.0. Copy the counter from the same revision as your dependency. |
+| Missing `zui.os.signal_stack_size` | Copy the counter from the same revision as your dependency. |
 | Zig cannot find the `zui` module | Check both the `.zui` dependency in `build.zig.zon` and the executable's `.imports` in `build.zig`. |
 | The build succeeds but the window cannot connect | Run from a terminal inside your Wayland session. Check `WAYLAND_DISPLAY` and `XDG_RUNTIME_DIR`. On a headless machine, run the example tests from the zui checkout. |
 

@@ -20,3 +20,10 @@ cp "$root/tests/consumer.zig" build.zig
 cp "$root/examples/counter/main.zig" src/main.zig
 zig build --summary line
 test -x zig-out/bin/counter
+# One layer without the others (docs/what-zui-is.md).
+cp "$root/tests/one_brick.zig" src/main.zig
+sed -i 's/.name = "zui", .module = zui.module("zui")/.name = "motion", .module = zui.module("motion")/' build.zig
+grep -q 'module("motion")' build.zig
+rm -rf zig-out
+zig build --summary line
+./zig-out/bin/counter

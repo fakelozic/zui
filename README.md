@@ -31,18 +31,21 @@ Click **Add one**, or press Tab and then Enter. The [counter](examples/counter/m
 includes a headless test that drives the same view with both inputs. Run
 `zig build test-examples` to try the example tests or `zig build test` for the full suite.
 
-## Choose a version
+## Building blocks
 
-- **[v0.1.0](https://github.com/fakelozic/zui/tree/v0.1.0)** includes the window runner,
-  buttons, labels, rows, columns and motion. Follow the [app setup](docs/getting-started.md#adding-zui-to-an-app)
-  to start a project with the release.
-- **[0.2.0-dev](CHANGELOG.md)** is the development checkout. It adds flexible layout,
-  paragraphs, toggles, segmented controls, dropdowns, sliders, text fields, scrolling, menus, desktop fonts, clipboard
-  support and drag and drop.
-  Pin a commit if your app uses these features.
+zui is like Lego: small pieces that are tested and that hold. It is no desktop, no style and no framework that
+takes over your app. [What zui is](docs/what-zui-is.md) says what goes in and what doesn't.
 
-Check `zui.version` for the linked version. Before 1.0, minor releases can change the API.
-The [migration notes](CHANGELOG.md#breaking) cover the move from v0.0.1 to v0.1.0.
+- **Bricks:** windows, drawing, letters, motion, buttons, switches, sliders, text fields, menus, scrolling. Take all of
+  them as `zui`, or [one layer alone](docs/what-zui-is.md#one-brick-alone).
+- **Ready parts**, in `zui.parts`: a dropdown, a row of a settings page. They are made only from bricks your app
+  has too, so you can copy one and change it.
+
+## Version
+
+This is **0.5.0-dev**, on the way to the release 0.5.0. Until then, pin a commit
+([how](docs/getting-started.md#adding-zui-to-an-app)). `zui.version` says which zui your app has in it. Before 1.0,
+minor releases can change the API; the [changelog](CHANGELOG.md) says how to move.
 
 ## Explore the examples
 

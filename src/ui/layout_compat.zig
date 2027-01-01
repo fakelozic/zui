@@ -1,15 +1,11 @@
-//! Regression tests for views built with the zui v0.1.0 API.
+//! Regression tests for views built with immediate layout alone, as it was before flexible regions.
 //!
 //! Tests named "compat" cover interaction, geometry and damage that existing views rely on.
 //! Tests named "released" document edge cases such as a narrow row or damage hidden by a clip.
-//! Revisit those expectations when the layout rules change. One changed on purpose after v0.1.0:
+//! Revisit those expectations when the layout rules change. One changed on purpose since:
 //! a clipped handle no longer takes presses on its hidden part (its test says so in its name).
 //!
 //! The harness compares every frame with a full redraw, except in the allocation test.
-//!
-//! To run these against v0.1.0, copy this file and `test_helpers.zig` into that release's
-//! `src/ui/` and import this file from the test block in its `src/ui/root.zig`. Only the test
-//! marked "changed after v0.1.0" fails there.
 
 const std = @import("std");
 const draw = @import("draw");
@@ -791,7 +787,7 @@ test "compat: input hits what the frame on screen shows, not what the app's stat
     try testing.expect(!(try h.button("Target")).hovered);
 }
 
-test "compat: a handle takes presses only where its clip shows it, and a grab there holds outside it (changed after v0.1.0)" {
+test "compat: a handle takes presses only where its clip shows it, and a grab there holds outside it (changed on purpose)" {
     const Clipped = struct {
         grabs: u32 = 0,
         moves: u32 = 0,
@@ -827,7 +823,7 @@ test "compat: a handle takes presses only where its clip shows it, and a grab th
     try testing.expectEqual(@as(u32, 1), s.grabs);
     s = .{};
 
-    // v0.1.0 grabbed on the hidden half too (clips were paint only). Input now matches what the
+    // It once grabbed on the hidden half too (clips were paint only). Input now matches what the
     // frame shows: the hidden half reaches nothing.
     try testing.expectEqual(h.theme.background.pixel(), h.pixel(120, 30));
     clickAt(&h, .{ 120, 30 });
@@ -939,7 +935,7 @@ test "released: damage of content moving wholly outside its clip" {
     _ = try h.settle(Hidden.view, &s);
     s.x = 30;
     const out = try h.frame(Hidden.view, &s);
-    // v0.1.0 limits an element's damage to its clip: an invisible move repaints nothing.
+    // An element's damage is limited to its clip: an invisible move repaints nothing.
     try testing.expect(out.damage.isEmpty());
 }
 

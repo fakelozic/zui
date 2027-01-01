@@ -58,17 +58,15 @@ pub const Options = struct {
     held: bool = false,
     /// A small arrow at its end: for one that opens a menu (`Ui.menuButton`).
     arrow: bool = false,
-};
-
-/// What is different about a button that shows something else than its name: a dropdown (dropdown.zig).
-pub const Extra = struct {
-    role: ui_mod.Role = .button,
-    /// What it says, if not its name.
-    words: ?[]const u8 = null,
-    /// How wide the widest words are that it may have to say, if not these; and how wide it is.
-    widest: ?f32 = null,
+    /// What it says, if not its name: for one that shows a value. The name is then only its id and what tests find it by.
+    shows: ?[]const u8 = null,
+    /// Its width. `.fit` is as wide as its words, or as `room`.
     width: ui_mod.Size = .fit,
-    /// What a query gives as its value.
+    /// How wide the widest words are that it may come to show: so it doesn't change its width with them.
+    room: ?f32 = null,
+    /// What it is, if more than a button. Up and Down press a `.dropdown` too.
+    role: ui_mod.Role = .button,
+    /// What a query gives as its `Node.value`.
     value: f32 = 0,
 };
 
@@ -82,22 +80,17 @@ const arrow_gap: f32 = 8;
 const arrow_size: f32 = 10;
 
 /// What `Ui.button` does.
-pub fn button(ui: *Ui, label: []const u8, options: Options) bool {
-    return make(ui, label, options, .{});
-}
-
-/// A button called `name`, which may show something else.
-pub fn make(ui: *Ui, name: []const u8, options: Options, extra: Extra) bool {
+pub fn button(ui: *Ui, name: []const u8, options: Options) bool {
     const t = ui.theme;
     const id = id_mod.of(ui.scopeId(), options.key orelse name);
     const style: text.Style = .{ .face = ui.faces.button, .size = t.button.size };
-    const label = extra.words orelse name;
+    const label = options.shows orelse name;
     const label_w = text.measure(ui.fonts, style, label);
-    const natural = widthFor(t, extra.widest orelse label_w, options.arrow);
+    const natural = widthFor(t, options.room orelse label_w, options.arrow);
     // In a flexible region it has no place yet: it takes its click now and is drawn where the
     // region puts it.
     const flexible = ui.flexible();
-    const w = if (flexible) 0 else @min(if (extra.width.rule == .fit) natural else ui_mod.immediateSize(extra.width, natural, ui.available()), ui.available());
+    const w = if (flexible) 0 else @min(if (options.width.rule == .fit) natural else ui_mod.immediateSize(options.width, natural, ui.available()), ui.available());
     // Drawn without state (a duplicate id), it is known by its place, as text is.
     const place_key = ui.placeKey();
     const rect: draw.Rect = if (flexible) .{} else ui.place(w, t.control_height);
@@ -108,7 +101,7 @@ pub fn make(ui: *Ui, name: []const u8, options: Options, extra: Extra) bool {
     var ring = false;
     var key = place_key;
     var state: ?u32 = null;
-    if (ui.claim(id, extra.role, name)) |st| {
+    if (ui.claim(id, options.role, name)) |st| {
         key = id ^ paint_domain;
         state = @intCast((@intFromPtr(st) - @intFromPtr(ui.states.items.ptr)) / @sizeOf(ui_mod.WidgetState));
         if (!flexible) {
@@ -117,7 +110,7 @@ pub fn make(ui: *Ui, name: []const u8, options: Options, extra: Extra) bool {
         }
         st.enabled = options.enabled;
         st.focusable = options.enabled;
-        st.value = extra.value;
+        st.value = options.value;
         const took = ui.clicked(id);
         if (options.enabled) {
             clicked = took;
@@ -140,9 +133,9 @@ pub fn make(ui: *Ui, name: []const u8, options: Options, extra: Extra) bool {
         const face = ui.fonts.get(style.face);
         const lh = face.lineHeight(style.size);
         // As wide as it is elsewhere, and never so narrow that its label is cut.
-        const node: layout.Node = .{ .w = extra.width, .content = .{
+        const node: layout.Node = .{ .w = options.width, .content = .{
             .w = natural,
-            .min_w = if (extra.words != null) @min(natural, 2 * t.control_min_width) else @min(label_w + sides(t, options.arrow), natural),
+            .min_w = if (options.shows != null) @min(natural, 2 * t.control_min_width) else @min(label_w + sides(t, options.arrow), natural),
             .h = t.control_height,
             .baseline = (t.control_height - lh) / 2 + face.ascent(style.size),
         } };

@@ -1,7 +1,7 @@
 //! What the desktop looks like, for apps that should look like it: dark or light, still or moving, more contrast or
-//! not, and RyOS's own colours. One `Follow`, one descriptor for the app's loop, whichever desktop it is:
+//! not, and a setting of the desktop's own. One `Follow`, one descriptor for the app's loop, whichever desktop it is:
 //!
-//! - **RyOS, GNOME and the others** say it over the portal (`portal.zig`), in a moment and as it changes. Who chose
+//! - **GNOME and the others** say it over the portal (`portal.zig`), in a moment and as it changes. Who chose
 //!   neither dark nor light there gets light, as from their other apps.
 //! - **KDE** writes it into `kdeglobals`: the window's background (`BackgroundNormal` under
 //!   `[Colors:Window]`) says dark or light, and `AnimationDurationFactor=0` under `[KDE]` that nothing moves.
@@ -9,7 +9,8 @@
 //!   Where the file names no colour (nobody has chosen one yet, or a Flatpak can't see it), KDE is asked over the portal too.
 //!   The file is also what is read where there is no session bus. Without it, or without the colour in it, the desktop counts as dark.
 //!
-//! KDE's own programs leave that file on RyOS too, so there it is never asked.
+//! An app that belongs to one desktop can name it, with a setting that only that one has (`portal.Own`): see `Options.own`. KDE's
+//! programs leave their file on other desktops too, so there it is never asked.
 //!
 //! From ryos's tally and buzz, which each had the KDE half as a file of its own, as had three more apps.
 
@@ -29,8 +30,14 @@ pub const Look = struct {
     still: bool = false,
     /// More contrast, for `ui.Theme.of`.
     strong: bool = false,
-    /// RyOS's own colours; null anywhere else.
-    colors: ?portal.Colors = null,
+    /// What `Options.own` asked for; empty anywhere else.
+    own: portal.Numbers = .{},
+};
+
+/// How a desktop's look is followed.
+pub const Options = struct {
+    /// A setting beside the standard ones, for apps that belong to the desktop that has it.
+    own: ?portal.Own = null,
 };
 
 /// How long `settle` usually waits. The portal answers in a few ms; only the first app after the login may
@@ -42,7 +49,7 @@ const file_name = "kdeglobals";
 /// Follows the desktop's look.
 ///
 /// ```zig
-/// var look: zui.dbus.look.Follow = .init(gpa, environ); // early: it is answered while the app loads
+/// var look: zui.dbus.look.Follow = .init(gpa, environ, .{}); // early: it is answered while the app loads
 /// defer look.deinit();
 /// look.settle(zui.dbus.look.limit_ns); // before the first frame
 /// const slot = if (look.fd >= 0) try loop.add(look.fd, std.os.linux.POLL.IN) else null;
@@ -53,7 +60,7 @@ pub const Follow = struct {
     /// Readable when there may be news; the same one until `deinit`. -1: there never is any.
     fd: sys.fd_t = -1,
     now: Look = .{},
-    /// This is RyOS, where the look is chosen in Settings: an app offers no choice of its own then.
+    /// The app runs on the desktop that `Options.own` names.
     ours: bool = false,
     /// `$XDG_CONFIG_HOME` or ~/.config, where `kdeglobals` is asked.
     folder: ?sys.Path = null,
@@ -62,15 +69,16 @@ pub const Follow = struct {
     line: ?*Line = null,
 
     /// Looks at the desktop. KDE's file is read at once; over the portal the answer comes with `settle`, or `again`.
-    pub fn init(gpa: std.mem.Allocator, env: sys.Environ) Follow {
-        const ours = isOurs(env);
+    pub fn init(gpa: std.mem.Allocator, env: sys.Environ, options: Options) Follow {
+        const own: ?portal.Own = if (options.own) |o| if (env.onDesktop(o.desktop)) o else null else null;
+        const ours = own != null;
         var file: Follow = .{};
         if (env.onDesktop("KDE") and !ours) {
             file = inConfig(env);
             if (file.named) return file;
         }
-        const f = overPortal(gpa, env, ours);
-        // KDE's file was left on RyOS by KDE's programs. Elsewhere it is better than nothing.
+        const f = overPortal(gpa, env, own);
+        // On a desktop of its own KDE's file was left by KDE's programs. Elsewhere it is better than nothing.
         if (ours or f.line != null) {
             file.deinit();
             return f;
@@ -97,13 +105,14 @@ pub const Follow = struct {
         return f;
     }
 
-    fn overPortal(gpa: std.mem.Allocator, env: sys.Environ, ours: bool) Follow {
-        var f: Follow = .{ .ours = ours };
+    fn overPortal(gpa: std.mem.Allocator, env: sys.Environ, own: ?portal.Own) Follow {
+        var f: Follow = .{ .ours = own != null };
         const line = Line.open(gpa) catch return f;
         line.conn.connectSession(env) catch {
             line.close();
             return f;
         };
+        line.appearance.asks = own;
         f.take(line);
         return f;
     }
@@ -117,7 +126,6 @@ pub const Follow = struct {
         f.line = line;
         var event: linux.epoll_event = .{ .events = linux.EPOLL.IN, .data = .{ .fd = line.conn.fd } };
         _ = sys.check(linux.epoll_ctl(f.fd, linux.EPOLL.CTL_ADD, line.conn.fd, &event)) catch return line.conn.close();
-        line.appearance.with_colors = f.ours;
         _ = line.appearance.start(&line.conn);
         line.conn.flush() catch line.conn.close();
         f.listen();
@@ -161,9 +169,9 @@ pub const Follow = struct {
             l.hear() catch l.conn.close();
             f.listen();
             const a = &l.appearance;
-            // RyOS always says which. Where nobody answers it stays dark.
+            // A desktop of its own always says which. Where nobody answers it stays dark.
             const light = a.color_scheme == .prefer_light or (!f.ours and a.known and a.color_scheme == .no_preference);
-            f.now = .{ .dark = !light, .still = a.still, .strong = a.contrast == .high, .colors = a.colors };
+            f.now = .{ .dark = !light, .still = a.still, .strong = a.contrast == .high, .own = a.own };
         } else if (f.folder != null) {
             var buf: [4096]u8 align(8) = undefined;
             while ((sys.read(f.fd, &buf) catch 0) > 0) {}
@@ -190,19 +198,6 @@ pub const Follow = struct {
         return .{ .dark = said.dark orelse true, .still = said.still };
     }
 };
-
-/// RyOS in Pond, its first colours: for an app's own tests and pictures, where no RyOS is.
-pub fn sample(dark: bool) Look {
-    return .{ .dark = dark, .colors = if (dark)
-        .{ .hot = 0x7db3e0, .hot_ink = 0x101112, .cool = 0x7db3e0, .blue = 0x6d9fca, .deep = 0x33618a, .warm = 0xdfae42 }
-    else
-        .{ .hot = 0x2a679f, .hot_ink = 0xffffff, .cool = 0x2a679f, .blue = 0x79b0dc, .deep = 0xb4d8f3, .warm = 0xffcb47 } };
-}
-
-/// Whether the app runs on RyOS's desktop (`os.Environ.onRyos`).
-pub fn isOurs(env: sys.Environ) bool {
-    return env.onRyos();
-}
 
 /// The connection to the bus, and what was heard over it. It stays where it is: `conn` works in the buffers.
 const Line = struct {
@@ -316,26 +311,14 @@ test "kdeglobals is followed as it is replaced, changed and deleted" {
     try std.testing.expect(f.again() and f.now.dark);
 }
 
-test "RyOS is asked over the portal, and nobody else is" {
-    const Env = struct {
-        fn of(line: [*:0]const u8) sys.Environ {
-            const S = struct {
-                var block: [1:null]?[*:0]const u8 = undefined;
-            };
-            S.block[0] = line;
-            return .{ .block = &S.block };
-        }
-    };
-    try std.testing.expect(isOurs(Env.of("XDG_CURRENT_DESKTOP=Ryokenstein")));
-    try std.testing.expect(isOurs(Env.of("XDG_CURRENT_DESKTOP=GNOME:ryokenstein")));
-    for ([_][*:0]const u8{ "XDG_CURRENT_DESKTOP=KDE", "XDG_CURRENT_DESKTOP=", "XDG_CURRENT_DESKTOP=Ryokensteins", "HOME=/nowhere" }) |line| try std.testing.expect(!isOurs(Env.of(line)));
-}
+/// A desktop with a setting that only its own apps know.
+const example: portal.Own = .{ .desktop = "Example", .namespace = "org.example.appearance", .key = "colors" };
 
 const fake_bus = @import("testing.zig");
 var fake: fake_bus.FakeBus = .{};
 
-/// Answers what the app has asked so far as RyOS's portal does, and nothing else.
-fn answer(light: bool, colors: portal.Colors) !void {
+/// Answers what the app has asked so far as a portal with a setting of its own does, and nothing else.
+fn answer(light: bool, numbers: []const u32) !void {
     while (try fake.pending()) {
         const m = try fake.receive();
         if (fake.serveBus(&m)) continue;
@@ -345,8 +328,8 @@ fn answer(light: bool, colors: portal.Colors) !void {
         const key = try r.string();
         var w = fake.replyFrom(":1.20", &m, "v");
         if (std.mem.eql(u8, key, "colors")) {
-            try std.testing.expectEqualStrings(portal.ryokenstein_namespace, space);
-            colors.write(&w);
+            try std.testing.expectEqualStrings(example.namespace, space);
+            portal.Numbers.write(&w, numbers);
         } else if (std.mem.eql(u8, key, "accent-color")) {
             fake.failFrom(":1.20", &m, portal.not_found, "");
             continue;
@@ -358,7 +341,7 @@ fn answer(light: bool, colors: portal.Colors) !void {
     }
 }
 
-test "RyOS's own look is there before the first frame, follows its Settings, and survives the bus" {
+test "a desktop's own setting is there before the first frame, is followed, and survives the bus" {
     const eq = std.testing.expectEqual;
     fake = .{};
     fake.setOwner(portal.portal_name, ":1.20");
@@ -366,45 +349,48 @@ test "RyOS's own look is there before the first frame, follows its Settings, and
     try fake.start(&line.conn, line.buffers());
     var f: Follow = .{ .ours = true };
     defer f.deinit();
+    line.appearance.asks = example;
     f.take(line);
-    const pond: portal.Colors = .{ .hot = 0x2a679f, .hot_ink = 0xffffff, .cool = 0x2a679f, .blue = 0x79b0dc, .deep = 0xb4d8f3, .warm = 0xfff0c9 };
-    try answer(true, pond);
+    const pond = [_]u32{ 0x2a679f, 0xffffff, 0x2a679f };
+    try answer(true, &pond);
     f.settle(std.time.ns_per_s);
-    try eq(Look{ .dark = false, .colors = pond }, f.now);
+    try std.testing.expect(f.ours and !f.now.dark);
+    try std.testing.expectEqualSlices(u32, &pond, f.now.own.slice());
 
     // Somebody chooses another colour, and dark.
-    var pink = pond;
-    pink.hot = 0xff7ab8;
+    const pink = [_]u32{ 0xff7ab8, 0xffffff, 0x2a679f };
     var s = fake.signal(":1.20", portal.portal_path, portal.settings_interface, "SettingChanged", "ssv");
-    s.string(portal.ryokenstein_namespace);
-    s.string("colors");
-    pink.write(&s);
+    s.string(example.namespace);
+    s.string(example.key);
+    portal.Numbers.write(&s, &pink);
     fake.send(&s);
-    try std.testing.expect(f.again());
-    try eq(Look{ .dark = false, .colors = pink }, f.now);
+    try std.testing.expect(f.again() and !f.now.dark);
+    try std.testing.expectEqualSlices(u32, &pink, f.now.own.slice());
     s = fake.signal(":1.20", portal.portal_path, portal.settings_interface, "SettingChanged", "ssv");
     s.string(portal.appearance_namespace);
     s.string("color-scheme");
     s.variant("u");
     s.uint32(1);
     fake.send(&s);
-    try std.testing.expect(f.again());
-    try eq(Look{ .dark = true, .colors = pink }, f.now);
+    try std.testing.expect(f.again() and f.now.dark);
+    try std.testing.expectEqualSlices(u32, &pink, f.now.own.slice());
     try std.testing.expect(!f.again());
 
-    // Colours that aren't any are left out, and one that nobody knows yet behind them is fine.
-    for ([_][]const u32{ &.{ 1, 2, 3 }, &.{ 1 << 24, 0, 0, 0, 0, 0 }, &.{ 1, 2, 3, 4, 5, 6, 7 } }, 0..) |list, i| {
+    // More than are kept: the first of them. Another kind of value, or another namespace: nothing.
+    var many: [40]u32 = undefined;
+    for (&many, 0..) |*v, k| v.* = @intCast(k);
+    for ([_][]const u8{ "org.example.other", example.namespace, example.namespace }, 0..) |space, i| {
         s = fake.signal(":1.20", portal.portal_path, portal.settings_interface, "SettingChanged", "ssv");
-        s.string(portal.ryokenstein_namespace);
-        s.string("colors");
-        s.variant("au");
-        const all = s.beginArray(4);
-        for (list) |c| s.uint32(c);
-        s.endArray(all);
+        s.string(space);
+        s.string(example.key);
+        if (i == 1) {
+            s.variant("u");
+            s.uint32(7);
+        } else portal.Numbers.write(&s, &many);
         fake.send(&s);
         try eq(i == 2, f.again());
     }
-    try eq(@as(u24, 1), f.now.colors.?.hot);
+    try std.testing.expectEqualSlices(u32, many[0..portal.Numbers.most], f.now.own.slice());
 
     // The bus goes: the look stays, and the loop is woken once, not for ever.
     sys.close(fake.fd);
@@ -413,7 +399,7 @@ test "RyOS's own look is there before the first frame, follows its Settings, and
     try sys.poll(&fds, std.time.ns_per_s);
     try std.testing.expect(fds[0].revents != 0);
     try std.testing.expect(!f.again());
-    try eq(@as(u24, 1), f.now.colors.?.hot);
+    try eq(portal.Numbers.most, f.now.own.len);
     try sys.poll(&fds, 20 * std.time.ns_per_ms);
     try eq(@as(i16, 0), fds[0].revents);
 }
@@ -471,12 +457,12 @@ test "GNOME and the others are asked over the portal too: light unless they say 
     }
 }
 
-test "without a bus RyOS counts as dark, and nothing waits" {
-    const block = [_:null]?[*:0]const u8{ "XDG_CURRENT_DESKTOP=Ryokenstein", "DBUS_SESSION_BUS_ADDRESS=unix:path=/nowhere" };
-    var f: Follow = .init(std.testing.allocator, .{ .block = &block });
+test "without a bus the app's own desktop counts as dark, and nothing waits" {
+    const block = [_:null]?[*:0]const u8{ "XDG_CURRENT_DESKTOP=Example", "DBUS_SESSION_BUS_ADDRESS=unix:path=/nowhere" };
+    var f: Follow = .init(std.testing.allocator, .{ .block = &block }, .{ .own = example });
     defer f.deinit();
     f.settle(std.time.ns_per_s);
-    try std.testing.expect(f.ours and f.fd == -1 and f.now.dark and f.now.colors == null);
+    try std.testing.expect(f.ours and f.fd == -1 and f.now.dark and f.now.own.len == 0);
 }
 
 test "KDE is asked in its file, and so is any desktop without a bus" {
@@ -489,7 +475,7 @@ test "KDE is asked in its file, and so is any desktop without a bus" {
     const config = try std.fmt.bufPrintSentinel(&buf, "XDG_CONFIG_HOME={s}", .{dir.slice()}, 0);
     for ([_][*:0]const u8{ "XDG_CURRENT_DESKTOP=KDE", "XDG_CURRENT_DESKTOP=GNOME", "XDG_CURRENT_DESKTOP=" }) |desktop| {
         const block = [_:null]?[*:0]const u8{ desktop, "DBUS_SESSION_BUS_ADDRESS=unix:path=/nowhere", config };
-        var f: Follow = .init(std.testing.allocator, .{ .block = &block });
+        var f: Follow = .init(std.testing.allocator, .{ .block = &block }, .{});
         defer f.deinit();
         try std.testing.expectEqual(Look{ .dark = false, .still = true }, f.now);
         try std.testing.expect(f.line == null and f.fd >= 0);
@@ -517,7 +503,7 @@ test "a KDE whose file names no colour is asked over the portal" {
     };
     for ([_]?[]const u8{ null, "[General]\n", "[Colors:Window]\nBackgroundNormal=239,240,241\n" }, [_]bool{ true, true, false }) |words, asked| {
         if (words) |w| try os.private_file.replace(path.slice(), w);
-        var f: Follow = .init(std.testing.allocator, .{ .block = &block });
+        var f: Follow = .init(std.testing.allocator, .{ .block = &block }, .{});
         defer f.deinit();
         try std.testing.expectEqual(asked, f.line != null);
         try std.testing.expectEqual(asked, f.now.dark);

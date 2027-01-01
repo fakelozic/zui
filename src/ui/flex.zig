@@ -157,8 +157,8 @@ pub const Item = struct {
     /// Its element key in the draw list: its place in its parent, as for text.
     key: u64,
     what: union(enum) {
-        /// A row, column or stack: paints nothing but a thin line along its top (`rule`), and may clip its children.
-        box: struct { clip: bool, rule: bool = false },
+        /// A row, column or stack: paints nothing but thin lines between its children (`lines`), and may clip them.
+        box: struct { clip: bool, lines: bool = false },
         /// One line of text (a label or heading), cut with "…" if its box is narrower.
         line: struct { style: text.Style, color: draw.Color, bytes: Span, width: f32 },
         /// Text wrapped at its box's width: `lines` is a part of `Region.lines` once solved.

@@ -13,8 +13,8 @@
 //! chrome.finish(&window, frame.pixels, frame.width, frame.height, frame.scale, frame.redraw.items());
 //! ```
 //!
-//! RyOS rounds every window and draws its edge itself. There `Chrome` cuts and draws nothing; the edges
-//! still resize.
+//! Some desktops round every window and draw its edge themselves (`Display.frames`). There `Chrome` cuts and draws
+//! nothing; the edges still resize.
 //!
 //! The cursor for an edge is `input.Shape.forEdge`.
 //!

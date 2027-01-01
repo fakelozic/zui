@@ -5,6 +5,7 @@
 
 const std = @import("std");
 const zui = @import("zui");
+const parts = zui.parts;
 
 /// Less memory in every thread (see `zui.os.signal_stack_size`).
 pub const std_options: std.Options = .{ .signal_stack_size = zui.os.signal_stack_size };
@@ -34,27 +35,29 @@ pub fn main(init: std.process.Init) !void {
 // snippet: view
 /// The page.
 pub fn view(ui: *zui.Ui, s: *State) void {
-    ui.flex(.{ .w = .grow, .pad = 24, .gap = 0 });
+    ui.flex(.{ .w = .grow, .pad = 24 });
     defer ui.end();
     ui.heading("Text and sound");
+    ui.flex(.{ .w = .grow, .lines = true }); // the rows, with a thin line between them
+    defer ui.end();
     {
-        ui.setting("System font", .{});
+        parts.setting(ui, "System font", .{});
         defer ui.end();
-        _ = ui.dropdown("System font", &s.font, &families, .{});
+        _ = parts.dropdown(ui, "System font", &s.font, &families, .{});
     }
     {
-        ui.setting("Text size", .{ .note = "Of menus, windows and messages." });
+        parts.setting(ui, "Text size", .{ .note = "Of menus, windows and messages." });
         defer ui.end();
         _ = ui.segmented("Text size", &s.size, &sizes, .{ .show_label = false });
     }
     {
         // A switch is small: it stays on the right in a narrow window too.
-        ui.setting("Animations", .{ .note = "Things move to their place. Without them they are there at once.", .narrow = 0 });
+        parts.setting(ui, "Animations", .{ .note = "Things move to their place. Without them they are there at once.", .narrow = 0 });
         defer ui.end();
         _ = ui.toggleWith("Animations", &s.animations, .{ .show_label = false });
     }
     {
-        ui.setting("Volume", .{});
+        parts.setting(ui, "Volume", .{});
         defer ui.end();
         _ = ui.slider("Volume", &s.volume, .{ .show_label = false, .show = zui.ui.slider.percent });
     }

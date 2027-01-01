@@ -94,7 +94,7 @@ pub fn run(init: std.process.Init, comptime State: type, state: *State, options:
     const environ: os.Environ = .of(init.minimal.environ);
     const wish: Wish = .of(environ, options.theme != null, options.motion);
     // Asked first: the desktop answers while the window is made.
-    var desk: Follow = if (wish.whole()) .{} else .init(init.gpa, environ);
+    var desk: Follow = if (wish.whole()) .{} else .init(init.gpa, environ, .{});
     defer desk.deinit();
     var display: surface.Display = undefined;
     try display.init(environ);

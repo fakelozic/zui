@@ -108,6 +108,9 @@ pub const Item = struct {
 pub const At = union(enum) {
     /// Below this, or above it: a button.
     below: Rect,
+    /// The same for a button that shows one of several (a dropdown): the menu is at least as wide as this, and begins at the
+    /// row that is chosen (`Item.chosen`).
+    choice: Rect,
     /// At this point: a click.
     point: [2]f32,
 };
@@ -218,14 +221,15 @@ pub const Open = struct {
         o.* = .{ .gpa = gpa, .arena = .init(gpa), .of = of, .at = at, .fonts = fonts, .theme = theme };
         errdefer o.arena.deinit();
         o.push(try copy(o.arena.allocator(), items, 0), by_key);
+        if (at == .choice) {
+            const l = &o.levels[0];
+            l.size[0] = @max(l.size[0], @ceil(at.choice.w));
+            for (l.items, 0..) |*i, row| if (i.chosen and i.pickable()) {
+                l.lit = row;
+                break;
+            };
+        }
         return o;
-    }
-
-    /// It is the menu of a dropdown `wide` wide: at least as wide, and it begins at the row `chosen`.
-    pub fn chooses(o: *Open, wide: f32, chosen: ?usize) void {
-        const l = &o.levels[0];
-        l.size[0] = @max(l.size[0], @ceil(wide));
-        if (chosen) |row| l.lit = if (l.items[row].pickable()) row else l.lit;
     }
 
     /// Frees it.
@@ -570,7 +574,7 @@ pub const Open = struct {
         const mine = l.box orelse box;
         const h = @min(m.row + 2 * m.pad, box.h);
         return switch (o.at) {
-            .below => |r| .{ .x = box.x, .y = if (mine.y < r.y) box.bottom() - h else box.y, .w = std.math.clamp(r.w, box.w / 2, box.w), .h = h },
+            .below, .choice => |r| .{ .x = box.x, .y = if (mine.y < r.y) box.bottom() - h else box.y, .w = std.math.clamp(r.w, box.w / 2, box.w), .h = h },
             // The corner at the click.
             .point => |p| .{ .x = if (mine.x + mine.w / 2 < p[0]) box.x + box.w / 2 else box.x, .y = if (mine.y + mine.h / 2 < p[1]) box.bottom() - h else box.y, .w = box.w / 2, .h = h },
         };
