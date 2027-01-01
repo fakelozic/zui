@@ -142,10 +142,11 @@ test "a letter written with its marks apart is the letter: same glyph, place and
 
 test "a mark the font has no letter for stays a glyph of its own" {
     const fonts = try testFonts();
+    const face = fonts.get(0);
     for ([_]struct { []const u8, u21, u21 }{ .{ "x\u{323}", 'x', 0x323 }, .{ "\u{430}\u{301}", 0x430, 0x301 }, .{ " \u{301}", ' ', 0x301 } }) |case| {
         var pen: layout.Pen = .init(&fonts, .{}, case[0]);
-        try testing.expectEqual(case[1], pen.next().?.char.code);
-        try testing.expectEqual(case[2], pen.next().?.char.code);
+        try testing.expectEqual(face.letter(case[1]).glyph, pen.next().?.glyph);
+        try testing.expectEqual(face.letter(case[2]).glyph, pen.next().?.glyph);
         try testing.expect(pen.next() == null);
     }
 }

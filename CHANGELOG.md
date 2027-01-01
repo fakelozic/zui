@@ -9,6 +9,7 @@ Every change an app might notice, newest first. Breaking changes say how to migr
   Hebrew run from right to left, with English words and numbers inside. Everything does it: labels, paragraphs, text
   fields with their caret and selection, `fit` and `wrap`. Apps need nothing but `fonts.others`. The system's HarfBuzz is opened when
   the first such word appears; English text costs what it did. See docs/concepts/text.md, "Arabic, Hebrew, Hindi and others".
+- An accent on a letter that has no ready one in the font, as "ọ̀" in Yoruba, stands above it. It stood beside it.
 - `text.Line` gives a line's glyphs where they are seen, `Style.direction` and `text.direction` say which way a line runs, and
   `text.caret.Marks` what to mark behind selected text. **Migration** — an app that draws the glyphs of a `text.Pen` itself uses
   `text.Line` instead (`line.start(fonts, style, words)`), takes the face of those with `Placed.other` above 0 from

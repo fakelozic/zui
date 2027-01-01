@@ -41,8 +41,12 @@ fn pieces(fonts: *const layout.Fonts, words: []const u8, buf: []u8) ![]const u8 
     var w: std.Io.Writer = .fixed(buf);
     var pen: layout.Pen = .init(fonts, .{ .size = 14 }, words);
     var at: usize = 0;
+    var start: usize = 0;
     while (pen.next()) |p| {
+        // A mark on a letter shares its bytes.
+        if (p.char.end == at and p.char.start == start and at > 0) continue;
         try testing.expectEqual(at, p.char.start);
+        start = at;
         at = p.char.end;
         try w.print("{s}{s}{d}", .{ if (w.end > 0) " " else "", if (p.emoji) "E" else "t", p.char.end - p.char.start });
     }

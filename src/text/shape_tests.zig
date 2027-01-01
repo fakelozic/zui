@@ -173,7 +173,7 @@ test "a bracket opens the other way where the line runs from the right" {
 
 /// Words of all kinds, at random, `most` at most.
 fn mixed(r: std.Random, most: usize, buf: []u8) []const u8 {
-    const some = [_][]const u8{ "السلام", "عليكم", "لا", "بِسْمِ", "٢٠٢٧", "،", "שלום", "עולם", "בְּרֵאשִׁית", "नमस्ते", "हिन्दी", "कि", "क्षत्रिय", "वर्क", "AV", "To", "é", "e\u{301}", "(", ")", "12", ".", " ", " ", " ", " ", "\u{200f}", "\u{200d}", "\u{202b}", "\u{202c}", "\u{2067}", "\u{2069}", "\u{5b0}", "\u{94d}", "\xff" };
+    const some = [_][]const u8{ "السلام", "عليكم", "لا", "بِسْمِ", "٢٠٢٧", "،", "שלום", "עולם", "בְּרֵאשִׁית", "नमस्ते", "हिन्दी", "कि", "क्षत्रिय", "वर्क", "AV", "To", "é", "e\u{301}", "\u{1ecd}\u{300}", "x\u{323}\u{301}", "(", ")", "12", ".", " ", " ", " ", " ", "\u{200f}", "\u{200d}", "\u{202b}", "\u{202c}", "\u{2067}", "\u{2069}", "\u{5b0}", "\u{94d}", "\xff" };
     var w: std.Io.Writer = .fixed(buf);
     for (0..r.uintLessThan(usize, most)) |_| w.writeAll(some[r.uintLessThan(usize, some.len)]) catch break;
     return w.buffered();
@@ -266,6 +266,24 @@ test "cutting and wrapping mixed text: nothing is ever wider than it may be" {
                 try testing.expectEqual(l.len, stops.next().?.at);
             }
         }
+    }
+}
+
+test "an accent without a ready letter stands above its letter, as in Yoruba" {
+    try needHarfBuzz();
+    var fonts: layout.Fonts = .{};
+    _ = try fonts.add(@embedFile("inter_medium"));
+    const style: layout.Style = .{ .size = 40 };
+    try testing.expectEqual(layout.measure(&fonts, style, "\u{1ecd}"), layout.measure(&fonts, style, "\u{1ecd}\u{300}"));
+    const bare = layout.ink(&fonts, style, "\u{1ecd}").?;
+    // Typed in parts, or in the other order, it is the same.
+    for ([_][]const u8{ "\u{1ecd}\u{300}", "o\u{323}\u{300}" }) |words| {
+        const ink = layout.ink(&fonts, style, words).?;
+        try testing.expectEqual(bare.left, ink.left);
+        try testing.expectEqual(bare.right, ink.right);
+        try testing.expect(ink.top < bare.top - 3);
+        var pen: layout.Pen = .init(&fonts, style, words);
+        while (pen.next()) |p| try testing.expectEqual(words.len, p.char.end);
     }
 }
 

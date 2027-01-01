@@ -225,11 +225,11 @@ inline fn same(c: u21, script: *const Script, part: Part) bool {
     return (p == part and p != .sign) or (part != .letters and bidi.class(c) == .nsm);
 }
 
-/// The word of `text` that starts at `start`, if it is one that is laid out here.
+/// The word of `text` that starts at `start`, if it is one that is laid out here. Of any other script, a letter with marks.
 pub fn scan(text: []const u8, start: usize) ?Word {
     var chars: layout.Chars = .{ .bytes = text, .at = start };
     const first = chars.next() orelse return null;
-    const script = scriptOf(first.code) orelse return null;
+    const script = scriptOf(first.code) orelse return marked(text, start, first.end);
     const part = partOf(first.code, script.rtl);
     var n: usize = 1;
     var end = first.end;
@@ -257,6 +257,19 @@ pub fn scan(text: []const u8, start: usize) ?Word {
         .before = if (script.joined and start > 0 and text[start - 1] >= 0x80) @intCast(touching(text, start, &script, part)) else 0,
         .after = @intCast(after),
     };
+}
+
+/// The letter that ends at `end`, of a script that isn't laid out here, and its marks. Null without any.
+fn marked(text: []const u8, start: usize, end: usize) ?Word {
+    var chars: layout.Chars = .{ .bytes = text, .at = end };
+    var to = end;
+    for (1..most_chars) |_| {
+        const c = chars.next() orelse break;
+        if (!follows(c.code)) break;
+        to = c.end;
+    }
+    if (to == end) return null;
+    return .{ .len = @intCast(to - start), .rtl = false, .joined = false, .before = 0, .after = 0 };
 }
 
 /// Whether the last character before `to` starts something new to a reader, in a word that starts at `start`.

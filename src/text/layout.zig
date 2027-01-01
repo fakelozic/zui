@@ -301,7 +301,8 @@ threadlocal var placed_in_tests: if (builtin.is_test) usize else void = if (buil
 /// and the letters on either side kern as if they weren't there, as HarfBuzz has it. With
 /// `Fonts.emoji`, all the characters of an emoji are one glyph too, and nothing kerns with it.
 ///
-/// Words of Arabic, Hindi and other scripts whose letters change with their neighbours are laid out by shape.zig.
+/// Words of Arabic, Hindi and other scripts whose letters change with their neighbours are laid out by shape.zig, and
+/// any letter with marks that the font has no one glyph for.
 /// Then several glyphs may stand for the same bytes: the pen is past all of them with the first.
 ///
 /// It goes through the text in the order it is read, always to the right. Arabic and Hebrew run to the left: where
@@ -467,6 +468,8 @@ pub const Pen = struct {
             const then = p.chars.bytes[at];
             if (then & 0xfe == 0xcc) {
                 c, known = p.join(c, known);
+                // No letter of the font has all its marks, as in Yoruba: where they go is for shape.zig to say.
+                if (known.glyph != 0 and code != ' ' and p.marked()) if (p.spell(code, start)) |m| return m;
             } else if (c.code < 0x80 and (then == 0xef or then == 0xe2)) {
                 if (p.emoji) |font| if (p.picture(font, c.code, c.start)) |m| return m;
             }
@@ -477,6 +480,13 @@ pub const Pen = struct {
             p.bare = null;
         };
         return p.set(c, known);
+    }
+
+    /// Whether the next character is a mark that the face has.
+    fn marked(p: *const Pen) bool {
+        var chars = p.chars;
+        const c = chars.next() orelse return false;
+        return c.code >= 0x300 and c.code < 0x370 and !unicode.ignorable(c.code) and p.face.letter(c.code).glyph != 0;
     }
 
     /// The emoji that starts at `start`, if one does and the font has it.
@@ -1246,7 +1256,9 @@ test "what counts as never shrinking: the steps themselves, not how far the pen 
     // Spacing that outweighs a letter, or that a mark with no width has nothing against. A hidden
     // character gets no spacing.
     try testing.expect(neverShrinks(&plain, .{ .spacing = -0.3 }, "a\u{200b}\u{fe0f}b"));
-    try testing.expect(!neverShrinks(&plain, .{ .spacing = -0.3 }, "x\u{301}y"));
+    try testing.expect(!neverShrinks(&plain, .{ .spacing = -0.3 }, " \u{301}y"));
+    // On its letter it has none of its own.
+    try testing.expect(neverShrinks(&plain, .{ .spacing = -0.3 }, "x\u{301}y"));
     try testing.expect(!neverShrinks(&plain, .{ .spacing = -8 }, "ill"));
     for ([_]Style{ .{ .size = std.math.nan(f32) }, .{ .spacing = std.math.nan(f32) }, .{ .size = std.math.inf(f32) }, .{ .size = -14 } }) |style|
         try testing.expect(!neverShrinks(&plain, style, "AV"));

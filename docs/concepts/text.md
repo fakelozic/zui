@@ -11,10 +11,6 @@ plainly, what it can't do.
 - **No letters from other fonts until you ask for them.** A character missing from the font draws as a box.
   One line brings Chinese, Arabic, Hindi and more: see [Letters from other fonts](#letters-from-other-fonts).
 - **No ligatures or other OpenType features** in English and other European text, apart from kerning.
-- **Marks are placed only through the font's own letters.** "e" and a separate U+0301 draw as
-  the font's "é", but a mark with no such letter (the stress in Russian "а́", "x̣") is drawn
-  where the pen is, not where the font's anchors would put it. See
-  [Whole characters](#whole-characters).
 
 ## Fonts and faces
 
@@ -254,6 +250,8 @@ without it the letters come unjoined, and still in the right direction; `text.sh
 of 50 scripts go through it, among them Persian, Urdu, Bengali, Punjabi, Gujarati, Tamil, Telugu, Thai, Khmer, Burmese and
 Tibetan.
 
+So does a letter with an accent that no letter of the font has ready, such as "ọ̀" in Yoruba: the accent stands above it.
+
 **From right to left** follows Unicode's rules (UAX #9, Unicode 18.0): an English word or a number inside a Hebrew line still
 runs from the left, and brackets turn round. A line runs as its first letter does. That is right for a name or a label. A
 line of a longer text needs the direction of that text, or one that starts with "Google" would go the other way:
@@ -435,12 +433,8 @@ What it doesn't do:
 
 - Lines break only at spaces and between Chinese and Japanese characters. Thai text wraps only where a word is too
   long for a line. A zero-width space is no break either.
-- A mark with no letter for it in the font, and marks out of Unicode's order, stay glyphs of their
-  own, drawn where the pen is ([What it can't do](#what-it-cant-do)).
-- One font draws a run, and one more its emoji: a character the font lacks is still its "missing"
-  box, one box for each code point.
-- Letter spacing still goes after every code point that is drawn, so a letter with a mark the
-  font has no letter for gets it twice.
+- A mark with no ready letter in the font ("x̣", the stress in Russian "а́") is a glyph of its own, which HarfBuzz puts in
+  its place. Without HarfBuzz, or when the mark itself is from another font, it is drawn where the pen is.
 
 The tables come from the Unicode Character Database 18.0.0 (see `THIRD_PARTY.md`).
 `src/text/testing/unicode.py` writes `src/text/unicode_tables.zig` again, or checks it with
