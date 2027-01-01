@@ -165,7 +165,7 @@ pub const Pool = struct {
     /// time, as one that was still on the screen comes back later.
     pub fn trim(pool: *Pool) void {
         const page = std.heap.pageSize();
-        const one = @as(usize, pool.width) * pool.height * 4;
+        const one = pool.size();
         for (pool.buffers[0..pool.count], pool.drawn[0..pool.count], 0..) |b, *drawn, i| {
             if (b.old or drawn.* <= one) continue;
             const start = std.mem.alignForward(usize, i * pool.slot + one, page);
@@ -211,38 +211,52 @@ pub const Pool = struct {
         pool.age.frame(changed);
     }
 
-    /// Copies the picture on the screen into a buffer that was never drawn on, where the compositor keeps the one it
-    /// shows (KWin). The next change is then drawn as small as it is. Without this the first change after a start, a
-    /// click say, drew the whole window into memory the kernel had yet to hand out: 10.7 ms instead of 0.3 at 1800 ×
-    /// 1000 (KWin 6.8.4, 2026-12-30). So it is for the quiet moment once a picture is on the screen.
+    /// Copies the picture on the screen into the buffer `empty` names. The next change is then drawn as small as it is.
+    /// Without this the first change after a start, a click say, drew the whole window into memory the kernel had yet to hand
+    /// out: 10.7 ms instead of 0.3 at 1800 × 1000 (KWin 6.8.4, 2026-12-30). So it is for a quiet moment; a frame that
+    /// can't wait for one still gains a third by it.
     pub fn prepare(pool: *Pool) void {
-        const from = pool.last_shown orelse return;
-        if (!pool.buffers[from].busy or pool.age.fresh[from] or pool.drawing != null) return;
-        const index: u8 = for (pool.buffers[0..pool.count], 0..) |b, i| {
-            // One is ready already.
-            if (!b.busy and !pool.age.fresh[i]) return;
-            if (!b.busy and pool.drawn[i] == 0) break @intCast(i);
-        } else return;
-        const todo = &pool.age.pending[from];
-        // The kernel hands out its pages a batch at a time, which takes a third less than one by one; small enough that they
-        // are still in the processor's cache when they are written.
-        const start = index * pool.slot;
-        const one = @as(usize, pool.width) * pool.height * 4;
+        const to = pool.empty() orelse return;
+        const from = pool.last_shown.?;
+        const one = pool.size();
         const page = std.heap.pageSize();
         var at: usize = 0;
         while (at < one) {
             const n = @min(one - at, batch);
-            const first = std.mem.alignBackward(usize, start + at, page);
-            // Refused, they come one by one.
-            _ = linux.madvise(pool.memory[first..].ptr, start + at + n - first, populate_write);
-            @memcpy(pool.memory[start + at ..][0..n], pool.memory[from * pool.slot + at ..][0..n]);
+            const start = to * pool.slot + at;
+            // Where it was never drawn on, the kernel hands out its memory for a batch at a time, which takes a fifth to a third
+            // less than page after page. Refused, they come one by one.
+            if (at + n > pool.drawn[to]) {
+                const first = std.mem.alignBackward(usize, start, page);
+                _ = linux.madvise(pool.memory[first..].ptr, start + n - first, populate_write);
+            }
+            @memcpy(pool.memory[start..][0..n], pool.memory[from * pool.slot + at ..][0..n]);
             at += n;
         }
-        pool.age.pending[index] = todo.*;
-        pool.age.fresh[index] = false;
-        pool.drawn[index] = one;
+        pool.age.pending[to] = pool.age.pending[from];
+        pool.age.fresh[to] = false;
+        pool.drawn[to] = @max(pool.drawn[to], one);
     }
 
+    /// The buffer the next frame would have to draw whole, where the compositor keeps the one it shows (KWin). Null where
+    /// one is ready.
+    pub fn empty(pool: *const Pool) ?u8 {
+        const from = pool.last_shown orelse return null;
+        if (!pool.buffers[from].busy or pool.age.fresh[from] or pool.drawing != null) return null;
+        var found: ?u8 = null;
+        for (pool.buffers[0..pool.count], 0..) |b, i| if (!b.busy) {
+            if (!pool.age.fresh[i]) return null;
+            if (found == null) found = @intCast(i);
+        };
+        return found;
+    }
+
+    /// The bytes of one buffer.
+    fn size(pool: *const Pool) usize {
+        return @as(usize, pool.width) * pool.height * 4;
+    }
+
+    /// Copied at a time: small enough that the memory is still in the processor's cache when it is written.
     const batch = 256 * 1024;
     /// `MADV_POPULATE_WRITE` (Linux 5.14), which std doesn't name.
     const populate_write = 23;
@@ -251,7 +265,7 @@ pub const Pool = struct {
     /// shown, and returns what must be redrawn, the whole buffer the first time. Until `shown` it
     /// goes on asking for that, so a frame given up on loses nothing.
     pub fn ready(pool: *Pool, index: u8) draw.Region {
-        pool.drawn[index] = @max(pool.drawn[index], @as(usize, pool.width) * pool.height * 4);
+        pool.drawn[index] = @max(pool.drawn[index], pool.size());
         if (pool.age.fresh[index]) return .of(.whole(pool.width, pool.height));
         const todo = &pool.age.pending[index];
         if (todo.move) |m| draw.movePixels(pool.pixels(index), pool.width, m);
@@ -314,7 +328,7 @@ pub const Pool = struct {
         if (pool.buffers[i].busy or pool.drawn[i] == 0 or pool.drawing == i or pool.last_shown == i) return null;
         // The kernel's page size, which can be larger than the target's smallest (arm64: 4 to 64 KiB).
         const page = std.heap.pageSize();
-        const one = @as(usize, pool.width) * pool.height * 4;
+        const one = pool.size();
         const start = std.mem.alignForward(usize, i * pool.slot, page);
         // All it ever drew on, when it was larger.
         const end = std.mem.alignBackward(usize, i * pool.slot + @max(one, pool.drawn[i]), page);

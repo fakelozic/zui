@@ -227,6 +227,8 @@ pub const Surface = struct {
     /// Since when it has been hidden, or last drawn while hidden (monotonic ns); null when it isn't
     /// hidden. See `Options.reclaim_hidden_ns`.
     hidden_since: ?u64 = null,
+    /// When to ready the spare buffer (`shm.Pool.prepare`).
+    copy_at: ?u64 = null,
     /// `Event.resting` was said for this time hidden.
     rested: bool = false,
     /// The viewport destination last sent, or the buffer scale last sent without a viewport.
@@ -334,7 +336,10 @@ pub const Surface = struct {
         }
         if (m.id == s.frame_callback and s.frame_callback != 0 and m.is(p.wl_callback)) {
             s.frame_callback = 0;
-            if (!s.suspended and !s.wantsFrame()) s.pool.prepare();
+            if (!s.suspended and !s.wantsFrame()) if (s.pool.empty()) |i| {
+                // While it is being resized every picture has a size of its own, and a copy would be for nothing.
+                if (s.pool.drawn[i] == 0) s.pool.prepare() else s.copy_at = os.sys.monoNs() + quiet_ns;
+            };
             if (!s.seen) {
                 s.seen = true;
                 if (!s.suspended) s.hiddenSince(null);
@@ -520,6 +525,7 @@ pub const Surface = struct {
         s.suspended = on;
         if (on) {
             if (s.hidden_since == null) s.hiddenSince(os.sys.monoNs());
+            s.copy_at = null;
             return;
         }
         s.hiddenSince(null);
@@ -549,6 +555,9 @@ pub const Surface = struct {
         }
         if (scale.per120 != s.scale.per120) s.damage_all = true;
         s.scale = scale;
+        s.copy_at = null;
+        // A copy and a small change are quicker than the whole window.
+        if (!s.damage_all) s.pool.prepare();
         const index = s.pool.acquire() orelse return null;
         try s.pool.make(&s.display.conn, index);
         // The pool keeps it until the buffer is shown, so a frame given up on loses nothing (zui
@@ -660,17 +669,24 @@ pub const Surface = struct {
     }
 
     /// When `check` next needs to run (monotonic ns), or null: the time an asked-for frame
-    /// callback turns the surface unseen, or a hidden one's spare buffers go. It stays in the past
+    /// callback turns the surface unseen, or a spare buffer is filled or goes. It stays in the past
     /// until `check` has run, so a loop that only wakes for it and never checks would spin.
     pub fn deadline(s: *const Surface) ?u64 {
-        const unseen = s.unseenAt() orelse return s.reclaimAt();
-        return @min(unseen, s.reclaimAt() orelse return unseen);
+        var soonest: ?u64 = null;
+        for ([_]?u64{ s.copy_at, s.unseenAt(), s.reclaimAt() }) |at| {
+            if (at) |t| soonest = @min(t, soonest orelse t);
+        }
+        return soonest;
     }
 
     /// The unseen rule: once an asked-for frame callback is `unseen_ns` late, says `.visible =
     /// false`, once. Then `Options.reclaim_hidden_ns`. Call it when `deadline` passes (or every
     /// pass of the loop, before drawing; it is cheap).
     pub fn check(s: *Surface, now: u64) ?Event {
+        if (s.copy_at) |at| if (now >= at) {
+            s.copy_at = null;
+            s.pool.prepare();
+        };
         var event: ?Event = null;
         if (s.unseenAt()) |at| if (now >= at) {
             s.seen = false;
@@ -687,6 +703,9 @@ pub const Surface = struct {
         };
         return event;
     }
+
+    /// After a resize, how long nothing is drawn before the spare buffer is readied.
+    const quiet_ns = 100 * std.time.ns_per_ms;
 
     fn hiddenSince(s: *Surface, at: ?u64) void {
         s.hidden_since = at;

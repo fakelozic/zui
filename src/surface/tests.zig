@@ -1593,13 +1593,28 @@ const Picture = struct {
         testing.allocator.free(pic.want);
     }
 
+    /// Another width, and its first picture.
+    fn resize(pic: *Picture, h: *Harness, width: u32) !void {
+        pic.size[0] = width;
+        pic.want = try testing.allocator.realloc(pic.want, width * pic.size[1]);
+        for (pic.want, 0..) |*v, i| v.* = 0xff000000 | @as(u32, @intCast(i * width & 0xffffff));
+        try h.send(Compositor.configureToplevel, .{ pic.t.surface.id, @as(i32, @intCast(width)), @as(i32, @intCast(pic.size[1])) });
+        _ = try h.pump(&pic.t);
+        try pic.paint();
+        _ = try h.pump(&pic.t);
+    }
+
     /// Changes one random box and shows it.
     fn paint(pic: *Picture) !void {
         const f = try pic.begin();
+        try pic.show(&f);
+    }
+
+    fn show(pic: *Picture, f: *const root.Frame) !void {
         for (f.redraw.items()) |d| for (@intCast(d.y0)..@intCast(d.y1)) |y| for (@intCast(d.x0)..@intCast(d.x1)) |x| {
             f.pixels[y * f.width + x] = pic.want[y * f.width + x];
         };
-        try pic.t.present(&f);
+        try pic.t.present(f);
     }
 
     fn begin(pic: *Picture) !root.Frame {
@@ -3510,6 +3525,43 @@ test "a buffer prepared in a quiet moment shows the right picture, and the chang
         }
         try h.expectNoProblems();
     };
+}
+
+test "after a resize the spare buffer is readied too, once nothing was drawn for a moment" {
+    var h: Harness = .{};
+    try h.start();
+    defer h.finish() catch {};
+    var pic: Picture = undefined;
+    try pic.init(&h, .{ 128, 110 }, .{});
+    defer pic.deinit();
+    const s = &pic.t.surface;
+    try testing.expect(s.deadline() == null);
+    for ([_]u32{ 120, 128, 112 }, [_]bool{ true, false, true }) |w, quiet| {
+        try pic.resize(&h, w);
+        const spare = 1 - s.pool.last_shown.?;
+        // Not at once: the next size may come.
+        const due = s.deadline().?;
+        try testing.expect(s.check(due - 1) == null and s.pool.age.fresh[spare]);
+        if (quiet) {
+            try testing.expect(s.check(due) == null and s.deadline() == null);
+            try testing.expectEqualSlices(u32, pic.want, s.pool.pixels(spare));
+        }
+        // A change that comes sooner is small all the same.
+        const f = try pic.begin();
+        try testing.expectEqual(@as(u64, 64), f.redraw.area());
+        try pic.show(&f);
+        _ = try h.pump(&pic.t);
+        try pic.expectShown(&h);
+        try testing.expect(s.deadline() == null);
+    }
+    // Hidden before that, it isn't readied. Back again, it is.
+    try pic.resize(&h, 128);
+    const spare = 1 - s.pool.last_shown.?;
+    try pic.hide(&h, true);
+    try testing.expect(s.check(s.hidden_since.? + five - 1) == null and s.pool.age.fresh[spare]);
+    try pic.hide(&h, false);
+    try testing.expectEqualSlices(u32, pic.want, s.pool.pixels(spare));
+    try h.expectNoProblems();
 }
 
 const Popup = root.Popup;

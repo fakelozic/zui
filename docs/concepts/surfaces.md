@@ -399,6 +399,16 @@ time is from the message that the window is seen again to the picture with its f
 The old picture is on the screen until then, so nothing is black or empty. Mutter and ryo-cage give each buffer back at once, so there zui draws
 every frame into the same one, and the second is never touched: nothing to give back, and nothing to copy.
 
+### The second picture is readied in a quiet moment
+
+Where the compositor keeps the picture it shows (KWin), the next one goes into another buffer. If that has nothing in it, or a picture of
+another size, all of the window would have to be painted for one small change. So the picture on the screen is copied into it when nothing
+else happens: right after the first picture, when a hidden window comes back, and once nothing was drawn for a tenth of a second after a
+resize. `check` does the last of these, and `deadline` says when.
+
+The first change after another size, a window full of text in a private KWin 6.8.4 with the graphics card, ReleaseSafe, 2027-01-01; the middle
+of 20, lower is better: 1920 × 1080 6.9 → 0.12 ms, 3840 × 2160 13.3 → 0.18 ms.
+
 ### Coming back to a hidden window, and what to look into
 
 What happens today when a hidden window is shown again (switching back from another app, restoring

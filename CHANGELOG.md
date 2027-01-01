@@ -6,6 +6,9 @@ After the preview v0.0.1 comes 0.5.0.
 
 ## 0.5.0-dev (unreleased)
 
+- **The first click after a resize is quick.** Where the compositor keeps the picture it shows (KWin), the first change after a new size painted
+  the whole window again: 6.9 ms for full HD and 13 at 4K, now 0.1 and 0.2. The second picture is copied once nothing was drawn for a tenth
+  of a second, in `Surface.check`.
 - **Hidden windows give memory back.** Minimised or on another workspace for five seconds, a window keeps one picture instead of two on
   KWin: 9.6 MB instead of 17.4 for full HD, 33 instead of 65 at 4K. Back again, its first change is painted as small as it is. `Event.resting`
   says when to let go of more, and `draw.Smaller.clear` is new. **Migration** — a `switch` over every `surface.Event` has one more,
