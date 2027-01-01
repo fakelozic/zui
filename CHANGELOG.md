@@ -25,6 +25,8 @@ After the preview v0.0.1 comes 0.5.0.
   picture and not on all of it.
   At 512 pixels Kiten's takes 0.6 s (4.2 before, and was then refused), KFind's 0.5 (2.8), htop's 0.06 (1.1); 5,280 of 5,288 real icons
   look the same to the last bit, the others differ where nobody sees it. **Migration** — `Outline.done` and `Cover.rows` may say `TooMuch` besides `OutOfMemory`.
+- **Fixed:** a pasted text longer than 4 KB left copies in memory that was given back, a password's too. They are wiped now.
+- **Fixed:** a damaged PostScript font could make every letter slow, by saying megabytes about itself. It is refused.
 - **A corner inside a corner has the same space all the way round.** A menu and its lit row, a segmented control and its choice, a control and its focus ring.
   New for your own: `draw.corner.inside` and `draw.corner.around`. Only for circles is the inner radius "the outer one less the gap", as it was here for
   every curve. For this, menus and dialogs are rounder (`Menu.radius` 18, was 11), and so are the track of a segmented control and the focus ring.

@@ -176,10 +176,21 @@ pub const Reading = struct {
         r.got = .empty;
     }
 
+    /// Makes room for `n` bytes more. What moves to a larger place is wiped in the old one: a list that grows by itself leaves it there.
+    fn room(r: *Reading, n: usize) error{OutOfMemory}!void {
+        const old = r.got.allocatedSlice();
+        if (old.len - r.got.items.len >= n) return;
+        var new: std.ArrayList(u8) = try .initCapacity(r.gpa, 2 * old.len + n);
+        new.appendSliceAssumeCapacity(r.got.items);
+        std.crypto.secureZero(u8, r.got.items);
+        r.gpa.free(old);
+        r.got = new;
+    }
+
     /// Takes what has arrived, without waiting. True once it is all in `got`.
     pub fn step(r: *Reading, now: u64) Error!bool {
         while (true) {
-            try r.got.ensureUnusedCapacity(r.gpa, 4096);
+            try r.room(4096);
             const n = sys.read(r.fd, r.got.unusedCapacitySlice()) catch |err| switch (err) {
                 error.WouldBlock => return if (now >= r.until) error.TimedOut else false,
                 error.Interrupted => continue,
@@ -192,3 +203,41 @@ pub const Reading = struct {
         }
     }
 };
+
+test "a pasted password that came in pieces is nowhere in the memory afterwards" {
+    // Memory that is made larger by moving it, as most of it is: the old place stays as it was.
+    const Moving = struct {
+        all: std.heap.FixedBufferAllocator,
+
+        fn alloc(ctx: *anyopaque, len: usize, a: std.mem.Alignment, at: usize) ?[*]u8 {
+            const m: *@This() = @ptrCast(@alignCast(ctx));
+            return m.all.allocator().rawAlloc(len, a, at);
+        }
+        fn resize(_: *anyopaque, _: []u8, _: std.mem.Alignment, _: usize, _: usize) bool {
+            return false;
+        }
+        fn remap(ctx: *anyopaque, memory: []u8, a: std.mem.Alignment, len: usize, at: usize) ?[*]u8 {
+            const new = alloc(ctx, len, a, at) orelse return null;
+            @memcpy(new[0..@min(len, memory.len)], memory[0..@min(len, memory.len)]);
+            return new;
+        }
+        fn free(_: *anyopaque, _: []u8, _: std.mem.Alignment, _: usize) void {}
+    };
+    const gpa = std.testing.allocator;
+    const buffer = try gpa.alloc(u8, 1 << 20);
+    defer gpa.free(buffer);
+    @memset(buffer, 0);
+    var moving: Moving = .{ .all = .init(buffer) };
+    const ends = try open();
+    var r: Reading = .init(.{ .ptr = &moving, .vtable = &.{ .alloc = Moving.alloc, .resize = Moving.resize, .remap = Moving.remap, .free = Moving.free } }, ends[0], 1 << 20);
+    for (0..800) |_| {
+        _ = try sys.write(ends[1], "correct horse battery staple ");
+        try std.testing.expect(!try r.step(sys.monoNs()));
+    }
+    sys.close(ends[1]);
+    try std.testing.expect(try r.step(sys.monoNs()));
+    try std.testing.expectEqual(800 * 29, r.got.items.len);
+    try std.testing.expect(std.mem.endsWith(u8, r.got.items, "battery staple "));
+    r.deinit();
+    try std.testing.expectEqual(null, std.mem.find(u8, buffer, "horse"));
+}

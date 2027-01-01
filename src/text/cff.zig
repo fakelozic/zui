@@ -86,6 +86,10 @@ const Index = struct {
     }
 };
 
+/// The longest "DICT" that is read, in bytes. The longest of 108 real fonts has 86. It is read again for each letter, so a broken font
+/// that says it is a hundred megabytes would hold up every one.
+const most_said = 1 << 16;
+
 /// Walks a "DICT": numbers, then what they are for.
 const Dict = struct {
     d: []const u8,
@@ -181,16 +185,19 @@ pub const Cff = struct {
             break :blk try tops.get(d, 0);
         };
         var glyphs: ?usize = null;
+        if (top.len > most_said) return error.BadFont;
+        var own: [2]i32 = .{ 0, 0 };
         var it: Dict = .{ .d = top };
         while (try it.next()) |op| switch (op) {
             17 => glyphs = try c.place(d, it.b),
-            18 => c.private = try c.privateAt(d, it.a, it.b),
+            18 => own = .{ it.a, it.b },
             24 => c.store = try c.place(d, it.b) + 2,
             0x0c06 => if (it.b != 2) return error.BadFont,
             0x0c24 => c.fonts = try .init(d, try c.place(d, it.b), two),
             0x0c25 => c.select = try c.place(d, it.b),
             else => {},
         };
+        c.private = try c.privateAt(d, own[0], own[1]);
         c.glyphs = try .init(d, glyphs orelse return error.BadFont, two);
         return c;
     }
@@ -204,7 +211,7 @@ pub const Cff = struct {
         if (size == 0) return .{};
         const at = try c.place(d, offset);
         const len = std.math.cast(usize, size) orelse return error.BadFont;
-        if (len > d.len - at) return error.BadFont;
+        if (len > @min(d.len - at, most_said)) return error.BadFont;
         var p: Private = .{};
         var it: Dict = .{ .d = d[at..][0..len] };
         while (try it.next()) |op| switch (op) {
@@ -244,6 +251,7 @@ pub const Cff = struct {
     pub noinline fn outline(c: *const Cff, d: []const u8, v: ?*const variable.Variation, glyph: u16, sink: Sink) Error!void {
         const private = if (c.fonts.count == 0) c.private else blk: {
             var it: Dict = .{ .d = try c.fonts.get(d, try c.fontOf(d, glyph)) };
+            if (it.d.len > most_said) return error.BadFont;
             while (try it.next()) |op| if (op == 18) break :blk try c.privateAt(d, it.a, it.b);
             break :blk Private{};
         };
@@ -547,4 +555,24 @@ fn slopeAt(p: [2]f32, a: [2]f32, b: [2]f32, q: [2]f32, t: f32) [2]f32 {
     var out: [2]f32 = undefined;
     for (&out, p, a, b, q) |*o, pv, av, bv, qv| o.* = u * u * (av - pv) + 2 * u * t * (bv - av) + t * t * (qv - bv);
     return out;
+}
+
+test "a font that says more about itself than any other does is refused, and isn't read again for each letter" {
+    const gpa = std.testing.allocator;
+    for ([_]struct { u32, bool }{ .{ 200, true }, .{ most_said, true }, .{ most_said + 1, false }, .{ 1 << 20, false } }) |case| {
+        const long, const good = case;
+        var d: std.ArrayList(u8) = .empty;
+        defer d.deinit(gpa);
+        // Nothing but where the glyphs are, none, and what they share: `long` bytes, all of them the number 0.
+        const top = 11;
+        const head = [_]u8{ 1, 0, 4, 1, 0, 0, 0, 1, 1, 1, 1 + top };
+        const shared = head.len + top + 4;
+        try d.appendSlice(gpa, &head);
+        try d.appendSlice(gpa, &.{ 139 + head.len + top, 17, 29 });
+        try d.appendSlice(gpa, &std.mem.toBytes(std.mem.nativeToBig(u32, long)));
+        try d.appendSlice(gpa, &.{ 139 + shared, 18, 139, 15 });
+        try d.appendSlice(gpa, &@as([4]u8, @splat(0)));
+        try d.appendNTimes(gpa, 139, long);
+        if (good) _ = try Cff.init(d.items, 0, false) else try std.testing.expectError(error.BadFont, Cff.init(d.items, 0, false));
+    }
 }
