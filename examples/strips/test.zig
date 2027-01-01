@@ -153,7 +153,7 @@ test "another size, one picture of the whole window, and back" {
 }
 
 test "without a card or subsurfaces, or scaled by the desktop, the window is drawn as always" {
-    for ([_]Compositor{ .{}, .{ .offer_subsurfaces = true }, .{ .card = .{}, .offer_subsurfaces = true, .offer_fractional = false }, .{ .card = true, .offer_subsurfaces = true, .fractional_scale = 480 }, .{ .card = true, .offer_subsurfaces = true, .fractional_scale = 198 } }) |comp| {
+    for ([_]Compositor{ .{}, .{ .offer_subsurfaces = true }, .{ .card = .{}, .offer_subsurfaces = true, .offer_fractional = false }, .{ .card = .{}, .offer_subsurfaces = true, .fractional_scale = 480 }, .{ .card = .{}, .offer_subsurfaces = true, .fractional_scale = 198 } }) |comp| {
         var b: Bench = .{ .comp = comp };
         try b.start(.{ 300, 420 });
         try b.show(100);
