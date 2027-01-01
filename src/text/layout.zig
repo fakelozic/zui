@@ -6,6 +6,7 @@
 const meter = @import("metrics");
 const std = @import("std");
 const builtin = @import("builtin");
+const memo = @import("memo.zig");
 const unicode = @import("unicode.zig");
 const bidi = @import("bidi.zig");
 const shape = @import("shape.zig");
@@ -88,9 +89,15 @@ noinline fn reaches(words: []const u8) bool {
 pub fn measure(fonts: *const Fonts, style: Style, words: []const u8) f32 {
     const timer = meter.start();
     defer meter.finish(.text_measure, timer);
+    const serial = fonts.get(style.face).serial;
+    // To look is 20 ns, and to look in vain 20 more than going through the letters, each of which takes 5: worth it from some words on.
+    const worth = words.len >= 12 and serial != 0;
+    const key = if (worth) memo.wordsKey(serial, style.size, style.spacing, style.tabular, .width, 0, words) else 0;
+    if (worth) if (memo.words(key)) |known| return @bitCast(known);
     var pen: Pen = .init(fonts, style, words);
     // Inline the pen step so the compiler can discard the unused glyph positions.
     while (pen.move()) |_| {}
+    if (worth and pen.own) memo.putWords(key, @bitCast(pen.x));
     return pen.x;
 }
 
@@ -259,6 +266,19 @@ pub fn wrap(fonts: *const Fonts, style: Style, words: []const u8, max: f32, line
 
 /// Where the first line of `rest` ends, before the blanks there; null when all of it fits. `grows` is `neverShrinks` once it was asked.
 fn lineEnd(fonts: *const Fonts, style: Style, rest: []const u8, most: f32, grows: *?bool) ?usize {
+    const serial = fonts.get(style.face).serial;
+    // All of the rest goes into the key, for each line: in a long text that would cost more than finding the line.
+    if (serial == 0 or rest.len > 512) return findLineEnd(fonts, style, rest, most, grows).end;
+    const fits_all = std.math.maxInt(u32);
+    const key = memo.wordsKey(serial, style.size, style.spacing, style.tabular, .line, most, rest);
+    if (memo.words(key)) |known| return if (known == fits_all) null else known;
+    const found = findLineEnd(fonts, style, rest, most, grows);
+    if (found.own) memo.putWords(key, if (found.end) |end| @intCast(end) else fits_all);
+    return found.end;
+}
+
+/// `lineEnd` by going through the letters, and whether they are all the face's own (`Pen.own`).
+fn findLineEnd(fonts: *const Fonts, style: Style, rest: []const u8, most: f32, grows: *?bool) struct { end: ?usize, own: bool } {
     var pen: Pen = .init(fonts, style, rest);
     // The last word break that fits, and the last cluster end before the first that doesn't.
     var end: usize = 0;
@@ -296,7 +316,7 @@ fn lineEnd(fonts: *const Fonts, style: Style, rest: []const u8, most: f32, grows
         while (pen.next()) |_| {}
         whole = pen.x <= most;
     }
-    if (whole) return null;
+    if (whole) return .{ .end = null, .own = pen.own };
     // One long word: as many characters as fit, and at least one.
     if (end == 0) {
         end = if (cut > 0) cut else chars_mod.clusterEnd(rest, 0);
@@ -307,7 +327,7 @@ fn lineEnd(fonts: *const Fonts, style: Style, rest: []const u8, most: f32, grows
             end = before;
         };
     }
-    return end;
+    return .{ .end = end, .own = pen.own };
 }
 
 /// Where `wrap` breaks one line of text, with every byte of it in one of the pieces: for text that is being written. The blanks at a
@@ -409,6 +429,28 @@ test "tabular digits make every number the same width" {
     const tab: Style = .{ .size = 16, .tabular = true };
     try testing.expectApproxEqAbs(measure(&f, tab, "11:11"), measure(&f, tab, "00:00"), 1e-3);
     try testing.expect(measure(&f, .{ .size = 16 }, "11:11") < measure(&f, .{ .size = 16 }, "00:00"));
+}
+
+test "a remembered width is of these words in this style, and no other" {
+    const fonts = try testFonts();
+    // More texts than are remembered, each asked for twice, and in between the same words in every style that differs in one thing.
+    var buf: [40]u8 = undefined;
+    for (0..3) |_| for (0..900) |i| {
+        const words = std.fmt.bufPrint(&buf, "Picture {d} of {d}", .{ i * 7919 % 10007, i }) catch unreachable;
+        for ([_]Style{ .{ .size = 14 }, .{ .size = 14.5 }, .{ .size = 14, .spacing = 0.5 }, .{ .size = 14, .tabular = true }, .{ .size = 14, .face = 1 } }) |style| {
+            var pen: Pen = .init(&fonts, style, words);
+            while (pen.move()) |_| {}
+            try testing.expectEqual(pen.x, measure(&fonts, style, words));
+            var some: [4][]const u8 = undefined;
+            var again: [4][]const u8 = undefined;
+            const n = wrap(&fonts, style, words, pen.x * 0.6, &some);
+            try testing.expectEqual(n, wrap(&fonts, style, words, pen.x * 0.6, &again));
+            for (some[0..n], again[0..n]) |a, b| try testing.expectEqualStrings(a, b);
+            var grows: ?bool = null;
+            try testing.expectEqual(findLineEnd(&fonts, style, words, pen.x * 0.6, &grows).end, lineEnd(&fonts, style, words, pen.x * 0.6, &grows));
+            try testing.expectEqual(null, lineEnd(&fonts, style, words, pen.x, &grows));
+        }
+    };
 }
 
 test "fit cuts on a character boundary and leaves room for the dots" {

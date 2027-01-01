@@ -1,10 +1,10 @@
-//! What a font file was asked before: a character's glyph and advance, and the kerning between two
-//! glyphs. Finding these in the file means searching its tables each time, 125 ns a character in a
+//! What was worked out before: a character's glyph and advance, the kerning between two glyphs, how wide a text is and
+//! where its line ends. Finding the first two in the file means searching its tables each time, 125 ns a character in a
 //! static font and 225 in a variable one, for every measure, cut, wrap and draw of the same words
 //! (zui-stress, 2026-12-22). Remembered, a character takes about 5.
 //!
 //! One set of fixed tables serves every face in the program. They are statics: they allocate nothing
-//! and cost no memory until used, and then at most 76 KB (4 more once there are emoji, and 48 once letters come
+//! and cost no memory until used, and then at most 92 KB (4 more once there are emoji, and 48 once letters come
 //! from other fonts than the app's). A face is
 //! known by its serial number, which is never given twice, so an entry can't outlive what it was
 //! worked out from: a face moved to another instance (`Fonts.vary`) gets a new number and starts again.
@@ -85,6 +85,7 @@ pub const Letter = struct { glyph: u16, advance: f32 };
 
 var letters: Table(u64, 512) = .{};
 var sequences: Table(u32, 256) = .{};
+var texts: Table(u32, 1024) = .{};
 var pairs: Table(u32, 4096) = .{};
 // A page of Chinese has some thousand different characters.
 var others: Table(u64, 2048) = .{};
@@ -115,6 +116,22 @@ pub fn lacks(face: Serial, code: u21) ?Letter {
 /// Remembers `letter`, or `lacks` for glyph 0.
 pub fn putLetter(face: Serial, code: u21, l: Letter) void {
     if (face != 0) letters.put(@as(u64, face) << 32 | @as(u64, if (l.glyph == 0) lacking else 0) | code, @as(u64, l.glyph) << 32 | @as(u32, @bitCast(l.advance)));
+}
+
+/// What a width or the end of a line is remembered under: the words and all it depends on. `kind` and `limit` tell the questions apart.
+pub fn wordsKey(face: Serial, size: f32, spacing: f32, tabular: bool, kind: enum(u8) { width, line }, limit: f32, said: []const u8) u64 {
+    const about = [_]u32{ face, @bitCast(size), @bitCast(spacing), @bitCast(limit), @as(u32, @backingInt(kind)) << 1 | @intFromBool(tabular) };
+    return std.hash.Wyhash.hash(std.hash.Wyhash.hash(0, std.mem.asBytes(&about)), said) | 1;
+}
+
+/// The answer: a width in logical pixels (its bits), or where a line ends, if known. `key` is a `wordsKey`.
+pub inline fn words(key: u64) ?u32 {
+    return texts.get(key) orelse texts.getOther(key);
+}
+
+/// Remembers `words`. Only what depends on nothing but the face may be: another font may come or go.
+pub fn putWords(key: u64, value: u32) void {
+    texts.put(key, value);
 }
 
 /// What a run of characters that may be one emoji stands for, if known. `key` is a hash of the font's

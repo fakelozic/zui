@@ -199,6 +199,27 @@ test "a letter the font lacks comes from the first other font that has it, and n
     try testing.expectEqualStrings(".:1 ?:3 .:1 ?:3 .:1", try pieces(&k.fonts, "a漢 สb", &buf));
 }
 
+test "a width that another font had a part in is not remembered: the font may come later, or go" {
+    var k: Kit = undefined;
+    try k.init(&.{ thai, han });
+    const others = k.fonts.others;
+    for ([_][]const u8{ "a漢 สb", "x☃", "漢 漢 漢 漢", "e\u{0301} 漢" }) |words| {
+        var wide: [2]f32 = undefined;
+        for ([_]usize{ 0, 1, 0, 1, 1 }) |with| {
+            k.fonts.others = if (with == 1) others else null;
+            const style: face_mod.Style = .{ .size = 21 };
+            var pen: pen_mod.Pen = .init(&k.fonts, style, words);
+            while (pen.next()) |_| {}
+            wide[with] = layout.measure(&k.fonts, style, words);
+            try testing.expectEqual(pen.x, wide[with]);
+            var lines: [8][]const u8 = undefined;
+            const n = layout.wrap(&k.fonts, style, words, pen.x / 2, &lines);
+            for (lines[0..n], 1..) |line, i| if (i < n) try testing.expect(layout.measure(&k.fonts, style, line) <= pen.x / 2 or std.mem.indexOfScalar(u8, line, ' ') == null);
+        }
+        if (words[0] != 'x') try testing.expect(wide[0] != wide[1]);
+    }
+}
+
 test "a character is of one font with all its marks" {
     var k: Kit = undefined;
     try k.init(&.{ han, thai });

@@ -82,6 +82,9 @@ pub const Pen = struct {
     /// Some of its glyphs, among them the next: most words have fewer.
     word_some: [16]shape.Glyph = undefined,
     word_x: f32 = undefined,
+    /// Every glyph so far is the face's own and was placed by it alone, so nothing but the face and the style decides where
+    /// they are. Another font, or one that is still being looked for, may be there later and change that.
+    own: bool = true,
 
     /// A pen at the start of `words`.
     pub fn init(fonts: *const Fonts, style: Style, words: []const u8) Pen {
@@ -152,6 +155,7 @@ pub const Pen = struct {
     noinline fn spell(p: *Pen, code: u21, start: usize) ?Move {
         const ask: shape.Ask = .{ .face = p.face, .others = p.others, .text = p.chars.bytes, .start = if (start < p.word_end) p.word_start else start };
         if (start >= p.word_end) {
+            p.own = false;
             p.word = shape.word(&ask, &p.word_some) orelse return null;
             p.word_start = start;
             p.word_end = start + p.word.len;
@@ -222,11 +226,14 @@ pub const Pen = struct {
                 if (p.emoji) |font| if (p.picture(font, c.code, c.start)) |m| return m;
             }
         }
-        if (known.glyph == 0) if (p.others) |others| {
-            if (p.borrow(others, c)) |m| return m;
-            if (p.bare) |own| known = own;
-            p.bare = null;
-        };
+        if (known.glyph == 0) {
+            p.own = false;
+            if (p.others) |others| {
+                if (p.borrow(others, c)) |m| return m;
+                if (p.bare) |own| known = own;
+                p.bare = null;
+            }
+        }
         return p.set(c, known);
     }
 
@@ -242,6 +249,7 @@ pub const Pen = struct {
         const c = p.just(code, start);
         const joined = c.start == p.joined_at;
         if (!emoji_mod.maybe(p.face, p.chars.bytes, c, joined)) return null;
+        p.own = false;
         const open = font.open() orelse return null;
         const found = open.find(p.face, p.chars.bytes, c, joined) orelse return null;
         const place = open.place(p.face, p.style.size, found.glyph);
