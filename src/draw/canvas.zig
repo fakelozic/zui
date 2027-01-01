@@ -307,6 +307,23 @@ pub const Image = struct {
     /// colour of the words beside it, also while that changes.
     ink: ?Color = null,
 
+    /// The device pixels it covers when it is drawn in `rect`. Where that is as big as the picture, each of its pixels is on one of the
+    /// screen's, wherever `rect` begins. With both edges rounded by themselves, a box of 17 at 125 %, 21.25 pixels, is 21 wide in
+    /// one place and 22 in another, and a picture of 21 was mixed anew there.
+    pub fn place(img: *const Image, rect: Rect, scale: geom.Scale) DeviceRect {
+        const dest = rect.snap(scale);
+        const wide = @abs(scale.device(rect.w) - @as(f64, @floatFromInt(img.width)));
+        const high = @abs(scale.device(rect.h) - @as(f64, @floatFromInt(img.height)));
+        // A size of its own, rounded to logical pixels, may be half a pixel off.
+        if (dest.isEmpty() or !(wide < 0.51 and high < 0.51)) return dest;
+        return .{
+            .x0 = dest.x0,
+            .y0 = dest.y0,
+            .x1 = dest.x0 +| std.math.lossyCast(i32, img.width),
+            .y1 = dest.y0 +| std.math.lossyCast(i32, img.height),
+        };
+    }
+
     fn inkOf(img: *const Image) ?Premul {
         return if (img.ink) |c| c.premultiplied() else null;
     }
@@ -1404,7 +1421,7 @@ pub const Canvas = struct {
         if (img.width == 0 or img.height == 0) return;
         const stride: usize = if (img.stride == 0) img.width else img.stride;
         if (img.pixels.len < stride * (img.height - 1) + img.width) return;
-        const dest = rect.snap(c.scale);
+        const dest = img.place(rect, c.scale);
         const area = c.bounds(dest);
         if (area.isEmpty()) return;
         const shape = Shape.init(dest, c.scale.px(radius), exponent);
@@ -5430,7 +5447,7 @@ test "a busy or disabled paint cache falls back without changing pixels" {
 /// `image` as it was before it painted many pixels at a time (zui ef54c85).
 fn imagePlain(c: *Canvas, rect: Rect, radius: f32, exponent: f32, img: Image, opacity: f32) void {
     const stride: usize = if (img.stride == 0) img.width else img.stride;
-    const dest = rect.snap(c.scale);
+    const dest = img.place(rect, c.scale);
     const area = c.bounds(dest);
     if (area.isEmpty()) return;
     const shape = Shape.init(dest, c.scale.px(radius), exponent);

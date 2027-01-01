@@ -285,7 +285,7 @@ pub const Region = struct {
         return r.bytes.items[s.start..][0..s.len];
     }
 
-    /// Room for rounding. A box is as wide as its words and its pads, and taking the pads off again may
+    /// Room for rounding, the one place for it. A box is as wide as its words and its pads, and taking the pads off again may
     /// come out a hair (one step of an f32) under the words. Far less than any pixel.
     pub const slack: f32 = 0.01;
 
@@ -535,9 +535,9 @@ fn linesBetween(ui: *Ui, of: u32, dx: f32, dy: f32) void {
         const a = boxes[before].rect;
         const b = boxes[next].rect;
         const at: draw.Rect = if (n.dir == .column)
-            .{ .x = r.x + n.pad.left + dx, .y = s.snap((a.y + a.h + b.y) / 2 + dy) / s.factor(), .w = @max(r.w - n.pad.left - n.pad.right, 0), .h = thin }
+            .{ .x = r.x + n.pad.left + dx, .y = s.onPixel((a.y + a.h + b.y) / 2 + dy), .w = @max(r.w - n.pad.left - n.pad.right, 0), .h = thin }
         else
-            .{ .x = s.snap((a.x + a.w + b.x) / 2 + dx) / s.factor(), .y = r.y + n.pad.top + dy, .w = thin, .h = @max(r.h - n.pad.top - n.pad.bottom, 0) };
+            .{ .x = s.onPixel((a.x + a.w + b.x) / 2 + dx), .y = r.y + n.pad.top + dy, .w = thin, .h = @max(r.h - n.pad.top - n.pad.bottom, 0) };
         ui.list.element(ui.region.items.items[next].key ^ line_domain) catch return ui.fail(error.OutOfMemory);
         ui.list.box(at, .{ .fill = ui.theme.rule }, null) catch return ui.fail(error.OutOfMemory);
         before = next;

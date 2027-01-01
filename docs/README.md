@@ -20,10 +20,11 @@ The [changelog](../CHANGELOG.md) lists API changes and migration steps.
 | Let people take back what they did | [Undo](concepts/undo.md) |
 | Open a menu, or say what a button does | [Menus and tips](concepts/menus.md) |
 | Test a view without a display | [Headless harness](concepts/ui.md#testing-a-view-without-a-window) and [motion replay](concepts/motion.md) |
+| Draw without widgets, or without a window | [The engine alone](concepts/engine.md#the-engine-alone) |
 | Keep my event loop | [Porting an app](porting.md), [surfaces](concepts/surfaces.md) and [event loop](concepts/loop.md) |
 | Make an Android app | [zui-roid](https://github.com/fakelozic/zui-roid), a package of its own. zui is for Linux: see [Platforms](../README.md#platforms) |
 | Know what belongs in zui, and take one piece alone | [What zui is](what-zui-is.md) |
-| Change the library | [What zui is](what-zui-is.md), [architecture](architecture.md), [contributing](../CONTRIBUTING.md) [measuring](measuring.md) and [what is missing](missing.md) |
+| Change the library | [What zui is](what-zui-is.md), [architecture](architecture.md), [contributing](../CONTRIBUTING.md), [measuring](measuring.md) and [what is missing](missing.md) |
 
 ## Concepts
 
@@ -33,6 +34,7 @@ The [changelog](../CHANGELOG.md) lists API changes and migration steps.
 | [Protocols](concepts/protocols.md) | The Wayland wire client, interface descriptors, adding an app's own protocols |
 | [Pixels](concepts/pixels.md) | Logical and device pixels, fractional scale, snapping edges |
 | [Drawing](concepts/drawing.md) | The CPU canvas, colours, premultiplied alpha, damage |
+| [The engine and the UI part](concepts/engine.md) | The two halves, where they meet, drawing without the UI part, and what each half costs |
 | [Text](concepts/text.md) | Font files, variable fonts, the desktop's own fonts, letters from other fonts, emoji, the rasteriser, glyph cache, what the default text tier can't do |
 | [Search](concepts/find.md) | Finding things by name, and the line of text people type in |
 | [Undo](concepts/undo.md) | Steps back and on, with branches that are never thrown away |

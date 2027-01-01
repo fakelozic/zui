@@ -1384,11 +1384,8 @@ test "a picture as big as it is lies on whole pixels, in a region and outside of
         for (h.ui.list.commands.items) |c| if (c == .image) {
             const r = c.image.rect;
             if (seen == 0) {
-                const d = r.snap(.{ .per120 = 150 });
-                try testing.expectEqual(30, d.width());
-                try testing.expectEqual(30, d.height());
-                // 7.3 is 9.125 pixels: it goes to 9.
-                try testing.expectApproxEqAbs(9, r.x * 1.25, 1e-4);
+                // Where the canvas puts it. 7.3 is 9.125 pixels: it goes to 9.
+                try testing.expectEqual(draw.DeviceRect.sized(9, 9, 30, 30), c.image.image.place(r, .{ .per120 = 150 }));
             } else {
                 try testing.expectApproxEqAbs(50, r.w, 1e-4);
                 try testing.expectEqual(0.5, c.image.opacity);

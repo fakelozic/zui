@@ -52,6 +52,8 @@ exe.root_module.addImport("draw", zui.module("draw")); // the canvas
 under one name. They are the same modules, so an app can use both and their types fit. What each has in it:
 [the module map](architecture.md#module-map).
 
+`draw` and `text` together are the engine: [what it does without the UI part](concepts/engine.md#the-engine-alone).
+
 ## zui and the desktop
 
 zui knows the standards every desktop speaks, and the few differences between desktops that an app would trip over

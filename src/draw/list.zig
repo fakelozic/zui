@@ -412,7 +412,7 @@ pub fn paintBounds(cmd: *const Command, scale: Scale) DeviceRect {
         },
         .gradient => |g| g.rect.snap(scale),
         .text => |t| t.bounds.cover(scale, 1),
-        .image => |i| i.rect.snap(scale),
+        .image => |i| i.image.place(i.rect, scale),
         .path => |p| p.rect.cover(scale, p.style.reach(scale)),
         .dither => |*d| switch (d.effect) {
             .glow => d.glowArea(scale),
@@ -546,4 +546,40 @@ test "paint bounds include the shadow's spill" {
     try testing.expect(b.x0 < 10 and b.y1 > 34 and b.x1 > 30);
     const plain: Command = .{ .box = .{ .rect = .{ .x = 10, .y = 10, .w = 20, .h = 20 }, .style = .{ .fill = .white } } };
     try testing.expectEqual(DeviceRect{ .x0 = 10, .y0 = 10, .x1 = 30, .y1 = 30 }, paintBounds(&plain, .one));
+}
+
+test "a picture as big as its box is copied pixel for pixel, wherever the box begins" {
+    var from: [32 * 20]u32 = undefined;
+    for (&from, 0..) |*p, i| p.* = 0xff000000 | @as(u32, @intCast(i * 7919 % 0xffffff));
+    var prng: std.Random.DefaultPrng = .init(testing.random_seed);
+    const r = prng.random();
+    var px: [80 * 60]u32 = undefined;
+    for (0..3000) |_| {
+        const scale: geom.Scale = .{ .per120 = r.intRangeAtMost(u32, 120, 360) };
+        // A box as an app has it, in whole logical pixels: 17 are 21.25 of the screen at 125 %, and a picture for it has 21.
+        const k = scale.factor();
+        const rect: geom.Rect = .{ .x = r.float(f32) * 20 / k, .y = r.float(f32) * 20 / k, .w = @ceil(r.float(f32) * @floor(32 / k)), .h = @ceil(r.float(f32) * @floor(20 / k)) };
+        const size = scale.bufferSize(@intFromFloat(rect.w), @intFromFloat(rect.h));
+        if (size[0] == 0 or size[1] == 0) continue;
+        const picture: canvas.Image = .{ .pixels = &from, .width = size[0], .height = size[1], .stride = 32 };
+        var l: List = .init(testing.allocator);
+        defer l.deinit();
+        try l.image(.{ .rect = rect, .image = picture });
+        const at = paintBounds(&l.commands.items[0], scale);
+        try testing.expectEqual([2]u32{ picture.width, picture.height }, .{ at.width(), at.height() });
+        try testing.expect(@abs(@as(f64, @floatFromInt(at.x0)) - scale.device(rect.x)) <= 0.5 and @abs(@as(f64, @floatFromInt(at.y0)) - scale.device(rect.y)) <= 0.5);
+        @memset(&px, 0);
+        var c: canvas.Canvas = .init(&px, 80, 60, .argb8888, scale);
+        @import("replay.zig").replayAll(&c, &l, .{});
+        for (0..60) |y| for (0..80) |x| {
+            const inside = at.holds(.sized(@intCast(x), @intCast(y), 1, 1));
+            const want = if (inside) from[(y - @as(usize, @intCast(at.y0))) * 32 + x - @as(usize, @intCast(at.x0))] else 0;
+            try testing.expectEqual(want, px[y * 80 + x]);
+        };
+    }
+    // Of another size it fills its box, as ever.
+    const picture: canvas.Image = .{ .pixels = &from, .width = 32, .height = 20, .stride = 32 };
+    for ([_]geom.Rect{ .{ .x = 0.5, .y = 0, .w = 33, .h = 20 }, .{ .x = 0.5, .y = 0.5, .w = 32, .h = 40 } }) |rect| {
+        try testing.expectEqual(rect.snap(.one), picture.place(rect, .one));
+    }
 }

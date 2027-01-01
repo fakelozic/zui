@@ -431,9 +431,7 @@ pub const Harness = struct {
     /// The buffer as a PNG file's bytes. The caller frees them.
     pub fn png(h: *Harness, gpa: std.mem.Allocator) ![]u8 {
         const c = h.canvas();
-        const rgba = try draw.golden.toRgba(gpa, &c);
-        defer gpa.free(rgba);
-        return draw.png.encode(gpa, @intCast(h.width), @intCast(h.height), rgba);
+        return draw.png.of(gpa, &c);
     }
 
     /// The pixel at device (x, y).

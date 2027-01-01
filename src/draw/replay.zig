@@ -346,7 +346,7 @@ fn draw(c: *Canvas, l: *const List, cmd: *const list_mod.Command, opts: Options)
             } else r.drawRun(r.ctx, c, t, l.textOf(t));
         },
         .image => |i| {
-            const known = if (opts.smaller) |s| s.look(i.image, i.rect.snap(c.scale)) else null;
+            const known = if (opts.smaller) |s| s.look(i.image, i.image.place(i.rect, c.scale)) else null;
             c.image(i.rect, i.radius, i.exponent, known orelse i.image, i.opacity);
         },
         .path => |*p| {

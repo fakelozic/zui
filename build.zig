@@ -282,6 +282,20 @@ pub fn build(b: *std.Build) void {
         ctx.test_all.dependOn(&run.step);
     }
 
+    // The engine by itself (docs/concepts/engine.md): this one gets `draw` and `text` and nothing else, so it stops building when
+    // they need more than they say.
+    const poster = b.createModule(.{
+        .root_source_file = b.path("examples/poster/main.zig"),
+        .target = ctx.target,
+        .optimize = ctx.optimize,
+        .imports = &.{ .{ .name = "draw", .module = draw }, .{ .name = "text", .module = text } },
+    });
+    poster.addAnonymousImport("font", .{ .root_source_file = b.path("assets/fonts/Inter-Bold.ttf") });
+    examples.dependOn(&b.addInstallArtifact(b.addExecutable(.{ .name = "poster", .root_module = poster }), .{}).step);
+    const test_poster = b.addRunArtifact(b.addTest(.{ .name = "test-poster", .root_module = poster, .filters = ctx.filters }));
+    test_examples.dependOn(&test_poster.step);
+    ctx.test_all.dependOn(&test_poster.step);
+
     // `zig build motion-replay -- --help`: the motion example headless, at any instant.
     const replay = b.addRunArtifact(b.addExecutable(.{
         .name = "motion-replay",

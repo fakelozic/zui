@@ -47,10 +47,6 @@ pub const Options = struct {
 /// Ids of toggle elements in the draw list are the widget's id mixed with this.
 const paint_domain: u64 = 0x746f_6767_6c65_0001;
 
-/// A label this much wider than the room it has is still drawn whole: sizes made by adding and
-/// taking away the same widths can differ by a rounding step (button.zig, 2026-12-12).
-const slack: f32 = 0.01;
-
 /// What `Ui.toggle` and `Ui.toggleWith` do.
 pub fn toggle(ui: *Ui, name: []const u8, value: *bool, options: Options) bool {
     const t = ui.theme;
@@ -211,8 +207,7 @@ fn paint(ui: *Ui, rect: draw.Rect, label: []const u8, label_w: f32, knob: f32, e
         const room = @max(sw.x - t.label_gap - rect.x, 0);
         const style = labelStyle(ui);
         const top = rect.y + (rect.h - ui.fonts.get(style.face).lineHeight(style.size)) / 2;
-        const whole = label_w <= room + slack;
-        _ = try text.render.addMeasured(&ui.list, ui.fonts, style, rect.x, top, l.text, label, label_w, if (whole) null else room);
+        _ = try text.render.addMeasured(&ui.list, ui.fonts, style, rect.x, top, l.text, label, label_w, flex_mod.Region.most(label_w, room));
     }
     const round = sw.h / 2;
     try ui.list.box(sw, .{

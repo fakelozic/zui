@@ -57,6 +57,9 @@ module can `@import` only the modules it is given there, so a layer that reaches
 Inside a layer, files import each other by relative path, and a module can't import a file above
 its own root folder.
 
+`draw`, `text`, `icon` and `gpu` are the engine; `ui`, `parts` and `motion` the UI part. [The engine and the UI part](concepts/engine.md)
+says where they meet, and in which of them a fault is repaired.
+
 Inside a layer the same holds without the compiler's help: a file takes what it needs from a smaller one, and doesn't need back what
 needs it. Two circles are there on purpose, because they are what makes the calls short:
 

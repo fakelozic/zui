@@ -62,7 +62,7 @@ pub const Smaller = struct {
         for (list.commands.items) |*cmd| switch (cmd.*) {
             .clip_push, .clip_pop => clips.apply(cmd, scale),
             .image => |i| {
-                const dest = i.rect.snap(scale);
+                const dest = i.image.place(i.rect, scale);
                 const key = keyOf(i.image, dest) orelse continue;
                 const seen = dest.meet(clips.top);
                 for (dirty) |d| if (!d.meet(seen).isEmpty()) break s.want(key, i.image);

@@ -71,7 +71,7 @@ to `os`, `draw`, `text` or `ui` can break it: before a release, run its `scripts
 
 ## The rules, in short
 
-[How we work](AGENTS.md#how-we-work) comes first, here and in every repo beside this one. What only zui needs:
+[How we work](AGENTS.md#how-we-work) comes first. What only zui needs:
 
 - Zig **0.17.1**. Zig breaks APIs in every release, and most of what models and blog posts know
   is older. Read the Zig knowledge bank first (kept outside this repo: its README, the 0.17
@@ -81,6 +81,8 @@ to `os`, `draw`, `text` or `ui` can break it: before a release, run its `scripts
 - **No hidden allocations.** The caller passes the allocator; steady paths allocate nothing.
 - **No build-time C dependencies.** Load C libraries with `zui.os.Library` (`dlopen`).
 - **Each layer imports only the layers below it.** The build enforces this.
+- **A fault is repaired in the half where it starts**, the engine or the UI part, never by a way round it in the other.
+  [How to tell](docs/concepts/engine.md#a-fault-belongs-to-the-half-where-it-starts).
 - **Doc comments:** `///` on every `pub` declaration, `//!` at the top of every file. Plain English,
   short sentences, British spelling. Say what was measured and what is an estimate.
 - **Tests come with the code.** Bring an app's tests along when moving code, and add tests where a

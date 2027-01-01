@@ -94,9 +94,6 @@ pub const TabsOptions = struct {
 /// Ids of segmented elements in the draw list are the control's id mixed with this.
 const paint_domain: u64 = 0x7365_676d_656e_0001;
 
-/// See toggle.zig: a label this much wider than its room is still drawn whole.
-const slack: f32 = 0.01;
-
 /// What `Ui.segmented` does.
 pub fn segmented(ui: *Ui, label: []const u8, index: *usize, choices: []const Choice, options: Options) bool {
     const t = ui.theme;
@@ -375,8 +372,7 @@ fn paint(ui: *Ui, rect: draw.Rect, sg: *const flex_mod.Segmented) error{OutOfMem
     if (a.label_room > 0) {
         const style = labelStyle(ui);
         const top = rect.y + (rect.h - ui.fonts.get(style.face).lineHeight(style.size)) / 2;
-        const whole = sg.label_w <= a.label_room + slack;
-        _ = try text.render.addMeasured(&ui.list, ui.fonts, style, rect.x, top, if (sg.enabled) t.text else t.disabled_text, r.bytesOf(sg.label), sg.label_w, if (whole) null else a.label_room);
+        _ = try text.render.addMeasured(&ui.list, ui.fonts, style, rect.x, top, if (sg.enabled) t.text else t.disabled_text, r.bytesOf(sg.label), sg.label_w, flex_mod.Region.most(sg.label_w, a.label_room));
     }
 
     try ui.list.box(a.track, .{
@@ -446,10 +442,10 @@ fn name(ui: *Ui, a: Arranged, seg: flex_mod.Segment, i: usize, ink: draw.Color) 
     const style = choiceStyle(ui);
     const s = a.slice(i);
     const room = @max(a.choice_w - 2 * floorPad(ui.theme), 0);
-    const whole = seg.label_w <= room + slack;
-    const w = if (whole) seg.label_w else room;
+    const most = flex_mod.Region.most(seg.label_w, room);
+    const w = most orelse seg.label_w;
     const top = s.y + (s.h - ui.fonts.get(style.face).lineHeight(style.size)) / 2;
-    _ = try text.render.addMeasured(&ui.list, ui.fonts, style, s.x + (s.w - w) / 2, top, ink, ui.region.bytesOf(seg.label), seg.label_w, if (whole) null else room);
+    _ = try text.render.addMeasured(&ui.list, ui.fonts, style, s.x + (s.w - w) / 2, top, ink, ui.region.bytesOf(seg.label), seg.label_w, most);
 }
 
 /// How far the selection at `pill` covers choice `i`, 0 to 1.
@@ -488,7 +484,7 @@ fn paintTabs(ui: *Ui, rect: draw.Rect, sg: *const flex_mod.Segmented, segs: []co
     const t = ui.theme;
     const s = ui.info.scale;
     const f = s.factor();
-    const foot = s.snap(rect.bottom()) / f;
+    const foot = s.onPixel(rect.bottom());
     const thin = s.line(1) / f;
     try ui.list.box(.{ .x = rect.x, .y = foot - thin, .w = rect.w, .h = thin }, .{ .fill = t.rule }, null);
     if (segs.len == 0) return;
@@ -503,8 +499,7 @@ fn paintTabs(ui: *Ui, rect: draw.Rect, sg: *const flex_mod.Segmented, segs: []co
         }
         const ink = if (seg.enabled) toggle_mod.blend(t.dim, t.text, @max(cover(pill, i), seg.shown.hover)) else t.disabled_text;
         const w = @min(seg.label_w, at.w);
-        const whole = seg.label_w <= at.w + slack;
-        _ = try text.render.addMeasured(&ui.list, ui.fonts, style, at.x + (at.w - w) / 2, body.y + (body.h - line_h) / 2, ink, ui.region.bytesOf(seg.label), seg.label_w, if (whole) null else w);
+        _ = try text.render.addMeasured(&ui.list, ui.fonts, style, at.x + (at.w - w) / 2, body.y + (body.h - line_h) / 2, ink, ui.region.bytesOf(seg.label), seg.label_w, flex_mod.Region.most(seg.label_w, at.w));
     }
     if (pill) |p| {
         const from: usize = @intFromFloat(@floor(p));

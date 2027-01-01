@@ -177,7 +177,8 @@ as it gets, and a little lighter or bolder at 1.25× and 1.5×. Slanted lines an
 moves. With a `Canvas` of your own, call `symbol`. Where lines cross or meet at a corner, a pixel gets what they cover
 together, by how their edges lie to each other.
 
-**A picture.** Drawn smaller than it is, every pixel is the mean of all it covers, so nothing thin goes missing and no
+**A picture.** In a box as big as it is, each of its pixels is on one of the screen's, wherever the box begins: it is copied and stays as sharp
+as it was. Drawn smaller than it is, every pixel is the mean of all it covers, so nothing thin goes missing and no
 edge is jagged. That reads the whole picture, so `zui.run` keeps what came out and copies it from the second redraw on,
 if `Image.id` isn't 0 (up to 8 MB; `draw.Smaller`). Change the `id` whenever the pixels change. With a `Canvas` of your
 own, give `replay` one: `.smaller = &smaller`.
@@ -274,7 +275,7 @@ pass `chrome.edges(&window)` instead of `.{}`. If you paint anything else there,
 
 **Scroll by whole device pixels.** Then every line moves by as many, and all of them can be moved.
 By 84.33 pixels, some lines move 84 and others 85, and those are drawn again. Round where the list
-is, not where each line is: `scale.snap(at) / scale.factor()`.
+is, not where each line is: `scale.onPixel(at)`.
 
 Folio, a page of text at 1920 × 1080 with 7 ms between scrolls (i5-12400F, ReleaseSafe,
 2026-12-23), from the wheel's turn to the finished pixels:

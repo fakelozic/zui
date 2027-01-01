@@ -6,6 +6,17 @@ After the preview v0.0.1 comes 0.5.0.
 
 ## 0.5.0-dev (unreleased)
 
+- **Words that were measured are remembered.** How wide a text is and where its lines end is asked several times for every picture, mostly for the same
+  words. A click costs half of what it did (405 to 193 thousand instructions), one changed label 219 to 113. A text of 12 bytes or more that was
+  never there before costs about 20 ns more, and a list with more different texts than are remembered (some hundred) up to 3 % more. It needs 16 KB
+  for the whole program.
+- **The engine by itself:** [the engine and the UI part](docs/concepts/engine.md) says what the two halves of zui are, where they meet, and what each
+  costs for a click or a scroll. `examples/poster` uses `draw` and `text` and nothing else. New: `tools/measure/halves.py`.
+- **Fixed:** a picture made for its box could be stretched by one pixel, and was blurry then: where the box isn't a whole number of the screen's pixels, such as
+  16 at 110 % or 17 at 125 %, in 20 to 50 of 100 places. `Ui.image` went round it; whoever drew with `List.image` or `Canvas.image` had it. Now the canvas puts it on whole pixels (`draw.Image.place`), and `Ui` has no rule of its own for it.
+- **`draw.png.of`** makes a PNG file of what a canvas shows. **Migration** — `draw.golden.toRgba` is `draw.png.toRgba`: it was among the helpers for tests, and apps
+  needed it. Followed by `png.encode`, both are now `draw.png.of`.
+- Every buffer of a window begins at a memory page of its own, so giving memory back leaves nothing of it behind.
 - **The first click after a resize is quick.** Where the compositor keeps the picture it shows (KWin), the first change after a new size painted
   the whole window again: 6.9 ms for full HD and 13 at 4K, now 0.1 and 0.2. The second picture is copied once nothing was drawn for a tenth
   of a second, in `Surface.check`.

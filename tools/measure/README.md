@@ -29,6 +29,18 @@ zig build measure -Doptimize=ReleaseSafe -- --help
 
 **Choose the mode first.** Detailed is the default for finding where time goes. Per-call clocks are expensive on short operations, particularly text measurement. Use the low-overhead mode to judge a change. It retains the outer workload timer, allocation accounting, process statistics and any Wayland feedback or GPU fence timing. Internal phase clocks and paint milestones disappear. Never subtract a fixed allowance for instrumentation. Never combine results across these two modes.
 
+## The engine and the UI part, each by itself
+
+```sh
+zig build measure-bin -Doptimize=ReleaseSafe -Dmeasure-detail=false -p .zig-cache/measure-now
+python3 tools/measure/halves.py .zig-cache/measure-now/bin/zui-measure --cases click,scroll --top 10
+```
+
+`halves.py` counts instructions with `perf` and looks up where they were spent: the UI part, the engine measuring words, the engine's drawing orders, or
+painting. Give it two programs to see before and after. Build without detail, or the clocks inside are counted too. `perf` throws samples away
+when they come too fast; the tool stops then instead of showing numbers that are too low. What came of it:
+[the engine and the UI part](../../docs/concepts/engine.md#what-each-half-costs).
+
 ## Reading a report
 
 - `summary.json` has schema version 1, build and machine metadata, failures and a dictionary of cases. Each case separates `first`, `steady` and `process`. Times end in `_us` and use microseconds. Divide by 1,000 for milliseconds. For example, look up `cases["partial@120"].steady.work_us.p95`. The `n` on each metric counts observations that actually exist. Missing means unavailable or inapplicable. A reported zero is an observation.

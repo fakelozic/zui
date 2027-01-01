@@ -6,6 +6,7 @@ import tempfile
 import unittest
 from types import SimpleNamespace
 
+import halves
 import report
 
 EXE = Path(sys.argv.pop(1)).resolve()
@@ -16,6 +17,24 @@ class Measurements(unittest.TestCase):
         self.assertEqual(report.stats(range(1, 101))["p95"], 95)
         self.assertEqual(report.stats([7])["p99"], 7)
         self.assertEqual(report.summarize([{}, {"x": 0}])["x"]["n"], 1)
+
+    def test_halves(self):
+        pen = ("text.pen.Pen.set", "/a/zui/src/text/pen.zig")
+        canvas = ("draw.canvas.Canvas.box", "/a/zui/src/draw/canvas.zig")
+        flex = ("ui.flex.extent", "/a/zui/src/ui/flex.zig")
+        std = ("mem.indexOf", "/a/lib/std/mem.zig")
+        # The innermost of zui decides; std counts for who called it.
+        for stack, kind in (
+            ([pen, flex], "engine: words measured"),
+            ([std, flex], "UI"),
+            ([pen, canvas, flex], "engine: painting"),
+            ([("draw.list.List.add", "/a/zui/src/draw/list.zig"), flex], "engine: orders"),
+            ([("surface.shm.Pool.take", "/a/zui/src/surface/shm.zig")], "window"),
+            ([("ui.testing.Harness.frame", "/a/zui/src/ui/testing.zig")], "the test"),
+            ([std], None),
+        ):
+            with self.subTest(stack=stack):
+                self.assertEqual(halves.kind_of(stack)[0], kind)
 
     def test_cpu(self):
         for scene in report.CPU:

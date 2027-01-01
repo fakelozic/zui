@@ -656,7 +656,7 @@ pub const Open = struct {
             if (item.kind == .line) {
                 // On whole pixels, so that all of them are as thick as the edge.
                 const s = ui.info.scale;
-                try list.box(.{ .x = r.x + 6, .y = s.snap(r.y + 2) / s.factor(), .w = r.w - 12, .h = s.line(1) / s.factor() }, .{ .fill = m.colors.border }, null);
+                try list.box(.{ .x = r.x + 6, .y = s.onPixel(r.y + 2), .w = r.w - 12, .h = s.line(1) / s.factor() }, .{ .fill = m.colors.border }, null);
                 continue;
             }
             if (l.lit == n) try list.box(if (l.sub == n) o.joined(level, r) else r, .{ .radius = @max(m.radius - m.pad, 0), .exponent = t.exponent, .fill = m.colors.hover }, null);

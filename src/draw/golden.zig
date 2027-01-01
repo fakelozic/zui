@@ -10,7 +10,6 @@
 const std = @import("std");
 const options = @import("draw_options");
 const canvas_mod = @import("canvas.zig");
-const color_mod = @import("color.zig");
 const png = @import("png.zig");
 
 /// How far a channel may differ from the golden.
@@ -22,31 +21,10 @@ pub const updating = options.update_goldens;
 /// Why a golden comparison failed.
 pub const Error = error{ GoldenMissing, GoldenDiffers, GoldenUnreadable } || std.mem.Allocator.Error;
 
-/// The canvas's pixels as straight RGBA bytes, top row first. The caller owns the result.
-pub fn toRgba(gpa: std.mem.Allocator, c: *const canvas_mod.Canvas) error{OutOfMemory}![]u8 {
-    const out = try gpa.alloc(u8, c.width * c.height * 4);
-    for (0..c.height) |y| for (0..c.width) |x| {
-        const v = c.pixels[y * c.stride + x];
-        const o = out[(y * c.width + x) * 4 ..][0..4];
-        if (c.format == .xrgb8888) {
-            o.* = .{ @truncate(v >> 16), @truncate(v >> 8), @truncate(v), 255 };
-            continue;
-        }
-        const p = color_mod.Premul.fromPixel(v);
-        o.* = .{ unpremultiply(p.r, p.a), unpremultiply(p.g, p.a), unpremultiply(p.b, p.a), p.a };
-    };
-    return out;
-}
-
-fn unpremultiply(v: u8, a: u8) u8 {
-    if (a == 0) return 0;
-    return @intCast(@min(255, (@as(u32, v) * 255 + a / 2) / a));
-}
-
 /// Compares `c` with tests/golden/`name`.png, or writes it when updating.
 pub fn expect(gpa: std.mem.Allocator, name: []const u8, c: *const canvas_mod.Canvas) Error!void {
     const io = std.testing.io;
-    const rgba = try toRgba(gpa, c);
+    const rgba = try png.toRgba(gpa, c);
     defer gpa.free(rgba);
     const w: u32 = @intCast(c.width);
     const h: u32 = @intCast(c.height);
@@ -97,10 +75,4 @@ fn keepActual(gpa: std.mem.Allocator, name: []const u8, w: u32, h: u32, rgba: []
     const cwd = std.Io.Dir.cwd();
     cwd.createDirPath(io, options.golden_actual_dir) catch return;
     cwd.writeFile(io, .{ .sub_path = path, .data = bytes }) catch return;
-}
-
-test "un-premultiplying keeps opaque pixels and clears transparent ones" {
-    try std.testing.expectEqual(@as(u8, 200), unpremultiply(200, 255));
-    try std.testing.expectEqual(@as(u8, 0), unpremultiply(0, 0));
-    try std.testing.expectEqual(@as(u8, 255), unpremultiply(128, 128));
 }

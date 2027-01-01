@@ -1,5 +1,5 @@
-//! PNG: a small encoder and decoder for 8-bit RGBA pictures, for golden-image tests and for looking
-//! at what the canvas drew. Not a general PNG reader.
+//! PNG: a small encoder and decoder for 8-bit RGBA pictures, for what the canvas drew: a file to keep or
+//! to look at, and the golden pictures of the tests. Not a general PNG reader.
 //!
 //! Started from tape's `gui/png.zig` (chunks, CRC, IHDR), which wrote stored (uncompressed) deflate
 //! blocks. This one compresses with std's flate and filters each row the way libpng's heuristic
@@ -7,6 +7,8 @@
 
 const std = @import("std");
 const flate = std.compress.flate;
+const canvas_mod = @import("canvas.zig");
+const color_mod = @import("color.zig");
 
 /// What can go wrong reading a PNG.
 pub const DecodeError = error{ NotPng, Unsupported, Corrupt, OutOfMemory };
@@ -25,6 +27,34 @@ pub const Picture = struct {
         p.* = undefined;
     }
 };
+
+/// What `c` shows, as the bytes of a PNG file. The caller owns them.
+pub fn of(gpa: std.mem.Allocator, c: *const canvas_mod.Canvas) error{OutOfMemory}![]u8 {
+    const rgba = try toRgba(gpa, c);
+    defer gpa.free(rgba);
+    return encode(gpa, @intCast(c.width), @intCast(c.height), rgba);
+}
+
+/// The canvas's pixels as straight RGBA bytes, top row first. The caller owns the result.
+pub fn toRgba(gpa: std.mem.Allocator, c: *const canvas_mod.Canvas) error{OutOfMemory}![]u8 {
+    const out = try gpa.alloc(u8, c.width * c.height * 4);
+    for (0..c.height) |y| for (0..c.width) |x| {
+        const v = c.pixels[y * c.stride + x];
+        const o = out[(y * c.width + x) * 4 ..][0..4];
+        if (c.format == .xrgb8888) {
+            o.* = .{ @truncate(v >> 16), @truncate(v >> 8), @truncate(v), 255 };
+            continue;
+        }
+        const p = color_mod.Premul.fromPixel(v);
+        o.* = .{ unpremultiply(p.r, p.a), unpremultiply(p.g, p.a), unpremultiply(p.b, p.a), p.a };
+    };
+    return out;
+}
+
+fn unpremultiply(v: u8, a: u8) u8 {
+    if (a == 0) return 0;
+    return @intCast(@min(255, (@as(u32, v) * 255 + a / 2) / a));
+}
 
 /// Encodes `w` × `h` straight-alpha RGBA bytes (top row first) as a PNG. The caller owns the result.
 pub fn encode(gpa: std.mem.Allocator, w: u32, h: u32, rgba: []const u8) error{OutOfMemory}![]u8 {
@@ -443,4 +473,10 @@ test "garbage is refused, not crashed on" {
     const gpa = std.testing.allocator;
     try std.testing.expectError(error.NotPng, decode(gpa, "hello"));
     try std.testing.expectError(error.Corrupt, decode(gpa, signature ++ "\x00\x00\x00\x0dIHDR"));
+}
+
+test "un-premultiplying keeps opaque pixels and clears transparent ones" {
+    try std.testing.expectEqual(@as(u8, 200), unpremultiply(200, 255));
+    try std.testing.expectEqual(@as(u8, 0), unpremultiply(0, 0));
+    try std.testing.expectEqual(@as(u8, 255), unpremultiply(128, 128));
 }
