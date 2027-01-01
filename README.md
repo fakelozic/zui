@@ -54,6 +54,7 @@ After `zig build examples`, run an example from `zig-out/bin/`.
 | [layout](examples/layout/main.zig) | Resize a settings window and watch [flexible regions](docs/concepts/layout.md) share space and wrap text. |
 | [controls](examples/controls/main.zig) | Toggle a setting and choose a panel position with the [keyboard or pointer](docs/concepts/controls.md). |
 | [list](examples/list/main.zig) | Scroll ten thousand lines with the [wheel, the touchpad or the bar](docs/concepts/scrolling.md). |
+| [files](examples/files/main.zig) | Click in a list while [new files come in above](docs/concepts/scrolling.md#rows-that-change-places). |
 | [form](examples/form/main.zig) | Type, pick words with the pointer, copy and paste in a [text field](docs/concepts/text-field.md). |
 | [menus](examples/menus/main.zig) | Open [menus and tips](docs/concepts/menus.md) that go past the edge of a small window. |
 | [names](examples/names/main.zig) | Chinese, Japanese and Korean beside the app's own font: [letters from other fonts](docs/concepts/text.md#letters-from-other-fonts). |

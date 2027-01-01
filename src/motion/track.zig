@@ -185,6 +185,14 @@ pub const Track = struct {
         t.begin(.still, .{ .value = place }, place, t.start, 0);
     }
 
+    /// Moves where it is and where it is heading by `distance`, and goes on as it was: what its values are counted from
+    /// has moved.
+    pub fn shift(t: *Track, distance: f64) Error!void {
+        if (!time.usable(t.from + distance) or !time.usable(t.target + distance)) return error.BadValue;
+        t.from += distance;
+        t.target += distance;
+    }
+
     /// Cancels the motion: it rests where it is at `at`.
     pub fn stop(t: *Track, at: u64) void {
         const start = t.notBefore(at);

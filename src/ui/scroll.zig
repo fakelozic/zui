@@ -43,7 +43,7 @@ const Ui = ui_mod.Ui;
 /// How far one direction of something is scrolled, and how it moves there. `.{}` is at the start.
 pub const Scroll = struct {
     /// What the window shows first, logical pixels from the start of the content, on a whole device pixel.
-    /// Read it after `Ui.scrollArea`, which works it out; change it with `by`, `to`, `jump` and `show`.
+    /// Read it after `Ui.scrollArea`, which works it out; change it with `by`, `to`, `jump`, `show` and `shift`.
     offset: f32 = 0,
     /// The same, exact also where `f32` can't count single pixels any more.
     exact: f64 = 0,
@@ -95,6 +95,12 @@ pub const Scroll = struct {
     pub fn show(s: *Scroll, top: f64, bottom: f64, room: f64, at: u64) void {
         const now = s.heading();
         if (top < now or bottom - top > room) s.to(top, at) else if (bottom > now + room) s.to(bottom - room, at);
+    }
+
+    /// Something `distance` high came in above what is in sight, or less than 0, went away there: what is in sight stays
+    /// where it is, also while it glides. At the very start nothing is above, so what came in comes into sight.
+    pub fn shift(s: *Scroll, distance: f64) void {
+        if (s.exact > 0) s.track.shift(distance) catch return;
     }
 
     /// Where it will come to rest: the end of a glide, or where it is.

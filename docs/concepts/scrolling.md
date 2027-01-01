@@ -65,6 +65,54 @@ past 16 million, and `top` stays exact.
 `offset` is always on a whole device pixel. So every row moves by the same, and `zui.run` moves the pixels it has
 instead of drawing them again ([Drawing](drawing.md#scrolling)).
 
+## Rows that change places
+
+A file comes in, the list is sorted anew, a row goes away. Two things can go wrong then. A press came while the old picture
+was on the screen, and the view works out its row from the new order: another file is opened. And the list jumps under
+the reader's eyes.
+
+<!-- snippet: examples/files/main.zig#files -->
+```zig
+fn rows(ui: *zui.Ui, s: *State, box: zui.draw.Rect) !void {
+    const all = row_height * @as(f32, @floatFromInt(s.len));
+    s.list.limit(all - box.h);
+    ui.scrollArea("files", box, .{ .down = &s.list });
+    const seen = s.list.rows(row_height, s.len, box.h);
+    const files = s.files[seen.first..seen.end];
+    try ui.list.pushClip(box);
+
+    // Each row is known by its file, never by its place: a press belongs to what was under it on the screen.
+    for (files, 0..) |f, i| {
+        ui.scope(f.id);
+        defer ui.end();
+        const row = ui.handle("row", .{ .y = box.y + seen.top + row_height * @as(f32, @floatFromInt(i)), .w = box.w, .h = row_height });
+        while (ui.dragged(row)) |d| if (d.phase == .grab) {
+            s.picked = f.id; // the file, not the row
+        };
+    }
+    for (files, 0..) |f, i| {
+        const y = box.y + seen.top + row_height * @as(f32, @floatFromInt(i));
+        try ui.list.element(f.id); // moved, it is only drawn again where it was and is
+        if (s.picked == f.id) try ui.list.box(.{ .x = 8, .y = y, .w = box.w - 28, .h = row_height }, .{ .radius = 6, .fill = ui.theme.track.fill }, null);
+        var buf: [32]u8 = undefined;
+        const words = std.fmt.bufPrint(&buf, "File {d}.txt", .{f.id}) catch unreachable; // 32 bytes hold it
+        _ = try zui.text.render.addText(&ui.list, ui.fonts, .{ .face = ui.faces.body, .size = 14 }, 16, y + 5, ui.theme.text, words, null);
+    }
+    try ui.list.popClip();
+    ui.scrollBar("bar", box, &s.list, all, .{});
+}
+```
+
+- **Know a row by what it shows**, never by its number: `ui.scope(file.id)` around it, and the same id for
+  what the app keeps as picked. A press is then given to the file that was under it on the screen. If that file is gone or out
+  of sight by the next picture, nothing happens.
+- **Say what came in above:** `list.shift(height)`, or less than 0 for what went away. The rows in sight don't move, also while
+  the list glides. At the very start it does nothing, so new files show there.
+- The [list example](../../examples/list/main.zig) works its row out from the pointer's place. That is only right because its
+  lines never change places.
+
+[The files example](../../examples/files/main.zig) is the whole app.
+
 ## From the keyboard and from code
 
 | Call | What it does |
@@ -73,6 +121,7 @@ instead of drawing them again ([Drawing](drawing.md#scrolling)).
 | `to(place, at)` | glides there: Home and End |
 | `show(top, bottom, room, at)` | the smallest glide that shows a row |
 | `jump(place)` | is there at once: another folder |
+| `shift(distance)` | goes on as it was, with so much more above |
 | `stop(at)` | stops where it is |
 
 `at` is when it happened: `ui.eventTime()`. With reduced motion a glide ends at once by itself.

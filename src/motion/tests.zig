@@ -873,3 +873,23 @@ test "let go at rest past an end, it springs back; within them it stays" {
         try testing.expectEqual(m.Next.rest, t.sample(ms(5000)).next);
     };
 }
+
+test "a track that is shifted goes on exactly as it was, only elsewhere" {
+    var tracks: [4]m.Track = undefined;
+    for (&tracks) |*t| t.* = try .init(10, .{ .tolerance = .pixels });
+    try tracks[1].to(200, ms(5));
+    try tracks[2].tween(200, ms(300), .ease_out, ms(5));
+    try tracks[3].fling(900, .{ .tau = ms(325) }, ms(5));
+    for (tracks) |before| {
+        var t = before;
+        try t.shift(-4096);
+        for ([_]u64{ 0, 5, 40, 150, 299, 305, 900, 5000 }) |at| {
+            const was = before.sample(ms(at));
+            const is = t.sample(ms(at));
+            try testing.expectApproxEqAbs(was.value - 4096, is.value, 1e-3);
+            try testing.expectEqual(was.velocity, is.velocity);
+            try testing.expectEqual(was.next, is.next);
+        }
+        try testing.expectEqual(error.BadValue, t.shift(std.math.nan(f64)));
+    }
+}

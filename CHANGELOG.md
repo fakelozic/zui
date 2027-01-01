@@ -5,6 +5,9 @@ Every change an app might notice, newest first. Breaking changes say how to migr
 
 ## 0.2.0-dev (unreleased)
 
+- `Scroll.shift` keeps what is in sight where it is when rows come in above, and `motion.Track.shift` moves a track with what it
+  is counted from. The `files` example shows a list whose rows change places, and how a click always gets the right one. See
+  docs/concepts/scrolling.md, "Rows that change places".
 - Arabic, Hebrew, Hindi and some 50 other scripts are written as they should be: letters join and change places, and Arabic and
   Hebrew run from right to left, with English words and numbers inside. Everything does it: labels, paragraphs, text
   fields with their caret and selection, `fit` and `wrap`. Apps need nothing but `fonts.others`. The system's HarfBuzz is opened when
