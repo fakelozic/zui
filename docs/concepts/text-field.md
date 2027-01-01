@@ -1,25 +1,25 @@
 # Text fields
 
-`Ui.textField` is one line people type in. It does what they expect of one on any Linux desktop: picking words with the
+`Ui.textField` is one line people type in, and [`Ui.textArea`](#several-lines) has several. It does what they expect of one on any Linux desktop: picking words with the
 pointer, the clipboard, undo, and long text that moves along. Your app keeps the words in a `TextField`.
 
 <!-- snippet: examples/form/main.zig#form -->
 ```zig
-/// What the app keeps: the two lines, and the city taken last.
+/// What the app keeps: the line, the note, and the city taken last.
 pub const State = struct {
     gpa: std.mem.Allocator,
     city: zui.ui.TextField = .{},
-    note: zui.ui.TextField = .{},
+    note: zui.ui.TextArea = .{},
     taken: ?[]const u8 = null,
 
-    /// Gives the lines' memory back.
+    /// Gives their memory back.
     pub fn deinit(s: *State) void {
         s.city.deinit(s.gpa);
         s.note.deinit(s.gpa);
     }
 };
 
-/// The two lines, and what the first one finds.
+/// The line, what it finds, and the note.
 pub fn view(ui: *zui.Ui, s: *State) void {
     ui.column(.{ .pad = 20, .gap = 10 });
     defer ui.end();
@@ -36,7 +36,7 @@ pub fn view(ui: *zui.Ui, s: *State) void {
     if (shown == 0) ui.label("No city like that", .{});
     if (city.pressed(.escape)) s.city.set(s.gpa, "");
 
-    _ = ui.textField("Note", &s.note, .{ .hint = "A note, as long as you like", .width = .grow });
+    _ = ui.textArea("Note", &s.note, .{ .hint = "A note, as long as you like", .width = .grow, .rows = 3, .most_rows = 6 });
     if (s.taken) |name| ui.label("Taken: {s}", .{name});
 }
 ```
@@ -108,6 +108,41 @@ _ = ui.textField("Name", &s.name, .{ .look = look });
 
 A `Look` with a transparent `fill` and no `edge` draws only the words, what is picked and the caret. With
 `ui.textFieldAt(name, rect, &s.name, options)` they go into a place of your own.
+
+## Several lines
+
+`Ui.textArea` is for a note, a message or a comment. Your app keeps the words in a `TextArea`, and a line ends with `\n`.
+
+```zig
+_ = ui.textArea("Note", &s.note, .{ .rows = 3, .most_rows = 8, .width = .grow });
+```
+
+It does all that a text field does, and:
+
+| With | It does |
+|---|---|
+| Enter | begins a new line; with Ctrl it is the app's |
+| Up and Down | go by lines as they are seen, and keep to their place across |
+| Page Up and Page Down | go by what is in sight |
+| Home and End | go to the ends of the line, with Ctrl to those of everything |
+| A third click | picks the line up to its break; a drag from it goes on by lines |
+| The wheel, the touchpad, the bar | look elsewhere; writing brings the caret back |
+
+Long lines go on below, broken between words, and nothing is added to the words for it. What is pasted keeps its lines; a tab in it
+becomes four blanks. Tab goes on to the next control, as everywhere.
+
+| Option | |
+|---|---|
+| `rows` | how many lines it has room for: 4 |
+| `most_rows` | it grows up to so many as more is written, and scrolls beyond |
+| `height` | `.grow` fills what is left of a page, in a `flex` |
+| `enter` | `.app` for a chat: Enter sends (`entered()`), and with Shift it begins a new line |
+
+`hint`, `autofocus`, `enabled`, `width`, `style`, `pad`, `look` and `key` are those of a text field. `textAreaAt` puts it into a place of
+your own.
+
+**It isn't an editor.** All is in one style, there are no line numbers, and 64 KB is the most that can be written. An editor draws
+its own text.
 
 ## Passwords
 
@@ -182,7 +217,7 @@ the letters are in it, for a click.
 <!-- snippet: examples/form/main.zig#form-test -->
 ```zig
 var h: Harness = undefined;
-try h.init(testing.allocator, .{ .size = .{ 360, 280 } });
+try h.init(testing.allocator, .{ .size = .{ 360, 380 } });
 defer h.deinit();
 var s: State = .{ .gpa = testing.allocator };
 defer s.deinit();

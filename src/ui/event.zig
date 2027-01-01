@@ -41,6 +41,10 @@ pub const Key = enum {
     home,
     /// See `left`.
     end,
+    /// Page Up and Page Down: a text target goes by what is in sight.
+    page_up,
+    /// See `page_up`.
+    page_down,
     /// Ctrl+A, whatever the layout: a text target selects everything. This and the ones below are what the
     /// person means and not a key of the keyboard; the platform knows which keys say it.
     select_all,

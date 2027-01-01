@@ -373,6 +373,7 @@ into memory: only the pages of the emoji that were drawn count.
 | width of a string | `text.measure(&fonts, style, words)` |
 | the part that fits a width, followed by "…" when cut, and its width | `text.fit(&fonts, style, words, max)` |
 | lines that fit a width (the last one holds the rest) | `text.wrap(&fonts, style, words, max, lines)` |
+| the same breaks with no blank left out, for words that are being written | `text.Breaks` |
 | add a run to a draw list | `text.addText(&list, &fonts, style, x, top, color, words, max_width)` |
 | draw a line now, on a canvas | `renderer.drawText(&canvas, style, x, top, color, words, max_width)` |
 

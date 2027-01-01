@@ -5,7 +5,7 @@
 //! - `Event`: what a platform tells it: pointer, keys, window focus (event.zig).
 //! - `Theme`: colours, sizes, text styles and motion, dark and light (theme.zig).
 //! - Widgets: `heading`, `label`, `paragraph`, `button` (button.zig), `toggle` (toggle.zig),
-//!   `segmented` and `tabs` (segmented.zig), `slider` (slider.zig), `progressBar` (progress.zig) and `textField` (text_field.zig); containers `column`, `row`, and `scope` for ids in loops.
+//!   `segmented` and `tabs` (segmented.zig), `slider` (slider.zig), `progressBar` (progress.zig) `textField` (text_field.zig) and `textArea`, which has several lines (text_area.zig); containers `column`, `row`, and `scope` for ids in loops.
 //! - Flexible layout: `Ui.flex` opens a region whose boxes are sized together when it ends
 //!   (`Flex`, `Size`), with wrapped paragraphs and `Ui.custom` for the app's own drawing in the
 //!   box it gets (`Leaf`, `Area`). See docs/concepts/layout.md.
@@ -59,6 +59,8 @@ pub const slider = @import("slider.zig");
 pub const progress = @import("progress.zig");
 /// The text field.
 pub const text_field = @import("text_field.zig");
+/// The text field with several lines.
+pub const text_area = @import("text_area.zig");
 /// Menus and tips.
 pub const menu = @import("menu.zig");
 /// Scrolling with the wheel, the touchpad and a bar.
@@ -156,6 +158,10 @@ pub const SliderOptions = slider.Options;
 pub const TextField = text_field.TextField;
 /// How a text field is made.
 pub const TextFieldOptions = text_field.Options;
+/// The lines people type in, as the app keeps them (`Ui.textArea`).
+pub const TextArea = text_area.TextArea;
+/// How a text field with several lines is made.
+pub const TextAreaOptions = text_area.Options;
 /// Makes a text field one for a password (`TextFieldOptions.secret`).
 pub const Secret = text_field.Secret;
 /// How far one direction of something is scrolled (`Ui.scrollArea`).
@@ -185,6 +191,7 @@ test {
     _ = @import("progress_test.zig");
     _ = @import("scroll_test.zig");
     _ = @import("text_field_test.zig");
+    _ = @import("text_area_test.zig");
     _ = @import("menu_test.zig");
     _ = window_buttons;
 }

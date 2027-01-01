@@ -729,6 +729,8 @@ fn editKey(k: *const input.KeyEvent) ?ui.event.Key {
         sym.down, 0xff99 => .down,
         sym.home, 0xff95 => .home,
         sym.end, 0xff9c => .end,
+        sym.page_up, 0xff9a => .page_up,
+        sym.page_down, 0xff9b => .page_down,
         else => null,
     };
     return switch (k.key) {
@@ -740,6 +742,8 @@ fn editKey(k: *const input.KeyEvent) ?ui.event.Key {
         .down => .down,
         .home => .home,
         .end => .end,
+        .page_up => .page_up,
+        .page_down => .page_down,
         else => null,
     };
 }

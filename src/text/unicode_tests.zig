@@ -358,6 +358,19 @@ fn expectWrap(fonts: *const Fonts, style: Style, words: []const u8, max: f32, co
         try testing.expectEqual(x.ptr, y.ptr);
         try testing.expectEqual(x.len, y.len);
     }
+    // `Breaks` has the same lines and leaves no byte out. Blanks at the very start it keeps, and then they take room.
+    const same = words.len > 0 and words[0] != ' ' and b < count;
+    var it: layout.Breaks = .{ .fonts = fonts, .style = style, .words = words, .most = max };
+    var at: usize = 0;
+    var i: usize = 0;
+    while (it.next()) |piece| : (i += 1) {
+        try testing.expectEqual(at, piece[0]);
+        try testing.expect(piece[1] > at or words.len == 0);
+        at = piece[1];
+        if (same and i < b) try testing.expectEqualStrings(std.mem.trimEnd(u8, got[i], " "), std.mem.trimEnd(u8, words[piece[0]..piece[1]], " "));
+    }
+    try testing.expectEqual(words.len, at);
+    if (same) try testing.expectEqual(b, i);
 }
 
 /// `fit` keeps the most whole characters that fit, up to the first that doesn't, and says how wide

@@ -227,7 +227,7 @@ pub const Clip = struct {
     /// A field has picked words to hand on when Shift goes up.
     later: bool = false,
     /// Where it went down, until that field has its turn.
-    press: ?struct { of: Id, x: f32 } = null,
+    press: ?struct { of: Id, at: [2]f32 } = null,
     /// Who asked to paste.
     field: Id = 0,
     words: std.ArrayList(u8) = .empty,
@@ -281,7 +281,8 @@ pub const Clip = struct {
         c.arrived = false;
     }
 
-    fn copy(c: *Clip, gpa: std.mem.Allocator, words: []const u8, as: @FieldType(Clip, "wants")) bool {
+    /// Puts `words` there for the platform to take: what a field wants.
+    pub fn copy(c: *Clip, gpa: std.mem.Allocator, words: []const u8, as: @FieldType(Clip, "wants")) bool {
         c.words.clearRetainingCapacity();
         c.words.appendSlice(gpa, words) catch return false;
         c.wants = as;
@@ -295,8 +296,9 @@ pub const double_ns: u64 = 400 * std.time.ns_per_ms;
 pub const double_px: f32 = 5;
 /// How fast the text comes along with a pointer held beyond an end: logical pixels a second for each one it is
 /// beyond, and the least.
-const pull: f32 = 10;
-const pull_least: f32 = 60;
+pub const pull: f32 = 10;
+/// See `pull`.
+pub const pull_least: f32 = 60;
 
 /// The words are painted under the widget's paint key mixed with this.
 const words_domain: u64 = 0x7465_7874_0000_0001;
@@ -314,7 +316,8 @@ pub fn edit(f: *text.Field, gpa: std.mem.Allocator, k: event.KeyEvent) bool {
     return editLine(f, gpa, k, text.direction(f.text()) == .rtl);
 }
 
-fn editLine(f: *text.Field, gpa: std.mem.Allocator, k: event.KeyEvent, turned: bool) bool {
+/// `edit` for a line that is known to run from the right, or not.
+pub fn editLine(f: *text.Field, gpa: std.mem.Allocator, k: event.KeyEvent, turned: bool) bool {
     if (!k.down or k.mods.alt or k.mods.super) return false;
     const step: text.field.Step = if (k.mods.ctrl) .word else .letter;
     // Where the line runs from the right (`turned`), as Arabic does, what comes next is on the left.
@@ -473,8 +476,8 @@ fn act(ui: *Ui, name: []const u8, f: *TextField, options: *const Options) Said {
         },
     };
     line.hand(options);
-    if (ui.middlePress(id)) |x| {
-        f.press = .{ .x = x };
+    if (ui.middlePress(id)) |at_| {
+        f.press = .{ .x = at_[0] };
         f.field.place(line.near(), false);
         ui.clip.wants = .paste_picked;
         ui.clip.field = id;
@@ -670,7 +673,7 @@ const Line = struct {
 };
 
 /// Logical pixels: one device pixel on a usual screen, two on a sharp one.
-const caret_width: f32 = 1;
+pub const caret_width: f32 = 1;
 
 /// Draws it in its place: from here on input finds it there.
 fn paint(f: *TextField, ui: *Ui, area: ui_mod.Area) void {
@@ -810,6 +813,6 @@ fn paintEnd(list: *draw.List, ui: *const Ui, p: *const Plan, r: draw.Rect, lit: 
 }
 
 /// The nearest place between two device pixels.
-fn sharp(scale: draw.Scale, v: f32) f32 {
+pub fn sharp(scale: draw.Scale, v: f32) f32 {
     return scale.fromDevice(@intFromFloat(@round(scale.device(v))));
 }

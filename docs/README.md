@@ -45,7 +45,7 @@ The [changelog](../CHANGELOG.md) lists API changes and migration steps.
 | [Open and save](concepts/open-and-save.md) | The desktop's own window for choosing files and where to save |
 | [A settings page](concepts/settings-page.md) | Rows with a name, a note and a control, wide and narrow; dropdowns |
 | [Icons](concepts/icons.md) | Small symbols, app icons and the desktop's icon theme, sharp at every size |
-| [Text fields](concepts/text-field.md) | A line people type in: picking with the pointer, the clipboard, undo, long text |
+| [Text fields](concepts/text-field.md) | A line people type in, or several: picking with the pointer, the clipboard, undo, long text |
 | [Scrolling](concepts/scrolling.md) | A list or page scrolled by the wheel, the touchpad and a bar, and long lists |
 | [Menus and tips](concepts/menus.md) | Menus in windows of their own, menus in menus, the right button, tips, what they cost |
 | [Motion](concepts/motion.md) | Springs that turn round, flings, sequences, transforms, the event's time, reduced motion, replaying one instant, debugging, what it costs |

@@ -1,5 +1,5 @@
-//! form: two lines to type in. The first looks for a city as you type: Enter takes the first one found, Escape
-//! empties the line. The second is for a note as long as you like. Try a double click on a word, a drag beyond the
+//! form: a line and a note to type in. The line looks for a city as you type: Enter takes the first one found, Escape
+//! empties it. The note has several lines, and gets higher as you write. Try a double click on a word, a drag beyond the
 //! edge, Shift with a click, and copy and paste with another window.
 //!
 //! `zig build examples` builds it into zig-out/bin/form; run it inside a Wayland session (`ZUI_THEME=light`
@@ -14,21 +14,21 @@ pub const std_options: std.Options = .{ .signal_stack_size = zui.os.signal_stack
 const cities = [_][]const u8{ "Berlin", "Bergen", "Buenos Aires", "Kolkata", "Lagos", "Lisbon", "New Delhi", "New York", "Osaka", "Oslo", "São Paulo", "Zürich" };
 
 // snippet: form
-/// What the app keeps: the two lines, and the city taken last.
+/// What the app keeps: the line, the note, and the city taken last.
 pub const State = struct {
     gpa: std.mem.Allocator,
     city: zui.ui.TextField = .{},
-    note: zui.ui.TextField = .{},
+    note: zui.ui.TextArea = .{},
     taken: ?[]const u8 = null,
 
-    /// Gives the lines' memory back.
+    /// Gives their memory back.
     pub fn deinit(s: *State) void {
         s.city.deinit(s.gpa);
         s.note.deinit(s.gpa);
     }
 };
 
-/// The two lines, and what the first one finds.
+/// The line, what it finds, and the note.
 pub fn view(ui: *zui.Ui, s: *State) void {
     ui.column(.{ .pad = 20, .gap = 10 });
     defer ui.end();
@@ -45,7 +45,7 @@ pub fn view(ui: *zui.Ui, s: *State) void {
     if (shown == 0) ui.label("No city like that", .{});
     if (city.pressed(.escape)) s.city.set(s.gpa, "");
 
-    _ = ui.textField("Note", &s.note, .{ .hint = "A note, as long as you like", .width = .grow });
+    _ = ui.textArea("Note", &s.note, .{ .hint = "A note, as long as you like", .width = .grow, .rows = 3, .most_rows = 6 });
     if (s.taken) |name| ui.label("Taken: {s}", .{name});
 }
 // end-snippet
@@ -57,7 +57,7 @@ pub fn main(init: std.process.Init) !void {
     try zui.run(init, State, &state, .{
         .app_id = "io.github.fakelozic.form",
         .title = "Form",
-        .size = .{ 360, 280 },
+        .size = .{ 360, 380 },
         .view = view,
         .text = true, // typing and the clipboard
     });
@@ -69,7 +69,7 @@ const Harness = zui.ui.testing.Harness;
 test "typing finds a city, Enter takes it, and a copy goes into the note" {
     // snippet: form-test
     var h: Harness = undefined;
-    try h.init(testing.allocator, .{ .size = .{ 360, 280 } });
+    try h.init(testing.allocator, .{ .size = .{ 360, 380 } });
     defer h.deinit();
     var s: State = .{ .gpa = testing.allocator };
     defer s.deinit();
@@ -98,12 +98,13 @@ test "typing finds a city, Enter takes it, and a copy goes into the note" {
 test "the form in both themes" {
     for ([_]zui.ui.Theme{ .dark, .light }, [_][]const u8{ "example-form-dark-1x", "example-form-light-1x" }) |theme, name| {
         var h: Harness = undefined;
-        try h.init(testing.allocator, .{ .size = .{ 360, 280 }, .theme = theme, .motion = false });
+        try h.init(testing.allocator, .{ .size = .{ 360, 380 }, .theme = theme, .motion = false });
         defer h.deinit();
         var s: State = .{ .gpa = testing.allocator, .taken = "Oslo" };
         defer s.deinit();
         _ = try h.settle(view, &s);
         _ = h.typeText("os");
+        s.note.set(testing.allocator, "Ask when the last boat goes, and whether it takes bicycles.\nBring the map.");
         _ = try h.settle(view, &s);
         try h.expectGolden(name);
     }

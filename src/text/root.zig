@@ -100,6 +100,8 @@ pub const Ink = layout.Ink;
 pub const fit = layout.fit;
 /// Breaks a string into lines.
 pub const wrap = layout.wrap;
+/// The same breaks with every byte kept, for text that is being written.
+pub const Breaks = layout.Breaks;
 /// Adds a line of text to a draw list.
 pub const addText = render.addText;
 /// The "…" character.

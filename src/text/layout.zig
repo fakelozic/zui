@@ -852,64 +852,94 @@ pub fn wrap(fonts: *const Fonts, style: Style, words: []const u8, max: f32, line
             n += 1;
             break;
         }
-        var pen: Pen = .init(fonts, style, rest);
-        // The last word break that fits, and the last cluster end before the first that doesn't.
-        var end: usize = 0;
-        var cut: usize = 0;
-        var cut_done = false;
-        var whole = true;
-        var cluster_end = clusterEnd(rest, 0);
-        // Where the cluster under way starts.
-        var began: usize = 0;
-        while (pen.next()) |placed| {
-            const at = placed.char.end;
-            const over = pen.x > most;
-            if (over) {
-                if (grows == null) grows = neverShrinks(fonts, style, rest);
-                // Nothing from here on fits: no need to look for the end of the word.
-                if (grows.?) {
-                    whole = false;
-                    break;
-                }
-            }
-            if (at < cluster_end) continue;
-            cluster_end = clusterEnd(rest, at);
-            const start = began;
-            began = at;
-            if (over) cut_done = true else if (!cut_done) cut = at;
-            if (at == rest.len or (rest[at] == ' ' and cluster_end == at + 1) or @max(rest[start], rest[at]) >= 0xe2 and breaksAt(rest, start, at)) {
-                if (over) {
-                    whole = false;
-                    break;
-                }
-                end = at;
-            }
-        }
-        if (!whole and !grows.?) {
-            while (pen.next()) |_| {}
-            whole = pen.x <= most;
-        }
-        if (whole) {
+        const end = lineEnd(fonts, style, rest, most, &grows) orelse {
             lines[n] = rest;
             n += 1;
             break;
-        }
-        // One long word: as many characters as fit, and at least one.
-        if (end == 0) {
-            end = if (cut > 0) cut else clusterEnd(rest, 0);
-            // See `fit`.
-            if (pen.word_end != 0) while (measure(fonts, style, rest[0..end]) > most) {
-                const before = clusterBefore(rest, end);
-                if (before == 0) break;
-                end = before;
-            };
-        }
+        };
         lines[n] = trimEnd(rest[0..end]);
         n += 1;
         rest = trimStart(rest[end..]);
     }
     return n;
 }
+
+/// Where the first line of `rest` ends, before the blanks there; null when all of it fits. `grows` is `neverShrinks` once it was asked.
+fn lineEnd(fonts: *const Fonts, style: Style, rest: []const u8, most: f32, grows: *?bool) ?usize {
+    var pen: Pen = .init(fonts, style, rest);
+    // The last word break that fits, and the last cluster end before the first that doesn't.
+    var end: usize = 0;
+    var cut: usize = 0;
+    var cut_done = false;
+    var whole = true;
+    var cluster_end = clusterEnd(rest, 0);
+    // Where the cluster under way starts.
+    var began: usize = 0;
+    while (pen.next()) |placed| {
+        const at = placed.char.end;
+        const over = pen.x > most;
+        if (over) {
+            if (grows.* == null) grows.* = neverShrinks(fonts, style, rest);
+            // Nothing from here on fits: no need to look for the end of the word.
+            if (grows.*.?) {
+                whole = false;
+                break;
+            }
+        }
+        if (at < cluster_end) continue;
+        cluster_end = clusterEnd(rest, at);
+        const start = began;
+        began = at;
+        if (over) cut_done = true else if (!cut_done) cut = at;
+        if (at == rest.len or (rest[at] == ' ' and cluster_end == at + 1) or @max(rest[start], rest[at]) >= 0xe2 and breaksAt(rest, start, at)) {
+            if (over) {
+                whole = false;
+                break;
+            }
+            end = at;
+        }
+    }
+    if (!whole and !grows.*.?) {
+        while (pen.next()) |_| {}
+        whole = pen.x <= most;
+    }
+    if (whole) return null;
+    // One long word: as many characters as fit, and at least one.
+    if (end == 0) {
+        end = if (cut > 0) cut else clusterEnd(rest, 0);
+        // See `fit`.
+        if (pen.word_end != 0) while (measure(fonts, style, rest[0..end]) > most) {
+            const before = clusterBefore(rest, end);
+            if (before == 0) break;
+            end = before;
+        };
+    }
+    return end;
+}
+
+/// Where `wrap` breaks one line of text, with every byte of it in one of the pieces: for text that is being written. The blanks at a
+/// break belong to the piece before it, where they may stick out; those at the start stay. Without words there is one empty piece.
+pub const Breaks = struct {
+    fonts: *const Fonts,
+    style: Style,
+    words: []const u8,
+    /// How wide a piece may be, logical pixels.
+    most: f32,
+    at: usize = 0,
+    grows: ?bool = null,
+    done: bool = false,
+
+    /// The next piece, from and to, or null after the last.
+    pub fn next(b: *Breaks) ?[2]usize {
+        if (b.done) return null;
+        const start = b.at;
+        const rest = b.words[start..];
+        const end = lineEnd(b.fonts, b.style, rest, if (std.math.isNan(b.most)) 0 else b.most, &b.grows) orelse rest.len;
+        b.at = b.words.len - trimStart(rest[end..]).len;
+        b.done = b.at == b.words.len;
+        return .{ start, b.at };
+    }
+};
 
 /// Whether a line may end at `at`, after the cluster that starts at `start`, where there is no space. Never where
 /// both sides start with a byte below 0xe2, which all that `unicode.mayBreak` looks for is above.

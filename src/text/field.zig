@@ -1,4 +1,4 @@
-//! One line of text being typed: the words, the caret and what is selected.
+//! Text being typed, one line or several: the words, the caret and what is selected.
 //!
 //! No keys, no fonts and no drawing in it, so it works with any window and any look. A key's meaning
 //! comes from `zui.runner.fieldKey`; the app draws `text()` with a caret at `caret` and a mark behind
@@ -24,7 +24,7 @@ pub const Step = enum {
     letter,
     /// To the next word's edge.
     word,
-    /// To the end of the line.
+    /// To the end of it all.
     all,
 };
 
@@ -45,9 +45,20 @@ pub const Field = struct {
     typing: bool = false,
     /// It is a password (`hide`).
     secret: bool = false,
+    /// It may have several lines: what is pasted keeps its line breaks, as "\n". Say so before the first words.
+    lines: bool = false,
+    /// So many bytes at the start and at the end are as they were when somebody last set this, for who keeps something worked out
+    /// from the words.
+    kept: [2]usize = .{ 0, 0 },
 
-    /// The most bytes typing and pasting make it. `set` takes what it is given.
+    /// The most bytes typing and pasting make one line. `set` takes what it is given.
     pub const most = 1000;
+    /// The most they make of one with several lines: some thirty pages.
+    pub const most_lines = 64 << 10;
+
+    fn limit(f: *const Field) usize {
+        return if (f.lines) most_lines else most;
+    }
 
     /// Gives its memory back.
     pub fn deinit(f: *Field, gpa: std.mem.Allocator) void {
@@ -68,7 +79,7 @@ pub const Field = struct {
         f.words.deinit(gpa);
         f.words = words;
         for ([_]*History{ &f.past, &f.undone }) |h| {
-            for (h.items[0..h.len]) |w| std.crypto.secureZero(u8, w.words);
+            for (h.items.items) |w| std.crypto.secureZero(u8, w.words);
             h.clear(gpa);
         }
         f.secret = true;
@@ -104,6 +115,7 @@ pub const Field = struct {
         f.words.appendSlice(f.memory(gpa), words) catch {};
         f.wipe();
         f.changes +%= 1;
+        f.kept = .{ 0, 0 };
         f.mark = 0;
         f.caret = f.whole(pick);
     }
@@ -126,7 +138,7 @@ pub const Field = struct {
     }
 
     /// Puts `s` in place of what is selected. Nothing happens when it isn't UTF-8 or would make the
-    /// line longer both than `most` and than it is.
+    /// line longer both than `most` (`most_lines`) and than it is.
     pub fn put(f: *Field, gpa: std.mem.Allocator, s: []const u8) void {
         f.replace(gpa, f.range(), s);
     }
@@ -140,31 +152,41 @@ pub const Field = struct {
             return f.replace(gpa, r, copy);
         }
         const len = f.words.items.len - (r[1] - r[0]) + s.len;
-        if (!std.unicode.utf8ValidateSlice(s) or len > @max(most, f.words.items.len)) return;
+        if (!std.unicode.utf8ValidateSlice(s) or len > @max(f.limit(), f.words.items.len)) return;
         if (s.len == 0 and r[0] == r[1]) return;
         // Letters typed one after the other are undone together, word by word.
-        const letter = r[0] == r[1] and s.len > 0 and s.len <= 4 and s[0] != ' ';
+        const letter = r[0] == r[1] and s.len > 0 and s.len <= 4 and s[0] != ' ' and s[0] != '\n';
         // Room first: without it nothing changes, and there is nothing to undo.
         f.words.ensureTotalCapacity(f.memory(gpa), len) catch return;
-        if (!(letter and f.typing) and !f.secret) f.past.add(gpa, f);
+        if (!f.secret) {
+            if (letter and f.typing) f.past.more(s.len) else _ = f.past.add(gpa, .{ .at = r[0], .len = s.len, .words = f.words.items[r[0]..r[1]], .caret = f.caret, .mark = f.mark });
+        }
         f.undone.clear(gpa);
-        f.words.replaceRangeAssumeCapacity(r[0], r[1] - r[0], s);
-        f.wipe();
-        f.changes +%= 1;
+        f.splice(r, s);
         f.caret = r[0] + s.len;
         f.mark = f.caret;
         f.typing = letter;
     }
 
+    /// The one place where the words change. There is room.
+    fn splice(f: *Field, r: [2]usize, s: []const u8) void {
+        f.words.replaceRangeAssumeCapacity(r[0], r[1] - r[0], s);
+        f.wipe();
+        f.changes +%= 1;
+        f.kept = .{ @min(f.kept[0], r[0]), @min(f.kept[1], f.words.items.len - r[0] - s.len) };
+    }
+
     /// Puts in what was copied somewhere, as one line: the end of a line becomes a space, and what
-    /// isn't a letter is left out. As much of it as fits.
+    /// isn't a letter is left out. With `lines` the line breaks stay, and a tab is four spaces. As much of it as fits.
     pub fn paste(f: *Field, gpa: std.mem.Allocator, s: []const u8) void {
         const r = f.range();
-        const room = most -| (f.words.items.len - (r[1] - r[0]));
-        var buf: [most]u8 = undefined;
-        defer if (f.secret) std.crypto.secureZero(u8, &buf);
+        const room = f.limit() -| (f.words.items.len - (r[1] - r[0]));
+        var small: [most]u8 = undefined;
+        const buf = if (f.lines) gpa.alloc(u8, @min(room, 4 * s.len)) catch return else &small;
+        defer if (f.lines) gpa.free(buf);
+        defer if (f.secret) std.crypto.secureZero(u8, buf);
         var n: usize = 0;
-        const t = std.mem.trimEnd(u8, s, "\r\n");
+        const t = if (f.lines) s else std.mem.trimEnd(u8, s, "\r\n");
         var i: usize = 0;
         while (i < t.len) {
             const len = std.unicode.utf8ByteSequenceLength(t[i]) catch 1;
@@ -175,7 +197,8 @@ pub const Field = struct {
             }
             i += one.len;
             if (one[0] == '\n' and i > 1 and t[i - 2] == '\r') continue;
-            const letter = switch (std.unicode.utf8Decode(one) catch unreachable) {
+            const code = std.unicode.utf8Decode(one) catch unreachable;
+            const letter = if (f.lines and code == '\t') "    " else if (f.lines and isBreak(code)) "\n" else switch (code) {
                 0...0x1f, 0x7f...0x9f, 0x2028, 0x2029 => " ",
                 else => one,
             };
@@ -240,9 +263,10 @@ pub const Field = struct {
         const Kind = enum { word, blank, sign };
         const s = f.words.items;
         if (f.secret) return if (at < s.len) .{ 0, s.len } else .{ s.len, s.len };
-        var it: Letters = .{ .s = s };
-        var start: usize = 0;
-        var first: usize = 0;
+        const from_here = lineStart(s, @min(at, s.len));
+        var it: Letters = .from(s, from_here);
+        var start: usize = from_here;
+        var first: usize = from_here;
         var kind: Kind = .sign;
         var found = false;
         while (it.next()) |end| : (start = end) {
@@ -274,17 +298,15 @@ pub const Field = struct {
     }
 
     fn swap(f: *Field, gpa: std.mem.Allocator, out: *History, in: *History) bool {
-        if (out.len == 0) return false;
-        const was = &out.items[out.len - 1];
-        f.words.ensureTotalCapacity(gpa, was.words.len) catch return false;
-        in.add(gpa, f);
-        out.len -= 1;
-        f.words.clearRetainingCapacity();
-        f.words.appendSliceAssumeCapacity(was.words);
-        f.changes +%= 1;
+        const was = out.last() orelse return false;
+        const now = f.words.items[was.at..][0..was.len];
+        f.words.ensureTotalCapacity(gpa, f.words.items.len - was.len + was.words.len) catch return false;
+        if (!in.add(gpa, .{ .at = was.at, .len = was.words.len, .words = now, .caret = f.caret, .mark = f.mark })) return false;
+        out.drop();
+        defer gpa.free(was.words);
+        f.splice(.{ was.at, was.at + was.len }, was.words);
         f.caret = was.caret;
         f.mark = was.mark;
-        gpa.free(was.words);
         f.typing = false;
         return true;
     }
@@ -297,9 +319,13 @@ pub const Field = struct {
             .all => return if (way == .back) 0 else s.len,
             .word => {
                 // Back to the start of the last word that starts before the caret, on to the end of
-                // the first one that ends after it.
-                var it: Chars = .{ .bytes = s };
-                var start: usize = 0;
+                // the first one that ends after it. From the line it is in; with no word there, from one before.
+                var line = lineStart(s, f.caret);
+                if (way == .back) while (line > 0 and !hasWord(s[line..f.caret])) {
+                    line = lineStart(s, line - 1);
+                };
+                var it: Chars = .{ .bytes = s, .at = line };
+                var start: usize = line;
                 var in = false;
                 i = while (it.next()) |c| {
                     if (way == .back and c.start >= f.caret) break start;
@@ -315,8 +341,14 @@ pub const Field = struct {
                 } else if (way == .back) start else s.len;
             },
             .letter => {
-                var it: Letters = .{ .s = s };
-                var last: usize = 0;
+                // The line it is in, and the break before that.
+                var last = lineStart(s, i);
+                if (way == .back and last == i) {
+                    if (i == 0) return 0;
+                    last = if (i > 1 and s[i - 2] == '\r') i - 2 else i - 1;
+                    return last;
+                }
+                var it: Letters = .from(s, last);
                 while (it.next()) |end| : (last = end) {
                     if (way == .back and end >= i) return last;
                     if (way == .on and end > i) return end;
@@ -333,14 +365,39 @@ pub const Field = struct {
         return s.len;
     }
 
+    /// Whether a word starts in it.
+    fn hasWord(s: []const u8) bool {
+        var it: Chars = .{ .bytes = s };
+        while (it.next()) |c| switch (Class.of(c.code)) {
+            .mark, .sign => {},
+            else => return true,
+        };
+        return false;
+    }
+
     /// `at`, or the start of the letter it is inside of.
     fn whole(f: *const Field, at: usize) usize {
-        var it: Letters = .{ .s = f.words.items };
-        var last: usize = 0;
+        const s = f.words.items;
+        var last = lineStart(s, @min(at, s.len));
+        var it: Letters = .from(s, last);
         while (it.next()) |end| : (last = end) if (end > at) return last;
         return last;
     }
 };
+
+/// Where the line starts that the byte `at` is in, or the caret before it: after the last "\n" before. No letter goes over one,
+/// so what is looked for letter by letter can begin there.
+pub fn lineStart(s: []const u8, at: usize) usize {
+    return if (std.mem.findScalarLast(u8, s[0..at], '\n')) |n| n + 1 else 0;
+}
+
+/// What ends a line, in any program: "\r" alone, and Unicode's own.
+fn isBreak(code: u21) bool {
+    return switch (code) {
+        '\n', '\r', 0x85, 0x2028, 0x2029 => true,
+        else => false,
+    };
+}
 
 /// Where each letter ends, one after the other. A byte that isn't UTF-8 (`set` takes any file's name)
 /// is a letter, as it is where text is drawn.
@@ -349,6 +406,14 @@ pub const Letters = struct {
     s: []const u8,
     at: usize = 0,
     breaker: Breaker = .{},
+
+    /// Those from the start of a line on (`lineStart`).
+    pub fn from(s: []const u8, start: usize) Letters {
+        var it: Letters = .{ .s = s, .at = start };
+        // It begins with the end of what is before.
+        if (start > 0 and start < s.len) _ = it.next();
+        return it;
+    }
 
     /// Where the next letter ends, in bytes; null after the last.
     pub fn next(it: *Letters) ?usize {
@@ -364,28 +429,62 @@ pub const Letters = struct {
     }
 };
 
-/// Earlier states of a field, the oldest dropped first.
+/// What changed, step by step, to go back. The oldest is dropped first.
 const History = struct {
-    const Was = struct { words: []u8, caret: usize, mark: usize };
+    /// Where there were other words: `len` bytes there are to be `words` again, with the caret and the mark where they were.
+    const Was = struct { at: usize, len: usize, words: []u8, caret: usize, mark: usize };
 
-    items: [32]Was = undefined,
-    len: usize = 0,
+    items: std.ArrayList(Was) = .empty,
+    /// What all the words in it need.
+    bytes: usize = 0,
 
-    fn add(h: *History, gpa: std.mem.Allocator, f: *const Field) void {
-        // Without memory this change can't be undone. Typing goes on.
-        const words = gpa.dupe(u8, f.words.items) catch return;
-        if (h.len == h.items.len) {
-            gpa.free(h.items[0].words);
-            std.mem.copyForwards(Was, h.items[0 .. h.len - 1], h.items[1..]);
-            h.len -= 1;
+    /// So many steps, and about so many bytes: whichever is less.
+    const most = 200;
+    const most_bytes = 1 << 20;
+
+    /// Keeps a step with a copy of its words. Without memory nothing before this can be undone any more, as the places wouldn't
+    /// be right: then it is empty, and this false. Typing goes on.
+    fn add(h: *History, gpa: std.mem.Allocator, was: Was) bool {
+        const words = gpa.dupe(u8, was.words) catch return h.fail(gpa);
+        h.items.ensureUnusedCapacity(gpa, 1) catch {
+            gpa.free(words);
+            return h.fail(gpa);
+        };
+        while (h.items.items.len == most or (h.items.items.len > 0 and h.bytes + words.len > most_bytes)) {
+            const old = h.items.orderedRemove(0);
+            h.bytes -= old.words.len;
+            gpa.free(old.words);
         }
-        h.items[h.len] = .{ .words = words, .caret = f.caret, .mark = f.mark };
-        h.len += 1;
+        var one = was;
+        one.words = words;
+        h.items.appendAssumeCapacity(one);
+        h.bytes += words.len;
+        return true;
+    }
+
+    fn fail(h: *History, gpa: std.mem.Allocator) bool {
+        h.clear(gpa);
+        return false;
+    }
+
+    /// The last step goes on: `n` more bytes came in behind it.
+    fn more(h: *History, n: usize) void {
+        if (h.items.items.len > 0) h.items.items[h.items.items.len - 1].len += n;
+    }
+
+    fn last(h: *const History) ?Was {
+        return h.items.getLastOrNull();
+    }
+
+    /// The last one is done; its words are the caller's.
+    fn drop(h: *History) void {
+        h.bytes -= h.items.pop().?.words.len;
     }
 
     fn clear(h: *History, gpa: std.mem.Allocator) void {
-        for (h.items[0..h.len]) |w| gpa.free(w.words);
-        h.len = 0;
+        for (h.items.items) |w| gpa.free(w.words);
+        h.items.clearAndFree(gpa);
+        h.bytes = 0;
     }
 };
 
@@ -416,7 +515,7 @@ test "field: a password leaves no copy behind, and tells nothing of its words" {
     f.erase(gpa, .back, .word);
     try testing.expectEqualStrings("m", f.text());
     try testing.expect(std.mem.allEqual(u8, f.words.allocatedSlice()[f.text().len..], 0));
-    try testing.expect(!f.undo(gpa) and f.past.len == 0);
+    try testing.expect(!f.undo(gpa) and f.past.last() == null);
     f.set(gpa, "", 0);
     try testing.expect(std.mem.allEqual(u8, f.words.allocatedSlice(), 0));
     try testing.expectEqual(place, f.words.items.ptr);
@@ -618,11 +717,11 @@ test "field: undo takes back a word typed, a paste, an erase, and redo makes the
     try testing.expect(!f.redo(gpa));
     // After something new there is nothing to redo, and the oldest go first.
     _ = f.undo(gpa);
-    for (0..100) |_| f.paste(gpa, "z");
+    for (0..300) |_| f.paste(gpa, "z");
     try testing.expect(!f.redo(gpa));
     var n: usize = 0;
     while (f.undo(gpa)) n += 1;
-    try testing.expectEqual(@as(usize, 32), n);
+    try testing.expectEqual(@as(usize, 200), n);
     // Another text starts anew.
     f.set(gpa, "new", 0);
     try testing.expect(!f.undo(gpa) and !f.redo(gpa));
@@ -729,11 +828,11 @@ test "field: without memory nothing changes, and what can be undone or made agai
     f.put(gpa, "abc");
     f.put(gpa, " d");
     try testing.expect(f.undo(gpa));
-    const past = f.past.len;
+    const past = f.past.items.items.len;
     var none: testing.FailingAllocator = .init(gpa, .{ .fail_index = 0, .resize_fail_index = 0 });
     f.put(none.allocator(), &@as([500]u8, @splat('x')));
     try testing.expectEqualStrings("abc", f.text());
-    try testing.expectEqual(past, f.past.len);
+    try testing.expectEqual(past, f.past.items.items.len);
     try testing.expect(f.redo(gpa));
     try testing.expectEqualStrings("abc d", f.text());
 }
@@ -791,4 +890,94 @@ test "field: its own words can be put into it, and set, also when its memory mov
     // Without memory nothing changes.
     f.put(testing.failing_allocator, f.text());
     try testing.expectEqualStrings("two", f.text());
+}
+
+test "field: with several lines, steps go over the breaks, and a paste keeps them" {
+    const gpa = testing.allocator;
+    var f: Field = .{ .lines = true };
+    defer f.deinit(gpa);
+    f.paste(gpa, "one\r\ntwo\rthree\u{2028}\tfour\n\n");
+    try testing.expectEqualStrings("one\ntwo\nthree\n    four\n\n", f.text());
+    try testing.expect(f.undo(gpa) and f.text().len == 0 and f.redo(gpa));
+    // By letters, both ways, over all of it.
+    var n: usize = 0;
+    while (f.caret > 0) : (n += 1) f.move(.back, .letter, false);
+    try testing.expectEqual(f.text().len, n);
+    while (f.caret < f.text().len) : (n -= 1) f.move(.on, .letter, false);
+    try testing.expectEqual(0, n);
+    // By words, over empty lines too.
+    for ([_][]const u8{ "four", "three", "two", "one" }) |w| {
+        f.move(.back, .word, false);
+        try testing.expect(std.mem.startsWith(u8, f.text()[f.caret..], w));
+    }
+    for ([_][]const u8{ "one", "two", "three", "four" }) |w| {
+        f.move(.on, .word, false);
+        try testing.expect(std.mem.endsWith(u8, f.text()[0..f.caret], w));
+    }
+    try testing.expectEqualStrings("three", blk: {
+        const r = f.wordAt(10);
+        break :blk f.text()[r[0]..r[1]];
+    });
+    f.place(8, false);
+    f.erase(gpa, .back, .letter);
+    try testing.expectEqualStrings("one\ntwothree\n    four\n\n", f.text());
+    // A break the app put there in two bytes is one step.
+    f.set(gpa, "a\r\nb", 0);
+    f.move(.on, .letter, false);
+    f.move(.on, .letter, false);
+    try testing.expectEqual(3, f.caret);
+    f.move(.back, .letter, false);
+    try testing.expectEqual(1, f.caret);
+    // And there is an end to it.
+    f.set(gpa, "", 0);
+    const much = try gpa.alloc(u8, Field.most_lines + 10);
+    defer gpa.free(much);
+    @memset(much, 'x');
+    f.paste(gpa, much);
+    try testing.expectEqual(Field.most_lines, f.text().len);
+}
+
+test "field: whatever is done to it, all of it can be undone and made again, and `kept` is true" {
+    const gpa = testing.allocator;
+    var prng: std.Random.DefaultPrng = .init(7);
+    const r = prng.random();
+    const bits = [_][]const u8{ "a", "b", "é", " ", "\n", "two words", "\u{1f468}\u{200d}\u{1f469}", "line\nline\n" };
+    for (0..30) |_| {
+        var f: Field = .{ .lines = true };
+        defer f.deinit(gpa);
+        var seen: std.ArrayList([]u8) = .empty;
+        defer {
+            for (seen.items) |s| gpa.free(s);
+            seen.deinit(gpa);
+        }
+        for (0..60) |_| {
+            const before = try gpa.dupe(u8, f.text());
+            defer gpa.free(before);
+            f.kept = @splat(before.len);
+            switch (r.uintLessThan(u8, 8)) {
+                0...2 => f.put(gpa, bits[r.uintLessThan(usize, bits.len)]),
+                3 => f.erase(gpa, if (r.boolean()) .back else .on, if (r.boolean()) .letter else .word),
+                4 => f.move(if (r.boolean()) .back else .on, if (r.boolean()) .letter else .word, r.boolean()),
+                5 => f.place(r.uintAtMost(usize, f.text().len), r.boolean()),
+                6 => _ = f.undo(gpa),
+                else => _ = f.redo(gpa),
+            }
+            const k = f.kept;
+            try testing.expect(k[0] <= before.len and k[0] <= f.text().len and k[1] <= before.len and k[1] <= f.text().len);
+            try testing.expectEqualStrings(before[0..k[0]], f.text()[0..k[0]]);
+            try testing.expectEqualStrings(before[before.len - k[1] ..], f.text()[f.text().len - k[1] ..]);
+            try testing.expect(std.unicode.utf8ValidateSlice(f.text()));
+            try testing.expectEqual(f.caret, f.whole(f.caret));
+        }
+        while (true) {
+            try seen.append(gpa, try gpa.dupe(u8, f.text()));
+            if (!f.undo(gpa)) break;
+        }
+        try testing.expectEqualStrings("", f.text());
+        var i = seen.items.len - 1;
+        while (i > 0) : (i -= 1) {
+            try testing.expect(f.redo(gpa));
+            try testing.expectEqualStrings(seen.items[i - 1], f.text());
+        }
+    }
 }

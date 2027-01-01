@@ -74,7 +74,7 @@ After `zig build examples`, run an example from `zig-out/bin/`.
 ## Window options
 
 - **Typing.** Set `.text = true` to load libxkbcommon for keyboard layouts, dead keys and
-  Compose, and for the clipboard. [`Ui.textField`](docs/concepts/text-field.md) is a line to type in. By default,
+  Compose, and for the clipboard. [`Ui.textField`](docs/concepts/text-field.md) is a line to type in, and `Ui.textArea` has several. By default,
   `zui.run` handles keys by position. Apps using `input.Seat` directly can enable
   [Compose](docs/concepts/input.md#typed-text-dead-keys-and-compose) with `input.Options.compose`.
 - **Wayland experiments.** Use `pace_resize` to group interactive resize events within a frame,

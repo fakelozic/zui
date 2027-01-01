@@ -6,6 +6,11 @@ After the preview v0.0.1 comes 0.5.0.
 
 ## 0.5.0-dev (unreleased)
 
+- **A text field with several lines:** `Ui.textArea`, for a note, a message or a comment. Long lines go on below, Enter begins a new one or
+  sends, it grows as more is written and then scrolls. Under it: `text.Field.lines`, and `text.Breaks` says where text that is being written
+  breaks. Undo in every text field keeps what changed instead of whole copies, so it goes back 200 steps and not 32. See
+  docs/concepts/text-field.md and the `form` example. **Migration** — a `switch` over every `ui.event.Key` has two more, `.page_up` and
+  `.page_down`, and `run.fieldKey` leaves those to the app.
 - **A bar for the window**, for GNOME, which draws none, or to look the same everywhere: `.bar = zui.parts.windowBar` in `zui.run`. It
   moves the window, has the desktop's own menu, and its buttons are where the person has them in KDE or GNOME. The bricks under it:
   `Ui.window`, `Ui.askWindow`, `Ui.windowGrip`, `Ui.keepUsable`, and `WindowButtons.layout`. `run.Options.frame` says who draws the frame. See

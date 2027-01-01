@@ -57,6 +57,7 @@ const segmented_mod = @import("segmented.zig");
 const slider_mod = @import("slider.zig");
 const progress_mod = @import("progress.zig");
 const text_field_mod = @import("text_field.zig");
+const text_area_mod = @import("text_area.zig");
 const slider_model = @import("slider_model.zig");
 const scroll_mod = @import("scroll.zig");
 const window_buttons_mod = @import("window_buttons.zig");
@@ -800,7 +801,7 @@ pub const Ui = struct {
                     if (ui.shown(id)) |st| if (st.role == .text and st.enabled and st.drags) {
                         ui.focus = id;
                         ui.focus_visible = false;
-                        ui.clip.press = .{ .of = id, .x = pr.x };
+                        ui.clip.press = .{ .of = id, .at = .{ pr.x, pr.y } };
                         ui.needs = true;
                     };
                 };
@@ -918,7 +919,7 @@ pub const Ui = struct {
         if (k.down and (k.key == .enter or k.key == .space) and ui.early(at)) return;
         // A text target with focus takes its editing keys, and Space is its text, not a press.
         if (ui.focusedText()) |t| switch (k.key) {
-            .enter, .escape, .backspace, .delete, .left, .right, .up, .down, .home, .end, .select_all, .copy, .cut, .paste, .undo, .redo => {
+            .enter, .escape, .backspace, .delete, .left, .right, .up, .down, .home, .end, .page_up, .page_down, .select_all, .copy, .cut, .paste, .undo, .redo => {
                 if (k.down and ui.typing.addKey(t, k, ui.drags.last_click, at)) ui.needs = true;
                 // Escape still lets go of a press.
                 if (k.key != .escape) return;
@@ -983,7 +984,7 @@ pub const Ui = struct {
                 ui.focus_visible = true;
                 ui.needs = true;
             },
-            .backspace, .delete, .select_all, .copy, .cut, .paste, .undo, .redo, .other => {},
+            .page_up, .page_down, .backspace, .delete, .select_all, .copy, .cut, .paste, .undo, .redo, .other => {},
         }
     }
 
@@ -1088,14 +1089,14 @@ pub const Ui = struct {
         return words;
     }
 
-    /// Where in the text field `id` the middle button went down, across the window.
-    pub fn middlePress(ui: *Ui, id: Id) ?f32 {
+    /// Where in the text field `id` the middle button went down, in the window.
+    pub fn middlePress(ui: *Ui, id: Id) ?[2]f32 {
         const at = ui.clip.press orelse return null;
         // One wish at a time, and after what was typed before it.
         if (at.of != id or ui.clip.wants != .nothing or ui.took == .click) return null;
         ui.clip.press = null;
         ui.caused(.typing, null);
-        return at.x;
+        return at.at;
     }
 
     /// Whether the middle button pastes into text fields, as it does unless this says no: what was picked last in any app, and
@@ -2376,6 +2377,21 @@ pub const Ui = struct {
     /// `textField` in `rect`, taking no place in the layout: for an app that places its own things.
     pub fn textFieldAt(ui: *Ui, words: []const u8, rect: draw.Rect, state: *text_field_mod.TextField, options: text_field_mod.Options) text_field_mod.Said {
         return text_field_mod.textFieldAt(ui, words, rect, state, options);
+    }
+
+    /// Several lines people type in, which the app keeps in `state`: a note, a message. As a text field in all else. See
+    /// text_area.zig.
+    ///
+    /// ```zig
+    /// if (ui.textArea("Note", &s.note, .{ .rows = 6, .width = .grow }).changed) s.saveLater();
+    /// ```
+    pub fn textArea(ui: *Ui, words: []const u8, state: *text_area_mod.TextArea, options: text_area_mod.Options) text_field_mod.Said {
+        return text_area_mod.textArea(ui, words, state, options);
+    }
+
+    /// `textArea` in `rect`, taking no place in the layout.
+    pub fn textAreaAt(ui: *Ui, words: []const u8, rect: draw.Rect, state: *text_area_mod.TextArea, options: text_area_mod.Options) text_field_mod.Said {
+        return text_area_mod.textAreaAt(ui, words, rect, state, options);
     }
 
     /// Makes `rect` something the wheel and the touchpad scroll, known by `key` in the current scope, and
