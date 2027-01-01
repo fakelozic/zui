@@ -18,6 +18,8 @@ pub const Kind = enum(u8) {
     letter = 2,
     /// A mark in its own colours, premultiplied, with round corners if it has a radius.
     picture = 3,
+    /// What lies outside a box with round corners goes: a window's own corners. It has no colour.
+    cut = 4,
 };
 
 /// One rectangle to fill, in device pixels. Colours are premultiplied `r, g, b, a`.

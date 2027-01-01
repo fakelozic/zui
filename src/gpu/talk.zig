@@ -16,7 +16,7 @@ const linux = sys.linux;
 const Limits = shape_mod.Limits;
 
 /// Counts up when an older app or painter wouldn't understand.
-pub const version = 2;
+pub const version = 3;
 
 /// The most windows an app may have, and the most pictures to a window.
 pub const max_windows = 16;

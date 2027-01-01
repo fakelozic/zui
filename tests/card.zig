@@ -22,6 +22,8 @@ const App = struct {
     maker: gpu.Maker,
     gate: gpu.Gate = .{},
     guest: gpu.Guest,
+    /// The window's own corners, if it has any.
+    edge: ?gpu.maker.Edge = null,
     /// What lies in shared memory between an app and the painter.
     shapes: [gpu.Limits.shapes]gpu.Shape = undefined,
     marks: [gpu.Limits.marks]gpu.Mark = undefined,
@@ -43,7 +45,7 @@ const App = struct {
     }
 
     fn paint(a: *App, card: *gpu.Card, sheet: *const gpu.Sheet, l: *const draw.List, scale: draw.Scale, area: draw.DeviceRect, background: draw.Color) !void {
-        try testing.expectEqual(.yes, try a.maker.make(.{ .shapes = &a.shapes, .marks = &a.marks, .bytes = &a.bytes }, l, scale, .{ sheet.width, sheet.height }, area, &a.words, background));
+        try testing.expectEqual(.yes, try a.maker.make(.{ .shapes = &a.shapes, .marks = &a.marks, .bytes = &a.bytes }, l, &a.words, .{ .scale = scale, .size = .{ sheet.width, sheet.height }, .area = area, .background = background, .edge = a.edge }));
         if (a.maker.afresh) a.gate.forget();
         var at: usize = 0;
         for (a.maker.marks.items) |m| {
@@ -294,6 +296,49 @@ test "a part painted again changes nothing outside it, and is as if all had been
     }
 }
 
+test "a window's own corners and outline are cut as the processor cuts them, whole and in parts" {
+    var card = try openCard();
+    defer card.close();
+    const app = try App.open(&card);
+    defer app.close(&card);
+    var l: draw.List = .init(gpa);
+    defer l.deinit();
+    for ([_][2]u32{ .{ 420, 300 }, .{ 37, 23 }, .{ 12, 300 } }) |logical| for ([_]u32{ 120, 150, 180, 240, 160 }) |per120| for ([_]draw.Color{ .hex(0xf2f3f5), .hex(0x18191b) }, 0..) |background, dark| {
+        const scale: draw.Scale = .{ .per120 = per120 };
+        l.reset();
+        try boxes(&l, &app.fonts);
+        var chrome: zui.surface.Chrome = .{ .outline = if (dark == 1) draw.Color.white.withAlpha(0.09) else draw.Color.black.withAlpha(0.16) };
+        app.edge = .{ .rect = .{ .w = @floatFromInt(logical[0]), .h = @floatFromInt(logical[1]) }, .radius = chrome.radius, .exponent = chrome.exponent, .outline = chrome.outline };
+        const size = scale.bufferSize(logical[0], logical[1]);
+        var sheet = try card.makeSheet(size[0], size[1], any);
+        defer card.dropSheet(&sheet);
+        const whole: draw.DeviceRect = .whole(size[0], size[1]);
+        const wanted = try gpa.alloc(u32, @as(usize, size[0]) * size[1]);
+        defer gpa.free(wanted);
+        const got = try gpa.alloc(u32, wanted.len);
+        defer gpa.free(got);
+        for ([_]draw.DeviceRect{ whole, .sized(3, 1, 9, 40), .sized(@intCast(size[0] - 7), @intCast(size[1] - 9), 30, 30) }) |area| {
+            try app.paint(&card, &sheet, &l, scale, area, background);
+            var c: draw.Canvas = .init(wanted, size[0], size[1], .argb8888, scale);
+            draw.replay(&c, &l, &.{area}, .{ .background = background, .text = app.words.textRenderer() });
+            chrome.cutCorners(wanted, size[0], size[1], scale, logical, &.{area});
+            try card.read(&sheet, got);
+            // What is inside is as in the first test, rounding included.
+            var over: usize = 0;
+            for (got, wanted, 0..) |a, b, i| if (apart(&.{a}, &.{b}) > 2) {
+                over += 1;
+                const x = @as(f32, @floatFromInt(@min(i % size[0], size[0] - 1 - i % size[0]))) / scale.factor();
+                const y = @as(f32, @floatFromInt(@min(i / size[0], size[1] - 1 - i / size[0]))) / scale.factor();
+                const at_edge = @min(x, y) < 2 or @max(x, y) < chrome.radius;
+                if (at_edge or apart(&.{a}, &.{b}) > 3 or over > 4) {
+                    std.debug.print("{d}x{d} at {d}/120, {s}: {d} apart at {d},{d} ({x} for {x})\n", .{ size[0], size[1], per120, if (dark == 1) "dark" else "light", apart(&.{a}, &.{b}), i % size[0], i / size[0], a, b });
+                    return error.Different;
+                }
+            };
+        }
+    };
+}
+
 test "one app can't show or change what another one sent" {
     var card = try openCard();
     defer card.close();
@@ -382,7 +427,7 @@ test "noise that passes the gate neither breaks the card nor holds it up" {
                 .radius = @abs(rng.pick(f32, &some)),
                 .exponent = rng.pick(f32, &.{ 1, 1.0001, 2, 5, 20 }),
                 .width = @abs(rng.pick(f32, &some)),
-                .kind = @intCast(rng.below(2)),
+                .kind = ([_]u8{ 0, 1, 4 })[rng.below(3)],
             };
         }
         const from_ns = os.sys.monoNs();

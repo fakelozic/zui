@@ -524,6 +524,18 @@ pub const Toplevel = struct {
         if (try t.surface.outdated(f)) return t.surface.present(f);
         try t.sendGeometry();
         try t.surface.present(f);
+        t.noteShown();
+    }
+
+    /// The same for a frame painted elsewhere (`Surface.show`).
+    pub fn show(t: *Toplevel, loan: *const surface_mod.Loan, buffer: u32, room: [2]u32) Error!bool {
+        if (!try t.surface.outdated(loan)) try t.sendGeometry();
+        if (!try t.surface.show(loan, buffer, room)) return false;
+        t.noteShown();
+        return true;
+    }
+
+    fn noteShown(t: *Toplevel) void {
         if (t.picked) |*pk| if (pk.shown == null and std.meta.eql(pk.size, t.window)) {
             pk.shown = os.sys.monoNs();
         };

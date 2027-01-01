@@ -171,6 +171,12 @@ void main() {
     vec2 middle = v_rect.xy + half_size;
     float r = v_look.x;
     float e = v_look.y;
+    if (v_kind == 4u) {
+        // Canvas's fade: what is there, by how much of the pixel lies inside.
+        o = vec4(0.0);
+        gone = vec4(1.0 - cover(near(p, middle, half_size, r, e, 0.0), 0.0));
+        return;
+    }
     if (v_kind == 1u) {
         // Nothing under the box itself, and at its edge as much more as the box will hide there (Canvas's
         // Blurred.beside).

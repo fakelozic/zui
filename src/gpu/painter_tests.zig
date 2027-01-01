@@ -13,90 +13,8 @@ const gpa = testing.allocator;
 const Shape = gpu.Shape;
 const Limits = gpu.Limits;
 
-/// Stands in for the card, and looks at everything the painter hands it.
-const Paper = struct {
-    device: u64 = 0xe280,
-    /// What there is, to find what isn't given back.
-    sheets: usize = 0,
-    guests: usize = 0,
-    frames: usize = 0,
-    marks: usize = 0,
-    last: ?Shape = null,
-    /// Fences stay shut until `finish`.
-    slow: bool = false,
-    pending: ?sys.fd_t = null,
-    lost: bool = false,
-    /// How long a mark takes.
-    mark_ns: u64 = 0,
-    /// Pixels it has room for.
-    room: u64 = std.math.maxInt(u64),
-    /// No room for another app.
-    full: bool = false,
-
-    const list = [_]u64{ 11, 22, 33 };
-
-    pub const Sheet = struct {
-        handed: gpu.Handed,
-        width: u32,
-        height: u32,
-
-        pub fn closeFile(s: *Sheet) void {
-            if (s.handed.file >= 0) sys.close(s.handed.file);
-            s.handed.file = -1;
-        }
-    };
-    pub const Guest = struct { number: usize };
-
-    pub fn layouts(_: *const Paper) []const u64 {
-        return &list;
-    }
-
-    pub fn makeSheet(p: *Paper, width: u32, height: u32, mask: u64) gpu.card.Error!Sheet {
-        if (mask & 0b111 == 0 or @as(u64, width) * height > p.room) return error.NoMemory;
-        p.sheets += 1;
-        return .{ .width = width, .height = height, .handed = .{ .file = sys.eventFd() catch return error.NoMemory, .offset = 0, .stride = width * 4, .layout = list[@min(@ctz(mask), 2)] } };
-    }
-
-    pub fn dropSheet(p: *Paper, s: *Sheet) void {
-        s.closeFile();
-        p.sheets -= 1;
-    }
-
-    pub fn makeGuest(p: *Paper) gpu.card.Error!Guest {
-        if (p.full) return error.NoMemory;
-        p.guests += 1;
-        return .{ .number = p.guests };
-    }
-
-    pub fn dropGuest(p: *Paper, _: *Guest) void {
-        p.guests -= 1;
-    }
-
-    pub fn putMark(p: *Paper, _: *Guest, at: gpu.Gate.Place, pixels: []const u8) gpu.card.Error!void {
-        std.debug.assert(pixels.len == @as(usize, at.width) * at.height * @as(usize, if (at.picture) 4 else 1));
-        std.debug.assert(@as(usize, at.x) + at.width <= Limits.atlas and @as(usize, at.y) + at.height <= Limits.atlas);
-        p.marks += 1;
-        if (p.mark_ns > 0) sys.sleepNs(p.mark_ns);
-    }
-
-    pub fn paint(p: *Paper, s: *const Sheet, _: *const Guest, shapes: []const Shape, area: draw.DeviceRect, _: gpu.shape.Base) gpu.card.Error!sys.fd_t {
-        if (p.lost) return error.Lost;
-        const inside = area.meet(.whole(s.width, s.height));
-        std.debug.assert(inside.isEmpty() or (inside.x0 >= 0 and inside.y0 >= 0 and inside.x1 <= s.width and inside.y1 <= s.height));
-        for (shapes) |*one| std.debug.assert(gpu.gate.sound(one, s.width, s.height));
-        p.frames += 1;
-        p.last = if (shapes.len > 0) shapes[shapes.len - 1] else null;
-        const fence = sys.eventFd() catch return error.NoMemory;
-        if (p.slow) p.pending = fence else sys.wake(fence);
-        return fence;
-    }
-
-    fn finish(p: *Paper) void {
-        sys.wake(p.pending.?);
-        p.pending = null;
-    }
-};
-
+const Paper = gpu.testing.Paper;
+const listen = gpu.testing.listen;
 const Painter = gpu.Painter(Paper);
 
 /// A painter with paper, and a door to it.
@@ -145,15 +63,6 @@ const House = struct {
         return l;
     }
 };
-
-fn listen(path: []const u8) !sys.fd_t {
-    const at = try sys.unixAddress(path);
-    const fd: sys.fd_t = @intCast(try sys.check(linux.socket(linux.AF.UNIX, linux.SOCK.SEQPACKET | linux.SOCK.CLOEXEC, 0)));
-    errdefer sys.close(fd);
-    _ = try sys.check(linux.bind(fd, @ptrCast(&at), @sizeOf(linux.sockaddr.un)));
-    _ = try sys.check(linux.listen(fd, 128));
-    return fd;
-}
 
 /// Hands over a box and a letter for a window of 100 × 50, as an app does after `Maker.make`.
 fn simple(l: *gpu.Link, window: u32, buffer: u32) !bool {
@@ -473,7 +382,7 @@ test "fuzz: the painter, with an app that writes and says anything" {
         for (d.shapes()[0..count]) |*s| s.* = .{
             .rect = .{ rng.pick(f32, &.{ 0, 5, -3, 1e6, 299 }), rng.pick(f32, &.{ 0, 5, -3, 1e6, 199 }), 40, 30 },
             .clip = .{ 0, 0, 300, 200 },
-            .kind = @intCast(rng.below(4)),
+            .kind = @intCast(rng.below(5)),
             .mark = @intCast(rng.below(4)),
         };
         for (d.marks()[0..marks]) |*k| k.* = .{ .mark = @intCast(rng.below(4)), .depth = rng.pick(u16, &.{ 1, 4 }), .width = @intCast(1 + rng.below(9)), .height = @intCast(1 + rng.below(9)) };

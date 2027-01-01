@@ -90,6 +90,9 @@ pub fn Options(comptime State: type) type {
         /// How long the window is hidden before its spare buffer's memory is given back, and that of the pictures kept
         /// small; null never does (`surface.Options.reclaim_hidden_ns`).
         reclaim_hidden_ns: ?u64 = 5 * std.time.ns_per_s,
+        /// `&zui.runner.card.way`: the graphics card paints the window where zui's painter runs (card.zig), and the processor
+        /// everywhere else. For large windows that scroll or move much. Null: the processor, always.
+        card: ?*const card_mod.Way = null,
     };
 }
 
@@ -127,6 +130,7 @@ pub fn run(init: std.process.Init, comptime State: type, state: *State, options:
     r.files.env = environ;
     desk.settle(@import("dbus").look.limit_ns);
     r.follow(&desk, wish);
+    if (options.card) |way| if (card_mod.doorOf(environ)) |door| try r.paintWith(way, door.slice());
     var loop = surface.Loop.init(&display.conn);
     try loop.run(&r);
 }
@@ -189,6 +193,9 @@ pub const FileWindow = @import("files.zig").FileWindow;
 pub const Popups = popups_mod.Popups;
 const popups_mod = @import("popups.zig");
 const translate_mod = @import("translate.zig");
+/// The graphics card, for an app that wants it to paint (card.zig).
+pub const card = card_mod;
+const card_mod = @import("card.zig");
 /// How many threads paint a window: one, and more only while one comes too late.
 pub const Sharing = @import("sharing.zig").Sharing;
 
@@ -236,6 +243,9 @@ pub fn Runner(comptime State: type) type {
         /// Helpers for large pictures that would come late, and when they are called.
         crew: os.Crew = .{ .most = 1, .ended = draw.replay_mod.giveBack },
         sharing: Sharing = .{},
+        /// Who paints beside the processor: `paintWith`.
+        card: ?struct { way: *const card_mod.Way, it: *anyopaque } = null,
+        shown_by_card: bool = false,
         state: *State,
         view: *const fn (*ui.Ui, *State) void,
         /// The desktop's look, its place in the loop, and what of it doesn't count: `follow`.
@@ -303,6 +313,7 @@ pub fn Runner(comptime State: type) type {
         pub fn deinit(r: *Self) void {
             r.popups.deinit();
             r.files.deinit();
+            if (r.card) |c| c.way.close(c.it);
             r.window.deinit();
             if (r.clipboard) |*c| c.deinit();
             r.seat.deinit();
@@ -311,6 +322,11 @@ pub fn Runner(comptime State: type) type {
             r.smaller.deinit();
             r.crew.deinit();
             r.* = undefined;
+        }
+
+        /// Has `way` paint too, through whoever listens at `door`. `run` does it for `Options.card`.
+        pub fn paintWith(r: *Self, way: *const card_mod.Way, door: []const u8) card_mod.Error!void {
+            r.card = .{ .way = way, .it = try way.open(r.gpa, &r.window, door) };
         }
 
         /// Looks as the desktop does from now on, but for what is settled in `wish`. `desk` stays where it is, and
@@ -391,6 +407,7 @@ pub fn Runner(comptime State: type) type {
                 .close => r.closing = true,
                 else => {},
             };
+            if (r.card) |c| try c.way.handle(c.it, m);
             if (r.clipboard) |*c| try c.handle(m);
             try r.popups.handle(m);
             if (try r.seat.handle(m)) |ev| r.feed(ev);
@@ -442,9 +459,15 @@ pub fn Runner(comptime State: type) type {
                     try r.chrome.markOpaque(&r.window, true);
                 }
             }
+            if (r.card) |c| if (try c.way.update(c.it, loop, now)) {
+                r.presents += 1;
+                // What the processor kept to paint with isn't needed while the card does.
+                if (!r.shown_by_card) r.letGo();
+                r.shown_by_card = true;
+            };
             if (r.window.surface.check(now)) |event| if (event == .resting) {
-                r.smaller.clear();
-                draw.rest();
+                if (r.card) |c| c.way.rest(c.it);
+                r.letGo();
             };
             const s = &r.window.surface;
             const size = r.window.size();
@@ -462,7 +485,7 @@ pub fn Runner(comptime State: type) type {
             }
             s.animate(r.ui.animating);
             const buffer_timer = meter.start();
-            if (r.window.wantsFrame()) if (try r.window.begin()) |frame| {
+            if (r.window.wantsFrame() and !try r.byCard(now)) if (try r.window.begin()) |frame| {
                 meter.finish(.acquire, buffer_timer);
                 if (meter.enabled) {
                     meter.count(.redraw_pixels, frame.redraw.area());
@@ -474,8 +497,7 @@ pub fn Runner(comptime State: type) type {
                 const from = os.sys.monoNs();
                 r.crew.most = r.sharing.threads(pixels, from);
                 draw.replay(&canvas, &r.ui.list, frame.redraw.items(), .{
-                    // Opaque, as the window is, also with a theme for glass.
-                    .background = r.ui.theme.background.withAlpha(1),
+                    .background = r.ground(),
                     .text = r.renderer.textRenderer(),
                     .smaller = &r.smaller,
                     .helpers = .of(&r.crew),
@@ -484,10 +506,12 @@ pub fn Runner(comptime State: type) type {
                 if (r.framing()) r.chrome.finish(&r.window, frame.pixels, frame.width, frame.height, frame.scale, frame.redraw.items());
                 const commit_timer = meter.start();
                 try r.window.present(&frame);
+                r.shown_by_card = false;
                 meter.finish(.commit, commit_timer);
                 r.presents += 1;
             };
             try r.popups.show(.{ .toplevel = &r.window }, &r.ui, &r.seat, loop, now);
+            if (r.card) |c| try c.way.wait(c.it, loop);
             if (r.clipboard) |*c| try c.wait(loop);
             try r.files.wait(loop);
             loop.wakeAt(s.deadline());
@@ -495,6 +519,30 @@ pub fn Runner(comptime State: type) type {
             // A time the view waits for. Once it has passed while the compositor isn't ready, its
             // next message is what to wait for: a deadline in the past would spin the loop.
             if (r.ui.deadline()) |t| if (t > now) loop.wakeAt(t);
+        }
+
+        /// Gives back what painting on the processor keeps between pictures.
+        fn letGo(r: *Self) void {
+            r.smaller.clear();
+            draw.rest();
+            os.crew.releaseStack();
+        }
+
+        /// Opaque, as the window is, also with a theme for glass.
+        fn ground(r: *const Self) draw.Color {
+            return r.ui.theme.background.withAlpha(1);
+        }
+
+        /// Whether the card paints this frame.
+        fn byCard(r: *Self, now: u64) !bool {
+            const c = r.card orelse return false;
+            return c.way.paint(c.it, &.{
+                .list = &r.ui.list,
+                .words = &r.renderer,
+                .background = r.ground(),
+                .tone = r.tone,
+                .chrome = if (r.framing()) &r.chrome else null,
+            }, now);
         }
 
         fn build(r: *Self, size: [2]u32, scale: draw.Scale, now: u64) !void {
@@ -644,6 +692,7 @@ test {
     std.testing.refAllDecls(@This());
     std.testing.refAllDecls(Runner(struct {}));
     _ = @import("tests.zig");
+    _ = @import("card_tests.zig");
 }
 
 fn typedKey(key: input.Key, letters: []const u8, mods: input.Mods) input.KeyEvent {

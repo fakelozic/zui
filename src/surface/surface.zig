@@ -25,6 +25,9 @@
 //! until a real KWin has shown that it pays, lets the sizes of an interactive resize wait for the callback too. Both
 //! run on `deadline` and `check`, which an app calls anyway.
 //!
+//! **Painted elsewhere.** A frame can also be painted by somebody else, into a picture of their own (`lend`, and `show` when it
+//! is done): the graphics card does that. Until then the surface asks for no other frame, so nothing overtakes it.
+//!
 //! **Damage.** Logical pixels in, device pixels out: damage is in buffer (device) pixels, as
 //! `damage_buffer` takes it. A resize or a scale change damages everything. With several buffers,
 //! `begin` hands back what the chosen buffer must redraw: everything that changed since it was
@@ -164,6 +167,17 @@ pub const Frame = struct {
     }
 };
 
+/// A frame somebody else paints, from `Surface.lend`.
+pub const Loan = struct {
+    /// Its size in device pixels, and the scale it is drawn at.
+    width: u32,
+    height: u32,
+    scale: draw.Scale,
+    /// What changed since the picture on the screen.
+    changed: draw.Region,
+    all: bool,
+};
+
 /// One `wl_surface` with its buffers, scale, damage and frame pacing. A role (`Toplevel`,
 /// `LayerSurface`, `LockSurface`) owns one and sets its size from its configure.
 pub const Surface = struct {
@@ -234,8 +248,14 @@ pub const Surface = struct {
     /// The viewport destination last sent, or the buffer scale last sent without a viewport.
     sent_destination: [2]u32 = .{ 0, 0 },
     sent_buffer_scale: u32 = 1,
+    /// The part of the buffer that is shown, from its corner, as last sent; 0 for all of it.
+    sent_source: [2]u32 = .{ 0, 0 },
     /// A buffer is attached and committed (by `present`): a later commit keeps showing it.
     shown: bool = false,
+    /// The size in device pixels of the picture on the screen.
+    shown_size: [2]u32 = .{ 0, 0 },
+    /// The next frame is being painted elsewhere (`lend`).
+    lent: bool = false,
 
     /// Makes the `wl_surface`, and its fractional-scale and viewport objects when both managers
     /// exist. The role is given afterwards.
@@ -459,7 +479,7 @@ pub const Surface = struct {
     pub fn upToDate(s: *const Surface) bool {
         if (!s.shown or s.damage_all) return false;
         const size = s.bufferSize() catch return false;
-        return s.pool.fits(size[0], size[1], s.options.format) and s.wanted().per120 == s.scale.per120;
+        return std.meta.eql(size, s.shown_size) and s.wanted().per120 == s.scale.per120;
     }
 
     /// Answers a configure the role has just acked. When it changes nothing the buffer shows
@@ -511,9 +531,10 @@ pub const Surface = struct {
         s.animating = on;
     }
 
-    /// Whether the next frame must wait for the frame callback still out. A configure's needn't,
-    /// except a `paced` one, and that only while callbacks come and a frame is up.
+    /// Whether the next frame must wait for the frame callback still out, or for one painted elsewhere. A configure's
+    /// needn't wait for the callback, except a `paced` one, and that only while callbacks come and a frame is up.
     pub fn waiting(s: *const Surface) bool {
+        if (s.lent) return true;
         if (s.frame_callback == 0) return false;
         return !s.must_commit or (s.paced and s.shown and s.seen);
     }
@@ -595,22 +616,39 @@ pub const Surface = struct {
     /// would answer the new size with the old, which ends the connection for a lock surface. The surface still wants a
     /// frame then, all of it.
     pub fn present(s: *Surface, f: *const Frame) Error!void {
-        const c = &s.display.conn;
         if (try s.outdated(f)) {
             s.damage_all = true;
             return;
         }
+        const size: [2]u32 = .{ f.width, f.height };
+        try s.put(s.pool.buffers[f.index].id, size, .{ 0, 0 }, if (s.damage_all) null else &s.damage);
+        s.pool.shown(f.index, &s.changed(f.width, f.height));
+        s.pool.markBusy(f.index);
+        s.damage.clear();
+        s.todo.clear();
+        s.damage_all = false;
+    }
+
+    /// Puts `buffer` on the screen, or the part `source` of it, if that isn't 0. `damage` null: everything changed.
+    fn put(s: *Surface, buffer: u32, size: [2]u32, source: [2]u32, damage: ?*const draw.Region) Error!void {
+        const c = &s.display.conn;
         const callback = if (s.options.frame_callbacks and s.frame_callback == 0) try p.wl_surface.frame(c, s.id) else 0;
         // tape: if this frame never commits, its callback never comes, and nothing would ever be
         // drawn again. Forgotten, not just dropped, so its id comes back if it went out after all
         // (zui review 2026-12-09).
         errdefer if (callback != 0) c.forget(callback);
         try s.sendScale();
-        try p.wl_surface.attach(c, s.id, s.pool.buffers[f.index].id, 0, 0);
-        if (s.damage_all) {
-            try p.wl_surface.damage_buffer(c, s.id, 0, 0, @intCast(f.width), @intCast(f.height));
-        } else for (s.damage.items()) |r| {
-            const area = r.meet(.whole(f.width, f.height));
+        if (!std.meta.eql(source, s.sent_source)) {
+            const whole = source[0] == 0;
+            // All four at -1 take it back.
+            const from: wl.Fixed = .fromInt(if (whole) -1 else 0);
+            try p.wp_viewport.set_source(c, s.viewport, from, from, .fromInt(if (whole) -1 else @intCast(source[0])), .fromInt(if (whole) -1 else @intCast(source[1])));
+            s.sent_source = source;
+        }
+        try p.wl_surface.attach(c, s.id, buffer, 0, 0);
+        const region = damage orelse &draw.Region.of(.whole(size[0], size[1]));
+        for (region.items()) |r| {
+            const area = r.meet(.whole(size[0], size[1]));
             if (area.isEmpty()) continue;
             try p.wl_surface.damage_buffer(c, s.id, area.x0, area.y0, @intCast(area.width()), @intCast(area.height()));
         }
@@ -620,19 +658,58 @@ pub const Surface = struct {
             s.frame_asked = os.sys.monoNs();
         }
         if (s.hidden_since != null) s.hiddenSince(os.sys.monoNs());
-        s.pool.shown(f.index, &s.changed(f.width, f.height));
-        s.pool.markBusy(f.index);
-        s.damage.clear();
-        s.todo.clear();
-        s.damage_all = false;
         s.must_commit = false;
         // What starting up needed isn't needed again: some 100 KB.
         if (!s.shown) os.crew.releaseStack();
         s.shown = true;
+        s.shown_size = size;
     }
 
-    /// Whether `present` would leave `f` out: its size or scale is no longer the wanted one.
-    pub fn outdated(s: *const Surface, f: *const Frame) Error!bool {
+    /// Gives the next frame to somebody else to paint, who knows what each of their pictures looks like already. No other
+    /// frame is begun until `show` or `takeBack`. Null when `begin` would be.
+    pub fn lend(s: *Surface) Error!?Loan {
+        if (!s.configured or s.size[0] == 0 or s.size[1] == 0 or s.waiting()) return null;
+        const scale = s.wanted();
+        const size = try s.bufferSize();
+        if (scale.per120 != s.scale.per120 or !std.meta.eql(size, s.shown_size)) s.damage_all = true;
+        s.scale = scale;
+        s.copy_at = null;
+        const loan: Loan = .{ .width = size[0], .height = size[1], .scale = scale, .changed = s.damage, .all = s.damage_all };
+        // What changes from now on is for the next one.
+        s.damage.clear();
+        s.todo.clear();
+        s.damage_all = false;
+        s.lent = true;
+        return loan;
+    }
+
+    /// The lent frame won't come: the next one draws everything.
+    pub fn takeBack(s: *Surface) void {
+        s.lent = false;
+        s.damage_all = true;
+    }
+
+    /// Shows the lent frame: `buffer`, a `wl_buffer` that is theirs, `room` device pixels large, of which the corner is the
+    /// window (only with a viewport, see `fractionalMode`, may it be larger). The surface's own buffers go, and with them their memory. False, and nothing shown:
+    /// the window has another size by now.
+    pub fn show(s: *Surface, loan: *const Loan, buffer: u32, room: [2]u32) Error!bool {
+        std.debug.assert(s.lent);
+        s.lent = false;
+        errdefer s.damage_all = true;
+        if (try s.outdated(loan)) {
+            s.damage_all = true;
+            return false;
+        }
+        const size: [2]u32 = .{ loan.width, loan.height };
+        const roomy = !std.meta.eql(size, room);
+        std.debug.assert(!roomy or s.viewport != 0);
+        try s.put(buffer, size, if (roomy) size else .{ 0, 0 }, if (loan.all) null else &loan.changed);
+        s.pool.deinit(&s.display.conn);
+        return true;
+    }
+
+    /// Whether `present` or `show` would leave `f` out, a `Frame` or a `Loan`: its size or scale is no longer the wanted one.
+    pub fn outdated(s: *const Surface, f: anytype) Error!bool {
         const size = try s.bufferSize();
         return f.width != size[0] or f.height != size[1] or f.scale.per120 != s.wanted().per120;
     }

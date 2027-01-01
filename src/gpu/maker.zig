@@ -29,6 +29,29 @@ pub const Room = struct {
     bytes: []u8,
 };
 
+/// What a frame is to be.
+pub const Frame = struct {
+    /// The window's size in device pixels, and its scale.
+    size: [2]u32,
+    scale: draw.Scale,
+    /// The part of it to paint.
+    area: draw.DeviceRect,
+    /// What everything lies on.
+    background: draw.Color,
+    /// The window's own round corners and outline, where no desktop draws them.
+    edge: ?Edge = null,
+};
+
+/// How a window ends at its corners and sides (`surface.Chrome`): what lies outside of this box goes.
+pub const Edge = struct {
+    /// The window, in logical pixels.
+    rect: draw.Rect,
+    radius: f32,
+    exponent: f32,
+    /// The faint line along it.
+    outline: ?draw.Color = null,
+};
+
 /// Makes shapes from draw lists, for one window or for all of an app's.
 pub const Maker = struct {
     gpa: std.mem.Allocator,
@@ -124,21 +147,20 @@ pub const Maker = struct {
         m.afresh = true;
     }
 
-    /// Writes what `l` draws inside `area` of a window of `size` device pixels, over `background`, into `into`: `shapes`,
-    /// `marks` and `bytes` then say how much of it.
-    pub fn make(m: *Maker, into: Room, l: *const draw.List, scale: draw.Scale, size: [2]u32, area: draw.DeviceRect, words: *text.Renderer, background: draw.Color) error{OutOfMemory}!Made {
-        if (size[0] > Limits.window or size[1] > Limits.window or scale.per120 == 0) return .cannot;
+    /// Writes what `l` draws in the frame `f` into `into`: `shapes`, `marks` and `bytes` then say how much of it.
+    pub fn make(m: *Maker, into: Room, l: *const draw.List, words: *text.Renderer, f: Frame) error{OutOfMemory}!Made {
+        if (f.size[0] > Limits.window or f.size[1] > Limits.window or f.scale.per120 == 0) return .cannot;
         m.shapes = .initBuffer(into.shapes[0..@min(into.shapes.len, Limits.shapes)]);
         m.marks = .initBuffer(into.marks[0..@min(into.marks.len, Limits.marks)]);
         m.bytes = .initBuffer(into.bytes[0..@min(into.bytes.len, Limits.bytes)]);
-        m.base = .of(background, m.tone);
+        m.base = .of(f.background, m.tone);
         // What the last frame sent, the painter has.
         m.afresh = m.numbers.count() == 0;
         m.frame +%= 1;
         m.tidy();
         // What a frame that never crosses would have sent, the painter doesn't get.
         errdefer m.forget();
-        return m.list(l, scale, size, area, words) catch |err| switch (err) {
+        return m.list(l, words, &f) catch |err| switch (err) {
             error.OutOfMemory => |e| return e,
             error.TooBig => {
                 m.forget();
@@ -147,7 +169,7 @@ pub const Maker = struct {
             // An atlas is full of what earlier frames drew: once more, with nothing in it.
             error.Full => {
                 m.forget();
-                return m.list(l, scale, size, area, words) catch |again| switch (again) {
+                return m.list(l, words, &f) catch |again| switch (again) {
                     error.OutOfMemory => |e| return e,
                     error.Full, error.TooBig => {
                         m.forget();
@@ -160,11 +182,13 @@ pub const Maker = struct {
 
     const Trouble = error{ OutOfMemory, Full, TooBig };
 
-    fn list(m: *Maker, l: *const draw.List, scale: draw.Scale, size: [2]u32, area: draw.DeviceRect, words: *text.Renderer) Trouble!Made {
+    fn list(m: *Maker, l: *const draw.List, words: *text.Renderer, f: *const Frame) Trouble!Made {
+        const scale = f.scale;
+        const area = f.area;
         m.shapes.clearRetainingCapacity();
         m.marks.clearRetainingCapacity();
         m.bytes.clearRetainingCapacity();
-        const window: draw.DeviceRect = .whole(size[0], size[1]);
+        const window: draw.DeviceRect = .whole(f.size[0], f.size[1]);
         m.grounds = .{ .window = window, .base = premulOf(m.base.color) };
         const here = area.meet(window);
         var clips: draw.list.ClipStack = .init(window);
@@ -207,7 +231,50 @@ pub const Maker = struct {
                 },
             }
         }
+        if (f.edge) |*e| try m.finish(e, scale, window, here);
         return .yes;
+    }
+
+    /// As `surface.Chrome.cutCorners`: takes away what lies outside the corners, then draws the outline.
+    fn finish(m: *Maker, e: *const Edge, scale: draw.Scale, window: draw.DeviceRect, seen: draw.DeviceRect) Trouble!void {
+        const outer = e.rect.snap(scale);
+        const s: draw.canvas.Shape = .init(outer, scale.px(e.radius), e.exponent);
+        // How far a corner reaches, and where two of them meet in a small window.
+        const reach: i32 = @intFromFloat(@min(@ceil(s.r) + 1, shape_mod.far));
+        const x0 = @min(reach, @divFloor(window.x1, 2));
+        const x1 = @max(window.x1 - reach, x0);
+        const y0 = @min(reach, @divFloor(window.y1, 2));
+        const y1 = @max(window.y1 - reach, y0);
+        for ([4]draw.DeviceRect{
+            .{ .x0 = 0, .y0 = 0, .x1 = x0, .y1 = y0 },
+            .{ .x0 = x1, .y0 = 0, .x1 = window.x1, .y1 = y0 },
+            .{ .x0 = 0, .y0 = y1, .x1 = x0, .y1 = window.y1 },
+            .{ .x0 = x1, .y0 = y1, .x1 = window.x1, .y1 = window.y1 },
+        }) |corner| {
+            const part_ = corner.meet(seen);
+            if (!part_.isEmpty()) try m.put(.{
+                .rect = .{ s.cx - s.hw, s.cy - s.hh, 2 * s.hw, 2 * s.hh },
+                .clip = clipOf(part_),
+                .radius = s.r,
+                .exponent = s.e,
+                .kind = @backingInt(Kind.cut),
+            });
+        }
+        const color = e.outline orelse return;
+        const line_: draw.list.Box = .{ .rect = e.rect, .style = .{ .radius = e.radius, .exponent = e.exponent, .border = .{ .width = 1, .color = color } } };
+        // Only where it is: the card needn't try every pixel of the window.
+        const thin: i32 = @as(i32, @intFromFloat(@ceil(scale.line(1)))) + 1;
+        const left = @min(thin, x0);
+        const right = @max(window.x1 - thin, x1);
+        for ([4]draw.DeviceRect{
+            .{ .x0 = 0, .y0 = 0, .x1 = window.x1, .y1 = y0 },
+            .{ .x0 = 0, .y0 = y1, .x1 = window.x1, .y1 = window.y1 },
+            .{ .x0 = 0, .y0 = y0, .x1 = left, .y1 = y1 },
+            .{ .x0 = right, .y0 = y0, .x1 = window.x1, .y1 = y1 },
+        }) |strip| {
+            const part_ = strip.meet(seen);
+            if (!part_.isEmpty()) try m.box(&line_, outer, scale, part_, part_);
+        }
     }
 
     fn box(m: *Maker, b: *const draw.list.Box, outer: draw.DeviceRect, scale: draw.Scale, all: draw.DeviceRect, seen: draw.DeviceRect) Trouble!void {

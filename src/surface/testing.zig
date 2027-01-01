@@ -190,6 +190,8 @@ pub const SurfaceState = struct {
     damage_count: u32 = 0,
     /// See `damage_count`.
     damage_bounds: [4]i32 = .{ 0, 0, 0, 0 },
+    /// Where in `Compositor.buffers` what it shows lies, also once its `wl_buffer` is destroyed.
+    slot: ?usize = null,
     pending_damage_count: u32 = 0,
     pending_damage: [4]i32 = .{ 0, 0, 0, 0 },
     /// The buffer scale and viewport destination the last commit applied.
@@ -285,6 +287,21 @@ pub const Picture = struct {
     }
 };
 
+/// The graphics card a compositor draws with.
+pub const Cards = struct {
+    /// Its number.
+    device: u64 = 0xe280,
+    /// The layouts it can show, and one that only another card could.
+    layouts: [2]u64 = .{ 22, 33 },
+    other: u64 = 11,
+    /// The version of `linux-dmabuf`. Before 4 it can't say any of this.
+    version: u32 = 5,
+    /// Refuses every picture.
+    refuses: bool = false,
+    /// How many it took.
+    taken: u32 = 0,
+};
+
 const Pool = struct {
     id: u32 = 0,
     memory: []align(std.heap.page_size_min) u8 = &.{},
@@ -328,8 +345,9 @@ pub const Compositor = struct {
     fractional_scale: u32 = 0,
     /// Offer viewporter and fractional scaling.
     offer_fractional: bool = true,
-    /// Offer pictures in the card's memory, as a compositor that draws with a graphics card does (only the name).
-    card: bool = false,
+    /// Take pictures in the card's memory (`linux-dmabuf`), as a compositor that draws with a graphics card does. Here each
+    /// is a file of plain pixels, so `pixel` reads it as any other.
+    card: ?Cards = null,
     /// Offer subsurfaces.
     offer_subsurfaces: bool = false,
     /// Puts each window together with the surfaces under it when it commits, with memory from here (`screen`).
@@ -401,6 +419,8 @@ pub const Compositor = struct {
     pools: [max]Pool = @splat(.{}),
     buffers: [max]Buffer = @splat(.{}),
     regions: [max]Region = @splat(.{}),
+    /// Pictures on their way: the `zwp_linux_buffer_params_v1`, and the file it was given.
+    params: [8]struct { id: u32 = 0, file: os.sys.fd_t = -1, offset: u32 = 0, stride: u32 = 0, layout: u64 = 0 } = @splat(.{}),
     hotplugged: u32 = 0,
     frames_seen: u32 = 0,
     /// Send each first toplevel configure only after the next `wl_display.sync` is answered, in
@@ -436,7 +456,7 @@ pub const Compositor = struct {
         // Any interface the client doesn't bind does as a stand-in for KWin's own globals; only
         // its name is compared.
         if (comp.kwin) add(comp, &n, &kwin_marker, 1);
-        if (comp.card) add(comp, &n, &card_marker, 5);
+        if (comp.card) |card| add(comp, &n, &P.zwp_linux_dmabuf_v1.interface, card.version);
         for (comp.outputs[0..comp.output_count]) |*o| {
             o.global = @intCast(n + 1);
             add(comp, &n, &P.wl_output.interface, o.version);
@@ -497,8 +517,7 @@ pub const Compositor = struct {
 
     /// The pixel (0xAARRGGBB) at (x, y) of the buffer on surface `id`'s screen, or null.
     pub fn pixel(comp: *Compositor, id: u32, x: usize, y: usize) ?u32 {
-        const s = comp.surface(id) orelse return null;
-        const b = comp.bufferOf(s.buffer) orelse return null;
+        const b = comp.shows(id) orelse return null;
         if (x >= b.width or y >= b.height) return null;
         const pool = &comp.pools[b.pool];
         const at = b.offset + y * @as(usize, @intCast(b.stride)) + x * 4;
@@ -508,9 +527,25 @@ pub const Compositor = struct {
 
     /// The size of the buffer on surface `id`'s screen.
     pub fn bufferSize(comp: *Compositor, id: u32) ?[2]i32 {
-        const s = comp.surface(id) orelse return null;
-        const b = comp.bufferOf(s.buffer) orelse return null;
+        const b = comp.shows(id) orelse return null;
         return .{ b.width, b.height };
+    }
+
+    /// What is on the surface. A buffer destroyed since stays there, as in a real compositor, which has hold of its memory.
+    pub fn shows(comp: *Compositor, id: u32) ?*const Buffer {
+        const s = comp.surface(id) orelse return null;
+        return &comp.buffers[s.slot orelse return null];
+    }
+
+    /// Frees what is destroyed and on no surface any more.
+    fn letGo(comp: *Compositor, slot: usize) void {
+        const b = &comp.buffers[slot];
+        if (!b.destroyed) return;
+        for (comp.surfaces[0..comp.surface_count]) |*s| if (s.slot == slot) return;
+        const pool = &comp.pools[b.pool];
+        pool.buffers -= 1;
+        pool.freeIfUnused();
+        b.* = .{};
     }
 
     /// The problems seen, as text.
@@ -730,6 +765,56 @@ pub const Compositor = struct {
         try f.post(p.wl_display, 1, .{ .delete_id = .{ .id = callback } });
     }
 
+    /// What the card takes: two groups, the first for another card, as on a laptop with two.
+    fn sayCard(comp: *Compositor, feedback: u32) !void {
+        const P = p.zwp_linux_dmabuf_feedback_v1;
+        const f = &comp.fake;
+        const card = &comp.card.?;
+        const Entry = extern struct { format: u32, pad: u32 = 0, layout: u64 };
+        // One in a format zui has no use for, then both formats of each layout.
+        var table: [7]Entry = undefined;
+        table[0] = .{ .format = 0x30335258, .layout = card.layouts[0] };
+        for ([_]u64{ card.other, card.layouts[0], card.layouts[1] }, 0..) |layout, i| {
+            table[1 + 2 * i] = .{ .format = 0x34325241, .layout = layout };
+            table[2 + 2 * i] = .{ .format = 0x34325258, .layout = layout };
+        }
+        const bytes = std.mem.sliceAsBytes(&table);
+        const file = try os.sys.sharedMemory("formats", bytes.len);
+        try os.sys.writeAll(file, bytes);
+        try f.post(P, feedback, .{ .format_table = .{ .fd = @fromBackingInt(file), .size = @intCast(bytes.len) } });
+        try f.post(P, feedback, .{ .main_device = .{ .device = .{ .bytes = std.mem.asBytes(&card.device) } } });
+        for ([_]u64{ card.device + 1, card.device }, [_][]const u16{ &.{ 1, 2 }, &.{ 0, 3, 4, 5, 6 } }) |device, which| {
+            try f.post(P, feedback, .{ .tranche_target_device = .{ .device = .{ .bytes = std.mem.asBytes(&device) } } });
+            try f.post(P, feedback, .{ .tranche_formats = .{ .indices = .{ .bytes = std.mem.sliceAsBytes(which) } } });
+            try f.post(P, feedback, .{ .tranche_flags = .{ .flags = 0 } });
+            try f.post(P, feedback, .{ .tranche_done = .{} });
+        }
+        try f.post(P, feedback, .{ .done = .{} });
+    }
+
+    fn takePicture(comp: *Compositor, one: anytype, args: []const wl.Arg) !void {
+        const P = p.zwp_linux_buffer_params_v1;
+        const f = &comp.fake;
+        const card = &comp.card.?;
+        defer os.sys.close(one.file);
+        if (card.refuses) return f.post(P, one.id, .{ .failed = .{} });
+        if (std.mem.findScalar(u64, &card.layouts, one.layout) == null) comp.note("a picture in layout {d}, which the card hasn't got", .{one.layout});
+        const height: usize = @intCast(args[1].int);
+        const memory = try os.sys.mapShared(one.file, one.offset + height * one.stride);
+        const pool = for (&comp.pools, 0..) |*pool, i| {
+            if (pool.id == 0) break i;
+        } else return error.TooManyPools;
+        // It goes with its one buffer.
+        comp.pools[pool] = .{ .id = one.id, .memory = memory, .buffers = 1, .destroyed = true };
+        const id = try f.conn.create(&p.wl_buffer.interface, 1);
+        for (&comp.buffers) |*b| if (b.id == 0) {
+            b.* = .{ .id = id, .pool = pool, .offset = one.offset, .width = args[0].int, .height = args[1].int, .stride = @intCast(one.stride), .format = args[2].uint };
+            break;
+        };
+        card.taken += 1;
+        try f.post(P, one.id, .{ .created = .{ .buffer = id } });
+    }
+
     fn bufferOf(comp: *Compositor, id: u32) ?*Buffer {
         if (id == 0) return null;
         for (&comp.buffers) |*b| if (b.id == id and !b.destroyed) return b;
@@ -853,7 +938,7 @@ pub const Compositor = struct {
                 if (pool.id == m.id and !pool.destroyed) break .{ pool, i };
             } else return false;
             if (eq(name, "create_buffer")) {
-                for (&comp.buffers) |*b| if (b.id == 0 or b.destroyed) {
+                for (&comp.buffers) |*b| if (b.id == 0) {
                     b.* = .{ .id = args[0].new_id, .pool = pool[1], .offset = @intCast(args[1].int), .width = args[2].int, .height = args[3].int, .stride = args[4].int, .format = args[5].uint };
                     pool[0].buffers += 1;
                     break;
@@ -867,13 +952,38 @@ pub const Compositor = struct {
         if (m.is(p.wl_buffer) and eq(name, "destroy")) {
             if (comp.bufferOf(m.id)) |b| {
                 b.destroyed = true;
-                const pool = &comp.pools[b.pool];
-                pool.buffers -= 1;
-                pool.freeIfUnused();
+                comp.letGo(b - &comp.buffers[0]);
             }
             return false;
         }
         if (m.is(p.wl_surface)) return comp.surfaceRequest(m, name, args);
+        if (m.is(p.zwp_linux_dmabuf_v1)) {
+            if (eq(name, "get_default_feedback")) try comp.sayCard(args[0].new_id);
+            if (eq(name, "create_params")) for (&comp.params) |*one| if (one.id == 0) {
+                one.* = .{ .id = args[0].new_id };
+                break;
+            };
+            return false;
+        }
+        if (m.is(p.zwp_linux_buffer_params_v1)) {
+            for (&comp.params) |*one| if (one.id == m.id) {
+                if (eq(name, "add")) {
+                    one.file = @backingInt(args[0].fd);
+                    one.offset = args[2].uint;
+                    one.stride = args[3].uint;
+                    one.layout = @as(u64, args[4].uint) << 32 | args[5].uint;
+                    // Its file is taken: nobody reads the request again.
+                    return true;
+                } else if (eq(name, "create")) {
+                    try comp.takePicture(one.*, args);
+                    one.file = -1;
+                } else if (eq(name, "destroy")) {
+                    if (one.file >= 0) os.sys.close(one.file);
+                    one.* = .{};
+                }
+            };
+            return false;
+        }
         if (m.is(p.xdg_wm_base) and eq(name, "get_xdg_surface")) {
             if (comp.surface(args[1].object)) |s| s.xdg_surface = args[0].new_id;
             return false;
@@ -1142,6 +1252,10 @@ pub const Compositor = struct {
             s.pending.solid = if (comp.regionOf(args[0].object)) |r| .{ .rects = r.count, .area = r.area } else .{ .rects = -1, .area = 0 };
         } else if (eq(name, "destroy")) {
             s.destroyed = true;
+            if (s.slot) |slot| {
+                s.slot = null;
+                comp.letGo(slot);
+            }
             // Its frame callbacks go with it, as in a real compositor: a delete_id, no done.
             for ([_]*[8]u32{ &s.requested, &s.waiting }) |list| for (list) |*cb| if (cb.* != 0) {
                 f.conn.release(cb.*);
@@ -1298,6 +1412,9 @@ pub const Compositor = struct {
                 }
             } else if (s.role == .lock) comp.note("lock surface {d}: a null buffer", .{s.id});
             s.buffer = next;
+            const had = s.slot;
+            s.slot = if (comp.bufferOf(next)) |b| b - &comp.buffers[0] else null;
+            if (had) |slot| comp.letGo(slot);
             if (before != 0 and before != next) switch (comp.releases) {
                 .on_replace, .at_once => try comp.release(before),
                 .held => {},
@@ -1309,7 +1426,7 @@ pub const Compositor = struct {
         // xdg-shell clamps the window geometry to the surface (`xdg-shell.xml` 541-543): a
         // geometry past the surface's edge makes a smaller window than the client meant (zui
         // review 2026-12-11, ZUI-01).
-        if ((s.role == .toplevel or s.role == .popup) and s.geometry[2] > 0) if (comp.bufferOf(s.buffer)) |b| {
+        if ((s.role == .toplevel or s.role == .popup) and s.geometry[2] > 0) if (comp.shows(s.id)) |b| {
             const logical = if (s.destination[0] > 0) s.destination else [2]i32{ @divTrunc(b.width, s.buffer_scale), @divTrunc(b.height, s.buffer_scale) };
             const g = s.geometry;
             if (g[0] < 0 or g[1] < 0 or g[0] + g[2] > logical[0] or g[1] + g[3] > logical[1])
@@ -1352,7 +1469,6 @@ pub const Compositor = struct {
 
 /// Stands in for one of KWin's own globals: only the name matters.
 const kwin_marker: wl.Interface = .{ .name = "org_kde_plasma_shell", .version = 1, .requests = &.{}, .events = &.{} };
-const card_marker: wl.Interface = .{ .name = "zwp_linux_dmabuf_v1", .version = 1, .requests = &.{}, .events = &.{} };
 
 fn nothing(_: *Compositor) anyerror!void {}
 

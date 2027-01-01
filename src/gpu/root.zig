@@ -25,6 +25,9 @@ pub const link = @import("link.zig");
 /// The driver's libraries.
 pub const gl = @import("gl.zig");
 
+/// A stand-in for the card, for tests.
+pub const testing = @import("testing.zig");
+
 /// One rectangle to fill.
 pub const Shape = shape.Shape;
 /// How a shape is filled.

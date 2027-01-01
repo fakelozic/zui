@@ -11,6 +11,7 @@
 //! - `Lock`: the session lock, with a `LockSurface` on every output.
 //! - `Surface`: what every role shares: buffers, scale, damage, frame callbacks, the unseen rule.
 //! - `shm.Pool`: a few buffers in one `wl_shm` pool, with release tracking and buffer age.
+//! - `dmabuf`: pictures in the graphics card's memory, shown without a copy.
 //! - `Loop`: polls the Wayland socket, the app's descriptors and the next deadline.
 //!
 //! Each surface's `handle(m)` takes every Wayland message and ignores what isn't its own, so an
@@ -37,6 +38,8 @@ pub const chrome = @import("chrome.zig");
 pub const layer = @import("layer.zig");
 /// Lock surfaces: the session lock, one surface per output.
 pub const lock = @import("lock.zig");
+/// Pictures in the graphics card's memory, as the compositor takes them.
+pub const dmabuf = @import("dmabuf.zig");
 /// The poll loop.
 pub const loop = @import("loop.zig");
 /// A scripted compositor for tests (on `wl.testing.Fake`).
@@ -52,6 +55,8 @@ pub const Surface = surface.Surface;
 pub const rectsOf = surface.rectsOf;
 /// A buffer ready to draw into.
 pub const Frame = surface.Frame;
+/// A frame somebody else paints.
+pub const Loan = surface.Loan;
 /// What a surface's `handle` tells the app.
 pub const Event = surface.Event;
 /// How a surface draws.

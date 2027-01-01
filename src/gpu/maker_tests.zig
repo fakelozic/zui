@@ -66,7 +66,7 @@ const Desk = struct {
     /// Makes the page's shapes and puts them through the gate, as the painter would.
     fn cross(d: *Desk, scale: draw.Scale) !void {
         const size = scale.bufferSize(320, 180);
-        try testing.expectEqual(.yes, try d.maker.make(d.room(), &d.list, scale, size, .whole(size[0], size[1]), &d.words, .black));
+        try testing.expectEqual(.yes, try d.maker.make(d.room(), &d.list, &d.words, .{ .scale = scale, .size = size, .area = .whole(size[0], size[1]), .background = .black }));
         if (d.maker.afresh) d.gate.forget();
         var bytes: usize = 0;
         for (d.maker.marks.items) |m| {
@@ -163,7 +163,7 @@ test "an atlas that is full of old letters starts afresh, and too much at once g
     var g: draw.canvas.Gradient = .{ .rect = .{ .w = 2000, .h = 10 }, .stop_count = 1 };
     g.stops[0] = .{ .at = 0, .color = .white };
     try d.list.gradient(g);
-    try testing.expectEqual(.cannot, try d.maker.make(d.room(), &d.list, .one, .{ 2000, 100 }, .whole(2000, 100), &d.words, .black));
+    try testing.expectEqual(.cannot, try d.maker.make(d.room(), &d.list, &d.words, .{ .scale = .one, .size = .{ 2000, 100 }, .area = .whole(2000, 100), .background = .black }));
     // The next frame that can go sends everything again.
     try d.page(0);
     try d.cross(.one);
@@ -183,7 +183,7 @@ test "after a frame that memory ran out for, the next one sends what it uses" {
         d.gate = .{};
         try d.page(0);
         const size = draw.Scale.one.bufferSize(320, 180);
-        const made = d.maker.make(d.room(), &d.list, .one, size, .whole(size[0], size[1]), &d.words, .black);
+        const made = d.maker.make(d.room(), &d.list, &d.words, .{ .scale = .one, .size = size, .area = .whole(size[0], size[1]), .background = .black });
         // The app paints that one itself: nothing crosses.
         if (made) |_| try testing.expect(!some.has_induced_failure) else |_| ran_out += 1;
         some.fail_index = std.math.maxInt(usize);
@@ -204,7 +204,7 @@ test "a line at the edge of what a shape can say stays home, and so does a patte
         for (d.list.commands.items) |*c| if (c.* == .text) {
             c.text.baseline = @floatCast(way * shape_mod.far);
         };
-        const made = try d.maker.make(d.room(), &d.list, .one, .{ 320, 180 }, .whole(320, 180), &d.words, .black);
+        const made = try d.maker.make(d.room(), &d.list, &d.words, .{ .scale = .one, .size = .{ 320, 180 }, .area = .whole(320, 180), .background = .black });
         if (made == .cannot) continue;
         if (d.maker.afresh) d.gate.forget();
         for (d.maker.marks.items) |m| _ = try d.gate.admit(m);
@@ -215,7 +215,7 @@ test "a line at the edge of what a shape can say stays home, and so does a patte
     try d.page(0);
     const scale: draw.Scale = .{ .per120 = 479 };
     const size = scale.bufferSize(320, 180);
-    _ = try d.maker.make(d.room(), &d.list, scale, size, .whole(size[0], size[1]), &d.words, .black);
+    _ = try d.maker.make(d.room(), &d.list, &d.words, .{ .scale = scale, .size = size, .area = .whole(size[0], size[1]), .background = .black });
     try testing.expect(d.maker.canvas.capacity * 4 <= 16 << 20);
 }
 
@@ -225,7 +225,7 @@ test "a scale of nothing goes to the processor" {
     try d.init();
     defer d.deinit();
     try d.page(0);
-    try testing.expectEqual(.cannot, try d.maker.make(d.room(), &d.list, .{ .per120 = 0 }, .{ 320, 180 }, .whole(320, 180), &d.words, .black));
+    try testing.expectEqual(.cannot, try d.maker.make(d.room(), &d.list, &d.words, .{ .scale = .{ .per120 = 0 }, .size = .{ 320, 180 }, .area = .whole(320, 180), .background = .black }));
 }
 
 test "no steady frame allocates" {
@@ -281,7 +281,7 @@ test "what lies on two things is drawn in two parts, each told what is under it"
     try d.list.box(.{ .x = 0, .y = 0, .w = 100, .h = 100 }, .{ .fill = dark }, null);
     // An icon that reaches over the box's right edge.
     try d.list.path(.{ .x = 92, .y = 20, .w = 16, .h = 16 }, .{ 16, 16 }, &.{&.{ .{ 2, 2 }, .{ 14, 8 }, .{ 2, 14 } }}, .{ .fill = .white });
-    try testing.expectEqual(.yes, try d.maker.make(d.room(), &d.list, .one, .{ 320, 180 }, .whole(320, 180), &d.words, .hex(0x3060c0)));
+    try testing.expectEqual(.yes, try d.maker.make(d.room(), &d.list, &d.words, .{ .scale = .one, .size = .{ 320, 180 }, .area = .whole(320, 180), .background = .hex(0x3060c0) }));
     const all = d.maker.shapes.items;
     try testing.expectEqual(3, all.len);
     try testing.expectEqual(all[1].mark, all[2].mark);
@@ -297,7 +297,7 @@ test "what lies on two things is drawn in two parts, each told what is under it"
     try testing.expectEqual([2]bool{ true, true }, seen);
 
     // Painting only a part doesn't change what a thing is said to lie on.
-    try testing.expectEqual(.yes, try d.maker.make(d.room(), &d.list, .one, .{ 320, 180 }, .{ .x0 = 94, .y0 = 22, .x1 = 99, .y1 = 30 }, &d.words, .hex(0x3060c0)));
+    try testing.expectEqual(.yes, try d.maker.make(d.room(), &d.list, &d.words, .{ .scale = .one, .size = .{ 320, 180 }, .area = .{ .x0 = 94, .y0 = 22, .x1 = 99, .y1 = 30 }, .background = .hex(0x3060c0) }));
     const last = d.maker.shapes.items[d.maker.shapes.items.len - 1];
     try testing.expectEqual([4]u8{ 0x20, 0x21, 0x24, 255 }, last.ground);
     try testing.expectEqual([4]i16{ 94, 22, 99, 30 }, last.clip);
@@ -314,12 +314,12 @@ test "under a box that hides everything, nothing crosses" {
     try d.list.box(.{ .x = 40, .y = 66, .w = 1, .h = 16 }, .{ .fill = .white }, null);
     // Only the caret, on the field's own colour.
     const caret: draw.DeviceRect = .sized(38, 66, 6, 16);
-    try testing.expectEqual(.yes, try d.maker.make(d.room(), &d.list, .one, .{ 320, 180 }, caret, &d.words, .black));
+    try testing.expectEqual(.yes, try d.maker.make(d.room(), &d.list, &d.words, .{ .scale = .one, .size = .{ 320, 180 }, .area = caret, .background = .black }));
     try testing.expectEqual(1, d.maker.shapes.items.len);
     try testing.expectEqual([4]u8{ 0x35, 0x36, 0x3a, 255 }, d.maker.base.color);
     try testing.expectEqual(d.maker.base.color, d.maker.shapes.items[0].ground);
     // As soon as a corner of it is to be painted, so is what it lies on, down to the card.
-    try testing.expectEqual(.yes, try d.maker.make(d.room(), &d.list, .one, .{ 320, 180 }, .sized(30, 60, 14, 22), &d.words, .black));
+    try testing.expectEqual(.yes, try d.maker.make(d.room(), &d.list, &d.words, .{ .scale = .one, .size = .{ 320, 180 }, .area = .sized(30, 60, 14, 22), .background = .black }));
     try testing.expect(d.maker.shapes.items.len > 2);
     try testing.expectEqual([4]u8{ 0x20, 0x21, 0x24, 255 }, d.maker.base.color);
 }

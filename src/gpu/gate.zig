@@ -98,7 +98,7 @@ pub const Gate = struct {
         var rect: @Vector(4, f32) = s.rect;
         var reach: f32 = 0;
         switch (kind) {
-            .box, .shadow => {
+            .box, .shadow, .cut => {
                 if (rect[2] < 0 or rect[3] < 0) return error.BadNumber;
                 if (kind == .shadow) reach = @ceil(3 * s.width) + 1;
             },
@@ -136,6 +136,7 @@ pub const Gate = struct {
         return switch (kind) {
             .box => if (s.width > 0 or s.radius > 0) 2 else 1,
             .shadow => 4,
+            .cut => 2,
             .letter, .picture => 1,
         };
     }
@@ -164,7 +165,7 @@ test "sound shapes pass, and each kind of nonsense is refused by name" {
     try testing.expectError(error.TooMany, g.pass(&.{ plain(), plain(), plain() }, &into, 200, 100));
 
     const cases = .{
-        .{ error.UnknownKind, "kind", @as(u8, 4) },
+        .{ error.UnknownKind, "kind", @as(u8, 5) },
         .{ error.UnknownKind, "kind", @as(u8, 255) },
         .{ error.OutsideWindow, "clip", [4]i16{ -1, 0, 5, 5 } },
         .{ error.OutsideWindow, "clip", [4]i16{ 0, 0, 201, 5 } },
@@ -261,12 +262,12 @@ test "a frame that would hold up the card is refused, and a full page isn't" {
 
 /// What is true of every shape that has passed, whatever it was before: for tests.
 pub fn sound(s: *const Shape, w: u32, h: u32) bool {
-    if (s.kind > 3) return false;
+    if (s.kind > 4) return false;
     for (s.rect ++ [3]f32{ s.radius, s.exponent, s.width }) |v| if (!(@abs(v) <= shape_mod.far)) return false;
     if (s.rect[2] < 0 or s.rect[3] < 0) return false;
     if (s.clip[0] < 0 or s.clip[1] < 0 or s.clip[2] > w or s.clip[3] > h) return false;
     if (!(s.exponent >= 1 and s.exponent <= 20 and s.radius >= 0 and s.width >= 0)) return false;
-    if (s.kind < 2) return true;
+    if (s.kind < 2 or s.kind == 4) return true;
     const lower: f32 = if (s.width > 0) 1 else 0;
     return s.width < 1 and s.own[0] >= 0 and s.own[1] >= 0 and @as(f32, @floatFromInt(s.own[0])) + s.rect[2] <= Limits.atlas and
         @as(f32, @floatFromInt(s.own[1])) + s.rect[3] - lower <= Limits.atlas;
@@ -299,7 +300,7 @@ test "fuzz: the gate" {
             s.* = .{
                 .rect = .{ @floatFromInt(rng.below(4000)), @floatFromInt(rng.below(4000)), @floatFromInt(rng.below(4000)), @floatFromInt(rng.below(4000)) },
                 .clip = .{ 0, 0, @intCast(@min(w, 32767)), @intCast(@min(h, 32767)) },
-                .kind = @intCast(rng.below(4)),
+                .kind = @intCast(rng.below(5)),
                 .mark = @intCast(rng.below(Limits.marks)),
                 .radius = 9,
                 .width = @floatFromInt(rng.below(40)),

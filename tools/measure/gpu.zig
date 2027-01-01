@@ -47,7 +47,7 @@ pub fn run(gpa: std.mem.Allocator, rows: []m.Sample, origin: u64) !void {
         if (i != 0) row.* = .{};
         const before = now();
         row.activate(if (i == 0) origin else before);
-        if (try maker.make(.{ .shapes = &store.shapes, .marks = &store.marks, .bytes = &store.bytes }, &list, .one, .{ 480, 460 }, area, &words, bg) != .yes) return error.UnsupportedScene;
+        if (try maker.make(.{ .shapes = &store.shapes, .marks = &store.marks, .bytes = &store.bytes }, &list, &words, .{ .scale = .one, .size = .{ 480, 460 }, .area = area, .background = bg }) != .yes) return error.UnsupportedScene;
         m.finish(.gpu_encode, before);
         var at: usize = 0;
         const upload = now();

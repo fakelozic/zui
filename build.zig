@@ -179,6 +179,8 @@ pub fn build(b: *std.Build) void {
         .{ .name = "motion", .module = motion },
         .{ .name = "ui", .module = ui },
         .{ .name = "dbus", .module = dbus },
+        // For src/run/card.zig alone, which only an app that names it gets.
+        .{ .name = "gpu", .module = gpu },
     });
 
     // ── zui: the one module apps import ──────────────────────────────────────────────────────────
@@ -578,6 +580,7 @@ pub const protocol_files = [_][]const u8{
     "wlr-layer-shell-unstable-v1",
     "ext-session-lock-v1",
     "viewporter",
+    "linux-dmabuf-v1",
     "fractional-scale-v1",
     "cursor-shape-v1",
     "ext-background-effect-v1",

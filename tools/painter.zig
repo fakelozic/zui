@@ -141,7 +141,7 @@ fn rehearse(card: *gpu.Card) gpu.card.Error!void {
     const px: [16]u8 = @splat(255);
     try card.putMark(&guest, .{ .width = 2, .height = 2, .picture = true }, &px);
     try card.putMark(&guest, .{ .width = 4, .height = 4 }, &px);
-    var shapes: [4]gpu.Shape = undefined;
+    var shapes: [std.enums.values(gpu.Kind).len]gpu.Shape = undefined;
     for (&shapes, 0..) |*s, kind| s.* = .{ .rect = .{ 1, 1, 2, 2 }, .clip = .{ 0, 0, 64, 64 }, .kind = @intCast(kind), .width = 0.5 };
     const fence = try card.paint(&sheet, &guest, &shapes, .whole(64, 64), .{ .color = @splat(255) });
     defer sys.close(fence);
