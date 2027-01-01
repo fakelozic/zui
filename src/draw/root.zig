@@ -131,4 +131,5 @@ pub const replayAll = replay_mod.replayAll;
 test {
     std.testing.refAllDecls(@This());
     _ = @import("tests.zig");
+    _ = @import("canvas_test.zig");
 }
