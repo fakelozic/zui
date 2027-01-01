@@ -63,8 +63,19 @@ pub const Choice = struct {
     enabled: bool = true,
 };
 
+/// What a segmented control looks like. It is the same control for the keyboard, the pointer and the app.
+pub const Look = enum {
+    /// A track with the picked choice raised on it: for a setting.
+    track,
+    /// Words in a row over a thin line, with a thick one under the picked choice: for the pages of a window (`Ui.tabs`).
+    /// Each is as wide as its words, the line goes across all the room there is, and its own label isn't drawn.
+    tabs,
+};
+
 /// How a segmented control is made.
 pub const Options = struct {
+    /// What it looks like.
+    look: Look = .track,
     /// Its id instead of the label, in the current scope.
     key: ?[]const u8 = null,
     /// False: every choice is disabled.
@@ -72,6 +83,14 @@ pub const Options = struct {
     /// Draw its own label before the track. False still names it for queries (a toolbar's
     /// "Day | Week | Month").
     show_label: bool = true,
+};
+
+/// How `Ui.tabs` are made.
+pub const TabsOptions = struct {
+    /// Their id instead of their name, in the current scope.
+    key: ?[]const u8 = null,
+    /// False: none can be picked.
+    enabled: bool = true,
 };
 
 /// Ids of segmented elements in the draw list are the control's id mixed with this.
@@ -85,7 +104,8 @@ pub fn segmented(ui: *Ui, label: []const u8, index: *usize, choices: []const Cho
     const t = ui.theme;
     const r = &ui.region;
     const gid = id_mod.of(ui.scopeId(), options.key orelse label);
-    const shown_label: []const u8 = if (options.show_label) label else "";
+    const as_tabs = options.look == .tabs;
+    const shown_label: []const u8 = if (options.show_label and !as_tabs) label else "";
     const lstyle = labelStyle(ui);
     const label_w = text.measure(ui.fonts, lstyle, shown_label);
     const label_min = if (shown_label.len == 0) 0 else @min(label_w, text.measure(ui.fonts, lstyle, text.ellipsis));
@@ -120,7 +140,8 @@ pub fn segmented(ui: *Ui, label: []const u8, index: *usize, choices: []const Cho
         r.segments.appendAssumeCapacity(.{ .label = span, .label_w = w, .enabled = options.enabled and c.enabled, .picked = false, .shown = .{}, .ring = false, .state = null });
     }
     const n = choices.len;
-    const rect: draw.Rect = if (flexible) .{} else ui.place(@min(natural(t, label_w, widest, n), ui.available()), t.control_height);
+    const high = if (as_tabs) t.control_height + tab_foot else t.control_height;
+    const rect: draw.Rect = if (flexible) .{} else ui.place(if (as_tabs) ui.available() else @min(natural(t, label_w, widest, n), ui.available()), high);
 
     // The control first, then its choices: they are on top of it for input.
     var key = place_key;
@@ -190,6 +211,7 @@ pub fn segmented(ui: *Ui, label: []const u8, index: *usize, choices: []const Cho
 
     const sg: flex_mod.Segmented = .{
         .paint = paintPlaced,
+        .look = options.look,
         .key = key,
         .label = label_span,
         .label_w = label_w,
@@ -203,10 +225,11 @@ pub fn segmented(ui: *Ui, label: []const u8, index: *usize, choices: []const Cho
     if (flexible) {
         const face = ui.fonts.get(if (shown_label.len > 0) lstyle.face else cstyle.face);
         const size = if (shown_label.len > 0) lstyle.size else cstyle.size;
-        const node: layout.Node = .{ .content = .{
-            .w = natural(t, label_w, widest, n),
-            .min_w = least(t, label_min, widest, n),
-            .h = t.control_height,
+        const segs = r.segments.items[seg_start..][0..n];
+        const node: layout.Node = .{ .w = if (as_tabs) .grow else .fit, .content = .{
+            .w = if (as_tabs) tabsWide(segs, t.segment_pad) else natural(t, label_w, widest, n),
+            .min_w = if (as_tabs) @min(tabsWide(segs, floorPad(t)), 24 * @as(f32, @floatFromInt(n))) else least(t, label_min, widest, n),
+            .h = high,
             .baseline = (t.control_height - face.lineHeight(size)) / 2 + face.ascent(size),
         } };
         flex_mod.record(ui, node, .{ .segmented = sg });
@@ -249,7 +272,7 @@ fn mark(ui: *Ui, rect: draw.Rect, sg: *const flex_mod.Segmented, reorder: bool) 
     for (ui.region.segments.items[sg.choices.start..][0..sg.choices.len], 0..) |seg, i| {
         const si = seg.state orelse continue;
         const st = &ui.states.items[si];
-        st.rect = a.slice(i);
+        st.rect = if (sg.look == .tabs) tabAt(ui.theme, rect, ui.region.segments.items[sg.choices.start..][0..sg.choices.len], i) else a.slice(i);
         if (reorder) {
             st.order = ui.next_order;
             ui.next_order += 1;
@@ -355,6 +378,7 @@ fn paint(ui: *Ui, rect: draw.Rect, sg: *const flex_mod.Segmented) error{OutOfMem
     const r = &ui.region;
     const segs = r.segments.items[sg.choices.start..][0..sg.choices.len];
     const n = segs.len;
+    if (sg.look == .tabs) return paintTabs(ui, rect, sg, segs);
     const a = arrange(t, rect, sg.label_w, sg.label_min, sg.widest, n);
     const live = sg.enabled and n > 0;
     const fade: f32 = if (live) 1 else t.disabled_fill;
@@ -377,14 +401,6 @@ fn paint(ui: *Ui, rect: draw.Rect, sg: *const flex_mod.Segmented) error{OutOfMem
 
     const inner = @max(t.radius - t.track_inset, 0);
     const pill: ?f32 = if (sg.pill) |p| std.math.clamp(p, 0, @as(f32, @floatFromInt(n - 1))) else null;
-    // How far the selection covers choice `i`, 0 to 1.
-    const cover = struct {
-        fn of(p: ?f32, i: usize) f32 {
-            const at = p orelse return 0;
-            return std.math.clamp(1 - @abs(at - @as(f32, @floatFromInt(i))), 0, 1);
-        }
-    }.of;
-
     // Hover and held tints of choices that aren't picked.
     for (segs, 0..) |seg, i| {
         if (seg.picked or !seg.enabled or (seg.shown.hover <= 0 and seg.shown.press <= 0)) continue;
@@ -446,6 +462,87 @@ fn name(ui: *Ui, a: Arranged, seg: flex_mod.Segment, i: usize, ink: draw.Color) 
     const w = if (whole) seg.label_w else room;
     const top = s.y + (s.h - ui.fonts.get(style.face).lineHeight(style.size)) / 2;
     _ = try text.render.addMeasured(&ui.list, ui.fonts, style, s.x + (s.w - w) / 2, top, ink, ui.region.bytesOf(seg.label), seg.label_w, if (whole) null else room);
+}
+
+/// How far the selection at `pill` covers choice `i`, 0 to 1.
+fn cover(pill: ?f32, i: usize) f32 {
+    const at = pill orelse return 0;
+    return std.math.clamp(1 - @abs(at - @as(f32, @floatFromInt(i))), 0, 1);
+}
+
+// ── tabs ─────────────────────────────────────────────────────────────────────────────────────────
+
+/// Room under the words of tabs, with the lines at its bottom.
+const tab_foot: f32 = 4;
+/// How thick the line under the picked tab is, and how far it goes past the words.
+const tab_line: f32 = 2;
+const tab_past: f32 = 2;
+
+/// How wide tabs are with so much room beside their words.
+fn tabsWide(segs: []const flex_mod.Segment, pad: f32) f32 {
+    var w: f32 = 0;
+    for (segs) |seg| w += seg.label_w + 2 * pad;
+    return w;
+}
+
+/// Where tab `i` is in `rect`. In a narrow place they first lose the room beside their words, then each the same part of
+/// its width.
+fn tabAt(t: *const theme_mod.Theme, rect: draw.Rect, segs: []const flex_mod.Segment, i: usize) draw.Rect {
+    const spare = rect.w - tabsWide(segs, 0);
+    const both: f32 = @floatFromInt(2 * @max(segs.len, 1));
+    const pad = std.math.clamp(spare / both, floorPad(t), @max(t.segment_pad, floorPad(t)));
+    const all = tabsWide(segs, pad);
+    const k = if (all > rect.w and all > 0) rect.w / all else 1;
+    return .{ .x = rect.x + tabsWide(segs[0..i], pad) * k, .y = rect.y, .w = (segs[i].label_w + 2 * pad) * k, .h = rect.h };
+}
+
+fn paintTabs(ui: *Ui, rect: draw.Rect, sg: *const flex_mod.Segmented, segs: []const flex_mod.Segment) error{OutOfMemory}!void {
+    const t = ui.theme;
+    const s = ui.info.scale;
+    const f = s.factor();
+    const foot = s.snap(rect.bottom()) / f;
+    const thin = s.line(1) / f;
+    try ui.list.box(.{ .x = rect.x, .y = foot - thin, .w = rect.w, .h = thin }, .{ .fill = t.rule }, null);
+    if (segs.len == 0) return;
+    const style = choiceStyle(ui);
+    const line_h = ui.fonts.get(style.face).lineHeight(style.size);
+    const pill: ?f32 = if (sg.pill) |p| std.math.clamp(p, 0, @as(f32, @floatFromInt(segs.len - 1))) else null;
+    for (segs, 0..) |seg, i| {
+        const at = tabAt(t, rect, segs, i);
+        const body: draw.Rect = .{ .x = at.x, .y = at.y, .w = at.w, .h = rect.h - tab_foot };
+        if (seg.enabled and (seg.shown.hover > 0 or seg.shown.press > 0)) {
+            try ui.list.box(body.inset(t.track_inset), .{ .radius = @max(t.radius - t.track_inset, 0), .exponent = t.exponent, .fill = button_mod.shade(t.plain, seg.shown).fill }, null);
+        }
+        const ink = if (seg.enabled) toggle_mod.blend(t.dim, t.text, @max(cover(pill, i), seg.shown.hover)) else t.disabled_text;
+        const w = @min(seg.label_w, at.w);
+        const whole = seg.label_w <= at.w + slack;
+        _ = try text.render.addMeasured(&ui.list, ui.fonts, style, at.x + (at.w - w) / 2, body.y + (body.h - line_h) / 2, ink, ui.region.bytesOf(seg.label), seg.label_w, if (whole) null else w);
+    }
+    if (pill) |p| {
+        const from: usize = @intFromFloat(@floor(p));
+        const a = underTab(t, rect, segs, from);
+        const b = underTab(t, rect, segs, @min(from + 1, segs.len - 1));
+        const way = p - @floor(p);
+        const left = a[0] + (b[0] - a[0]) * way;
+        const right = a[1] + (b[1] - a[1]) * way;
+        const thick = s.line(tab_line) / f;
+        const accent = if (t.chosen_edge.isClear()) t.primary.fill else t.chosen_edge;
+        const live = sg.enabled and segs[@intFromFloat(@round(p))].enabled;
+        try ui.list.box(.{ .x = left, .y = foot - thick, .w = right - left, .h = thick }, .{ .radius = thick / 2, .exponent = draw.circle_exponent, .fill = accent.fade(if (live) 1 else t.disabled_fill) }, null);
+    }
+    for (segs, 0..) |seg, i| if (seg.ring) {
+        const at = tabAt(t, rect, segs, i);
+        const body: draw.Rect = .{ .x = at.x, .y = at.y, .w = at.w, .h = rect.h - tab_foot };
+        try ring_mod.paint(ui, body.inset(t.track_inset + 1), @max(t.radius - t.track_inset - 1, 0), t.exponent);
+    };
+}
+
+/// Where the thick line under tab `i` begins and ends: under its words.
+fn underTab(t: *const theme_mod.Theme, rect: draw.Rect, segs: []const flex_mod.Segment, i: usize) [2]f32 {
+    const at = tabAt(t, rect, segs, i);
+    const half = @min(segs[i].label_w / 2 + tab_past, at.w / 2);
+    const mid = at.x + at.w / 2;
+    return .{ mid - half, mid + half };
 }
 
 fn tint(seg: flex_mod.Segment) f32 {

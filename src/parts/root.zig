@@ -1,4 +1,5 @@
-//! zui.parts: ready parts for an app's window, each made from zui's bricks: a dropdown, a row of a settings page.
+//! zui.parts: ready parts for an app's window, each made from zui's bricks: a dropdown, a row of a settings
+//! page, a dialog, a short message.
 //!
 //! **Parts stand on bricks, and nothing stands on them.** This is a module of its own that is given `ui`, `text` and `draw`
 //! and nothing else, so that a part can only do what an app can do too. No brick knows that a part exists. An app that names
@@ -9,11 +10,15 @@
 //!
 //! - `dropdown`: one of several, chosen from a menu (dropdown.zig).
 //! - `setting`: a name, a note and a control in one row (setting.zig).
+//! - `dialog`: a question over the whole window (dialog.zig).
+//! - `toast`: a short message that goes by itself, with a button to undo (toast.zig).
 //!
 //! What is a brick, what is a part, and what is neither: docs/what-zui-is.md.
 
+const dialog_file = @import("dialog.zig");
 const dropdown_file = @import("dropdown.zig");
 const setting_file = @import("setting.zig");
+const toast_file = @import("toast.zig");
 
 /// One of several, chosen from a menu that shows them all.
 pub const dropdown = dropdown_file.dropdown;
@@ -23,6 +28,18 @@ pub const DropdownOptions = dropdown_file.Options;
 pub const setting = setting_file.setting;
 /// How a row of a settings page is made.
 pub const SettingOptions = setting_file.Options;
+/// Asks something over the whole window.
+pub const dialog = dialog_file.dialog;
+/// How a dialog is made.
+pub const DialogOptions = dialog_file.Options;
+/// What was answered in a dialog.
+pub const Answer = dialog_file.Answer;
+/// Shows a short message at the bottom of the window.
+pub const toast = toast_file.toast;
+/// The short message of a window, as the app keeps it.
+pub const Toast = toast_file.Toast;
+/// How a short message is shown.
+pub const ToastOptions = toast_file.Options;
 
 test {
     @import("std").testing.refAllDecls(@This());

@@ -107,6 +107,7 @@ pub const Segment = struct {
 /// What a segmented control keeps until it is painted. `paint` is its own (segmented.zig).
 pub const Segmented = struct {
     paint: *const fn (*Ui, draw.Rect, *const Segmented) void,
+    look: @import("segmented.zig").Look = .track,
     /// Its element key in the draw list.
     key: u64,
     /// Its own label, empty when it isn't shown.
@@ -145,6 +146,19 @@ pub const Slider = struct {
     state: ?u32,
 };
 
+/// What a progress bar keeps until its region is placed. `paint` is its own (progress.zig).
+pub const Progress = struct {
+    paint: *const fn (*Ui, draw.Rect, *const Progress) void,
+    /// Its element key in the draw list.
+    key: u64,
+    /// The part that is done: where it begins and ends, 0 to 1.
+    from: f32,
+    to: f32,
+    enabled: bool,
+    /// Its index in `Ui.states`, or null when it is drawn without state.
+    state: ?u32,
+};
+
 /// Pixels the app has, for `Ui.image`.
 pub const Picture = struct { pixels: draw.canvas.Image, style: ui_mod.Image };
 
@@ -161,8 +175,8 @@ pub const Item = struct {
     /// Its element key in the draw list: its place in its parent, as for text.
     key: u64,
     what: union(enum) {
-        /// A row, column or stack: paints nothing but thin lines between its children (`lines`), and may clip them.
-        box: struct { clip: bool, lines: bool = false },
+        /// A row, column or stack: paints its surface and thin lines between its children (`lines`), and may clip them.
+        box: struct { clip: bool, lines: bool = false, surface: ?ui_mod.Surface = null },
         /// One line of text (a label or heading), cut with "…" if its box is narrower.
         line: struct { style: text.Style, color: draw.Color, bytes: Span, width: f32 },
         /// Text wrapped at its box's width: `lines` is a part of `Region.lines` once solved.
@@ -171,6 +185,7 @@ pub const Item = struct {
         toggle: Toggle,
         segmented: Segmented,
         slider: Slider,
+        progress: Progress,
         image: Picture,
         custom: Custom,
     },

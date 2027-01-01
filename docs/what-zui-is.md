@@ -18,7 +18,7 @@ that needs two places is split: zui gets the block, the desktop or the app gets 
 | | **Bricks** | **Ready parts** |
 |---|---|---|
 | Where | `src/ui` and all layers below it | `src/parts`, `zui.parts` |
-| What | windows, drawing, letters, motion; a button, a switch, a slider, a text field, a menu, a list that scrolls | a dropdown, a row of a settings page |
+| What | windows, drawing, letters, motion; a button, a switch, a slider, a text field, a menu, tabs, a progress bar, a list that scrolls | a dropdown, a row of a settings page, a dialog, a short message with Undo |
 | How one is used | `ui.button("Save", .{})` | `zui.parts.dropdown(ui, "Font", &s.font, &fonts, .{})` |
 | Made from | nothing above it | bricks that every app can use too |
 | If it doesn't fit | give the brick an option, if others need it as well | copy the file into your app and change it |
@@ -36,6 +36,7 @@ find the smallest piece that is missing. That is the brick.
 *Example.* A dropdown was first written inside the bricks, with a few doors only it could use. Taken apart, three small
 things were missing: a button that shows other words than its name (`ButtonOptions.shows`), a menu that begins at the chosen row
 (`menu.At.choice`), and thin lines between the children of a box (`Flex.lines`, for the settings rows). Now every app has those.
+In the same way the dialog brought `Ui.modal` (the window belongs to one thing until it goes) and `Flex.surface` (a box with a ground).
 
 ## One brick alone
 

@@ -166,3 +166,267 @@ test "a settings row puts its control under the words below its width, never ove
         };
     }
 }
+
+// ── dialog ───────────────────────────────────────────────────────────────────────────────────────
+
+const ms = std.time.ns_per_ms;
+
+const Asking = struct {
+    open: bool = false,
+    options: parts.DialogOptions = .{ .words = "They can't be brought back.", .yes = "Delete" },
+    title: []const u8 = "Delete 3 files?",
+    answers: [3]u32 = @splat(0),
+
+    fn view(ui: *Ui, a: *Asking) void {
+        {
+            ui.column(.{ .pad = 10 });
+            defer ui.end();
+            if (ui.button("Empty the Trash", .{})) a.open = true;
+        }
+        if (!a.open) return;
+        const answer = parts.dialog(ui, a.title, a.options);
+        if (answer == .none) return;
+        a.answers[@backingInt(answer)] += 1;
+        a.open = false;
+    }
+};
+
+fn ask(h: *Harness, a: *Asking, size: [2]u32) !void {
+    try h.init(testing.allocator, .{ .size = size });
+    _ = try h.settle(Asking.view, a);
+    h.tap(.tab, .{});
+    h.tap(.enter, .{});
+    _ = try h.settle(Asking.view, a);
+    h.advance(400 * ms);
+}
+
+test "Enter does what the title asks, unless something would be lost: then it is Cancel" {
+    for ([_]bool{ false, true }) |loses| {
+        var a: Asking = .{};
+        a.options.loses = loses;
+        var h: Harness = undefined;
+        try ask(&h, &a, .{ 500, 300 });
+        defer h.deinit();
+        h.tap(.enter, .{});
+        _ = try h.settle(Asking.view, &a);
+        const want: parts.Answer = if (loses) .no else .yes;
+        try testing.expectEqual(1, a.answers[@backingInt(want)]);
+        try testing.expect(!a.open);
+        try testing.expectEqual((try h.button("Empty the Trash")).id, h.ui.focus.?);
+    }
+}
+
+test "a dialog is answered with the pointer and with Escape, and not beside it" {
+    for (0..3) |how| {
+        var a: Asking = .{};
+        var h: Harness = undefined;
+        try ask(&h, &a, .{ 500, 300 });
+        defer h.deinit();
+        h.press(5, 290);
+        h.release(5, 290);
+        _ = try h.settle(Asking.view, &a);
+        try testing.expect(a.open);
+        switch (how) {
+            0 => try h.click("Delete"),
+            1 => try h.click("Cancel"),
+            else => h.tap(.escape, .{}),
+        }
+        _ = try h.settle(Asking.view, &a);
+        const want: [3]u32 = if (how == 0) .{ 0, 1, 0 } else .{ 0, 0, 1 };
+        try testing.expectEqual(want, a.answers);
+    }
+}
+
+test "the second half of a double click answers nothing" {
+    var a: Asking = .{};
+    var h: Harness = undefined;
+    try h.init(testing.allocator, .{ .size = .{ 500, 300 } });
+    defer h.deinit();
+    _ = try h.settle(Asking.view, &a);
+    try h.click("Empty the Trash");
+    _ = try h.frame(Asking.view, &a);
+    _ = try h.frame(Asking.view, &a);
+    h.advance(150 * ms);
+    try h.click("Delete");
+    _ = try h.settle(Asking.view, &a);
+    try testing.expect(a.open);
+}
+
+test "a dialog is in the middle, its buttons equally wide, and above each other where their words are long" {
+    for ([_]bool{ false, true }) |long| for ([_]u32{ 700, 260 }) |width| {
+        var a: Asking = .{};
+        if (long) a.options.yes = "Delete all of them for good";
+        var h: Harness = undefined;
+        try ask(&h, &a, .{ width, 400 });
+        defer h.deinit();
+        const yes = (try h.button(a.options.yes)).rect;
+        const no = (try h.button("Cancel")).rect;
+        try testing.expectEqual(yes.w, no.w);
+        const mid = @as(f32, @floatFromInt(width)) / 2;
+        if (long) {
+            try testing.expectEqual(yes.x, no.x);
+            try testing.expect(yes.bottom() <= no.y);
+            try testing.expectApproxEqAbs(mid, yes.x + yes.w / 2, 0.6);
+        } else {
+            try testing.expectEqual(yes.y, no.y);
+            try testing.expectApproxEqAbs(mid, (no.x + yes.right()) / 2, 0.6);
+        }
+        try testing.expect(no.x >= 16 and yes.right() <= @as(f32, @floatFromInt(width)) - 16);
+    };
+}
+
+test "a dialog that only tells has one button, and Escape is an answer too" {
+    for ([_]bool{ false, true }) |escape| {
+        var a: Asking = .{ .title = "The disk is full", .options = .{ .no = "" } };
+        var h: Harness = undefined;
+        try ask(&h, &a, .{ 500, 300 });
+        defer h.deinit();
+        try testing.expectError(error.NotFound, h.button("Cancel"));
+        h.tap(if (escape) .escape else .enter, .{});
+        _ = try h.settle(Asking.view, &a);
+        try testing.expect(!a.open);
+    }
+}
+
+// ── toast ────────────────────────────────────────────────────────────────────────────────────────
+
+const Saying = struct {
+    said: parts.Toast = .{},
+    words: []const u8 = "3 files moved to the Trash",
+    options: parts.ToastOptions = .{ .button = "Undo" },
+    undone: u32 = 0,
+    under: u32 = 0,
+
+    fn view(ui: *Ui, s: *Saying) void {
+        {
+            ui.column(.{ .pad = 10, .gap = 10 });
+            defer ui.end();
+            if (ui.button("Delete", .{})) s.said.say(ui, s.words, s.options);
+            _ = ui.place(0, 110);
+            if (ui.button("Under", .{ .width = .grow })) s.under += 1;
+        }
+        if (parts.toast(ui, &s.said)) s.undone += 1;
+    }
+};
+
+fn saying(h: *Harness, s: *Saying) !void {
+    try h.init(testing.allocator, .{});
+    try h.calm(Saying.view, s);
+    try h.click("Delete");
+    try h.calm(Saying.view, s);
+}
+
+test "a toast asks for one frame, when it is time to go, and is gone after that" {
+    for ([_]bool{ false, true }) |with| {
+        var s: Saying = .{};
+        if (!with) s.options = .{};
+        var h: Harness = undefined;
+        try h.init(testing.allocator, .{});
+        defer h.deinit();
+        try h.calm(Saying.view, &s);
+        const at = h.now;
+        try h.click("Delete");
+        h.move(0, 0);
+        try h.calm(Saying.view, &s);
+        const stay: u64 = if (with) 6000 else 4000;
+        try testing.expectEqual(at + stay * ms, h.ui.deadline().?);
+        h.now = at + stay * ms - 1;
+        try testing.expect(!h.ui.needsFrameAt(h.now));
+        h.advance(1);
+        try testing.expect(h.ui.needsFrameAt(h.now));
+        try testing.expect((try h.frame(Saying.view, &s)).animating);
+        try h.calm(Saying.view, &s);
+        try testing.expectEqual(.nothing, s.said.now);
+        try testing.expectEqual(null, h.ui.deadline());
+    }
+}
+
+test "Undo is said once, with the pointer or the keyboard, and the toast goes" {
+    for ([_]bool{ false, true }) |by_key| {
+        var s: Saying = .{};
+        var h: Harness = undefined;
+        try saying(&h, &s);
+        defer h.deinit();
+        if (by_key) {
+            h.tap(.tab, .{});
+            h.tap(.tab, .{});
+            h.tap(.enter, .{});
+        } else try h.click("Undo");
+        try h.calm(Saying.view, &s);
+        try testing.expectEqual(1, s.undone);
+        try testing.expectEqual(.nothing, s.said.now);
+        try testing.expectError(error.NotFound, h.button("Undo"));
+    }
+}
+
+test "a toast waits while the pointer is on it or the keyboard is on its button, and a little longer" {
+    for ([_]bool{ false, true }) |by_key| {
+        var s: Saying = .{};
+        var h: Harness = undefined;
+        try saying(&h, &s);
+        defer h.deinit();
+        const at = s.said.rect;
+        if (by_key) {
+            h.tap(.tab, .{});
+            h.tap(.tab, .{});
+        } else h.move(at.x + 20, at.y + at.h / 2);
+        try h.calm(Saying.view, &s);
+        try testing.expectEqual(null, h.ui.deadline());
+        h.advance(60_000 * ms);
+        try h.calm(Saying.view, &s);
+        try testing.expectEqual(.stays, s.said.now);
+        if (by_key) h.tap(.tab, .{}) else h.move(1, 1);
+        const left = h.now;
+        _ = try h.frame(Saying.view, &s);
+        try h.calm(Saying.view, &s);
+        try testing.expectEqual(.stays, s.said.now);
+        try testing.expectEqual(left + 2000 * ms, h.ui.deadline().?);
+    }
+}
+
+test "what is under a toast isn't pressed through it, and what is beside it is" {
+    var s: Saying = .{};
+    var h: Harness = undefined;
+    try saying(&h, &s);
+    defer h.deinit();
+    const r = s.said.rect;
+    const under = (try h.button("Under")).rect;
+    try testing.expect(under.y < r.bottom() and under.bottom() > r.y);
+    const y = (@max(under.y, r.y) + @min(under.bottom(), r.bottom())) / 2;
+    for ([_]f32{ r.x + 12, r.x - 6 }, [_]u32{ 0, 1 }) |x, want| {
+        h.press(x, y);
+        h.release(x, y);
+        try h.calm(Saying.view, &s);
+        try testing.expectEqual(want, s.under);
+    }
+}
+
+test "a new message takes the old one's place, and long ones are cut in whole letters" {
+    var s: Saying = .{};
+    var h: Harness = undefined;
+    try saying(&h, &s);
+    defer h.deinit();
+    const came = s.said.came;
+    const long: [200][2]u8 = @splat("é".*);
+    s.words = std.mem.asBytes(&long);
+    s.options = .{};
+    h.advance(1000 * ms);
+    try h.click("Delete");
+    try h.calm(Saying.view, &s);
+    try testing.expectEqual(came, s.said.came);
+    try testing.expectError(error.NotFound, h.button("Undo"));
+    try testing.expectEqual(parts.Toast.max_words, s.said.words_len);
+    try testing.expect(std.unicode.utf8ValidateSlice(s.said.words[0..s.said.words_len]));
+    try testing.expect(s.said.rect.x >= 16 and s.said.rect.right() <= 320 - 16);
+}
+
+test "with less motion a dialog and a toast are there at once" {
+    var s: Saying = .{};
+    var h: Harness = undefined;
+    try h.init(testing.allocator, .{ .motion = false });
+    defer h.deinit();
+    try h.calm(Saying.view, &s);
+    s.said.say(&h.ui, "Copied", .{});
+    try testing.expect(!(try h.frame(Saying.view, &s)).animating);
+    try testing.expect(s.said.rect.bottom() == 200 - 16);
+}

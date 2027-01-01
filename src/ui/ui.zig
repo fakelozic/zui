@@ -55,6 +55,7 @@ const button_mod = @import("button.zig");
 const toggle_mod = @import("toggle.zig");
 const segmented_mod = @import("segmented.zig");
 const slider_mod = @import("slider.zig");
+const progress_mod = @import("progress.zig");
 const text_field_mod = @import("text_field.zig");
 const slider_model = @import("slider_model.zig");
 const scroll_mod = @import("scroll.zig");
@@ -102,6 +103,8 @@ pub const max_depth = 32;
 pub const max_pending = 32;
 /// Frames a widget's state is kept after it was last built.
 pub const keep_frames = 3;
+/// So many `Ui.modal` can lie on each other.
+pub const max_modals = 4;
 /// The most bytes a `paragraph` shows.
 pub const max_paragraph = 4096;
 
@@ -110,6 +113,8 @@ const clip_domain: u64 = 0x636c_6970_0000_0001;
 
 /// The same for the lines between a box's children, mixed with the key of the child after it.
 const line_domain: u64 = 0x6c69_6e65_0000_0001;
+/// What is drawn in a layer without an id has the layer's id mixed with this.
+const layer_domain: u64 = 0x6c61_7965_7200_0001;
 
 /// A `custom` leaf's size outside a flexible region, where only the width has a parent to grow in.
 /// A size where there is nothing to share out: `most` is what is left, or null.
@@ -148,6 +153,9 @@ pub const Role = enum {
     item,
     /// One of several, chosen from a menu (`ButtonOptions.role`): `Node.value` is its place in the list.
     dropdown,
+    /// A progress bar (`Ui.progressBar`): `Node.value` is how far it is, 0 to 1, or -1 while nobody knows. The pointer goes
+    /// through it.
+    progress,
 };
 
 /// How a `Ui` starts.
@@ -226,6 +234,8 @@ pub const Flex = struct {
     baseline: bool = false,
     /// Children are cut to its box, for drawing and for input alike.
     clip: bool = false,
+    /// What is drawn behind its children. Without one only they are seen.
+    surface: ?Surface = null,
 
     /// How children follow each other.
     pub const Dir = layout.Dir;
@@ -286,6 +296,31 @@ pub const Area = struct {
     rect: draw.Rect,
     /// A paint key for its drawing that stays the same from frame to frame (its place in its parent).
     key: u64,
+};
+
+/// What a box of a flexible region is drawn on (`Flex.surface`): a card, a dialog, a bar.
+pub const Surface = struct {
+    /// Its fill, edge and corners.
+    style: draw.canvas.BoxStyle,
+    /// What it casts on what is behind it.
+    shadow: ?draw.canvas.Shadow = null,
+};
+
+/// How `Ui.modal` takes the window.
+pub const ModalOptions = struct {
+    /// So long after it came, presses, Enter and Space do nothing: they were meant for what was there before. Events nobody
+    /// timed (`Ui.input`) always count.
+    wait_ns: u64 = 0,
+};
+
+/// What `Ui.modal` says in each build.
+pub const Modal = struct {
+    /// Escape was pressed and nothing else took it: the person wants it gone. Once.
+    left: bool = false,
+    /// This build made it, or it wasn't in the frame on screen.
+    fresh: bool = false,
+    /// When it came: the start of its motion.
+    since: u64 = 0,
 };
 
 /// How a `column` or `row` places its children.
@@ -417,8 +452,8 @@ const Turn = struct { id: Id, at: ?u64, what: ?event_mod.Scroll };
 
 const Open = struct {
     /// `flex`: a box of the region being recorded. `cell`: a `custom` leaf being painted, which
-    /// places its children as a column from its top-left.
-    kind: enum { column, row, scope, flex, cell },
+    /// places its children as a column from its top-left. `layer`: a column as big as the window.
+    kind: enum { column, row, scope, flex, cell, layer },
     /// The id scope inside.
     scope: Id,
     /// The paint-key scope of children with no id.
@@ -437,6 +472,20 @@ const Open = struct {
     /// For `flex`: its node in the region's tree, and whether it is the region's outermost box.
     node: u32 = 0,
     root: bool = false,
+};
+
+/// A `Ui.modal` of a frame.
+const Front = struct {
+    id: Id,
+    /// What had the keyboard before it came, and gets it back.
+    back: ?Id,
+    since: u64,
+    wait: u64,
+    /// The order of the first widget in it: those before it can't be used.
+    floor: u32,
+    /// Escape was pressed on it, and at what time.
+    left: bool = false,
+    left_at: ?u64 = null,
 };
 
 /// Finds a state by its id. A frame most often has its widgets in the order of the last one, and then this isn't asked. On
@@ -585,6 +634,13 @@ pub const Ui = struct {
     clip: text_field_mod.Clip = .{},
     /// Its menus and tips.
     menus: menu_mod.Desk = .{},
+    /// The modals of the frame on screen, the topmost last, and those of the build.
+    fronts: [max_modals]Front = undefined,
+    front_len: usize = 0,
+    coming: [max_modals]Front = undefined,
+    coming_len: usize = 0,
+    /// What this build wants the keyboard on (`focusOn`).
+    wanted: ?Id = null,
     /// When the event happened that this build (or the one it follows up) took.
     cause: ?u64 = null,
     /// Give each click its own build. Consecutive drag updates can be taken together.
@@ -815,6 +871,7 @@ pub const Ui = struct {
     }
 
     fn press(ui: *Ui, x: f32, y: f32, at: ?u64) void {
+        if (ui.early(at)) return;
         ui.addTurn(x, y, null, at);
         const hit = ui.hitTest(x, y) orelse return;
         const st = ui.shown(hit) orelse return;
@@ -840,6 +897,7 @@ pub const Ui = struct {
 
     fn onKey(ui: *Ui, k: event_mod.KeyEvent, at: ?u64) void {
         const plain = !k.mods.ctrl and !k.mods.alt and !k.mods.super;
+        if (k.down and (k.key == .enter or k.key == .space) and ui.early(at)) return;
         // A text target with focus takes its editing keys, and Space is its text, not a press.
         if (ui.focusedText()) |t| switch (k.key) {
             .enter, .escape, .backspace, .delete, .left, .right, .up, .down, .home, .end, .select_all, .copy, .cut, .paste, .undo, .redo => {
@@ -889,6 +947,11 @@ pub const Ui = struct {
                 } else if (ui.active != null) {
                     ui.drags.cancel(at);
                     ui.active = null;
+                    ui.needs = true;
+                } else if (ui.front_len > 0 and !k.repeat) {
+                    const top = &ui.fronts[ui.front_len - 1];
+                    top.left = true;
+                    top.left_at = at;
                     ui.needs = true;
                 }
             },
@@ -1047,12 +1110,26 @@ pub const Ui = struct {
         return ui.topmost(x, y, null);
     }
 
+    /// The order of the first widget of the frame on screen that can be used: 0, or where the topmost modal begins.
+    fn floor(ui: *const Ui) u32 {
+        return if (ui.front_len > 0) ui.fronts[ui.front_len - 1].floor else 0;
+    }
+
+    /// Whether a press at `at` comes too soon after the topmost modal to be meant for it.
+    fn early(ui: *const Ui, at: ?u64) bool {
+        if (ui.front_len == 0) return false;
+        const top = &ui.fronts[ui.front_len - 1];
+        return (at orelse return false) < top.since +| top.wait;
+    }
+
     /// The topmost of the areas of one role (`.scroll`, `.menu_area`), or of everything else.
     fn topmost(ui: *const Ui, x: f32, y: f32, areas: ?Role) ?Id {
         var best: ?Id = null;
         var top: u32 = 0;
+        const low = ui.floor();
         for (ui.states.items) |*st| {
             const h = st.hit orelse continue;
+            if (h.order < low or h.role == .progress) continue;
             if ((if (h.role == .scroll or h.role == .menu_area) h.role else null) != areas) continue;
             if (!h.rect.contains(x, y) or !visible(h.clip, ui.shown_scale, x, y)) continue;
             if (best == null or h.order > top) {
@@ -1120,9 +1197,10 @@ pub const Ui = struct {
         const group: ?Id = if (now) |st| st.group else null;
         var best: ?*const WidgetState = null;
         var wrap: ?*const WidgetState = null;
+        const low = ui.floor();
         for (ui.states.items) |*st| {
             const h = st.hit orelse continue;
-            if (!h.focusable or !h.tab_stop) continue;
+            if (!h.focusable or !h.tab_stop or h.order < low) continue;
             if (group != null and h.group == group) continue;
             if (forward) {
                 if (wrap == null or h.order < wrap.?.hit.?.order) wrap = st;
@@ -1210,6 +1288,8 @@ pub const Ui = struct {
         ui.typing.compact();
         ui.clip.begin(ui.gpa);
         ui.menus.last = null;
+        ui.coming_len = 0;
+        ui.wanted = null;
         ui.asked = .rest;
         ui.err = null;
         ui.next_order = 0;
@@ -1302,6 +1382,7 @@ pub const Ui = struct {
         // Each widget's clip, from the clip commands drawn before it, as replay meets them.
         ui.clipMarks(.whole(buffer[0], buffer[1]));
 
+        ui.changeFronts(frame);
         const refocus = ui.nextFocus(frame);
 
         // Widgets that are gone: their clicks go, and a press, Space or focus on them ends. The
@@ -1355,6 +1436,9 @@ pub const Ui = struct {
         ui.fading = fading;
         ui.wake = next.deadline();
         if (ui.click_len > 0 or ui.drags.waiting() or ui.typing.waiting()) ui.needs = true;
+        for (ui.fronts[0..ui.front_len]) |f| if (f.left) {
+            ui.needs = true;
+        };
         // The layout may have moved a widget under a still pointer: one more frame shows the
         // new hover (research 2026-12-09 §2).
         ui.rehover();
@@ -1408,6 +1492,43 @@ pub const Ui = struct {
         }
     }
 
+    /// The modals of this build become those on screen. One that came takes the keyboard and every press; when it goes, the
+    /// keyboard is back where it was. `focusOn` has the last word.
+    fn changeFronts(ui: *Ui, frame: u64) void {
+        const old = ui.fronts[0..ui.front_len];
+        const new = ui.coming[0..ui.coming_len];
+        const low = if (new.len > 0) new[new.len - 1].floor else 0;
+        const had = ui.focus;
+        if (new.len < old.len) ui.focus = old[new.len].back;
+        const came = for (new) |n| {
+            const was = for (old) |o| {
+                if (o.id == n.id) break true;
+            } else false;
+            if (!was) break true;
+        } else false;
+        if (came) {
+            ui.focus = null;
+            ui.armed = null;
+            if (ui.active) |a| if (ui.builtAt(a, frame)) |st| if (st.order < low) {
+                ui.drags.cancel(null);
+                ui.active = null;
+                ui.needs = true;
+            };
+        }
+        if (ui.wanted) |w| if (ui.builtAt(w, frame)) |st| if (st.focusable and st.order >= low) {
+            ui.focus = w;
+        };
+        if (ui.focus != had) ui.needs = true;
+        @memcpy(ui.fronts[0..new.len], new);
+        ui.front_len = new.len;
+    }
+
+    /// The state of `id`, if `frame` built it.
+    fn builtAt(ui: *const Ui, id: Id, frame: u64) ?*const WidgetState {
+        for (ui.states.items) |*st| if (st.id == id) return if (st.seen == frame) st else null;
+        return null;
+    }
+
     /// Where focus goes when its widget disappears: the stop of the segmented control it was a
     /// choice of, else the first focusable widget built after the one that came before it, else the
     /// last one, else nowhere. Places are compared with those of the frame shown, before this
@@ -1417,6 +1538,7 @@ pub const Ui = struct {
         const gone = for (ui.states.items) |*st| {
             if (st.id == id) break st;
         } else return null;
+        const low = ui.floor();
         const stood = if (gone.hit) |h| h.order else gone.order;
         if (if (gone.hit) |h| h.group else gone.group) |g| for (ui.states.items) |*st| {
             if (st.seen == frame and st.group == g and st.focusable and st.tab_stop) return st.id;
@@ -1431,7 +1553,7 @@ pub const Ui = struct {
         var after: ?*const WidgetState = null;
         var last: ?*const WidgetState = null;
         for (ui.states.items) |*st| {
-            if (st.seen != frame or !st.focusable or !st.tab_stop) continue;
+            if (st.seen != frame or !st.focusable or !st.tab_stop or st.order < low) continue;
             if (last == null or st.order > last.?.order) last = st;
             if (ahead) |a| if (st.order <= a.order) continue;
             if (after == null or st.order < after.?.order) after = st;
@@ -1622,7 +1744,7 @@ pub const Ui = struct {
     /// ```
     pub fn flex(ui: *Ui, style: Flex) void {
         const r = &ui.region;
-        const what: @FieldType(flex_mod.Item, "what") = .{ .box = .{ .clip = style.clip, .lines = style.lines } };
+        const what: @FieldType(flex_mod.Item, "what") = .{ .box = .{ .clip = style.clip, .lines = style.lines, .surface = style.surface } };
         if (ui.flexible()) {
             const parent = ui.container();
             const key = ui.childKey(parent);
@@ -1734,6 +1856,11 @@ pub const Ui = struct {
         ui.wrapped(.{ .face = ui.faces.note, .size = ui.theme.note.size }, ui.theme.dim, fmt, args);
     }
 
+    /// Like `paragraph`, in a style and colour of your own: a title that may need two lines. `line` is the one that is cut instead.
+    pub fn lines(ui: *Ui, style: theme_mod.TextStyle, face: text.FaceId, color: draw.Color, words: []const u8) void {
+        ui.wrapped(.{ .face = face, .size = style.size }, color, "{s}", .{words});
+    }
+
     fn wrapped(ui: *Ui, style: text.Style, color: draw.Color, comptime fmt: []const u8, args: anytype) void {
         const r = &ui.region;
         const span = ui.formatInto(max_paragraph, fmt, args) orelse return;
@@ -1778,7 +1905,73 @@ pub const Ui = struct {
         ui.stack[ui.depth - 1] = .{ .kind = .scope, .scope = id_mod.ofValue(parent.scope, key), .key = parent.key };
     }
 
-    /// Closes the last `column`, `row`, `flex` or `scope`. Closing the outermost `flex` sizes,
+    /// Opens a layer: a column as big as the window, over everything built before it. What is in it lies on top for the eye
+    /// and for the pointer, and takes no room from the rest. Close it with `end`, and call it at the end of the view: what comes
+    /// after it lies over it. Widgets in it have an id scope of their own, named `key`. Not inside a `flex`.
+    pub fn layer(ui: *Ui, key: []const u8) void {
+        if (ui.region.recording or ui.region.painting) {
+            // A scope keeps `end` balanced.
+            ui.fail(error.BadLayout);
+            return ui.scope(key);
+        }
+        if (!ui.push()) return;
+        const id = id_mod.of(ui.stack[ui.depth - 2].scope, key);
+        ui.stack[ui.depth - 1] = .{ .kind = .layer, .scope = id, .key = id ^ layer_domain, .avail = @floatFromInt(ui.info.size[0]) };
+    }
+
+    /// A `layer` that has the window to itself as long as it is built: what was built before it takes no press, no wheel, no
+    /// hover and no key. Tab stays in it. The keyboard is on nothing in it until Tab or `focusOn`; when it goes, the keyboard
+    /// is back where it was. Close it with `end`. `zui.parts.dialog` is made with it.
+    ///
+    /// ```zig
+    /// if (s.asking) {
+    ///     const m = ui.modal("ask", .{});
+    ///     defer ui.end();
+    ///     if (m.left) s.asking = false; // Escape
+    ///     ...
+    /// }
+    /// ```
+    ///
+    /// Keys that the app itself listens to still come to the app.
+    pub fn modal(ui: *Ui, key: []const u8, options: ModalOptions) Modal {
+        const deep = ui.overflow;
+        ui.layer(key);
+        if (ui.overflow != deep or ui.container().kind != .layer) return .{};
+        if (ui.coming_len == max_modals) {
+            ui.fail(error.TooDeep);
+            return .{};
+        }
+        const id = ui.scopeId();
+        const shown_before: ?*Front = for (ui.fronts[0..ui.front_len]) |*f| {
+            if (f.id == id) break f;
+        } else null;
+        // One that takes the place of another gives the keyboard back to where that one had it from.
+        const back = if (ui.front_len > ui.coming_len) ui.fronts[ui.coming_len].back else ui.focus;
+        var f: Front = if (shown_before) |b| b.* else .{ .id = id, .back = back, .since = ui.eventTime(), .wait = 0, .floor = 0 };
+        f.wait = options.wait_ns;
+        f.floor = ui.next_order;
+        const said: Modal = .{
+            .left = f.left and ui.took == .none and ui.click_len == 0,
+            .fresh = shown_before == null,
+            .since = f.since,
+        };
+        if (said.left) {
+            ui.caused(.click, f.left_at);
+            f.left = false;
+            shown_before.?.left = false;
+        }
+        ui.coming[ui.coming_len] = f;
+        ui.coming_len += 1;
+        return said;
+    }
+
+    /// Puts the keyboard on the widget called `name` (its label or its key) in the current scope, when this frame is done: in the
+    /// build in which a page or a dialog comes. Nothing happens if there is none, or if it can't have it.
+    pub fn focusOn(ui: *Ui, name: []const u8) void {
+        ui.wanted = id_mod.of(ui.scopeId(), name);
+    }
+
+    /// Closes the last `column`, `row`, `flex`, `layer` or `scope`. Closing the outermost `flex` sizes,
     /// places and draws its region.
     pub fn end(ui: *Ui) void {
         if (ui.overflow > 0) {
@@ -1791,7 +1984,7 @@ pub const Ui = struct {
         if (done.kind == .cell) return ui.fail(error.Unbalanced);
         ui.depth -= 1;
         switch (done.kind) {
-            .scope => return,
+            .scope, .layer => return,
             .flex => {
                 ui.region.close(done.node);
                 if (done.root) ui.finishRegion();
@@ -1955,7 +2148,11 @@ pub const Ui = struct {
             while (clips > 0 and ends[clips - 1] <= i) : (clips -= 1) ui.list.popClip() catch ui.fail(error.OutOfMemory);
             const rect: draw.Rect = .{ .x = b.rect.x + dx, .y = b.rect.y + dy, .w = b.rect.w, .h = b.rect.h };
             switch (item.what) {
-                .box => |bx| {
+                .box => |*bx| {
+                    if (bx.surface) |*sf| {
+                        ui.list.element(item.key) catch ui.fail(error.OutOfMemory);
+                        ui.list.box(rect, sf.style, sf.shadow) catch ui.fail(error.OutOfMemory);
+                    }
                     if (bx.lines) ui.linesBetween(i, dx, dy);
                     if (bx.clip and clips < ends.len) {
                         ui.list.element(item.key ^ clip_domain) catch ui.fail(error.OutOfMemory);
@@ -1981,6 +2178,7 @@ pub const Ui = struct {
                 .toggle => |*tg| tg.paint(ui, rect, tg),
                 .segmented => |*sg| sg.paint(ui, rect, sg),
                 .slider => |*sl| sl.paint(ui, rect, sl),
+                .progress => |*pb| pb.paint(ui, rect, pb),
                 .image => |*p| ui.paintImage(rect, item.key, p),
                 .custom => |c| ui.paintCell(rect, item.key, c),
             }
@@ -2084,6 +2282,28 @@ pub const Ui = struct {
     /// ```
     pub fn segmented(ui: *Ui, words: []const u8, index: *usize, choices: []const segmented_mod.Choice, options: segmented_mod.Options) bool {
         return segmented_mod.segmented(ui, words, index, choices, options);
+    }
+
+    /// Tabs: the pages of a window, `choices[index.*]` being the one that is open. True in the build in which the person went to
+    /// another. It is a segmented control in another look (segmented.zig): one stop for Tab, and the arrows go along it. `words`
+    /// isn't drawn.
+    ///
+    /// ```zig
+    /// _ = ui.tabs("Pages", &s.page, &.{ .{ .label = "General" }, .{ .label = "Sound" } }, .{});
+    /// switch (s.page) { ... }
+    /// ```
+    pub fn tabs(ui: *Ui, words: []const u8, index: *usize, choices: []const segmented_mod.Choice, options: segmented_mod.TabsOptions) bool {
+        return segmented_mod.segmented(ui, words, index, choices, .{ .look = .tabs, .key = options.key, .enabled = options.enabled });
+    }
+
+    /// A bar that shows how far something is: `done` from 0 to 1, or null while nobody knows. See progress.zig. `words` isn't
+    /// drawn.
+    ///
+    /// ```zig
+    /// ui.progressBar("Copying", s.copied, .{});
+    /// ```
+    pub fn progressBar(ui: *Ui, words: []const u8, done: ?f32, options: progress_mod.Options) void {
+        progress_mod.progressBar(ui, words, done, options);
     }
 
     /// A slider labelled `words`: `value.*` between `options.min` and `options.max`, 0 to 1 unless they say
@@ -2403,7 +2623,7 @@ fn feels(role: Role) bool {
     return switch (role) {
         .button, .toggle, .segment, .dropdown => true,
         // A slider stays lit off its rail while it is held: it sees to that itself.
-        .handle, .text, .segmented, .slider, .scroll, .menu_area, .item => false,
+        .handle, .text, .segmented, .slider, .scroll, .menu_area, .item, .progress => false,
     };
 }
 

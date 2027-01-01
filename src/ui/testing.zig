@@ -201,6 +201,19 @@ pub const Harness = struct {
         return n;
     }
 
+    /// Builds one frame, and then more until nothing is needed now. Unlike `settle` it doesn't wait for a time that was asked for
+    /// (`Ui.request`), so what goes by itself after some seconds is still there. And it shows what the test itself changed in the
+    /// app's state.
+    pub fn calm(h: *Harness, view: anytype, state: anytype) !void {
+        for (0..settle_limit) |_| {
+            _ = try h.frame(view, state);
+            if (h.ui.needs) continue;
+            if (!h.ui.animating) return;
+            h.advance(16 * std.time.ns_per_ms);
+        }
+        return error.NotSettled;
+    }
+
     /// How many frames `settle` builds before it gives up: 8 seconds of motion.
     pub const settle_limit = 500;
 

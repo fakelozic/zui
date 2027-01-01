@@ -163,6 +163,9 @@ pub const Theme = struct {
     /// The thin line between the rows of a settings page. The default is faint on dark and on light.
     rule: Color = .hexAlpha(0x808694, 0.28),
 
+    /// What lies over the window while a dialog has it to itself (`zui.parts.dialog`).
+    shade: Color = .hexAlpha(0x000000, 0.5),
+
     /// How long the hover tint takes to come in, and to go, in ns.
     hover_in_ns: u64 = 90 * std.time.ns_per_ms,
     /// See `hover_in_ns`.
@@ -316,6 +319,7 @@ pub const Theme = struct {
 
     /// zui's light theme.
     pub const light: Theme = .{
+        .shade = .hexAlpha(0x1b1e24, 0.34),
         .background = .hex(0xf4f5f7),
         .text = .hex(0x1b1e24),
         .dim = .hex(0x4c5260),

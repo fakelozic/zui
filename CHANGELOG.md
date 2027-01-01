@@ -6,6 +6,12 @@ After the preview v0.0.1 comes 0.5.0.
 
 ## 0.5.0-dev (unreleased)
 
+- **Dialogs, short messages, tabs and progress bars.** `zui.parts.dialog` asks over the whole window, `zui.parts.toast` says what was done
+  and offers to undo it, `Ui.tabs` are the pages of a window and `Ui.progressBar` shows how far something is, or that nobody knows.
+  The bricks under them are there for every app: `Ui.layer` lies over the window, `Ui.modal` has it to itself and gives the keyboard
+  back, `Ui.focusOn` puts the keyboard on a widget, `Flex.surface` is the ground a box is drawn on, and `Ui.lines` wraps words in
+  any style. `Theme.shade` is what lies over a window that waits for an answer. See docs/concepts/asking-and-telling.md and the `notes`
+  example. **Migration** — a `switch` over every `ui.Role` has one more, `.progress`.
 - **zui paints icons itself**, sharp at every size: `zui.icon.Icons` has 62 small symbols, shows an SVG the app brings, and finds icons in
   the theme of the desktop. No librsvg or cairo is needed. For this `Ui.image` shows a picture, `Ui.px` says how large to make one, and
   a button takes a `.symbol`. `draw.canvas.Image.ink` draws a picture in one colour. See [icons](docs/concepts/icons.md) and the `icons` example.

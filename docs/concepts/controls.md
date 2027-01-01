@@ -76,6 +76,9 @@ pub fn view(ui: *zui.Ui, s: *State) void {
 A `Choice` has a `label`, an optional `key` (its id instead of the label: for translations, or
 two choices with one label) and `enabled`.
 
+Tabs for the pages of a window (`ui.tabs`) are a segmented control in another look, and there is a progress bar:
+[Asking and telling](asking-and-telling.md).
+
 A row with a name, a note and a control, and more about dropdowns: [A settings page](settings-page.md).
 
 ## What a segmented control shows for any index

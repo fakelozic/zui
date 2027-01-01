@@ -5,7 +5,7 @@
 //! - `Event`: what a platform tells it: pointer, keys, window focus (event.zig).
 //! - `Theme`: colours, sizes, text styles and motion, dark and light (theme.zig).
 //! - Widgets: `heading`, `label`, `paragraph`, `button` (button.zig), `toggle` (toggle.zig),
-//!   `segmented` (segmented.zig), `slider` (slider.zig) and `textField` (text_field.zig); containers `column`, `row`, and `scope` for ids in loops.
+//!   `segmented` and `tabs` (segmented.zig), `slider` (slider.zig), `progressBar` (progress.zig) and `textField` (text_field.zig); containers `column`, `row`, and `scope` for ids in loops.
 //! - Flexible layout: `Ui.flex` opens a region whose boxes are sized together when it ends
 //!   (`Flex`, `Size`), with wrapped paragraphs and `Ui.custom` for the app's own drawing in the
 //!   box it gets (`Leaf`, `Area`). See docs/concepts/layout.md.
@@ -18,6 +18,7 @@
 //! - Motion: `Ui.animate`, `follow`, `progress` and `request` show `zui.motion`'s tracks and
 //!   timelines in a view; `Ui.handle` and `dragged` are for dragging (drag.zig).
 //! - Scrolling: `Ui.scrollArea` and `scrollBar` with a `Scroll` the app keeps (scroll.zig).
+//! - Over the rest: `Ui.layer`, and `Ui.modal` for one that has the window to itself until it goes.
 //! - Menus: `Ui.menuButton` and `contextMenu` open one, `Ui.tip` says what a widget is for (menu.zig).
 //! - Typing: `Ui.textTarget` and `typed` take text and editing keys for a field the app draws,
 //!   `Ui.inputText` what the platform committed (typing.zig).
@@ -54,6 +55,8 @@ pub const toggle = @import("toggle.zig");
 pub const segmented = @import("segmented.zig");
 /// The slider.
 pub const slider = @import("slider.zig");
+/// The progress bar.
+pub const progress = @import("progress.zig");
 /// The text field.
 pub const text_field = @import("text_field.zig");
 /// Menus and tips.
@@ -83,6 +86,12 @@ pub const Container = ui.Container;
 pub const Flex = ui.Flex;
 /// How one axis of a flexible box or a `custom` leaf is sized.
 pub const Size = ui.Size;
+/// What a box is drawn on (`Flex.surface`).
+pub const Surface = ui.Surface;
+/// How `Ui.modal` takes the window.
+pub const ModalOptions = ui.ModalOptions;
+/// What `Ui.modal` says in each build.
+pub const Modal = ui.Modal;
 /// How a picture is shown (`Ui.image`).
 pub const Image = ui.Image;
 /// How big something the app draws itself (`Ui.custom`) is.
@@ -121,6 +130,12 @@ pub const Choice = segmented.Choice;
 pub const WindowButtons = window_buttons.WindowButtons;
 /// How a segmented control is made.
 pub const SegmentedOptions = segmented.Options;
+/// What a segmented control looks like.
+pub const SegmentedLook = segmented.Look;
+/// How tabs are made (`Ui.tabs`).
+pub const TabsOptions = segmented.TabsOptions;
+/// How a progress bar is made.
+pub const ProgressOptions = progress.Options;
 /// How a slider is made.
 pub const SliderOptions = slider.Options;
 /// A line of text people type in, as the app keeps it (`Ui.textField`).
@@ -151,6 +166,8 @@ test {
     _ = @import("contrast_test.zig");
     _ = @import("slider_model.zig");
     _ = @import("slider_test.zig");
+    _ = @import("layer_test.zig");
+    _ = @import("progress_test.zig");
     _ = @import("scroll_test.zig");
     _ = @import("text_field_test.zig");
     _ = @import("menu_test.zig");

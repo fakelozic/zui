@@ -36,9 +36,9 @@ includes a headless test that drives the same view with both inputs. Run
 zui is like Lego: small pieces that are tested and that hold. It is no desktop, no style and no framework that
 takes over your app. [What zui is](docs/what-zui-is.md) says what goes in and what doesn't.
 
-- **Bricks:** windows, drawing, letters, motion, buttons, switches, sliders, text fields, menus, scrolling. Take all of
+- **Bricks:** windows, drawing, letters, motion, buttons, switches, sliders, text fields, menus, tabs, progress bars, scrolling. Take all of
   them as `zui`, or [one layer alone](docs/what-zui-is.md#one-brick-alone).
-- **Ready parts**, in `zui.parts`: a dropdown, a row of a settings page. They are made only from bricks your app
+- **Ready parts**, in `zui.parts`: a dropdown, a row of a settings page, a dialog, a short message with Undo. They are made only from bricks your app
   has too, so you can copy one and change it.
 
 ## Version
@@ -57,6 +57,7 @@ After `zig build examples`, run an example from `zig-out/bin/`.
 | [layout](examples/layout/main.zig) | Resize a settings window and watch [flexible regions](docs/concepts/layout.md) share space and wrap text. |
 | [controls](examples/controls/main.zig) | Toggle a setting and choose a panel position with the [keyboard or pointer](docs/concepts/controls.md). |
 | [icons](examples/icons/main.zig) | Look closely at [icons](docs/concepts/icons.md) at five sizes, and click the star. |
+| [notes](examples/notes/main.zig) | Delete a note and take it back, delete all of them, start a backup: [asking and telling](docs/concepts/asking-and-telling.md). |
 | [settings](examples/settings/main.zig) | Make a [settings page](docs/concepts/settings-page.md) narrow, and choose a font from a menu. |
 | [list](examples/list/main.zig) | Scroll ten thousand lines with the [wheel, the touchpad or the bar](docs/concepts/scrolling.md). |
 | [files](examples/files/main.zig) | Click in a list while [new files come in above](docs/concepts/scrolling.md#rows-that-change-places). |
