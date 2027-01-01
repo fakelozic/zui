@@ -213,7 +213,8 @@ app's loop and one answer, `now`: `dark`, `still` (nothing moves), `strong` (mor
   `colors` in `org.ryokenstein.appearance`, an `au` of six 0xRRGGBB (`portal.Colors`). Hand it to
   `draw.glow.with` ([The Glow look](drawing.md#the-glow-look)). `ours` is true, which means that the look is
   chosen in Settings: leave the app's own switch for light and dark away.
-- On **KDE** it reads and watches `kdeglobals`: that is there at once, and needs no bus.
+- On **KDE** it reads and watches `kdeglobals`: that is there at once, and needs no bus. Where the file names no colour, because
+  nobody has chosen one yet or a Flatpak can't see it, it asks the portal.
 - **Everywhere else** it asks the portal. Who chose neither dark nor light gets light there, as from other apps. Without a session
   bus it reads `kdeglobals`, and without that file the desktop counts as dark.
 

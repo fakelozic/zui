@@ -6,7 +6,8 @@
 //! - **KDE** writes it into `kdeglobals`: the window's background (`BackgroundNormal` under
 //!   `[Colors:Window]`) says dark or light, and `AnimationDurationFactor=0` under `[KDE]` that nothing moves.
 //!   The file is read at once and again whenever it is written or replaced. KDE has no switch for more contrast.
-//!   This is also what is read where there is no session bus. Without the file it counts as dark.
+//!   Where the file names no colour (nobody has chosen one yet, or a Flatpak can't see it), KDE is asked over the portal too.
+//!   The file is also what is read where there is no session bus. Without it, or without the colour in it, the desktop counts as dark.
 //!
 //! KDE's own programs leave that file on RyOS too, so there it is never asked.
 //!
@@ -56,16 +57,28 @@ pub const Follow = struct {
     ours: bool = false,
     /// `$XDG_CONFIG_HOME` or ~/.config, where `kdeglobals` is asked.
     folder: ?sys.Path = null,
+    /// `kdeglobals` names the colour of windows.
+    named: bool = false,
     line: ?*Line = null,
 
-    /// Looks at the desktop. From anywhere but KDE the answer comes with `settle`, or `again`.
+    /// Looks at the desktop. KDE's file is read at once; over the portal the answer comes with `settle`, or `again`.
     pub fn init(gpa: std.mem.Allocator, env: sys.Environ) Follow {
         const ours = isOurs(env);
-        if (ours or !env.onDesktop("KDE")) {
-            const f = overPortal(gpa, env, ours);
-            // KDE's file was left on RyOS by KDE's programs. Elsewhere it is better than nothing.
-            if (ours or f.line != null) return f;
+        var file: Follow = .{};
+        if (env.onDesktop("KDE") and !ours) {
+            file = inConfig(env);
+            if (file.named) return file;
         }
+        const f = overPortal(gpa, env, ours);
+        // KDE's file was left on RyOS by KDE's programs. Elsewhere it is better than nothing.
+        if (ours or f.line != null) {
+            file.deinit();
+            return f;
+        }
+        return if (file.folder != null) file else inConfig(env);
+    }
+
+    fn inConfig(env: sys.Environ) Follow {
         const folder: ?sys.Path = if (env.folder("XDG_CONFIG_HOME")) |c| sys.Path.join(&.{c}) catch null else if (env.folder("HOME")) |h| sys.Path.join(&.{ h, ".config" }) catch null else null;
         return in(folder orelse return .{});
     }
@@ -159,7 +172,8 @@ pub const Follow = struct {
         return !std.meta.eql(f.now, was);
     }
 
-    fn read(f: *const Follow) Look {
+    fn read(f: *Follow) Look {
+        f.named = false;
         const path = sys.Path.join(&.{ f.folder.?.slice(), file_name }) catch return .{};
         const fd = sys.open(path.z(), .{ .CLOEXEC = true }, 0) catch return .{};
         defer sys.close(fd);
@@ -171,7 +185,9 @@ pub const Follow = struct {
             if (got == 0) break;
             n += got;
         }
-        return parse(buf[0..n]);
+        const said = parse(buf[0..n]);
+        f.named = said.dark != null;
+        return .{ .dark = said.dark orelse true, .still = said.still };
     }
 };
 
@@ -225,9 +241,17 @@ const Line = struct {
     }
 };
 
+/// What a `kdeglobals` says.
+pub const Said = struct {
+    /// Null: it names no colour, or none that can be read.
+    dark: ?bool = null,
+    /// Nothing moves.
+    still: bool = false,
+};
+
 /// What a `kdeglobals`'s text asks for.
-pub fn parse(words: []const u8) Look {
-    var l: Look = .{};
+pub fn parse(words: []const u8) Said {
+    var l: Said = .{};
     var section: []const u8 = "";
     var lines = std.mem.tokenizeScalar(u8, words, '\n');
     while (lines.next()) |raw| {
@@ -239,7 +263,7 @@ pub fn parse(words: []const u8) Look {
         const key, const value = std.mem.cutScalar(u8, line, '=') orelse continue;
         const k = std.mem.trim(u8, key, " \t");
         const v = std.mem.trim(u8, value, " \t");
-        if (std.mem.eql(u8, section, "Colors:Window") and std.mem.eql(u8, k, "BackgroundNormal")) l.dark = isDark(v) orelse true;
+        if (std.mem.eql(u8, section, "Colors:Window") and std.mem.eql(u8, k, "BackgroundNormal")) l.dark = isDark(v);
         if (std.mem.eql(u8, section, "KDE") and std.mem.eql(u8, k, "AnimationDurationFactor")) l.still = (std.fmt.parseFloat(f32, v) catch 1) == 0;
     }
     return l;
@@ -260,14 +284,14 @@ fn isDark(value: []const u8) ?bool {
 
 test "kdeglobals says dark or light, and still" {
     const eq = std.testing.expectEqual;
-    try eq(Look{}, parse("[General]\nfont=Inter,10\n\n[Colors:Window]\nBackgroundAlternate=250,250,250\nBackgroundNormal=21,21,21\n"));
-    try eq(Look{ .dark = false }, parse("[Colors:Window]\r\nBackgroundNormal = 239,240,241\r\n"));
-    // Only the window's own; a value it can't read, or none: dark.
-    try eq(Look{}, parse("[Colors:View]\nBackgroundNormal=255,255,255\n"));
-    try eq(Look{}, parse("[Colors:Window]\nBackgroundNormal=212,oops,4\n"));
-    try eq(Look{}, parse(""));
-    try eq(Look{ .still = true }, parse("[KDE]\nAnimationDurationFactor=0\n"));
-    try eq(Look{}, parse("[KDE]\nAnimationDurationFactor=0.5\n"));
+    try eq(Said{ .dark = true }, parse("[General]\nfont=Inter,10\n\n[Colors:Window]\nBackgroundAlternate=250,250,250\nBackgroundNormal=21,21,21\n"));
+    try eq(Said{ .dark = false }, parse("[Colors:Window]\r\nBackgroundNormal = 239,240,241\r\n"));
+    // Only the window's own; a value it can't read, or none: nothing said.
+    try eq(Said{}, parse("[Colors:View]\nBackgroundNormal=255,255,255\n"));
+    try eq(Said{}, parse("[Colors:Window]\nBackgroundNormal=212,oops,4\n"));
+    try eq(Said{}, parse(""));
+    try eq(Said{ .still = true }, parse("[KDE]\nAnimationDurationFactor=0\n"));
+    try eq(Said{}, parse("[KDE]\nAnimationDurationFactor=0.5\n"));
 }
 
 test "kdeglobals is followed as it is replaced, changed and deleted" {
@@ -469,6 +493,34 @@ test "KDE is asked in its file, and so is any desktop without a bus" {
         defer f.deinit();
         try std.testing.expectEqual(Look{ .dark = false, .still = true }, f.now);
         try std.testing.expect(f.line == null and f.fd >= 0);
+    }
+}
+
+test "a KDE whose file names no colour is asked over the portal" {
+    const testing_dir = os.private_file.testing_dir;
+    const dir = try testing_dir.make("zui-look");
+    defer testing_dir.removeTree(dir.slice()) catch {};
+    const path = try sys.Path.join(&.{ dir.slice(), file_name });
+    // A bus that only takes the connection.
+    const bus_path = try sys.Path.join(&.{ dir.slice(), "bus" });
+    var at: linux.sockaddr.un = .{ .path = @splat(0) };
+    @memcpy(at.path[0..bus_path.slice().len], bus_path.slice());
+    const ear: sys.fd_t = @intCast(try sys.check(linux.socket(linux.AF.UNIX, linux.SOCK.STREAM | linux.SOCK.CLOEXEC, 0)));
+    defer sys.close(ear);
+    _ = try sys.check(linux.bind(ear, @ptrCast(&at), @sizeOf(linux.sockaddr.un)));
+    _ = try sys.check(linux.listen(ear, 4));
+    var buf: [2][300]u8 = undefined;
+    const block = [_:null]?[*:0]const u8{
+        "XDG_CURRENT_DESKTOP=KDE",
+        try std.fmt.bufPrintSentinel(&buf[0], "XDG_CONFIG_HOME={s}", .{dir.slice()}, 0),
+        try std.fmt.bufPrintSentinel(&buf[1], "DBUS_SESSION_BUS_ADDRESS=unix:path={s}", .{bus_path.slice()}, 0),
+    };
+    for ([_]?[]const u8{ null, "[General]\n", "[Colors:Window]\nBackgroundNormal=239,240,241\n" }, [_]bool{ true, true, false }) |words, asked| {
+        if (words) |w| try os.private_file.replace(path.slice(), w);
+        var f: Follow = .init(std.testing.allocator, .{ .block = &block });
+        defer f.deinit();
+        try std.testing.expectEqual(asked, f.line != null);
+        try std.testing.expectEqual(asked, f.now.dark);
     }
 }
 
