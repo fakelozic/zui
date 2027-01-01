@@ -99,11 +99,25 @@ fn symbol(comptime d: []const u8) zui.ui.menu.Symbol {
 - **A tip** comes when the pointer has rested for half a second, and sooner when another tip was there a moment ago. It
   goes when the pointer leaves or something is pressed. It takes no clicks and no keys.
 
-It is there at once, and gone at once. zui fades nothing here; some desktops do so themselves (KDE's fades menus out).
+## How it moves
+
+A menu grows out of its button or its row in 0.15 s (`open_ns`), and a row's menu goes back into the row in 0.09 s (`close_ns`).
+It is there from the first picture, and takes the pointer and the keys from the first moment. With reduced motion, or 0, it is
+there at once. A whole menu that closes is gone at once; some desktops fade it out themselves (KDE's does).
 
 ## Look
 
-A row and the menu it opened touch: the lit row runs into it, whichever side it is on.
+`Theme.menu.join` says how a menu and the one that opened from it belong together:
+
+- **`.joined`**, the default: one shape, with a curve where their edges meet. The curve is the menus' own corner, turned inside
+  out. It needs a `fill` that isn't see-through. A menu that had to turn back over the one before it is drawn as `.apart`.
+- **`.apart`**: two menus that touch. The lit row runs into the one it opened.
+
+```zig
+theme.menu.join = .apart;
+```
+
+Each menu is a window of its own in both. The second one draws the curves, in the room it has for its shadow.
 
 `Theme.menu` has the colours, the corners, the height of a row and the shadow. Its default is for a dark theme: **an app
 with a light theme of its own sets `menu.colors` too**. `Theme.faults` tells when the words can't be read on it.
@@ -119,7 +133,10 @@ ryo-cage at 2560 × 1440):
 | From the press until it is drawn | 0.4–1.7 ms | 1.6–12 ms | 1.4–3.3 ms |
 | From the press until it is on the screen | 4–12 ms | 10–17 ms | 9–12 ms |
 
-A menu takes 150 to 260 kB of the app's memory while it is open. An app's program is about 80 kB larger with all of this.
+On KWin a press came once while a picture of the window was still on its way: 12.6 ms and 28.8 ms then.
+
+A menu takes 150 to 260 kB of the app's memory while it is open. An app's program is about 90 kB larger with all of this. While
+a menu grows, each picture takes 0.9 ms of work, or 1.4 where it joins another: 18 pictures at 120 Hz, none of them late.
 
 ## In an app with its own loop
 

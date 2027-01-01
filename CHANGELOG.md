@@ -8,6 +8,7 @@ Every change an app might notice, newest first. Breaking changes say how to migr
 - Menus and tips, each in a window of its own, so that they go past the edges of the app's window. `Ui.menuButton`,
   `Ui.contextMenu` and `Ui.tip` are all most apps need; `Ui.menuArea`, `openMenu`, `pickedIn` and `menuOpen` are for menus that
   depend on what is there. Rows have symbols, shortcuts and menus of their own; the pointer, the keys and first letters work.
+  A menu grows out of its button or row, and is one shape with the menu it came from (`Theme.menu.join`), or two that touch.
   `Harness.pick` is for tests. `zui.run` shows them; an app with its own loop has `runner.Popups`. See docs/concepts/menus.md
   and the `menus` example. **Migration** — an app with a light theme of its own sets `Theme.menu.colors`, whose default is for a
   dark one. One that switches over every `ui.Role` or `Theme.Fault.What` has more of them: `.menu_area`, `.item` and `.menu_label`.

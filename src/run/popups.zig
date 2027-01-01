@@ -61,6 +61,8 @@ pub const Popups = struct {
         ui: ui.Ui,
         serial: u32,
         drawn: bool = false,
+        /// Where it is, in the window's pixels.
+        box: ?draw.Rect = null,
         built: [3]u32 = .{ 0, 0, 0 },
 
         fn destroy(s: *Sheet, gpa: std.mem.Allocator) void {
@@ -199,8 +201,8 @@ pub const Popups = struct {
 
     /// Where the corner of the surface `id` is, in the window's pixels, if it is one of these.
     fn corner(q: *const Popups, id: u32) ?[2]f32 {
-        for (q.sheets, 0..) |one, i| if (one) |s| if (s.popup.surface.id == id) {
-            const box = q.menu.?.levels[i].box orelse return null;
+        for (q.sheets) |one| if (one) |s| if (s.popup.surface.id == id) {
+            const box = s.box orelse return null;
             const in = s.popup.windowRect();
             return .{ box.x - px(in[0]), box.y - px(in[1]) };
         };
@@ -245,20 +247,29 @@ pub const Popups = struct {
         if (parent.surface().size[0] == 0) return;
         for (0..menu.most_levels) |i| {
             if (i >= o.len) {
-                q.cut(i);
+                // One may still be on its way back into its row.
+                const going = if (o.leaving) |*l| if (q.sheets[i]) |s| s.serial == l.serial and !s.popup.closed else false else false;
+                if (!going) o.leaving = null else {
+                    q.cut(i + 1);
+                    if (o.leaving.?.changed) q.sheets[i].?.ui.refresh();
+                    try q.put(q.sheets[i].?, loop, now, .{ .leaving = o });
+                    loop.wakeAt(now +| o.theme.menu.close_ns);
+                }
+                if (o.leaving == null) q.cut(i);
                 break;
             }
             const l = &o.levels[i];
             if (q.sheets[i]) |s| if (s.serial != l.serial) q.cut(i);
             if (q.sheets[i] == null) {
                 // The one it belongs to must be on the screen first.
-                if (i > 0 and !(q.sheets[i - 1] orelse break).drawn) break;
-                q.sheets[i] = try q.make(parent, o, i, seat);
+                if (i > 0 and !((q.sheets[i - 1] orelse break).drawn and o.levels[i - 1].grown >= 1)) break;
+                q.sheets[i] = try q.make(parent, o, i, seat, if (u) |x| x.motion else true);
             }
             const s = q.sheets[i].?;
             if (!s.popup.surface.configured) break;
             const inside = if (i == 0) insideOf(parent) else .{ o.levels[i - 1].box.?.x, o.levels[i - 1].box.?.y };
-            o.placed(i, .{ .x = inside[0] + px(s.popup.at[0]), .y = inside[1] + px(s.popup.at[1]), .w = px(s.popup.window[0]), .h = px(s.popup.window[1]) });
+            s.box = .{ .x = inside[0] + px(s.popup.at[0]), .y = inside[1] + px(s.popup.at[1]), .w = px(s.popup.window[0]), .h = px(s.popup.window[1]) };
+            o.placed(i, s.box.?);
             if (l.changed) s.ui.refresh();
             try q.put(s, loop, now, .{ .menu = .{ .open = o, .level = i } });
         }
@@ -272,7 +283,7 @@ pub const Popups = struct {
         };
     }
 
-    fn make(q: *Popups, parent: surface.popup.Parent, o: *menu.Open, level: usize, seat: *const input.Seat) Error!*Sheet {
+    fn make(q: *Popups, parent: surface.popup.Parent, o: *menu.Open, level: usize, seat: *const input.Seat, motion: bool) Error!*Sheet {
         const l = &o.levels[level];
         const size: [2]u32 = .{ whole(l.size[0]), whole(l.size[1]) };
         const place: Place = if (level > 0) beside: {
@@ -292,10 +303,10 @@ pub const Popups = struct {
         const serial = seat.lastSerial();
         return q.sheet(if (level == 0) parent else .{ .popup = &q.sheets[level - 1].?.popup }, .{
             .place = place,
-            .margin = margin(o.theme),
+            .margin = margin(if (level == 0) menu.shadowRoom(o.theme) else menu.roomBeside(o.theme)),
             // Without a press to show for it the compositor refuses to hold the keys and clicks for us.
             .grab = if (serial != 0 and seat.id != 0) .{ .seat = seat.id, .serial = serial } else null,
-        }, o.fonts, o.theme, true, l.serial);
+        }, o.fonts, o.theme, motion, l.serial);
     }
 
     fn sheet(q: *Popups, parent: surface.popup.Parent, options: surface.popup.Options, fonts: *const @import("text").Fonts, theme: *const ui.Theme, motion: bool, serial: u32) Error!*Sheet {
@@ -307,8 +318,7 @@ pub const Popups = struct {
         return s;
     }
 
-    fn margin(t: *const ui.Theme) surface.toplevel.Margin {
-        const r = menu.shadowRoom(t);
+    fn margin(r: [4]f32) surface.toplevel.Margin {
         return .{ .left = whole(r[0]), .top = whole(r[1]), .right = whole(r[2]), .bottom = whole(r[3]) };
     }
 
@@ -332,7 +342,7 @@ pub const Popups = struct {
                     .to = .bottom,
                     .offset = .{ 0, 6 },
                 },
-                .margin = margin(u.theme),
+                .margin = margin(menu.shadowRoom(u.theme)),
                 .pointer = false,
             }, u.fonts, u.theme, false, serial);
         }
@@ -346,7 +356,7 @@ pub const Popups = struct {
         return @truncate(h.final() | 1);
     }
 
-    const What = union(enum) { menu: struct { open: *menu.Open, level: usize }, tip: menu.Tip };
+    const What = union(enum) { menu: struct { open: *menu.Open, level: usize }, leaving: *menu.Open, tip: menu.Tip };
 
     fn put(q: *Popups, s: *Sheet, loop: *surface.Loop, now: u64, what: What) Error!void {
         const f = &s.popup.surface;
@@ -362,6 +372,7 @@ pub const Popups = struct {
                 const box: draw.Rect = .{ .x = px(r[0]), .y = px(r[1]), .w = px(r[2]), .h = px(r[3]) };
                 switch (what) {
                     .menu => |m| m.open.paint(&s.ui, m.level, box),
+                    .leaving => |o| o.paintLeaving(&s.ui, box),
                     .tip => |t| t.paint(&s.ui, box),
                 }
                 const out = try s.ui.endFrame();

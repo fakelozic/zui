@@ -63,10 +63,25 @@ pub const Menu = struct {
     words: TextStyle = .{ .size = 13, .weight = 500 },
     /// Shortcuts, headings and tips.
     hint: TextStyle = .{ .size = 12, .weight = 500 },
+    /// How a menu and the one that opens from it belong together.
+    join: Join = .joined,
+    /// How long a menu takes to grow open, in ns. It can be used from the first moment. 0, or reduced motion: at once.
+    open_ns: u64 = 150 * std.time.ns_per_ms,
+    /// How long a row's own menu takes to go back into the row.
+    close_ns: u64 = 90 * std.time.ns_per_ms,
     /// How far the shadow is moved down, and how soft it is.
     shadow_dy: f32 = 4,
     /// See `shadow_dy`.
     shadow_blur: f32 = 14,
+
+    /// See `Menu.join`.
+    pub const Join = enum {
+        /// One shape, with curves where their edges meet. Where that can't be (a see-through `fill`, or a menu that had to
+        /// turn back over the one before), they are as with `apart`.
+        joined,
+        /// Two menus that touch: the lit row runs into the one it opened.
+        apart,
+    };
 };
 
 /// The look of an app's widgets.

@@ -484,3 +484,93 @@ test "a tip comes when the pointer rests, goes with a press, and the next one co
     try testing.expectEqual(null, try step(&h, &app, 1));
     try testing.expectEqual(100, app.clicks);
 }
+
+/// A menu and the one that opened from it, both in one window: as a desktop shows the two windows.
+const Pair = struct {
+    o: *Open,
+    up: draw.Rect,
+    beside: draw.Rect,
+
+    fn view(ui: *Ui, s: *Pair) void {
+        s.o.levels[0].box = s.up;
+        s.o.levels[1].box = s.beside;
+        s.o.paint(ui, 0, s.up);
+        s.o.paint(ui, 1, s.beside);
+    }
+};
+
+test "a menu and the one beside it are one shape, wherever they meet" {
+    const Case = struct { name: []const u8, theme: root.Theme, scale: draw.Scale = .one, left: bool = false, y: f32 };
+    const cases = [_]Case{
+        .{ .name = "menu-joined-below", .theme = .dark, .y = 126 },
+        .{ .name = "menu-joined-even", .theme = .dark, .left = true, .y = 95 },
+        .{ .name = "menu-joined-top", .theme = .light, .y = 20 },
+        .{ .name = "menu-joined-above", .theme = .light, .scale = .{ .per120 = 180 }, .left = true, .y = 6 },
+    };
+    for (cases) |c| {
+        var h: Harness = undefined;
+        var mine = c.theme;
+        mine.exponent = 3.3;
+        try h.init(testing.allocator, .{ .size = .{ 420, 300 }, .theme = mine, .scale = c.scale });
+        defer h.deinit();
+        const o = try Open.create(testing.allocator, 7, .{ .point = .{ 0, 0 } }, &rows, true, &h.fonts, &h.theme);
+        defer o.destroy();
+        for ([_]root.event.Key{ .down, .right, .down }) |k| o.key(.{ .key = k, .down = true }, 0);
+        const a = o.levels[0].size;
+        const b = o.levels[1].size;
+        const pad = h.theme.menu.pad;
+        const x: f32 = if (c.left) 180 else 20;
+        var s: Pair = .{
+            .o = o,
+            .up = .{ .x = x, .y = 20, .w = a[0], .h = a[1] },
+            .beside = .{ .x = if (c.left) x + pad - b[0] else x + a[0] - pad, .y = c.y, .w = b[0], .h = b[1] },
+        };
+        // It grows, and is the same then as one that was there at once.
+        _ = try h.frame(Pair.view, &s);
+        try testing.expect(o.levels[1].grown > 0 and o.levels[1].grown < 0.3 and h.ui.animating);
+        _ = try h.settle(Pair.view, &s);
+        try testing.expectEqual(1, o.levels[1].grown);
+        try h.expectGolden(c.name);
+        try h.expectFullRedraw();
+    }
+}
+
+test "a row's menu goes back into the row, and another one comes at once" {
+    var s: Shown = undefined;
+    try s.init(&rows, false);
+    defer s.deinit();
+    const o = s.o;
+    const View = struct {
+        fn view(ui: *Ui, open: *Open) void {
+            const box: draw.Rect = .{ .x = 150, .y = 60, .w = 120, .h = 60 };
+            if (open.len > 1) open.paint(ui, 1, box) else open.paintLeaving(ui, box);
+        }
+    };
+    const sub = for (rows, 0..) |r, i| {
+        if (r.items.len > 0) break i;
+    } else unreachable;
+    o.key(.{ .key = .down, .down = true }, 0);
+    while (o.levels[0].lit != sub) o.key(.{ .key = .down, .down = true }, 0);
+    o.key(.{ .key = .right, .down = true }, 0);
+    s.place();
+    _ = try s.h.settle(View.view, o);
+    try testing.expectEqual(1, o.levels[1].grown);
+    o.key(.{ .key = .left, .down = true }, 0);
+    try testing.expect(o.len == 1 and o.leaving != null);
+    s.h.ui.invalidate();
+    _ = try s.h.frame(View.view, o);
+    try testing.expect(o.leaving.?.grown < 1 and s.h.ui.animating);
+    s.h.advance(h_close);
+    _ = try s.h.frame(View.view, o);
+    try testing.expect(o.leaving == null);
+
+    // Opened again while it goes: that is a new one, and nothing of the old stays.
+    o.key(.{ .key = .right, .down = true }, 0);
+    s.place();
+    _ = try s.h.settle(View.view, o);
+    o.key(.{ .key = .left, .down = true }, 0);
+    o.key(.{ .key = .right, .down = true }, 0);
+    try testing.expect(o.leaving == null and o.len == 2 and o.levels[1].grown == 0);
+}
+
+const h_close = 90 * std.time.ns_per_ms;

@@ -32,6 +32,7 @@ const theme_mod = @import("theme.zig");
 const event_mod = @import("event.zig");
 const scroll_mod = @import("scroll.zig");
 const ui_mod = @import("ui.zig");
+const joined_mod = @import("joined.zig");
 
 const Ui = ui_mod.Ui;
 const Id = id_mod.Id;
@@ -129,6 +130,40 @@ pub const Level = struct {
     serial: u32 = 0,
     /// Something of it looks different from when `Open.paint` last drew it.
     changed: bool = true,
+    /// How far down in the menu before the row is that it was opened from (`Open.rowOf`).
+    from: f32 = 0,
+    /// When it was drawn first, and how far it has grown, from 0 to 1.
+    since: ?u64 = null,
+    grown: f32 = 0,
+    /// When it began to go back into its row, and how far it had grown then.
+    going: ?struct { since: u64, from: f32 } = null,
+
+    /// It has been growing since it was first drawn.
+    fn grow(l: *Level, m: *const theme_mod.Menu, ui: *Ui) void {
+        const now = ui.info.now;
+        // Something of it is there in the first picture.
+        if (l.since == null) l.since = now -| 8 * ms;
+        const gone = now -| l.since.?;
+        if (!ui.motion or gone >= m.open_ns) {
+            l.grown = 1;
+            return;
+        }
+        const left = 1 - @as(f32, @floatFromInt(gone)) / @as(f32, @floatFromInt(m.open_ns));
+        l.grown = 1 - left * left * left;
+        ui.request(.frame);
+    }
+
+    fn shrink(l: *Level, m: *const theme_mod.Menu, ui: *Ui) void {
+        const now = ui.info.now;
+        if (l.going == null) l.going = .{ .since = now -| 8 * ms, .from = l.grown };
+        const gone = now -| l.going.?.since;
+        if (!ui.motion or gone >= m.close_ns) {
+            l.grown = 0;
+            return;
+        }
+        l.grown = l.going.?.from * (1 - @as(f32, @floatFromInt(gone)) / @as(f32, @floatFromInt(m.close_ns)));
+        ui.request(.frame);
+    }
 
     fn light(l: *Level, row: ?usize) void {
         if (l.lit != row) l.changed = true;
@@ -161,6 +196,8 @@ pub const Open = struct {
     /// It is over, and how. Then destroy it.
     result: ?Result = null,
     serial: u32 = 0,
+    /// A menu that goes back into its row: it can't be used any more. It was the level after the last one (`len`).
+    leaving: ?Level = null,
     /// Where the pointer was first seen: until it moves it lights nothing.
     start: ?[2]f32 = null,
     /// Letting go of the button picks. Not when it is let go right where the menu was opened.
@@ -205,6 +242,8 @@ pub const Open = struct {
         o.serial += 1;
         o.levels[o.len] = .{ .items = items, .size = measure(o.fonts, o.theme, items), .serial = o.serial };
         o.len += 1;
+        o.leaving = null;
+        if (o.len > 1) o.levels[o.len - 1].from = o.rowOf(o.len - 1).y;
         if (light) o.go(.home, 0);
     }
 
@@ -214,6 +253,11 @@ pub const Open = struct {
 
     /// Closes all that were opened from `level`.
     fn cut(o: *Open, level: usize) void {
+        if (o.len > level + 1) {
+            o.leaving = o.levels[level + 1];
+            o.leaving.?.changed = true;
+            if (o.leaving.?.box == null or o.leaving.?.grown == 0) o.leaving = null;
+        }
         o.len = level + 1;
         o.levels[level].sub = null;
         o.rest = null;
@@ -466,26 +510,105 @@ pub const Open = struct {
         if (level + 1 >= o.len) return r;
         const from = o.levels[level].box orelse return r;
         const to = o.levels[level + 1].box orelse return r;
+        // One shape has no edge to run into.
+        if (o.joins(level + 1, from, to)) return r;
         // Past the edge, where its round corners are cut off.
         const more = o.theme.menu.pad + o.theme.menu.radius;
-        const pad = o.theme.menu.pad;
-        if (@abs(to.x - (from.right() - pad)) <= 1) return .{ .x = r.x, .y = r.y, .w = r.w + more, .h = r.h };
-        if (@abs(to.right() - (from.x + pad)) <= 1) return .{ .x = r.x - more, .y = r.y, .w = r.w + more, .h = r.h };
-        return r;
+        return switch (sideOf(from, to, o.theme.menu.pad) orelse return r) {
+            .right => .{ .x = r.x, .y = r.y, .w = r.w + more, .h = r.h },
+            .left => .{ .x = r.x - more, .y = r.y, .w = r.w + more, .h = r.h },
+        };
     }
 
-    /// Draws `level` in its own window: `box` is where the menu is in it. Between `Ui.beginFrame` and `endFrame`.
+    /// Draws `level` in its own window: `box` is where the menu is in it. Between `Ui.beginFrame` and `endFrame`. While it
+    /// grows it asks for the next frame.
     pub fn paint(o: *Open, ui: *Ui, level: usize, box: Rect) void {
-        o.levels[level].changed = false;
-        o.put(ui, level, box) catch ui.fail(error.OutOfMemory);
+        const l = &o.levels[level];
+        l.changed = false;
+        l.grow(&o.theme.menu, ui);
+        o.put(ui, l, level, box) catch ui.fail(error.OutOfMemory);
     }
 
-    fn put(o: *Open, ui: *Ui, level: usize, box: Rect) error{OutOfMemory}!void {
-        const l = &o.levels[level];
+    /// Draws the menu that is `leaving`, as `paint` does. Once it is gone, `leaving` is null.
+    pub fn paintLeaving(o: *Open, ui: *Ui, box: Rect) void {
+        const l = if (o.leaving) |*l| l else return;
+        l.changed = false;
+        l.shrink(&o.theme.menu, ui);
+        o.put(ui, l, o.len, box) catch ui.fail(error.OutOfMemory);
+        if (l.grown == 0) o.leaving = null;
+    }
+
+    /// The menu before `l`, in the pixels of `l`'s window, where `l` is at `box` when it is open. `depth` is `l`'s.
+    fn upOf(o: *const Open, l: *const Level, depth: usize, box: Rect) ?Rect {
+        if (depth == 0) return null;
+        const up = o.levels[depth - 1].box orelse return null;
+        const mine = l.box orelse return null;
+        return .{ .x = box.x + up.x - mine.x, .y = box.y + up.y - mine.y, .w = up.w, .h = up.h };
+    }
+
+    /// Where it starts to grow from.
+    fn bud(o: *const Open, l: *const Level, up: ?Rect, box: Rect) Rect {
+        const m = &o.theme.menu;
+        if (up) |u| {
+            // The end of its row.
+            const h = @min(m.row, box.h);
+            return .{ .x = if (box.x < u.x) u.x else u.right() - m.pad, .y = std.math.clamp(u.y + l.from + m.pad, box.y, box.bottom() - h), .w = @min(m.pad, box.w), .h = h };
+        }
+        const mine = l.box orelse box;
+        const h = @min(m.row + 2 * m.pad, box.h);
+        return switch (o.at) {
+            .below => |r| .{ .x = box.x, .y = if (mine.y < r.y) box.bottom() - h else box.y, .w = std.math.clamp(r.w, box.w / 2, box.w), .h = h },
+            // The corner at the click.
+            .point => |p| .{ .x = if (mine.x + mine.w / 2 < p[0]) box.x + box.w / 2 else box.x, .y = if (mine.y + mine.h / 2 < p[1]) box.bottom() - h else box.y, .w = box.w / 2, .h = h },
+        };
+    }
+
+    /// The edges of `l` that `up` shares with it, if they can be one shape.
+    fn joins(o: *const Open, depth: usize, up: ?Rect, box: Rect) bool {
+        const m = &o.theme.menu;
+        const u = up orelse return false;
+        if (m.join != .joined or m.colors.fill.a < 1) return false;
+        const side = sideOf(u, box, m.pad) orelse return false;
+        // Turned back over the one before that, whose curves would be in the way.
+        if (depth > 1) if (o.levels[depth - 2].box) |b| if (o.levels[depth - 1].box) |mid| if (sideOf(b, mid, m.pad) != side) return false;
+        return true;
+    }
+
+    fn put(o: *Open, ui: *Ui, l: *Level, level: usize, full: Rect) error{OutOfMemory}!void {
         const t = o.theme;
         const m = &t.menu;
         const list = &ui.list;
-        try panel(ui, box, m.radius);
+        const up = o.upOf(l, level, full);
+        const box = if (l.grown >= 1) full else mix(o.bud(l, up, full), full, l.grown);
+        if (o.joins(level, up, full)) {
+            const size = ui.info.size;
+            const all: Rect = .{ .w = @floatFromInt(size[0]), .h = @floatFromInt(size[1]) };
+            try list.element(rows_domain +% 2);
+            try joined_mod.paint(list, ui.info.scale, all, up.?, box, .{
+                .fill = m.colors.fill,
+                .edge = m.colors.border,
+                .radius = m.radius,
+                .exponent = t.exponent,
+                .shadow = shadowOf(m),
+                .pad = m.pad,
+            });
+        } else try panel(ui, box, m.radius);
+        if (l.grown >= 1) return o.rows(ui, l, level, full);
+        // What is in it is where it stays, and comes in as it grows, inside the edge.
+        const over = box.inset(2);
+        if (over.isEmpty()) return;
+        try list.pushClip(over);
+        try o.rows(ui, l, level, full);
+        const veil = 1 - std.math.clamp((l.grown - 0.3) / 0.7, 0, 1);
+        try list.element(rows_domain +% 3);
+        try list.box(over, .{ .radius = @max(m.radius - 2, 0), .exponent = t.exponent, .fill = m.colors.fill.withAlpha(m.colors.fill.a * veil) }, null);
+        try list.popClip();
+    }
+
+    fn rows(o: *Open, ui: *Ui, l: *Level, level: usize, box: Rect) error{OutOfMemory}!void {
+        const t = o.theme;
+        const m = &t.menu;
+        const list = &ui.list;
         l.scroll.limit(l.size[1] - box.h);
         if (l.scroll.most > 0) ui.scrollArea("rows", box, .{ .down = &l.scroll }) else l.scroll.offset = 0;
         const symbols = for (l.items) |*i| {
@@ -512,7 +635,9 @@ pub const Open = struct {
             };
             try list.element(row_id ^ rows_domain);
             if (item.kind == .line) {
-                try list.box(.{ .x = r.x + 6, .y = r.y + 2, .w = r.w - 12, .h = 1 }, .{ .fill = m.colors.border }, null);
+                // On whole pixels, so that all of them are as thick as the edge.
+                const s = ui.info.scale;
+                try list.box(.{ .x = r.x + 6, .y = s.snap(r.y + 2) / s.factor(), .w = r.w - 12, .h = s.line(1) / s.factor() }, .{ .fill = m.colors.border }, null);
                 continue;
             }
             if (l.lit == n) try list.box(if (l.sub == n) o.joined(level, r) else r, .{ .radius = @max(m.radius - m.pad, 0), .exponent = t.exponent, .fill = m.colors.hover }, null);
@@ -560,6 +685,23 @@ fn line(ui: *Ui, style: text.Style, x: f32, middle: f32, color: draw.Color, word
     return text.render.addMeasured(&ui.list, ui.fonts, style, x, middle - ui.fonts.get(style.face).lineHeight(style.size) / 2, color, words, w, most);
 }
 
+/// The side of `a` that `b` opened at, over the space at its edge. Null where it isn't at one.
+fn sideOf(a: Rect, b: Rect, pad: f32) ?enum { left, right } {
+    if (@abs(b.x - (a.right() - pad)) <= 1) return .right;
+    if (@abs(b.right() - (a.x + pad)) <= 1) return .left;
+    return null;
+}
+
+fn mix(a: Rect, b: Rect, t: f32) Rect {
+    const x = a.x + (b.x - a.x) * t;
+    const y = a.y + (b.y - a.y) * t;
+    return .{ .x = x, .y = y, .w = a.right() + (b.right() - a.right()) * t - x, .h = a.bottom() + (b.bottom() - a.bottom()) * t - y };
+}
+
+fn shadowOf(m: *const theme_mod.Menu) ?draw.Shadow {
+    return if (m.colors.shadow.isClear()) null else .{ .dy = m.shadow_dy, .blur = m.shadow_blur, .color = m.colors.shadow };
+}
+
 /// What menus and tips are drawn on.
 fn panel(ui: *Ui, box: Rect, radius: f32) error{OutOfMemory}!void {
     const m = &ui.theme.menu;
@@ -569,7 +711,16 @@ fn panel(ui: *Ui, box: Rect, radius: f32) error{OutOfMemory}!void {
         .exponent = ui.theme.exponent,
         .fill = m.colors.fill,
         .border = .{ .width = if (m.colors.border.isClear()) 0 else 1, .color = m.colors.border },
-    }, if (m.colors.shadow.isClear()) null else .{ .dy = m.shadow_dy, .blur = m.shadow_blur, .color = m.colors.shadow });
+    }, shadowOf(m));
+}
+
+/// How much room a menu beside another needs around it: for its shadow, and for the curves where they meet.
+pub fn roomBeside(t: *const Theme) [4]f32 {
+    var out = shadowRoom(t);
+    if (t.menu.join == .joined) for (&out) |*side| {
+        side.* = @max(side.*, @ceil(t.menu.radius) + 2);
+    };
+    return out;
 }
 
 /// How far the shadow goes past a menu or tip: left, top, right, bottom.

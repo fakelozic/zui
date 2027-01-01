@@ -1155,6 +1155,10 @@ fn pointed(surface_id: u32, p: [2]f32, press: ?bool, code: u32) input.Event {
 }
 
 test "a menu has windows of its own: opened, picked from, closed by a press outside, and nothing stays" {
+    for ([_]ui.theme.Menu.Join{ .joined, .apart }) |join| try menuWindows(join);
+}
+
+fn menuWindows(join: ui.theme.Menu.Join) !void {
     const gpa = testing.allocator;
     const left = input.pointer.button.left;
     const right = input.pointer.button.right;
@@ -1172,7 +1176,9 @@ test "a menu has windows of its own: opened, picked from, closed by a press outs
             display.deinit();
             comp.join() catch {};
         }
-        try r.init(gpa, &display, &state, .{ .size = .{ 240, 160 }, .view = Listed.view, .motion = false }, &ui.Theme.dark);
+        var theme: ui.Theme = .dark;
+        theme.menu.join = join;
+        try r.init(gpa, &display, &state, .{ .size = .{ 240, 160 }, .view = Listed.view, .motion = false }, &theme);
         defer r.deinit();
         var loop = surface.Loop.init(&display.conn);
         const win = r.window.surface.id;
@@ -1200,13 +1206,26 @@ test "a menu has windows of its own: opened, picked from, closed by a press outs
         try runTurns(&r, &comp, &loop, 6);
         const second = r.popups.sheets[1].?;
         try testing.expect(second.drawn);
-        // Over the first one's edge, where the lit row ends; the row reaches over to it.
+        // Over the first one's edge, where the lit row ends.
         const pad: u32 = @intFromFloat(r.ui.theme.menu.pad);
         try testing.expectEqual(@as(i32, @intCast(first.popup.window[0] - pad)), second.popup.at[0]);
         const y: usize = @intCast(first.popup.margin.top + 5 + 26 + 5 + 2 + 12);
         const edge: usize = @intCast(first.popup.margin.left + first.popup.window[0] - pad);
-        try testing.expectEqual(comp.pixel(id, first.popup.margin.left + pad + 5, y), comp.pixel(id, edge + 1, y));
-        try testing.expect(comp.pixel(id, edge + 1, y).? != ui.Theme.dark.menu.colors.fill.pixel());
+        const on_row = comp.pixel(id, first.popup.margin.left + pad + 5, y);
+        const over_edge = comp.pixel(id, edge + 1, y);
+        const fill = @as(?u32, ui.Theme.dark.menu.colors.fill.pixel());
+        const border = @as(?u32, ui.Theme.dark.menu.colors.border.pixel());
+        // Where the first one's edge is, in the second's window, level with the row.
+        const meets = comp.pixel(second.popup.surface.id, second.popup.margin.left + pad - 1, second.popup.margin.top + 20);
+        switch (join) {
+            // One shape: no line between them.
+            .joined => try testing.expect(over_edge == fill and meets == fill),
+            // The row reaches over to the other's own edge.
+            .apart => {
+                try testing.expect(on_row == over_edge and over_edge != fill);
+                try testing.expectEqual(border, comp.pixel(second.popup.surface.id, second.popup.margin.left, second.popup.margin.top + 20));
+            },
+        }
         const l = r.popups.menu.?.levels[1].box.?;
         try testing.expectEqual(r.popups.menu.?.levels[0].box.?.y + @as(f32, @floatFromInt(second.popup.at[1])), l.y);
         // Nothing of it reaches the window, not the keyboard's leave either.
@@ -1246,6 +1265,58 @@ test "a menu has windows of its own: opened, picked from, closed by a press outs
         try comp.send(&display.conn, Compositor.closePopup, .{r.popups.sheets[0].?.popup.surface.id});
         try runTurns(&r, &comp, &loop, 4);
         try testing.expect(!r.popups.isOpen() and !r.ui.window_focused);
+    }
+    display.deinit();
+    try comp.join();
+    for (0..comp.problem_count) |i| std.debug.print("compositor: {s}\n", .{comp.problem(i)});
+    try testing.expectEqual(@as(usize, 0), comp.problem_count);
+}
+
+test "a row's menu stays while it goes back into the row, and then its window is gone" {
+    const gpa = testing.allocator;
+    var comp: Compositor = .{ .watchdog_ns = 20 * std.time.ns_per_s };
+    var display: surface.Display = undefined;
+    const conn = try comp.start();
+    display.initConn(conn) catch |err| {
+        comp.join() catch {};
+        return err;
+    };
+    var state: Listed = .{};
+    var r: run.Runner(Listed) = undefined;
+    {
+        errdefer {
+            display.deinit();
+            comp.join() catch {};
+        }
+        var theme: ui.Theme = .dark;
+        theme.menu.open_ns = std.time.ns_per_ms;
+        try r.init(gpa, &display, &state, .{ .size = .{ 240, 160 }, .view = Listed.view }, &theme);
+        defer r.deinit();
+        var loop = surface.Loop.init(&display.conn);
+        const win = r.window.surface.id;
+        try runTurns(&r, &comp, &loop, 6);
+        r.feed(pointed(win, r.ui.find(.button, "File").?.center(), true, input.pointer.button.left));
+        try runTurns(&r, &comp, &loop, 10);
+        const press = struct {
+            fn key(q: *run.Runner(Listed), k: input.Key, on: u32) void {
+                q.feed(.{ .key = .{ .key = k, .state = .pressed, .surface = on } });
+            }
+        }.key;
+        for ([_]input.Key{ .down, .down, .right }) |k| press(&r, k, win);
+        try runTurns(&r, &comp, &loop, 10);
+        try testing.expect(r.popups.sheets[1].?.drawn and r.popups.menu.?.levels[1].grown == 1);
+
+        theme.menu.close_ns = 60 * std.time.ns_per_s;
+        press(&r, .left, win);
+        try runTurns(&r, &comp, &loop, 6);
+        const going = r.popups.menu.?.leaving.?.grown;
+        try testing.expect(r.popups.menu.?.len == 1 and r.popups.sheets[1] != null and going < 1 and going > 0.9);
+        theme.menu.close_ns = 1;
+        try runTurns(&r, &comp, &loop, 6);
+        try testing.expect(r.popups.menu.?.leaving == null and r.popups.sheets[1] == null and r.popups.sheets[0] != null);
+        // And the menu asks for nothing more.
+        const one = r.popups.sheets[0].?;
+        try testing.expect(!one.ui.needsFrame() and one.ui.deadline() == null and r.popups.menu.?.deadline() == null);
     }
     display.deinit();
     try comp.join();
