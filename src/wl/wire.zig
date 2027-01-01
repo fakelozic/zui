@@ -478,7 +478,7 @@ pub const Conn = struct {
             // The descriptors went with the first byte; ours can close now.
             for (self.out_fds[0..self.out_fd_len]) |fd| sys.close(fd);
             self.out_fd_len = 0;
-            std.mem.copyForwards(u8, self.out[0 .. self.out_len - sent], self.out[sent..self.out_len]);
+            @memmove(self.out[0 .. self.out_len - sent], self.out[sent..self.out_len]);
             self.out_len -= sent;
         }
     }
@@ -508,7 +508,7 @@ pub const Conn = struct {
                 }
                 at += size;
             }
-            std.mem.copyForwards(u8, buf[0 .. end - at], buf[at..end]);
+            @memmove(buf[0 .. end - at], buf[at..end]);
             end -= at;
             // Files that come along are closed by the kernel, as none are asked for.
             const got = sys.check(linux.recvfrom(self.fd, buf[end..].ptr, buf.len - end, linux.MSG.DONTWAIT, null, null)) catch |err| switch (err) {
@@ -543,7 +543,7 @@ pub const Conn = struct {
     pub fn fill(self: *Conn) Error!bool {
         // Keep the unread part of a message at the front.
         if (self.in_start > 0) {
-            std.mem.copyForwards(u8, self.in[0 .. self.in_end - self.in_start], self.in[self.in_start..self.in_end]);
+            @memmove(self.in[0 .. self.in_end - self.in_start], self.in[self.in_start..self.in_end]);
             self.in_end -= self.in_start;
             self.in_start = 0;
         }
@@ -592,7 +592,7 @@ pub const Conn = struct {
         // Only the current message's own fds: a second decode must not take the next one's.
         if (self.unclaimed == 0 or self.in_fd_len == 0) return error.BadMessage;
         const fd = self.in_fds[0];
-        std.mem.copyForwards(sys.fd_t, self.in_fds[0 .. self.in_fd_len - 1], self.in_fds[1..self.in_fd_len]);
+        @memmove(self.in_fds[0 .. self.in_fd_len - 1], self.in_fds[1..self.in_fd_len]);
         self.in_fd_len -= 1;
         self.unclaimed -= 1;
         return @fromBackingInt(fd);

@@ -3,6 +3,7 @@
 //! with the event; a frame only ever looks. Every partial frame is checked byte for byte against a
 //! whole redraw.
 
+const builtin = @import("builtin");
 const std = @import("std");
 const draw = @import("draw");
 const motion = @import("motion");
@@ -405,8 +406,8 @@ test "damage covers where a thing was and is, its shadow too, at fractional scal
             for ([_]f32{ from, now }) |x| {
                 // The pill, and where its shadow reaches: 12 px of blur, 4 px down.
                 for ([_][2]f32{ .{ 16 + x + 30, top + 4 }, .{ 16 + x + 30, top + 8 + 8 } }) |p| {
-                    const dx: i32 = @intFromFloat(p[0] * scale.factor());
-                    const dy: i32 = @intFromFloat(p[1] * scale.factor());
+                    const dx: i32 = @trunc(p[0] * scale.factor());
+                    const dy: i32 = @trunc(p[1] * scale.factor());
                     const covered = for (out.damage.items()) |r| {
                         if (dx >= r.x0 and dx < r.x1 and dy >= r.y0 and dy < r.y1) break true;
                     } else false;
@@ -652,7 +653,7 @@ test "a target that is no number is reported, and the track keeps its place" {
     try h.init(testing.allocator, .{});
     defer h.deinit();
     var s: Bad = .{};
-    if (std.debug.runtime_safety) try testing.expectError(error.BadMotion, h.frame(Bad.view, &s));
+    if (builtin.mode.runtimeSafety()) try testing.expectError(error.BadMotion, h.frame(Bad.view, &s));
     s.to = 7;
     _ = try h.settle(Bad.view, &s);
     try testing.expectEqual(@as(f32, 7), s.x.value(h.now));

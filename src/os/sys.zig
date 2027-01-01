@@ -386,7 +386,7 @@ pub fn tryLock(fd: fd_t) Error!bool {
 /// The real path of an open file, from /proc.
 pub fn pathOf(fd: fd_t, buf: []u8) Error![]u8 {
     var name: [32]u8 = undefined;
-    const proc = std.fmt.bufPrintSentinel(&name, "/proc/self/fd/{d}", .{fd}, 0) catch unreachable;
+    const proc = std.mem.printSentinel(&name, "/proc/self/fd/{d}", .{fd}, 0) catch unreachable;
     const len = try check(linux.readlinkat(linux.AT.FDCWD, proc.ptr, buf.ptr, buf.len));
     if (len >= buf.len) {
         last = .NAMETOOLONG;

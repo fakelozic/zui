@@ -66,7 +66,7 @@ pub fn build(b: *std.Build) void {
                 .imports = &.{.{ .name = "os", .module = os }},
             }),
         }));
-        if (comptime std.mem.endsWith(u8, name, "_stderr")) _ = check.addOutputDirectoryArg("log");
+        if (comptime std.mem.endsWith(u8, name, "_stderr")) _ = check.addOutputDirectoryArg2("log", .{});
         check.expectExitCode(0);
         b.top_level_steps.get("test-os").?.step.dependOn(&check.step);
         ctx.test_all.dependOn(&check.step);
@@ -227,14 +227,14 @@ pub fn build(b: *std.Build) void {
     b.step("measure-bin", "Install the ZUI measurement probe").dependOn(&b.addInstallArtifact(probe, .{}).step);
     const measure = b.addSystemCommand(&.{ "python3", "tools/measure/report.py" });
     measure.setCwd(b.path("."));
-    measure.addArtifactArg(probe);
+    measure.addArtifactArg2(probe, .{});
     measure.addPassthruArgs();
     measure.has_side_effects = true;
-    b.step("measure", "Measure ZUI and save raw frames and percentiles (-Doptimize=ReleaseSafe -- --help)").dependOn(&measure.step);
+    b.step("measure", "Measure ZUI and save raw frames and percentiles (-Doptimize=safe -- --help)").dependOn(&measure.step);
 
     const test_measure = b.addSystemCommand(&.{ "python3", "-B", "tools/measure/test_report.py" });
     test_measure.setCwd(b.path("."));
-    test_measure.addArtifactArg(probe);
+    test_measure.addArtifactArg2(probe, .{});
     test_measure.has_side_effects = true;
     b.step("test-measure", "Check measurement accuracy and report comparisons headlessly").dependOn(&test_measure.step);
 
@@ -247,7 +247,7 @@ pub fn build(b: *std.Build) void {
         .link_libc = true,
         .imports = &.{.{ .name = "zui", .module = zui }},
     }) });
-    b.step("painter", "Build zui-painter into zig-out/bin (with -Doptimize=ReleaseSafe: not without its checks)").dependOn(&b.addInstallArtifact(painter, .{}).step);
+    b.step("painter", "Build zui-painter into zig-out/bin (with -Doptimize=safe: not without its checks)").dependOn(&b.addInstallArtifact(painter, .{}).step);
 
     // `zig build test-card`: the painter on this computer's GPU, against the canvas. Skips itself without one.
     const card_options = b.addOptions();
@@ -324,7 +324,7 @@ pub fn build(b: *std.Build) void {
         }),
     });
     const bench = b.addSystemCommand(&.{ "sh", "examples/counter/bench.sh" });
-    bench.addArtifactArg(pace);
+    bench.addArtifactArg2(pace, .{});
     bench.setCwd(b.path("."));
     bench.has_side_effects = true;
     b.step("bench-counter", "Measure the counter on a private 144 Hz Mutter display").dependOn(&bench.step);
@@ -343,12 +343,12 @@ pub fn build(b: *std.Build) void {
         const live = comptime std.mem.eql(u8, name, "pace");
         const run = if (live) b.addSystemCommand(&.{ "sh", "examples/motion/bench.sh" }) else b.addRunArtifact(exe);
         run.setCwd(b.path("."));
-        if (live) run.addArtifactArg(exe);
+        if (live) run.addArtifactArg2(exe, .{});
         run.has_side_effects = true;
         const step = if (live)
             b.step("bench-motion-live", "Measure the motion example's pacing on a private KWin, then Mutter at 144 Hz")
         else
-            b.step("bench-motion", "Measure what motion costs, headless (use -Doptimize=ReleaseSafe)");
+            b.step("bench-motion", "Measure what motion costs, headless (use -Doptimize=safe)");
         step.dependOn(&run.step);
     }
 
@@ -363,7 +363,7 @@ pub fn build(b: *std.Build) void {
         }),
     }));
     bench_canvas.has_side_effects = true;
-    b.step("bench-canvas", "Measure CPU fills and redraws (use -Doptimize=ReleaseSafe)").dependOn(&bench_canvas.step);
+    b.step("bench-canvas", "Measure CPU fills and redraws (use -Doptimize=safe)").dependOn(&bench_canvas.step);
 
     const bench_typography = b.addRunArtifact(b.addExecutable(.{
         .name = "typography-bench",
@@ -416,8 +416,8 @@ pub fn build(b: *std.Build) void {
     const test_tools = b.step("test-tools", "Run the tests of the tools (doccheck, docsnip, apidoc)");
     const doccheck = addTool(ctx, test_tools, "doccheck");
     const doccheck_run = b.addRunArtifact(doccheck);
-    doccheck_run.addDirectoryArg(b.path("src"));
-    doccheck_run.addDirectoryArg(b.path("examples"));
+    doccheck_run.addDirectoryArg2(b.path("src"), .{});
+    doccheck_run.addDirectoryArg2(b.path("examples"), .{});
     doccheck_run.has_side_effects = true;
     b.step("doccheck", "Fail on a pub declaration without a /// comment, or a file without //!").dependOn(&doccheck_run.step);
 
@@ -425,7 +425,7 @@ pub fn build(b: *std.Build) void {
     inline for (.{ .{ "docsnip", "Refresh the code blocks in docs/ from their examples/ regions", false }, .{ "docsnip-check", "Fail if a code block in docs/ differs from its examples/ region", true } }) |s| {
         const run = b.addRunArtifact(docsnip);
         if (s[2]) run.addArg("--check");
-        run.addDirectoryArg(b.path("."));
+        run.addDirectoryArg2(b.path("."), .{});
         run.addArgs(&.{ "docs", "README.md" });
         run.has_side_effects = true;
         b.step(s[0], s[1]).dependOn(&run.step);
@@ -437,7 +437,7 @@ pub fn build(b: *std.Build) void {
     inline for (.{ .{ "api", "Write docs/api/*.json, the public API as data", false }, .{ "api-check", "Fail if docs/api/*.json differs from the source, or names something that isn't there", true } }) |s| {
         const run = b.addRunArtifact(apidoc);
         if (s[2]) run.addArg("--check");
-        run.addDirectoryArg(b.path("."));
+        run.addDirectoryArg2(b.path("."), .{});
         run.has_side_effects = true;
         b.step(s[0], s[1]).dependOn(&run.step);
     }
@@ -465,7 +465,7 @@ pub fn build(b: *std.Build) void {
 const Ctx = struct {
     b: *std.Build,
     target: std.Build.ResolvedTarget,
-    optimize: std.builtin.OptimizeMode,
+    optimize: std.lang.Optimize,
     filters: []const []const u8,
     test_all: *std.Build.Step,
     sanitize_thread: ?bool,
@@ -557,7 +557,7 @@ fn addTool(ctx: Ctx, test_tools: *std.Build.Step, comptime name: []const u8) *st
     const module = b.createModule(.{
         .root_source_file = b.path("tools/" ++ name ++ ".zig"),
         .target = b.graph.host,
-        .optimize = .Debug,
+        .optimize = .debug,
     });
     const tests = b.addTest(.{ .name = "test-" ++ name, .root_module = module, .filters = ctx.filters });
     const run = b.addRunArtifact(tests);
@@ -612,13 +612,13 @@ fn generateProtocols(
     xml_files: []const std.Build.LazyPath,
 ) *std.Build.Module {
     const scan = std.Build.Step.Run.create(b, "scan Wayland protocols");
-    scan.addFileArg(scanner);
-    const generated = scan.addOutputFileArg("protocol.zig");
+    scan.addFileArg2(scanner, .{});
+    const generated = scan.addOutputFileArg2("protocol.zig", .{});
     for (refs) |ref| {
         scan.addArg("--extern");
-        scan.addFileArg(ref);
+        scan.addFileArg2(ref, .{});
     }
-    for (xml_files) |xml| scan.addFileArg(xml);
+    for (xml_files) |xml| scan.addFileArg2(xml, .{});
     return b.createModule(.{ .root_source_file = generated, .imports = &.{.{ .name = "wl", .module = wl }} });
 }
 
@@ -631,7 +631,7 @@ fn wlLayer(ctx: Ctx, wl: *std.Build.Module) void {
         .root_module = b.createModule(.{
             .root_source_file = b.path("tools/scanner.zig"),
             .target = b.graph.host,
-            .optimize = .Debug,
+            .optimize = .debug,
         }),
     });
     // What `protocols` finds through the dependency: the scanner, and this very `wl` module (the

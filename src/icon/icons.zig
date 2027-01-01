@@ -85,7 +85,7 @@ pub const Icons = struct {
     pub fn own(s: *Icons, name: []const u8, bytes: []const u8, px: u32, look: Look) ?Image {
         if (px == 0 or px > 2048 or name.len >= 1000) return null;
         var buf: [1100]u8 = undefined;
-        return s.kept(std.fmt.bufPrint(&buf, "\x00{s}", .{name}) catch return null, bytes, px, look);
+        return s.kept(std.mem.print(&buf, "\x00{s}", .{name}) catch return null, bytes, px, look);
     }
 
     /// A small symbol, `px` × `px` pixels. It is black; `ui.Image.ink` shows it in any colour, `ui.ButtonOptions.symbol` in that of a
@@ -94,7 +94,7 @@ pub const Icons = struct {
         var buf: [Symbol.room]u8 = undefined;
         var name: [64]u8 = undefined;
         // What an app brings never has this name: a zero byte more.
-        return s.own(std.fmt.bufPrint(&name, "\x00{t}", .{which}) catch return null, which.svg(px, &buf), px, .{});
+        return s.own(std.mem.print(&name, "\x00{t}", .{which}) catch return null, which.svg(px, &buf), px, .{});
     }
 
     fn one(s: *Icons, name: []const u8, px: u32, look: Look) ?Image {
@@ -106,7 +106,7 @@ pub const Icons = struct {
         var h: std.hash.Wyhash = .init(px);
         std.hash.autoHash(&h, look.symbol);
         colours(&h, look.paint);
-        const key = std.fmt.bufPrint(&buf, "{x:0>16}{s}", .{ h.final(), name }) catch return null;
+        const key = std.mem.print(&buf, "{x:0>16}{s}", .{ h.final(), name }) catch return null;
         if (s.have.get(key)) |i| return i;
         const i = (if (bytes) |b| s.brought(b, px, look) else s.make(name, px, look)) catch return null;
         const held = s.gpa.dupe(u8, key) catch return s.drop(i);

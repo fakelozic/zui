@@ -259,5 +259,5 @@ pub fn box(list: *draw.List, rect: draw.Rect, l: *const Look, typing: bool, show
 /// Draws the caret at `x`, on whole device pixels.
 pub fn caret(list: *draw.List, scale: draw.Scale, x: f32, top: f32, bottom: f32, color: draw.Color) error{OutOfMemory}!void {
     const at = scale.onPixel(x);
-    try list.box(.fromCorners(at, scale.onPixel(top), at + scale.fromDevice(@intFromFloat(scale.line(caret_width))), scale.onPixel(bottom)), .{ .fill = color }, null);
+    try list.box(.fromCorners(at, scale.onPixel(top), at + scale.fromDevice(@trunc(scale.line(caret_width))), scale.onPixel(bottom)), .{ .fill = color }, null);
 }

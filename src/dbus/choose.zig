@@ -149,7 +149,7 @@ pub const Choose = struct {
         c.asked = true;
         const conn = &c.conn;
         var token_buf: [24]u8 = undefined;
-        const token = std.fmt.bufPrint(&token_buf, "zui{x}", .{sys.monoNs()}) catch unreachable;
+        const token = std.mem.print(&token_buf, "zui{x}", .{sys.monoNs()}) catch unreachable;
         var w: std.Io.Writer = .fixed(&c.path_buf);
         w.writeAll(requests) catch unreachable;
         // ":1.42" becomes "1_42".
@@ -171,7 +171,7 @@ pub const Choose = struct {
     fn write(c: *const Choose, w: *wire.Writer, token: []const u8) void {
         const ask = &c.ask;
         var parent: [256]u8 = undefined;
-        w.string(if (c.parent.len == 0) "" else std.fmt.bufPrint(&parent, "wayland:{s}", .{c.parent}) catch "");
+        w.string(if (c.parent.len == 0) "" else std.mem.print(&parent, "wayland:{s}", .{c.parent}) catch "");
         w.string(if (words(ask.title).len > 0) ask.title else switch (ask.what) {
             .file => "Open a file",
             .files => "Open files",

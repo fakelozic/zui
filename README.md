@@ -163,11 +163,11 @@ can have [the graphics card](docs/concepts/gpu.md) paint instead, which is exper
   what it set out to be.
 
 For a [repeatable measurement report](tools/measure/README.md), run
-`zig build measure -Doptimize=ReleaseSafe -- --all --trace`. The default without
+`zig build measure -Doptimize=safe -- --all --trace`. The default without
 `--all` is headless CPU only. Use `-Dmeasure-detail=false` for low-overhead comparisons.
-Run `zig build test-measure -Doptimize=ReleaseSafe` to check the measurement tool.
+Run `zig build test-measure -Doptimize=safe` to check the measurement tool.
 
 To measure [frame pacing](docs/concepts/ui.md#measuring-frame-pacing), run
-`zig build bench-counter -Doptimize=ReleaseSafe`. It uses a private 144 Hz virtual display.
+`zig build bench-counter -Doptimize=safe`. It uses a private 144 Hz virtual display.
 For CPU [drawing times](docs/concepts/drawing.md#frame-times), run
-`zig build bench-canvas -Doptimize=ReleaseSafe`. This works without a display.
+`zig build bench-canvas -Doptimize=safe`. This works without a display.

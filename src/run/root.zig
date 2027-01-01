@@ -380,7 +380,7 @@ pub fn Runner(comptime State: type) type {
             const serial = r.seat.pointer.press_serial;
             switch (r.ui.takeWindowAsk() orelse return) {
                 .move => try w.move(r.seat.id, serial),
-                .menu => |at| try w.showMenu(r.seat.id, serial, @intFromFloat(at[0]), @intFromFloat(at[1])),
+                .menu => |at| try w.showMenu(r.seat.id, serial, @trunc(at[0]), @trunc(at[1])),
                 .minimize => try w.minimize(),
                 .maximize => try w.setMaximized(!w.states.maximized),
                 .close => r.close(),

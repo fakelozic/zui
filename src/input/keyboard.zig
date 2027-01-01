@@ -147,7 +147,7 @@ pub const Keyboard = struct {
     }
 
     fn say(k: *Keyboard, comptime fmt: []const u8, args: anytype) void {
-        const text = std.fmt.bufPrint(&k.why_buf, fmt, args) catch k.why_buf[0..];
+        const text = std.mem.print(&k.why_buf, fmt, args) catch k.why_buf[0..];
         k.why_len = @intCast(text.len);
     }
 

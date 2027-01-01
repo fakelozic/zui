@@ -138,7 +138,7 @@ pub const Gate = struct {
         const more: Pair = @splat(reach);
         // Within the window, so at most 2²⁸ pixels.
         const shown = @max(@min(corner + size + more, high) - @max(corner - more, low), @as(Pair, @splat(0)));
-        const pixels: u64 = @as(u32, @intFromFloat(shown[0] * shown[1]));
+        const pixels: u64 = @as(u32, @trunc(shown[0] * shown[1]));
         return pixels * cost(kind, s) + shape_cost;
     }
 

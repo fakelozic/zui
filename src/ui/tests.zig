@@ -548,7 +548,7 @@ test "damage: a click repaints the label and the button, nothing else" {
     // The heading (top) and the button are untouched: only the count's line changed.
     try testing.expect(!d.isEmpty());
     try testing.expect(d.y0 > 30);
-    try testing.expect(d.y1 <= @as(i32, @intFromFloat(b.rect.y)));
+    try testing.expect(d.y1 <= @as(i32, @trunc(b.rect.y)));
     try testing.expect(h.damage_total.area() < h.width * h.height / 8);
 }
 
@@ -783,9 +783,9 @@ test "the label is centred in the button and legible on it" {
     var right: usize = 0;
     var top: usize = 10_000;
     var bottom: usize = 0;
-    const x0: usize = @intFromFloat(b.rect.x);
-    const y0: usize = @intFromFloat(b.rect.y);
-    for (y0..y0 + @as(usize, @intFromFloat(b.rect.h))) |y| for (x0..x0 + @as(usize, @intFromFloat(b.rect.w))) |x| {
+    const x0: usize = @trunc(b.rect.x);
+    const y0: usize = @trunc(b.rect.y);
+    for (y0..y0 + @as(usize, @trunc(b.rect.h))) |y| for (x0..x0 + @as(usize, @trunc(b.rect.w))) |x| {
         const p = h.pixel(x, y);
         if (p == fill) continue;
         const r: f32 = @floatFromInt((p >> 16) & 0xff);

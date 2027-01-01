@@ -47,7 +47,7 @@ fn lines(ui: *zui.Ui, s: *State, box: zui.draw.Rect) !void {
 
     const rows = ui.handle("rows", box);
     while (ui.dragged(rows)) |d| if (d.phase == .grab) {
-        s.picked = @intFromFloat((d.y - box.y + s.list.exact) / row_height);
+        s.picked = @trunc((d.y - box.y + s.list.exact) / row_height);
     };
 
     try ui.list.pushClip(box);
@@ -57,7 +57,7 @@ fn lines(ui: *zui.Ui, s: *State, box: zui.draw.Rect) !void {
         try ui.list.element(i);
         if (s.picked == i) try ui.list.box(.{ .x = 8, .y = y, .w = box.w - 28, .h = row_height }, .{ .radius = 6, .fill = ui.theme.track.fill }, null);
         var buf: [32]u8 = undefined;
-        const words = std.fmt.bufPrint(&buf, "Line {d}", .{i + 1}) catch unreachable; // 32 bytes hold it
+        const words = std.mem.print(&buf, "Line {d}", .{i + 1}) catch unreachable; // 32 bytes hold it
         _ = try zui.text.render.addText(&ui.list, ui.fonts, .{ .face = ui.faces.body, .size = 14 }, 16, y + 5, ui.theme.text, words, null);
         y += row_height;
     }

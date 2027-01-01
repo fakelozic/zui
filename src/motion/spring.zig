@@ -70,7 +70,7 @@ pub const Spring = struct {
         const period = 2 * std.math.pi * @sqrt(mass / stiffness) * std.time.ns_per_s;
         if (!(period >= 1 and period <= @as(f64, @floatFromInt(max_spring_duration)))) return error.BadSpring;
         const s: Spring = .{
-            .duration = @intFromFloat(@round(period)),
+            .duration = @trunc(@round(period)),
             .bounce = if (zeta <= 1) 1 - zeta else 1 / zeta - 1,
         };
         try s.check();

@@ -80,7 +80,7 @@ pub const Shape = extern struct {
 /// A radius for a shadow's `edge`, to a 256th of a pixel.
 pub fn radiusBytes(radius: f32) [4]u8 {
     var out: [4]u8 = undefined;
-    std.mem.writeInt(u32, &out, @intFromFloat(@round(std.math.clamp(radius, 0, far) * 256)), .little);
+    std.mem.writeInt(u32, &out, @trunc(@round(std.math.clamp(radius, 0, far) * 256)), .little);
     return out;
 }
 

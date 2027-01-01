@@ -267,9 +267,9 @@ pub const App = struct {
             if (fill) |f| try l.box(.{ .x = 12, .y = y, .w = w - 24, .h = h }, .{ .fill = f, .radius = 5 }, null);
             try l.box(.{ .x = 20, .y = y + whole(scale, 5), .w = 16, .h = whole(scale, 16) }, .{ .fill = if (app.selected == i) .white else accent, .radius = 4 }, null);
             var buf: [64]u8 = undefined;
-            const name = std.fmt.bufPrint(&buf, "Holiday picture {d}.png", .{i + 1}) catch unreachable;
+            const name = std.mem.print(&buf, "Holiday picture {d}.png", .{i + 1}) catch unreachable;
             _ = try text.addText(l, app.fonts, .{ .size = 13 }, 46, y + 4, .white, name, w / 2);
-            const much = std.fmt.bufPrint(&buf, "{d}.{d} MB", .{ i * 31 % 90, i % 10 }) catch unreachable;
+            const much = std.mem.print(&buf, "{d}.{d} MB", .{ i * 31 % 90, i % 10 }) catch unreachable;
             _ = try text.addText(l, app.fonts, .{ .size = 13 }, 12 + (w - 24) * 0.72, y + 4, if (app.selected == i) .white else .hex(0x9aa4b2), much, w / 4);
         }
         app.replay(canvas, clip);

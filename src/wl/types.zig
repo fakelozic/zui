@@ -80,7 +80,7 @@ pub const Fixed = enum(i32) {
     pub fn fromFloat(x: f64) Fixed {
         if (!(x == x)) return @fromBackingInt(0);
         const scaled = std.math.clamp(@round(x * 256.0), @as(f64, std.math.minInt(i32)), @as(f64, std.math.maxInt(i32)));
-        return @fromBackingInt(@as(i32, @intFromFloat(scaled)));
+        return @fromBackingInt(@as(i32, @trunc(scaled)));
     }
 };
 

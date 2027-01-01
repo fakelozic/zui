@@ -110,8 +110,8 @@ fn search(typed: []const u8, rows: []const Row, out: []usize) usize {
             while (at > 0 and points[at - 1] < p) at -= 1;
             if (at == most) continue;
             n = @min(n + 1, most);
-            std.mem.copyBackwards(usize, out[at + 1 .. n], out[at .. n - 1]);
-            std.mem.copyBackwards(u32, points[at + 1 .. n], points[at .. n - 1]);
+            @memmove(out[at + 1 .. n], out[at .. n - 1]);
+            @memmove(points[at + 1 .. n], points[at .. n - 1]);
             out[at] = i;
             points[at] = p;
         }

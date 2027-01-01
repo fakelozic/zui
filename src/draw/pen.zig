@@ -174,7 +174,7 @@ pub const Pen = struct {
     /// How many lines, for an error of `over` times what is allowed with one: it falls with the square.
     fn lines(over: f32) usize {
         if (!(over > 1)) return 1; // also NaN
-        return @intFromFloat(@ceil(@min(@sqrt(over), most_lines)));
+        return @trunc(@ceil(@min(@sqrt(over), most_lines)));
     }
 
     fn down(pen: *Pen) void {
@@ -485,7 +485,7 @@ const Told = struct {
     n: usize = 0,
 
     fn say(t: *Told, comptime fmt: []const u8, args: anytype) void {
-        t.n += (std.fmt.bufPrint(t.buf[t.n..], fmt, args) catch unreachable).len;
+        t.n += (std.mem.print(t.buf[t.n..], fmt, args) catch unreachable).len;
     }
     pub fn moveTo(t: *Told, p: Point) void {
         t.say("M{d},{d} ", .{ p[0], p[1] });
@@ -553,7 +553,7 @@ test "an arc goes the way it is asked to" {
     }) |w| {
         l.reset();
         var buf: [40]u8 = undefined;
-        try l.svg(.{ .w = 24, .h = 24 }, .{ 24, 24 }, try std.fmt.bufPrint(&buf, "M10 0A10 10 0 {s} 0 10", .{w.flags}), .{ .stroke = .white });
+        try l.svg(.{ .w = 24, .h = 24 }, .{ 24, 24 }, try std.mem.print(&buf, "M10 0A10 10 0 {s} 0 10", .{w.flags}), .{ .stroke = .white });
         var nearest: f32 = 99;
         for (l.points.items) |p| {
             try testing.expectApproxEqAbs(@as(f32, 10), length(.{ p[0] - w.centre[0], p[1] - w.centre[1] }), 1e-3);

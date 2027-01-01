@@ -1,4 +1,4 @@
-//! What motion costs, headless: `zig build bench-motion -Doptimize=ReleaseSafe`. Sampling and editing
+//! What motion costs, headless: `zig build bench-motion -Doptimize=safe`. Sampling and editing
 //! tracks alone, then whole frames of the example with everything moving. Times are this machine's;
 //! nothing here opens a window, so it says what the CPU does per frame and not what a display shows
 //! (`zig build bench-motion-live` counts a compositor's frame callbacks).
@@ -84,7 +84,7 @@ fn sampling(gpa: std.mem.Allocator, out: *std.Io.Writer, comptime kind: []const 
         if (i >= warmup) times[i - warmup] = took;
     }
     var name: [40]u8 = undefined;
-    try spread(out, try std.fmt.bufPrint(&name, "{d} {s}", .{ n, kind }), &times, 1000, "1");
+    try spread(out, try std.mem.print(&name, "{d} {s}", .{ n, kind }), &times, 1000, "1");
 }
 
 fn edits(out: *std.Io.Writer) !void {
@@ -143,7 +143,7 @@ fn frames(gpa: std.mem.Allocator, out: *std.Io.Writer, scale: zui.draw.Scale) !v
         pixels += h.damage_total.area();
     }
     var name: [40]u8 = undefined;
-    try spread(out, try std.fmt.bufPrint(&name, "{d}x{d}", .{ h.width, h.height }), &times, std.time.ns_per_ms, "3");
+    try spread(out, try std.mem.print(&name, "{d}x{d}", .{ h.width, h.height }), &times, std.time.ns_per_ms, "3");
     try out.print("  {s: <34} {d} of {d} over 6.94 ms; {d}% of the window redrawn; {d} allocations\n", .{
         "", over, samples, pixels * 100 / (samples * h.width * h.height), counting.allocations - allocations,
     });

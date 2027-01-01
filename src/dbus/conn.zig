@@ -80,7 +80,7 @@ pub const Address = struct {
         if (env.get("DBUS_SESSION_BUS_ADDRESS")) |text| if (text.len > 0) return parse(text);
         const runtime = env.folder("XDG_RUNTIME_DIR") orelse return error.NoBus;
         var buf: [108]u8 = undefined;
-        return path(std.fmt.bufPrint(&buf, "{s}/bus", .{runtime}) catch return error.NameTooLong);
+        return path(std.mem.print(&buf, "{s}/bus", .{runtime}) catch return error.NameTooLong);
     }
 
     /// A socket at a path in the file system.
@@ -267,7 +267,7 @@ pub const Conn = struct {
         c.name_len = 0;
         // EXTERNAL: the bus checks our uid on the socket. The uid goes as hex of its decimal digits.
         var uid_buf: [16]u8 = undefined;
-        const uid = std.fmt.bufPrint(&uid_buf, "{d}", .{linux.getuid()}) catch unreachable;
+        const uid = std.mem.print(&uid_buf, "{d}", .{linux.getuid()}) catch unreachable;
         var w: std.Io.Writer = .fixed(&c.auth);
         w.writeAll("\x00AUTH EXTERNAL ") catch unreachable;
         for (uid) |ch| w.print("{x:0>2}", .{ch}) catch unreachable;
@@ -407,7 +407,7 @@ pub const Conn = struct {
                 error.WouldBlock => return false,
                 else => return error.Closed,
             };
-            std.mem.copyForwards(u8, buf[0 .. len.* - sent], buf[sent..len.*]);
+            @memmove(buf[0 .. len.* - sent], buf[sent..len.*]);
             len.* -= sent;
         }
         return true;
@@ -418,7 +418,7 @@ pub const Conn = struct {
     pub fn fill(c: *Conn) Error!bool {
         if (c.state == .closed) return error.Closed;
         if (c.in_start > 0) {
-            std.mem.copyForwards(u8, c.in[0 .. c.in_end - c.in_start], c.in[c.in_start..c.in_end]);
+            @memmove(c.in[0 .. c.in_end - c.in_start], c.in[c.in_start..c.in_end]);
             c.in_end -= c.in_start;
             c.in_start = 0;
         }
@@ -502,7 +502,7 @@ pub const Conn = struct {
             if (waiting.len < need) {
                 // Make room for the rest: what is read must sit in one piece.
                 if (c.in_start > 0 and c.in_start + need > c.in.len) {
-                    std.mem.copyForwards(u8, c.in[0..waiting.len], waiting);
+                    @memmove(c.in[0..waiting.len], waiting);
                     c.in_end = waiting.len;
                     c.in_start = 0;
                 }
@@ -724,7 +724,7 @@ test "fuzz: no byte stream can confuse the framing" {
         const bytes = rng.damage(&chunk, len);
         // What `fill` would have read.
         if (c.in_start > 0) {
-            std.mem.copyForwards(u8, c.in[0 .. c.in_end - c.in_start], c.in[c.in_start..c.in_end]);
+            @memmove(c.in[0 .. c.in_end - c.in_start], c.in[c.in_start..c.in_end]);
             c.in_end -= c.in_start;
             c.in_start = 0;
         }

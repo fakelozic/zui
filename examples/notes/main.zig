@@ -240,7 +240,7 @@ test "how the window looks with its bar, with the mouse on a button, and while i
         h.move(430, 18);
         try h.calm(whole, &s);
         var buf: [64]u8 = undefined;
-        try h.expectGolden(try std.fmt.bufPrint(&buf, "example-notes-{s}-bar{s}-2x", .{ name, if (asks) "-asks" else "" }));
+        try h.expectGolden(try std.mem.print(&buf, "example-notes-{s}-bar{s}-2x", .{ name, if (asks) "-asks" else "" }));
     };
 }
 
@@ -274,6 +274,6 @@ test "how it looks when it says, asks and works" {
             _ = try h.frame(view, &s);
         }
         var buf: [64]u8 = undefined;
-        try h.expectGolden(try std.fmt.bufPrint(&buf, "example-notes-{s}-{s}-2x", .{ name, what }));
+        try h.expectGolden(try std.mem.print(&buf, "example-notes-{s}-{s}-2x", .{ name, what }));
     };
 }

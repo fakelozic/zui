@@ -99,7 +99,7 @@ test "a password as dots and as letters, with Caps Lock on, in both themes" {
             h.hold(.{ .caps = true });
             _ = try h.settle(view, &s);
             var buf: [64]u8 = undefined;
-            try h.expectGolden(try std.fmt.bufPrint(&buf, "{s}{s}", .{ name, how }));
+            try h.expectGolden(try std.mem.print(&buf, "{s}{s}", .{ name, how }));
         }
     }
 }

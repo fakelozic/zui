@@ -174,7 +174,7 @@ pub const Renderer = struct {
         // Moving, it is where it is: on the row above, and by `part` / 256 on the one below.
         const exact: f32 = @floatCast(canvas.scale.device(run.baseline));
         const baseline: i32 = draw.geom.toInt(if (run.moving) @floor(exact) else canvas.scale.snap(run.baseline));
-        const part: u8 = if (run.moving) @intFromFloat(std.math.clamp((exact - @floor(exact)) * 256, 0, 255)) else 0;
+        const part: u8 = if (run.moving) @trunc(std.math.clamp((exact - @floor(exact)) * 256, 0, 255)) else 0;
         const face = fonts.get(run.face);
         const sized: cache_mod.GlyphCache.Sized = .of(run.face, face, px_size);
         const turned = Walk == line_mod.Line;

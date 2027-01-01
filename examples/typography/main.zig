@@ -137,7 +137,7 @@ fn specimen(ui: *zui.Ui, s: *State, width: f32) void {
     }
     space(ui, 14);
     var buf: [64]u8 = undefined;
-    const at = std.fmt.bufPrint(&buf, "Weight {d}   Optical size {d:.1}", .{ s.weight, s.optical }) catch unreachable; // 64 bytes hold both
+    const at = std.mem.print(&buf, "Weight {d}   Optical size {d:.1}", .{ s.weight, s.optical }) catch unreachable; // 64 bytes hold both
     line(ui, .{ .face = s.strong, .size = 13, .tabular = true }, ui.theme.focus, width, at);
     space(ui, 20);
 

@@ -41,7 +41,7 @@ pub const Pace = struct {
         const off = want - steps;
         p.off += (@abs(off) / step - p.off) * pull;
         const on = if (p.off > fits) want else steps + off * pull;
-        p.given = @max(now, p.given +| @as(u64, @intFromFloat(@max(on, 0))));
+        p.given = @max(now, p.given +| @as(u64, @trunc(@max(on, 0))));
         return p.given;
     }
 };

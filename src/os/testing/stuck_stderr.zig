@@ -36,7 +36,7 @@ pub fn main(init: std.process.Init.Minimal) u8 {
     var detail: [8000]u8 = @splat('d');
     for (0..400) |i| {
         var name: [32]u8 = undefined;
-        os.log.note(std.fmt.bufPrint(&name, "fill.{d}", .{i % 90}) catch unreachable, &detail);
+        os.log.note(std.mem.print(&name, "fill.{d}", .{i % 90}) catch unreachable, &detail);
     }
     return 0;
 }

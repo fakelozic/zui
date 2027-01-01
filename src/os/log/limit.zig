@@ -76,7 +76,7 @@ test "a flood of one event leaves room for the others" {
 test "with every slot in use, a new event takes the stalest slot and is still limited" {
     var limit: Limit = .{};
     var name: [8]u8 = undefined;
-    for (0..events) |i| _ = limit.check(try std.fmt.bufPrint(&name, "e{d}", .{i}), i);
+    for (0..events) |i| _ = limit.check(try std.mem.print(&name, "e{d}", .{i}), i);
     // e0 was seen again, so e1 is now the stalest.
     _ = limit.check("e0", events);
     var written: usize = 0;

@@ -297,7 +297,7 @@ const Run = struct {
     fn popCount(r: *Run) Error!usize {
         const v = try r.pop();
         if (!(v >= 0 and v <= 65535)) return error.BadFont;
-        return @intFromFloat(v);
+        return @trunc(v);
     }
 
     /// The numbers of a step that takes `want` of them, or of one that takes any even count: without the width.
@@ -443,7 +443,7 @@ const Run = struct {
                     const bias: f32 = if (x.count < 1240) 107 else if (x.count < 33900) 1131 else 32768;
                     const i = try r.pop() + bias;
                     if (!(i >= 0 and i < 4_000_000)) return error.BadFont;
-                    try r.do(try x.get(r.d, @intFromFloat(i)), depth + 1);
+                    try r.do(try x.get(r.d, @trunc(i)), depth + 1);
                 },
                 11 => return,
                 14 => {

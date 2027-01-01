@@ -139,7 +139,7 @@ test "the counter runs on the scripted compositor and draws its button" {
         try testing.expectEqual(@as(?u32, t.background.pixel()), comp.pixel(id, 2, 2));
         const b = r.ui.find(.button, "Add one") orelse return error.NoButton;
         // The button's fill, beside its label.
-        try testing.expectEqual(@as(?u32, t.primary.fill.pixel()), comp.pixel(id, @intFromFloat(b.rect.x + 6), @intFromFloat(b.rect.y + b.rect.h / 2)));
+        try testing.expectEqual(@as(?u32, t.primary.fill.pixel()), comp.pixel(id, @trunc(b.rect.x + 6), @trunc(b.rect.y + b.rect.h / 2)));
         try testing.expectEqual(@as(u64, 1), r.presents);
     }
     display.deinit();
@@ -312,7 +312,7 @@ test "a flexible region runs on the scripted compositor: drawn, reflowed by a re
         try comp.sync(&display.conn);
         const wide = (r.ui.find(.button, "Apply") orelse return error.NoButton).rect;
         const wide_label_y = try appliedLabelY(&r.ui);
-        try testing.expectEqual(@as(?u32, t.primary.fill.pixel()), comp.pixel(id, @intFromFloat(wide.x + 6), @intFromFloat(wide.y + wide.h / 2)));
+        try testing.expectEqual(@as(?u32, t.primary.fill.pixel()), comp.pixel(id, @trunc(wide.x + 6), @trunc(wide.y + wide.h / 2)));
 
         // Narrower: the paragraph wraps onto more lines; the button keeps its place and width.
         try comp.send(&display.conn, Compositor.configureToplevel, .{ id, 220, 200 });
@@ -327,7 +327,7 @@ test "a flexible region runs on the scripted compositor: drawn, reflowed by a re
         const narrow = (r.ui.find(.button, "Apply") orelse return error.NoButton).rect;
         try testing.expectEqual(wide, narrow);
         try testing.expect(try appliedLabelY(&r.ui) > wide_label_y);
-        try testing.expectEqual(@as(?u32, t.primary.fill.pixel()), comp.pixel(id, @intFromFloat(narrow.x + 6), @intFromFloat(narrow.y + narrow.h / 2)));
+        try testing.expectEqual(@as(?u32, t.primary.fill.pixel()), comp.pixel(id, @trunc(narrow.x + 6), @trunc(narrow.y + narrow.h / 2)));
 
         // Three clicks before one presentation: each its own build, all shown in that one frame.
         r.ui.setMotion(false);
@@ -1101,10 +1101,10 @@ test "a toggle and a segmented control run on the scripted compositor: drawn, pi
         try comp.sync(&display.conn);
         const bottom = r.ui.findChoice("Panel position", "Bottom") orelse return error.NoChoice;
         // The picked choice is the accent, beside its label; the off switch is the track.
-        try testing.expectEqual(@as(?u32, t.primary.fill.pixel()), comp.pixel(id, @intFromFloat(bottom.rect.x + 6), @intFromFloat(bottom.rect.y + bottom.rect.h / 2)));
+        try testing.expectEqual(@as(?u32, t.primary.fill.pixel()), comp.pixel(id, @trunc(bottom.rect.x + 6), @trunc(bottom.rect.y + bottom.rect.h / 2)));
         const blur = r.ui.find(.toggle, "Blur behind") orelse return error.NoToggle;
         const sw = ui.toggle.switchRect(&t, blur.rect);
-        try testing.expectEqual(@as(?u32, t.track.fill.pixel()), comp.pixel(id, @intFromFloat(sw.right() - 6), @intFromFloat(sw.y + sw.h / 2)));
+        try testing.expectEqual(@as(?u32, t.track.fill.pixel()), comp.pixel(id, @trunc(sw.right() - 6), @trunc(sw.y + sw.h / 2)));
         // A click on "Right" and one on the switch before one presentation.
         const right = (r.ui.findChoice("Panel position", "Right") orelse return error.NoChoice).center();
         for ([_][2]f32{ right, blur.center() }) |p| {
@@ -1118,9 +1118,9 @@ test "a toggle and a segmented control run on the scripted compositor: drawn, pi
         try testing.expectEqual(presents + 1, r.presents);
         try comp.sync(&display.conn);
         const now_right = r.ui.findChoice("Panel position", "Right") orelse return error.NoChoice;
-        try testing.expectEqual(@as(?u32, t.primary.fill.pixel()), comp.pixel(id, @intFromFloat(now_right.rect.x + 6), @intFromFloat(now_right.rect.y + now_right.rect.h / 2)));
+        try testing.expectEqual(@as(?u32, t.primary.fill.pixel()), comp.pixel(id, @trunc(now_right.rect.x + 6), @trunc(now_right.rect.y + now_right.rect.h / 2)));
         // On, with the pointer still over it: the accent's hover colour.
-        try testing.expectEqual(@as(?u32, t.primary.hover.pixel()), comp.pixel(id, @intFromFloat(sw.x + 6), @intFromFloat(sw.y + sw.h / 2)));
+        try testing.expectEqual(@as(?u32, t.primary.hover.pixel()), comp.pixel(id, @trunc(sw.x + 6), @trunc(sw.y + sw.h / 2)));
         // Idle: nothing to build, no frame, no deadline.
         try r.update(&loop);
         try testing.expect(!r.ui.needsFrame() and loop.deadline == null and !r.window.wantsFrame());
@@ -1348,7 +1348,7 @@ fn menuWindows(join: ui.theme.Menu.Join) !void {
         try runTurns(&r, &comp, &loop, 6);
         const first = r.popups.sheets[0].?;
         const id = first.popup.surface.id;
-        try testing.expectEqual([2]i32{ @intFromFloat(b.rect.x), @intFromFloat(b.rect.bottom() + 4) }, first.popup.at);
+        try testing.expectEqual([2]i32{ @trunc(b.rect.x), @trunc(b.rect.bottom() + 4) }, first.popup.at);
         try testing.expect(first.drawn);
         try testing.expectEqual(@as(?u32, ui.Theme.dark.menu.colors.fill.pixel()), comp.pixel(id, @intCast(first.popup.margin.left + 60), @intCast(first.popup.margin.top + 3)));
         // Open and still, it asks for nothing.
@@ -1367,7 +1367,7 @@ fn menuWindows(join: ui.theme.Menu.Join) !void {
         const second = r.popups.sheets[1].?;
         try testing.expect(second.drawn);
         // Over the first one's edge, where the lit row ends.
-        const pad: u32 = @intFromFloat(r.ui.theme.menu.pad);
+        const pad: u32 = @trunc(r.ui.theme.menu.pad);
         try testing.expectEqual(@as(i32, @intCast(first.popup.window[0] - pad)), second.popup.at[0]);
         const y: usize = @intCast(first.popup.margin.top + 5 + 26 + 5 + 2 + 12);
         const edge: usize = @intCast(first.popup.margin.left + first.popup.window[0] - pad);
@@ -1411,7 +1411,7 @@ fn menuWindows(join: ui.theme.Menu.Join) !void {
         for ([_][2]f32{ .{ 50, 120 }, .{ 40, 110 } }) |p| {
             for ([_]bool{ true, false }) |down| r.feed(pointed(win, p, down, right));
             try runTurns(&r, &comp, &loop, 6);
-            try testing.expectEqual([2]i32{ @intFromFloat(p[0]), @intFromFloat(p[1]) }, r.popups.sheets[0].?.popup.at);
+            try testing.expectEqual([2]i32{ @trunc(p[0]), @trunc(p[1]) }, r.popups.sheets[0].?.popup.at);
         }
         // Keys go to it, whichever window has them.
         for ([_]input.Key{ .end, .enter }) |k| r.feed(.{ .key = .{ .key = k, .state = .pressed, .surface = win } });
@@ -1513,7 +1513,7 @@ test "a tip comes in a window of its own below its button, and goes when the poi
         try runTurns(&r, &comp, &loop, 6);
         const t = r.popups.tip.?;
         try testing.expect(t.drawn);
-        try testing.expectEqual(@as(i32, @intFromFloat(b.rect.bottom())) + 6, t.popup.at[1]);
+        try testing.expectEqual(@as(i32, @trunc(b.rect.bottom())) + 6, t.popup.at[1]);
         r.feed(pointed(win, .{ 230, 5 }, null, 0));
         try runTurns(&r, &comp, &loop, 3);
         try testing.expect(r.popups.tip == null);
@@ -1567,7 +1567,7 @@ test "the desktop's file window: asked for in front of this one, answered while 
     _ = try sys.check(linux.bind(ear, @ptrCast(&address.sockaddr), address.len));
     _ = try sys.check(linux.listen(ear, 4));
     var value: [512]u8 = undefined;
-    const entry = try std.fmt.bufPrintSentinel(&value, "DBUS_SESSION_BUS_ADDRESS=unix:path={s}", .{socket_path.slice()}, 0);
+    const entry = try std.mem.printSentinel(&value, "DBUS_SESSION_BUS_ADDRESS=unix:path={s}", .{socket_path.slice()}, 0);
     const block = [_:null]?[*:0]const u8{entry.ptr};
 
     var comp: Compositor = .{ .watchdog_ns = 10 * std.time.ns_per_s };
@@ -1625,7 +1625,7 @@ test "the desktop's file window: asked for in front of this one, answered while 
             try testing.expect(call.is(dbus.choose.interface, "SaveFile"));
             var body = call.body();
             var name: [48]u8 = undefined;
-            try testing.expectEqualStrings(try std.fmt.bufPrint(&name, "wayland:window-{d}", .{r.window.surface.id}), try body.string());
+            try testing.expectEqualStrings(try std.mem.print(&name, "wayland:window-{d}", .{r.window.surface.id}), try body.string());
 
             var path: [256]u8 = undefined;
             const at = path[0..c.path_len];

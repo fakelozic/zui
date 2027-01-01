@@ -43,7 +43,7 @@ const House = struct {
         // dup2 takes close-on-exec off, except onto itself.
         if (door == 3) _ = linux.fcntl(door, linux.F.SETFD, 0) else _ = linux.dup2(door, 3);
         var number: [32]u8 = undefined;
-        const me = std.fmt.bufPrintSentinel(&number, "LISTEN_PID={d}", .{linux.getpid()}, 0) catch unreachable;
+        const me = std.mem.printSentinel(&number, "LISTEN_PID={d}", .{linux.getpid()}, 0) catch unreachable;
         var env: [512:null]?[*:0]const u8 = @splat(null);
         var n: usize = 0;
         for (os.Environ.of(testing.environ).block) |entry| if (n < env.len - 2) {
@@ -66,7 +66,7 @@ const House = struct {
     /// A line of the painter's `/proc/<pid>/status`, in kilobytes or whatever it counts in.
     fn status(h: *const House, name: []const u8) !u64 {
         var buf: [64]u8 = undefined;
-        const at = try std.fmt.bufPrintSentinel(&buf, "/proc/{d}/status", .{h.pid}, 0);
+        const at = try std.mem.printSentinel(&buf, "/proc/{d}/status", .{h.pid}, 0);
         const fd = try sys.open(at, .{ .CLOEXEC = true }, 0);
         defer sys.close(fd);
         var all: [8192]u8 = undefined;
@@ -197,7 +197,7 @@ test "a painter that is locked in paints for two apps, into windows they can han
     try testing.expectEqual(2, try h.status("Seccomp"));
     try testing.expectEqual(1, try h.status("NoNewPrivs"));
     var buf: [64]u8 = undefined;
-    const memory = try std.fmt.bufPrintSentinel(&buf, "/proc/{d}/mem", .{h.pid}, 0);
+    const memory = try std.mem.printSentinel(&buf, "/proc/{d}/mem", .{h.pid}, 0);
     try testing.expectError(error.Failed, sys.open(memory, .{ .CLOEXEC = true }, 0));
     // What the driver needs to compile the shader, the first time, doesn't stay (tools/painter.zig).
     try testing.expect(try h.status("RssAnon") < 48 * 1024);

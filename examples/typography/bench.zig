@@ -1,4 +1,4 @@
-//! Run with `zig build bench-typography -Doptimize=ReleaseSafe`. What variable fonts cost, with
+//! Run with `zig build bench-typography -Doptimize=safe`. What variable fonts cost, with
 //! no window and no compositor: laying out a line and drawing a glyph for the first time, with a
 //! static font and with a variable one, then whole frames of the specimen's real view.
 //!

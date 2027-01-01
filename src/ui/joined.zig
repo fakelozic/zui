@@ -220,7 +220,7 @@ test "only the edge of the first box is drawn over" {
             if (in.contains(@floatFromInt(px), @floatFromInt(py))) try std.testing.expectEqual(0, pixels[py * size + px]);
         };
         // And where they meet there is no line between them.
-        const x: usize = @intFromFloat(if (left) a.x else a.right() - 1);
-        try std.testing.expectEqual(look.fill.pixel(), pixels[@as(usize, @intFromFloat(@max(a.y, b.y) + 30)) * size + x]);
+        const x: usize = @trunc(if (left) a.x else a.right() - 1);
+        try std.testing.expectEqual(look.fill.pixel(), pixels[@as(usize, @trunc(@max(a.y, b.y) + 30)) * size + x]);
     };
 }

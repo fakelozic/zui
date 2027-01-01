@@ -315,7 +315,7 @@ pub const Tray = struct {
     /// 2026-12-11, ZUI-11). Nothing is sent until `start`.
     pub fn init(t: *Tray, look: Look, instance: u32) void {
         t.* = .{ .look = look };
-        t.name_len = (std.fmt.bufPrint(&t.name_buf, "org.kde.StatusNotifierItem-{d}-{d}", .{ std.os.linux.getpid(), instance }) catch unreachable).len;
+        t.name_len = (std.mem.print(&t.name_buf, "org.kde.StatusNotifierItem-{d}-{d}", .{ std.os.linux.getpid(), instance }) catch unreachable).len;
         t.item = .{ .path = item_path, .interfaces = &.{&item_interface}, .ctx = t };
         t.menu = .{ .path = menu_path, .interfaces = &.{&menu_interface}, .ctx = t };
     }
@@ -613,7 +613,7 @@ fn provideToken(ctx: *anyopaque, call: *bus.Call) bus.HandlerError!void {
     // Any program can call this, as often as it likes: only the last few are kept.
     if (token.len == 0) return;
     if (t.token_count == most_tokens) {
-        std.mem.copyForwards(Token, t.tokens[0 .. most_tokens - 1], t.tokens[1..]);
+        @memmove(t.tokens[0 .. most_tokens - 1], t.tokens[1..]);
         t.token_count -= 1;
     }
     t.tokens[t.token_count] = token;

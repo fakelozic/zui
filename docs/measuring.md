@@ -34,16 +34,16 @@ Say in every table whether lower or higher is better, and what was not measured.
 
 ```sh
 # Headless
-zig build bench-canvas -Doptimize=ReleaseSafe
-zig build bench-motion -Doptimize=ReleaseSafe
-zig build bench-typography -Doptimize=ReleaseSafe
+zig build bench-canvas -Doptimize=safe
+zig build bench-motion -Doptimize=safe
+zig build bench-typography -Doptimize=safe
 # Virtual: needs Mutter, KWin, bubblewrap and D-Bus
-zig build bench-counter -Doptimize=ReleaseSafe
-zig build bench-motion-live -Doptimize=ReleaseSafe
+zig build bench-counter -Doptimize=safe
+zig build bench-motion-live -Doptimize=safe
 # What a picture costs, part by part
-zig build measure -Doptimize=ReleaseSafe -- --all --trace
+zig build measure -Doptimize=safe -- --all --trace
 # How much of it is the engine and how much the UI part: needs perf and addr2line
-zig build measure-bin -Doptimize=ReleaseSafe -Dmeasure-detail=false -p DIR
+zig build measure-bin -Doptimize=safe -Dmeasure-detail=false -p DIR
 python3 tools/measure/halves.py DIR/bin/zui-measure
 ```
 

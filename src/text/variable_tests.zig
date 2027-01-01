@@ -318,7 +318,7 @@ test "measure, fit, wrap, a direct draw and a replay all agree on an instance" {
     for ([_]draw.Scale{ .one, .{ .per120 = 150 }, .{ .per120 = 180 } }) |scale| for (0..fonts.count) |id| {
         const style: face_mod.Style = .{ .face = @intCast(id), .size = 15, .tabular = id == 1 };
         const full = layout.measure(&fonts, style, words);
-        const size = scale.bufferSize(@intFromFloat(@ceil(full) + 20), 34);
+        const size = scale.bufferSize(@trunc(@ceil(full) + 20), 34);
         const pixels = try gpa.alloc(u32, @as(usize, size[0]) * size[1] * 2);
         defer gpa.free(pixels);
         for ([_]?f32{ null, full + 1, full * 0.7, full * 0.31 }) |most| {
@@ -366,7 +366,7 @@ test "an instance's ink is where it was laid out, at 1x, 1.25x and 1.5x" {
             var canvas: draw.Canvas = .init(&pixels, 96, 48, .xrgb8888, scale);
             canvas.tone = .plain; // so that numbers are coverage
             _ = renderer.drawText(&canvas, .{ .face = @intCast(id), .size = size }, x, 1.3, .white, "H", null);
-            const baseline: usize = @intFromFloat(@round((1.3 + face.ascent(size)) * s));
+            const baseline: usize = @trunc(@round((1.3 + face.ascent(size)) * s));
             var ink: f64 = 0;
             var centre: f64 = 0;
             var above: u32 = 0;
@@ -528,7 +528,7 @@ test "golden: weights, optical sizes, accents, kerning and tabular digits at 1x,
         var canvas: draw.Canvas = .init(pixels, size[0], size[1], .xrgb8888, entry[0]);
         draw.replayAll(&canvas, &list, .{ .text = renderer.textRenderer() });
         var name: [40]u8 = undefined;
-        try draw.golden.expect(gpa, try std.fmt.bufPrint(&name, "text-variable-{s}", .{entry[1]}), &canvas);
+        try draw.golden.expect(gpa, try std.mem.print(&name, "text-variable-{s}", .{entry[1]}), &canvas);
     }
 }
 

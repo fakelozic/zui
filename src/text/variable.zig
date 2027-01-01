@@ -625,7 +625,7 @@ fn mapSegment(d: []const u8, pairs: usize, count: usize, x: f64) read.Error!f64 
 }
 
 fn toFixed(v: f64) i16 {
-    return @intFromFloat(@round(std.math.clamp(v, -1, 1) * 16384));
+    return @trunc(@round(std.math.clamp(v, -1, 1) * 16384));
 }
 
 fn fromFixed(v: i16) f64 {

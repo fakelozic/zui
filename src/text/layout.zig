@@ -436,7 +436,7 @@ test "a remembered width is of these words in this style, and no other" {
     // More texts than are remembered, each asked for twice, and in between the same words in every style that differs in one thing.
     var buf: [40]u8 = undefined;
     for (0..3) |_| for (0..900) |i| {
-        const words = std.fmt.bufPrint(&buf, "Picture {d} of {d}", .{ i * 7919 % 10007, i }) catch unreachable;
+        const words = std.mem.print(&buf, "Picture {d} of {d}", .{ i * 7919 % 10007, i }) catch unreachable;
         for ([_]Style{ .{ .size = 14 }, .{ .size = 14.5 }, .{ .size = 14, .spacing = 0.5 }, .{ .size = 14, .tabular = true }, .{ .size = 14, .face = 1 } }) |style| {
             var pen: Pen = .init(&fonts, style, words);
             while (pen.move()) |_| {}
@@ -689,7 +689,7 @@ test "a character with no width doesn't send wrap down its slow path" {
             var len: usize = 0;
             while (len < 4000) : (len += words.len) @memcpy(buf[len..][0..words.len], words);
             const middle = 2001; // after an "e"
-            std.mem.copyBackwards(u8, buf[middle + extra.len .. len + extra.len], buf[middle..len]);
+            @memmove(buf[middle + extra.len .. len + extra.len], buf[middle..len]);
             @memcpy(buf[middle..][0..extra.len], extra);
             for ([_]f32{ 300, 60 }) |max| for ([_]f32{ 0, 0.4 }) |spacing| {
                 // Each of these took the slow path before: a few seconds in Debug.
@@ -714,7 +714,7 @@ test "what counts as never shrinking: the steps themselves, not how far the pen 
     const at = plain.get(0);
     const kern_av = at.kern(at.font.glyphIndex('A'), at.font.glyphIndex('V'));
     try testing.expect(kern_av < 0);
-    const tighter: u16 = @intFromFloat(-kern_av);
+    const tighter: u16 = @trunc(-kern_av);
 
     for ([_][]const u8{ "AVAV", "a\u{301}b", "x\u{301}y", "\u{200b}", "a\u{fe0f}", "", "\u{430}\u{301}" }) |words|
         try testing.expect(neverShrinks(&plain, .{}, words));
@@ -776,7 +776,7 @@ test "a kerning too small to move the pen far along a line still counts" {
 test "wrap matches the quadratic one on fonts whose letters kern to nothing, or less" {
     const plain = try testFonts();
     const at = plain.get(0);
-    const tighter: u16 = @intFromFloat(-at.kern(at.font.glyphIndex('A'), at.font.glyphIndex('V')));
+    const tighter: u16 = @trunc(-at.kern(at.font.glyphIndex('A'), at.font.glyphIndex('V')));
     var rng: std.Random.DefaultPrng = .init(0x6b65_726e);
     const r = rng.random();
     // No marks: the quadratic one doesn't know of them.

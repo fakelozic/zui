@@ -450,9 +450,9 @@ test "connect finds a bus listening at a path, and fails where nothing listens" 
     // Through the environment, as an app does it: the address variable wins, and each of its
     // entries is tried in turn: nothing listens at the first (zui review 2026-12-11, ZUI-23).
     var value: [320]u8 = undefined;
-    const dead = try std.fmt.bufPrintSentinel(&value, "DBUS_SESSION_BUS_ADDRESS=tcp:host=x;unix:path={s}/gone", .{dir.slice()}, 0);
+    const dead = try std.mem.printSentinel(&value, "DBUS_SESSION_BUS_ADDRESS=tcp:host=x;unix:path={s}/gone", .{dir.slice()}, 0);
     try testing.expectError(error.NoBus, c.connectSession(.{ .block = &[_:null]?[*:0]const u8{dead.ptr} }));
-    const entry = try std.fmt.bufPrintSentinel(&value, "DBUS_SESSION_BUS_ADDRESS=unix:path={s}/gone;unix:path={s}", .{ dir.slice(), socket_path.slice() }, 0);
+    const entry = try std.mem.printSentinel(&value, "DBUS_SESSION_BUS_ADDRESS=unix:path={s}/gone;unix:path={s}", .{ dir.slice(), socket_path.slice() }, 0);
     const block = [_:null]?[*:0]const u8{ entry.ptr, "XDG_RUNTIME_DIR=/nonexistent" };
     try c.connectSession(.{ .block = &block });
     defer c.close();
@@ -466,7 +466,7 @@ test "connect finds a bus listening at a path, and fails where nothing listens" 
     try testing.expect(c.ready());
 
     // Set but empty is as good as unset: the runtime folder's bus, which listens at the same path.
-    const folder = try std.fmt.bufPrintSentinel(&value, "XDG_RUNTIME_DIR={s}", .{dir.slice()}, 0);
+    const folder = try std.mem.printSentinel(&value, "XDG_RUNTIME_DIR={s}", .{dir.slice()}, 0);
     try c.connectSession(.{ .block = &[_:null]?[*:0]const u8{ "DBUS_SESSION_BUS_ADDRESS=", folder.ptr } });
     try testing.expect(c.state == .authenticating);
 }

@@ -70,7 +70,7 @@ pub const Typing = struct {
             return;
         };
         t.sequences = compose.Compose.init(api, ctx, &t.source) catch |err| {
-            const words = std.fmt.bufPrint(&t.why_buf, "{s} (locale {s})", .{ switch (err) {
+            const words = std.mem.print(&t.why_buf, "{s} (locale {s})", .{ switch (err) {
                 error.NoTable => "no Compose file",
                 error.NoState => "libxkbcommon ran out of memory",
                 error.NoNewline => "the Compose text's last line has no newline",

@@ -954,7 +954,7 @@ test "a window gets a name for other programs, once, and an empty one where ther
         try t.exportHandle();
         try h.sync();
         var name: [32]u8 = undefined;
-        try testing.expectEqualStrings(if (offered) try std.fmt.bufPrint(&name, "window-{d}", .{t.surface.id}) else "", t.exportedHandle().?);
+        try testing.expectEqualStrings(if (offered) try std.mem.print(&name, "window-{d}", .{t.surface.id}) else "", t.exportedHandle().?);
         try testing.expectEqual(@intFromBool(offered), h.comp.exports);
         try h.finish();
     }

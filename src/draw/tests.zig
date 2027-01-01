@@ -264,7 +264,7 @@ test "damage: random reorders, changes and removals give a full redraw's pixels"
             5 => { // one moves to the top
                 const k = r.uintLessThan(usize, count);
                 const top = order[k];
-                std.mem.copyForwards(u8, order[k .. count - 1], order[k + 1 ..]);
+                @memmove(order[k .. count - 1], order[k + 1 ..]);
                 order[count - 1] = top;
             },
             6 => boxes[r.uintLessThan(usize, count)].fill = Color.hex(r.int(u24)),
@@ -628,7 +628,7 @@ fn renderGolden(comptime name: []const u8, format: canvas_mod.Format, bg: Color,
         var c: Canvas = .init(px, size[0], size[1], format, s);
         replay_mod.replayAll(&c, &l, .{ .background = bg });
         var name_buf: [64]u8 = undefined;
-        const full = try std.fmt.bufPrint(&name_buf, "{s}-{s}", .{ name, entry[1] });
+        const full = try std.mem.print(&name_buf, "{s}-{s}", .{ name, entry[1] });
         try golden.expect(testing.allocator, full, &c);
     }
 }

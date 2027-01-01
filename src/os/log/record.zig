@@ -137,7 +137,7 @@ test "any bytes give valid JSON" {
 pub fn timestamp(buf: *[32]u8, millis: u64) []const u8 {
     const seconds = millis / 1000;
     const d = date(@intCast(seconds / 86_400));
-    return std.fmt.bufPrint(buf, "{d:0>4}-{d:0>2}-{d:0>2}T{d:0>2}:{d:0>2}:{d:0>2}.{d:0>3}Z", .{
+    return std.mem.print(buf, "{d:0>4}-{d:0>2}-{d:0>2}T{d:0>2}:{d:0>2}:{d:0>2}.{d:0>3}Z", .{
         @as(u64, @intCast(d.year)), @as(u64, @intCast(d.month)), @as(u64, @intCast(d.day)),
         seconds / 3600 % 24,        seconds / 60 % 60,           seconds % 60,
         millis % 1000,
@@ -152,7 +152,7 @@ pub const FileName = [prefix_limit + 32]u8;
 pub fn fileName(buf: *FileName, prefix: []const u8, day: i64) []const u8 {
     const d = date(day);
     const p = prefix[0..@min(prefix.len, prefix_limit)];
-    return std.fmt.bufPrint(buf, "{s}-{d:0>4}-{d:0>2}-{d:0>2}.log", .{ p, @as(u64, @intCast(d.year)), @as(u64, @intCast(d.month)), @as(u64, @intCast(d.day)) }) catch unreachable;
+    return std.mem.print(buf, "{s}-{d:0>4}-{d:0>2}-{d:0>2}.log", .{ p, @as(u64, @intCast(d.year)), @as(u64, @intCast(d.month)), @as(u64, @intCast(d.day)) }) catch unreachable;
 }
 
 /// True only for one of our own files (named by `fileName` with this `prefix`) that is older

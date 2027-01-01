@@ -39,7 +39,7 @@ pub fn threshold(ix: i32, iy: i32) f32 {
 
 /// The dot size in whole device pixels for `logical` pixels at `scale`: 1 to 16,384.
 pub fn cellPx(scale: Scale, logical: f32) i32 {
-    return @intFromFloat(@round(std.math.clamp(scale.px(logical), 1, 1 << 14)));
+    return @trunc(@round(std.math.clamp(scale.px(logical), 1, 1 << 14)));
 }
 
 /// Light running out from a touch, inside a box.
@@ -168,8 +168,8 @@ pub fn glow(c: *Canvas, area: DeviceRect, near: []const u8, g: Glow) void {
     var it = Cells.init(where, cellPx(c.scale, g.dot));
     while (it.next()) |cell| {
         // The cell's centre pixel, kept inside the area.
-        const px = std.math.clamp(@as(i32, @intFromFloat(@floor(cell.cx))) - area.x0, 0, @as(i32, @intCast(w)) - 1);
-        const py = std.math.clamp(@as(i32, @intFromFloat(@floor(cell.cy))) - area.y0, 0, @as(i32, @intCast(h)) - 1);
+        const px = std.math.clamp(@as(i32, @trunc(@floor(cell.cx))) - area.x0, 0, @as(i32, @intCast(w)) - 1);
+        const py = std.math.clamp(@as(i32, @trunc(@floor(cell.cy))) - area.y0, 0, @as(i32, @intCast(h)) - 1);
         const n = @as(f32, @floatFromInt(near[@as(usize, @intCast(py)) * w + @as(usize, @intCast(px))])) / 255;
         if (n <= 0) continue;
         const light = @min(1, n * g.gain) * fade;
@@ -336,7 +336,7 @@ const Box = struct {
         const r = @floor((@sqrt(12 * v + 1) - 1) / 2);
         // The box's variance, (r (r + 1) (2 r + 1) / 3 + 2 part (r + 1)²) / (2 r + 1 + 2 part), is v.
         const part = (2 * r + 1) * (3 * v - r * (r + 1)) / (6 * ((r + 1) * (r + 1) - v));
-        return .{ .radius = @intFromFloat(r), .part = @floatCast(std.math.clamp(part, 0, 1)) };
+        return .{ .radius = @trunc(r), .part = @floatCast(std.math.clamp(part, 0, 1)) };
     }
 };
 
@@ -359,7 +359,7 @@ fn boxPass(from: []const u8, to: []u8, w: usize, h: usize, box: Box, across: boo
             const before: u32 = if (i > radius) from[base + (i - radius - 1) * step] else 0;
             sum = sum + after - before;
             after = if (i + radius + 1 < len) from[base + (i + radius + 1) * step] else 0;
-            to[base + i * step] = @intFromFloat(@as(f32, @floatFromInt(sum)) * each + @as(f32, @floatFromInt(before + after)) * ends + 0.5);
+            to[base + i * step] = @trunc(@as(f32, @floatFromInt(sum)) * each + @as(f32, @floatFromInt(before + after)) * ends + 0.5);
         }
     }
 }

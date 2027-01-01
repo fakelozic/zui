@@ -28,8 +28,8 @@ pub fn expect(gpa: std.mem.Allocator, name: []const u8, c: *const canvas_mod.Can
     defer gpa.free(rgba);
     const w: u32 = @intCast(c.width);
     const h: u32 = @intCast(c.height);
-    var path_buf: [std.fs.max_path_bytes]u8 = undefined;
-    const path = std.fmt.bufPrint(&path_buf, "{s}/{s}.png", .{ options.golden_dir, name }) catch return error.GoldenUnreadable;
+    var path_buf: [std.Io.Dir.max_path_bytes]u8 = undefined;
+    const path = std.mem.print(&path_buf, "{s}/{s}.png", .{ options.golden_dir, name }) catch return error.GoldenUnreadable;
     const cwd = std.Io.Dir.cwd();
     if (updating) {
         const bytes = try png.encode(gpa, w, h, rgba);
@@ -70,8 +70,8 @@ fn keepActual(gpa: std.mem.Allocator, name: []const u8, w: u32, h: u32, rgba: []
     const io = std.testing.io;
     const bytes = png.encode(gpa, w, h, rgba) catch return;
     defer gpa.free(bytes);
-    var path_buf: [std.fs.max_path_bytes]u8 = undefined;
-    const path = std.fmt.bufPrint(&path_buf, "{s}/{s}.png", .{ options.golden_actual_dir, name }) catch return;
+    var path_buf: [std.Io.Dir.max_path_bytes]u8 = undefined;
+    const path = std.mem.print(&path_buf, "{s}/{s}.png", .{ options.golden_actual_dir, name }) catch return;
     const cwd = std.Io.Dir.cwd();
     cwd.createDirPath(io, options.golden_actual_dir) catch return;
     cwd.writeFile(io, .{ .sub_path = path, .data = bytes }) catch return;

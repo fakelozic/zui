@@ -309,7 +309,7 @@ pub const Compositor = struct {
         if (comp.problem_count < comp.problems.len) {
             const buf = &comp.problems[comp.problem_count];
             @memset(buf, 0);
-            _ = std.fmt.bufPrint(buf[0 .. buf.len - 1], fmt, args) catch {};
+            _ = std.mem.print(buf[0 .. buf.len - 1], fmt, args) catch {};
         }
         comp.problem_count += 1;
     }
@@ -550,7 +550,7 @@ pub const Compositor = struct {
         }
         if (spec.write_only) {
             var path_buf: [64]u8 = undefined;
-            const path = try std.fmt.bufPrintSentinel(&path_buf, "/proc/self/fd/{d}", .{fd}, 0);
+            const path = try std.mem.printSentinel(&path_buf, "/proc/self/fd/{d}", .{fd}, 0);
             const wo = try os.sys.open(path.ptr, .{ .ACCMODE = .WRONLY, .CLOEXEC = true }, 0);
             os.sys.close(fd);
             fd = wo;
@@ -640,7 +640,7 @@ pub const Compositor = struct {
             if (eq(name, "offer")) {
                 const mime = args[0].string orelse "";
                 const left = comp.source_mimes_buf[comp.source_mimes_len..];
-                const line = std.fmt.bufPrint(left, "{s}\n", .{mime}) catch {
+                const line = std.mem.print(left, "{s}\n", .{mime}) catch {
                     comp.note("too many MIME types", .{});
                     return false;
                 };

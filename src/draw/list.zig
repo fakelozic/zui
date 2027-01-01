@@ -607,7 +607,7 @@ test "a picture as big as its box is copied pixel for pixel, wherever the box be
         // A box as an app has it, in whole logical pixels: 17 are 21.25 of the screen at 125 %, and a picture for it has 21.
         const k = scale.factor();
         const rect: geom.Rect = .{ .x = r.float(f32) * 20 / k, .y = r.float(f32) * 20 / k, .w = @ceil(r.float(f32) * @floor(32 / k)), .h = @ceil(r.float(f32) * @floor(20 / k)) };
-        const size = scale.bufferSize(@intFromFloat(rect.w), @intFromFloat(rect.h));
+        const size = scale.bufferSize(@trunc(rect.w), @trunc(rect.h));
         if (size[0] == 0 or size[1] == 0) continue;
         const picture: canvas.Image = .{ .pixels = &from, .width = size[0], .height = size[1], .stride = 32 };
         var l: List = .init(testing.allocator);

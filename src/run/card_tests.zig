@@ -103,7 +103,7 @@ const Stage = struct {
         sys.close(door);
         s.painter = null;
         var buf: [4096]u8 = undefined;
-        const z = std.fmt.bufPrintSentinel(&buf, "{s}", .{s.path.slice()}, 0) catch unreachable;
+        const z = std.mem.printSentinel(&buf, "{s}", .{s.path.slice()}, 0) catch unreachable;
         sys.unlink(z) catch {};
     }
 
@@ -161,8 +161,8 @@ const Stage = struct {
     /// What is on the screen is what the page says.
     fn check(s: *Stage) !void {
         const size = s.r.window.size();
-        const x: usize = @intFromFloat(s.state.at[0]);
-        const y: usize = @intFromFloat(s.state.at[1]);
+        const x: usize = @trunc(s.state.at[0]);
+        const y: usize = @trunc(s.state.at[1]);
         try testing.expectEqual(@as(?u32, s.state.color.pixel()), s.comp.pixel(s.id(), x + 4, y + 4));
         for ([_][2]usize{ .{ x + 11, y + 4 }, .{ x + 4, y + 11 }, .{ 0, 0 }, .{ size[0] - 1, size[1] - 1 } }) |at| {
             try testing.expectEqual(@as(?u32, ground), s.comp.pixel(s.id(), at[0], at[1]));

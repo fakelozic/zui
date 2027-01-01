@@ -4,27 +4,27 @@ Run from the repository root with Zig 0.17.1 and Python 3 on Linux. No Python pa
 
 ```sh
 # Headless CPU suite, private Mutter presentation and the local offscreen GPU
-zig build measure -Doptimize=ReleaseSafe -- --all --scales 120,150,240 --trace --out zig-out/measure/reference
+zig build measure -Doptimize=safe -- --all --scales 120,150,240 --trace --out zig-out/measure/reference
 
 # Real Wayland desktop. Opens and closes one short-lived window per run
-zig build measure -Doptimize=ReleaseSafe -- --cases desktop --require-presentation --out zig-out/measure/real
+zig build measure -Doptimize=safe -- --cases desktop --require-presentation --out zig-out/measure/real
 
 # Isolate the first commit with no follow-up input or warm-up
-zig build measure -Doptimize=ReleaseSafe -- --cases desktop,mutter --startup-only --trace
+zig build measure -Doptimize=safe -- --cases desktop,mutter --startup-only --trace
 
 # Large windows (the second at scale 240 is 4K), and a long list with all its rows built
-zig build measure -Doptimize=ReleaseSafe -Dmeasure-detail=false -- --cases scroll,long,full --sizes 480x460,1920x1080 --scales 120,240
+zig build measure -Doptimize=safe -Dmeasure-detail=false -- --cases scroll,long,full --sizes 480x460,1920x1080 --scales 120,240
 
 # A 4K window at 144 Hz, out of sight: clicked at any moment, and its list dragged
-zig build measure -Doptimize=ReleaseSafe -- --cases ryo-cage --hz 144 --sizes 3840x2160 --do anytime,drag
+zig build measure -Doptimize=safe -- --cases ryo-cage --hz 144 --sizes 3840x2160 --do anytime,drag
 
 # Regression experiment, with internal timing hooks compiled out
-zig build measure -Doptimize=ReleaseSafe -Dmeasure-detail=false -- --cases click,full --out zig-out/measure/before
+zig build measure -Doptimize=safe -Dmeasure-detail=false -- --cases click,full --out zig-out/measure/before
 # Repeat after the change, keeping the same machine and build settings
-zig build measure -Doptimize=ReleaseSafe -Dmeasure-detail=false -- --cases click,full --compare zig-out/measure/before/summary.json --fail-over 10 --out zig-out/measure/after
+zig build measure -Doptimize=safe -Dmeasure-detail=false -- --cases click,full --compare zig-out/measure/before/summary.json --fail-over 10 --out zig-out/measure/after
 
-zig build test-measure -Doptimize=ReleaseSafe
-zig build measure -Doptimize=ReleaseSafe -- --help
+zig build test-measure -Doptimize=safe
+zig build measure -Doptimize=safe -- --help
 ```
 
 **Choose the mode first.** Detailed is the default for finding where time goes. Per-call clocks are expensive on short operations, particularly text measurement. Use the low-overhead mode to judge a change. It retains the outer workload timer, allocation accounting, process statistics and any Wayland feedback or GPU fence timing. Internal phase clocks and paint milestones disappear. Never subtract a fixed allowance for instrumentation. Never combine results across these two modes.
@@ -32,7 +32,7 @@ zig build measure -Doptimize=ReleaseSafe -- --help
 ## The engine and the UI part, each by itself
 
 ```sh
-zig build measure-bin -Doptimize=ReleaseSafe -Dmeasure-detail=false -p .zig-cache/measure-now
+zig build measure-bin -Doptimize=safe -Dmeasure-detail=false -p .zig-cache/measure-now
 python3 tools/measure/halves.py .zig-cache/measure-now/bin/zui-measure --cases click,scroll --top 10
 ```
 
@@ -68,7 +68,7 @@ In a live window `--do` says what happens. `click` clicks right after each pictu
 | `kwin`, `ryo-cage` | The same in a private KWin, and in RyOS's own [ryo-cage](https://github.com/fakelozic/ryokenstein) (`RYO_CAGE` says where it is; without it, a `ryokenstein` folder beside this one). The three time things differently: compare a scene only with itself. KWin's private screen is always 60 Hz, and Mutter draws with the processor. These two draw with the graphics card, out of sight. |
 | `desktop` | Same instrumented runner on the active Wayland session. Synthetic input goes directly to this test window's UI. Only request this when a window appearing is acceptable. |
 
-The GPU case measures client elapsed time through completion, including driver and scheduling costs. GPU work can overlap submission. There are no shader timestamp queries or shared-painter IPC measurements in this case. Run `zig build test-card -Doptimize=ReleaseSafe` for the separate painter tests. The CPU tests use the headless harness and its single buffer. Live runs use the real runner and surface buffer rotation. A worker, application-specific data load or another app's custom event loop needs its own scenario.
+The GPU case measures client elapsed time through completion, including driver and scheduling costs. GPU work can overlap submission. There are no shader timestamp queries or shared-painter IPC measurements in this case. Run `zig build test-card -Doptimize=safe` for the separate painter tests. The CPU tests use the headless harness and its single buffer. Live runs use the real runner and surface buffer rotation. A worker, application-specific data load or another app's custom event loop needs its own scenario.
 
 ### First pixel and presentation
 

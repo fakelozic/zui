@@ -453,7 +453,7 @@ comes at the lowest clock. All threads together take about a tenth more clock st
 
 ### Frame times
 
-At 144 Hz a frame lasts 6.94 ms. Run `zig build bench-canvas -Doptimize=ReleaseSafe` to
+At 144 Hz a frame lasts 6.94 ms. Run `zig build bench-canvas -Doptimize=safe` to
 measure the CPU cost of drawing a solid background with 20 shadowed cards and translucent
 buttons. The benchmark also measures a clear alone and a small update to the same scene.
 It times drawing into memory. Layout, the compositor and the display are outside the timer.

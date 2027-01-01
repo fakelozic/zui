@@ -875,7 +875,7 @@ const Login = struct {
 
 /// Whether the words of the picture on screen have `words` in them.
 fn written(h: *const Harness, words: []const u8) bool {
-    return std.mem.indexOf(u8, h.ui.list.bytes.items, words) != null;
+    return std.mem.find(u8, h.ui.list.bytes.items, words) != null;
 }
 
 test "a password is dots until the eye is pressed, and dots again after Enter and when typing goes elsewhere" {

@@ -93,7 +93,7 @@ test "text: the baseline lands on a whole device pixel at 1.5×" {
     var c: draw.Canvas = .init(&px, 40, 40, .xrgb8888, .{ .per120 = 180 });
     draw.replayAll(&c, &l, .{ .background = Color.black, .text = renderer.textRenderer() });
     // The x's bottom sits on the baseline: the row just above it is ink, the baseline row is not.
-    const base: usize = @intFromFloat(@round(run.baseline * s));
+    const base: usize = @trunc(@round(run.baseline * s));
     var ink_above: u32 = 0;
     var ink_on: u32 = 0;
     for (0..40) |x| {
@@ -172,7 +172,7 @@ test "golden: a line of text at 1×, 1.5× and 2×" {
         var c: draw.Canvas = .init(px, size[0], size[1], .xrgb8888, entry[0]);
         draw.replayAll(&c, &l, .{ .background = Color.black, .text = renderer.textRenderer() });
         var name: [32]u8 = undefined;
-        try draw.golden.expect(testing.allocator, try std.fmt.bufPrint(&name, "text-{s}", .{entry[1]}), &c);
+        try draw.golden.expect(testing.allocator, try std.mem.print(&name, "text-{s}", .{entry[1]}), &c);
     }
 }
 

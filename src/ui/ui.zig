@@ -42,6 +42,7 @@
 //! the first error of a frame (out of memory, a duplicate id, an unclosed container) is kept and
 //! returned by `endFrame`.
 
+const builtin = @import("builtin");
 const std = @import("std");
 const draw = @import("draw");
 const text = @import("text");
@@ -519,7 +520,7 @@ pub const Ui = struct {
     }
 
     fn badMotion(ui: *Ui) void {
-        if (std.debug.runtime_safety) ui.fail(error.BadMotion);
+        if (builtin.mode.runtimeSafety()) ui.fail(error.BadMotion);
     }
 
     /// Makes `rect` something that can be dragged, known by `key` in the current scope: a press on
@@ -668,7 +669,7 @@ pub const Ui = struct {
 
     /// `logical` in pixels of the screen, whole: how big to make a picture that is to be so big.
     pub fn px(ui: *const Ui, logical: f32) u32 {
-        return @intFromFloat(@min(@max(@round(ui.info.scale.px(logical)), 0), 16384));
+        return @trunc(@min(@max(@round(ui.info.scale.px(logical)), 0), 16384));
     }
 
     /// Where `picture` lies at about `x`, `y` with one of its pixels on each of the screen. It starts on a whole one, or each

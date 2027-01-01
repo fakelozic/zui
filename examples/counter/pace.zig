@@ -1,4 +1,4 @@
-//! Run with `zig build bench-counter -Doptimize=ReleaseSafe`. The counter's real view and
+//! Run with `zig build bench-counter -Doptimize=safe`. The counter's real view and
 //! Wayland runner, paced by a private compositor. A synthetic click every ten callbacks keeps
 //! the release fade moving. There is no timer driving the animation and no forced damage.
 //! This measures client frame callbacks. A physical display can present at a different rate.

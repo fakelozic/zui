@@ -154,7 +154,7 @@ pub const Takes = struct {
         const major = (device >> 8 & 0xfff) | (device >> 32 & ~@as(u64, 0xfff));
         const minor = (device & 0xff) | (device >> 12 & ~@as(u64, 0xff));
         var path: [96]u8 = undefined;
-        const link = std.fmt.bufPrintSentinel(&path, "/sys/dev/char/{d}:{d}/device", .{ major, minor }, 0) catch return null;
+        const link = std.mem.printSentinel(&path, "/sys/dev/char/{d}:{d}/device", .{ major, minor }, 0) catch return null;
         const len = sys.check(linux.readlink(link, buf, buf.len)) catch return null;
         return buf[0..len];
     }

@@ -352,7 +352,7 @@ fn addTurn(ui: *Ui, x: f32, y: f32, what: ?event_mod.Scroll, at: ?u64) void {
 pub fn nextTurn(ui: *Ui, id: Id) ?Turn {
     for (ui.turns[0..ui.turn_len], 0..) |t, i| if (t.id == id) {
         ui.turn_len -= 1;
-        std.mem.copyForwards(Turn, ui.turns[i..ui.turn_len], ui.turns[i + 1 ..][0 .. ui.turn_len - i]);
+        @memmove(ui.turns[i..ui.turn_len], ui.turns[i + 1 ..][0 .. ui.turn_len - i]);
         return t;
     };
     return null;
@@ -385,7 +385,7 @@ pub fn takeClick(ui: *Ui, id: Id) bool {
     if (ui.click_len == 0 or ui.clicks[0].id != id or ui.took != .none or dragFirst(ui) or typingFirst(ui)) return false;
     caused(ui, .click, ui.clicks[0].at);
     ui.click_len -= 1;
-    std.mem.copyForwards(Click, ui.clicks[0..ui.click_len], ui.clicks[1..][0..ui.click_len]);
+    @memmove(ui.clicks[0..ui.click_len], ui.clicks[1..][0..ui.click_len]);
     return true;
 }
 

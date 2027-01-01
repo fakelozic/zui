@@ -134,7 +134,7 @@ test "a descriptor that can't be mapped for reading fails cleanly" {
     defer os.sys.close(fd);
     // The same memfd opened write-only: fstat works, mmap for reading is EACCES.
     var path_buf: [64]u8 = undefined;
-    const path = try std.fmt.bufPrintSentinel(&path_buf, "/proc/self/fd/{d}", .{fd}, 0);
+    const path = try std.mem.printSentinel(&path_buf, "/proc/self/fd/{d}", .{fd}, 0);
     const write_only = try os.sys.open(path.ptr, .{ .ACCMODE = .WRONLY, .CLOEXEC = true }, 0);
     defer os.sys.close(write_only);
     try std.testing.expectError(error.MapFailed, Mapped.map(format_xkb_v1, write_only, 15));

@@ -87,12 +87,12 @@ pub const Rng = struct {
                 2 => if (len > 0 and len < buf.len) {
                     const at = self.below(len);
                     const extra = @min(buf.len - len, self.below(len - at) + 1);
-                    std.mem.copyBackwards(u8, buf[at + extra .. len + extra], buf[at..len]);
+                    @memmove(buf[at + extra .. len + extra], buf[at..len]);
                     len += extra;
                 },
                 3 => if (len < buf.len) {
                     const at = self.below(len + 1);
-                    std.mem.copyBackwards(u8, buf[at + 1 .. len + 1], buf[at..len]);
+                    @memmove(buf[at + 1 .. len + 1], buf[at..len]);
                     buf[at] = self.pick(u8, &.{ 0, '\t', '\n', 0xff, '/', '.', '%', '9', 0x80 });
                     len += 1;
                 },

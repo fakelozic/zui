@@ -592,7 +592,7 @@ test "KDE is asked in its file, and so is any desktop without a bus" {
     const path = try sys.Path.join(&.{ dir.slice(), file_name });
     try os.private_file.replace(path.slice(), "[Colors:Window]\nBackgroundNormal=239,240,241\n[KDE]\nAnimationDurationFactor=0\n");
     var buf: [300]u8 = undefined;
-    const config = try std.fmt.bufPrintSentinel(&buf, "XDG_CONFIG_HOME={s}", .{dir.slice()}, 0);
+    const config = try std.mem.printSentinel(&buf, "XDG_CONFIG_HOME={s}", .{dir.slice()}, 0);
     for ([_][*:0]const u8{ "XDG_CURRENT_DESKTOP=KDE", "XDG_CURRENT_DESKTOP=GNOME", "XDG_CURRENT_DESKTOP=" }) |desktop| {
         const block = [_:null]?[*:0]const u8{ desktop, "DBUS_SESSION_BUS_ADDRESS=unix:path=/nowhere", config };
         var f: Follow = .init(std.testing.allocator, .{ .block = &block }, .{});
@@ -618,8 +618,8 @@ test "a KDE whose file names no colour is asked over the portal" {
     var buf: [2][300]u8 = undefined;
     const block = [_:null]?[*:0]const u8{
         "XDG_CURRENT_DESKTOP=KDE",
-        try std.fmt.bufPrintSentinel(&buf[0], "XDG_CONFIG_HOME={s}", .{dir.slice()}, 0),
-        try std.fmt.bufPrintSentinel(&buf[1], "DBUS_SESSION_BUS_ADDRESS=unix:path={s}", .{bus_path.slice()}, 0),
+        try std.mem.printSentinel(&buf[0], "XDG_CONFIG_HOME={s}", .{dir.slice()}, 0),
+        try std.mem.printSentinel(&buf[1], "DBUS_SESSION_BUS_ADDRESS=unix:path={s}", .{bus_path.slice()}, 0),
     };
     for ([_]?[]const u8{ null, "[General]\n", "[Colors:Window]\nBackgroundNormal=239,240,241\n" }, [_]bool{ true, true, false }) |words, asked| {
         if (words) |w| try os.private_file.replace(path.slice(), w);

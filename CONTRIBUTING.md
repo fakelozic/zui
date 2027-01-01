@@ -32,7 +32,7 @@ It runs each step even when an earlier one fails, and exits non-zero if any fail
    number of passed tests must reach the minimum in `scripts/min-tests`. A file whose tests were
    cut off still "passes" with 0 tests, so the exit code alone isn't enough. Raise the minimum when
    you add tests.
-3. `zig build test -Doptimize=ReleaseSafe`: some mistakes only show when other code paths are
+3. `zig build test -Doptimize=safe`: some mistakes only show when other code paths are
    compiled, and memory figures are measured in this mode.
 4. `zig build test -Dsanitize-thread=true`: any data race ThreadSanitizer finds fails the run. The
    fake compositor runs on its own thread, ordered with the test's by sockets that zui drives with

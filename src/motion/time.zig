@@ -46,7 +46,7 @@ pub fn nanoseconds(s: f64) u64 {
     const ns = @ceil(s * std.time.ns_per_s);
     if (!(ns > 0)) return 0;
     if (ns >= 0x1p64) return std.math.maxInt(u64);
-    return @intFromFloat(ns);
+    return @trunc(ns);
 }
 
 /// Whether `v` can be used as a value or a velocity.

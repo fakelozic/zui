@@ -586,7 +586,7 @@ fn fontOf(hb: *const Api, face: *const Face) ?*HbFont {
     defer hb.hb_face_destroy(its);
     const font = hb.hb_font_create(its);
     hb.hb_ot_font_set_funcs(font);
-    const scale: c_int = @intFromFloat(face.font.units_per_em * parts);
+    const scale: c_int = @trunc(face.font.units_per_em * parts);
     hb.hb_font_set_scale(font, scale, scale);
     if (face.font.variation) |*v| {
         var coords: [@typeInfo(@TypeOf(v.coords)).array.len]c_int = undefined;

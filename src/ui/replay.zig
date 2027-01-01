@@ -185,7 +185,7 @@ pub const Trace = struct {
             try j.objectField("widget");
             try j.beginObject();
             var buf: [16]u8 = undefined;
-            try field(j, "id", std.fmt.bufPrint(&buf, "{x:0>16}", .{n.id}) catch unreachable); // 16 digits hold a u64
+            try field(j, "id", std.mem.print(&buf, "{x:0>16}", .{n.id}) catch unreachable); // 16 digits hold a u64
             try field(j, "role", @tagName(n.role));
             try field(j, "rect", [4]f32{ n.rect.x, n.rect.y, n.rect.w, n.rect.h });
             try j.endObject();

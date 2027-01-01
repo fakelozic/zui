@@ -256,7 +256,7 @@ test "cutting and wrapping mixed text: nothing is ever wider than it may be" {
         try testing.expect(got.total <= most or !got.dots);
         try testing.expectApproxEqAbs(layout.measure(&k.fonts, style, got.text), got.width, 1e-3);
         if (got.dots) {
-            const drawn = try std.fmt.bufPrint(&joined, "{s}{s}", .{ got.text, layout.ellipsis });
+            const drawn = try std.mem.print(&joined, "{s}{s}", .{ got.text, layout.ellipsis });
             try testing.expectApproxEqAbs(layout.measure(&k.fonts, style, drawn), got.total, 1e-2);
         }
         var lines: [60][]const u8 = undefined;

@@ -141,7 +141,7 @@ pub fn main(init: std.process.Init) !void {
         defer walker.deinit();
         while (try walker.next(io)) |entry| {
             if (entry.kind != .file or !std.mem.endsWith(u8, entry.path, ".zig") or skipped(entry.path)) continue;
-            try files.append(arena, try std.fs.path.join(arena, &.{ arg, entry.path }));
+            try files.append(arena, try std.Io.Dir.path.join(arena, &.{ arg, entry.path }));
         }
     }
     std.mem.sort([]const u8, files.items, {}, struct {

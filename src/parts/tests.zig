@@ -109,7 +109,7 @@ test "a dropdown with nothing to choose, or switched off, doesn't open" {
 test "a long dropdown opens with the chosen row in the middle" {
     var many: [200]root.Choice = undefined;
     var buf: [200][8]u8 = undefined;
-    for (&many, &buf, 0..) |*c, *b, i| c.* = .{ .label = try std.fmt.bufPrint(b, "Row {d}", .{i}) };
+    for (&many, &buf, 0..) |*c, *b, i| c.* = .{ .label = try std.mem.print(b, "Row {d}", .{i}) };
     var p: Page = .{ .at = 120, .choices = &many, .width = .fixed(160) };
     var h: Harness = undefined;
     try h.init(testing.allocator, .{});

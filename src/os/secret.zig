@@ -55,10 +55,10 @@ test "memory for a password is locked, left out of dumps, and a child finds it e
         all.items.len += n;
     }
     var start: [20]u8 = undefined;
-    const from = std.mem.indexOf(u8, all.items, try std.fmt.bufPrint(&start, "{x}-", .{@intFromPtr(words.ptr)})).?;
-    const at = std.mem.indexOfPos(u8, all.items, from, "VmFlags:").?;
-    const flags = all.items[at..std.mem.indexOfScalarPos(u8, all.items, at, '\n').?];
-    for ([_][]const u8{ " lo", " dd", " wf" }) |flag| try testing.expect(std.mem.indexOf(u8, flags, flag) != null);
+    const from = std.mem.find(u8, all.items, try std.mem.print(&start, "{x}-", .{@intFromPtr(words.ptr)})).?;
+    const at = std.mem.findPos(u8, all.items, from, "VmFlags:").?;
+    const flags = all.items[at..std.mem.findScalarPos(u8, all.items, at, '\n').?];
+    for ([_][]const u8{ " lo", " dd", " wf" }) |flag| try testing.expect(std.mem.find(u8, flags, flag) != null);
 
     const child: i32 = @intCast(try sys.check(linux.fork()));
     if (child == 0) linux.exit_group(@intFromBool(!std.mem.allEqual(u8, words, 0)));

@@ -25,7 +25,7 @@ const Page = struct {
         var name: [8]u8 = undefined;
         if (ui.button("Save", .{})) ui.chooseFiles("save", .{
             .what = .save,
-            .name = std.fmt.bufPrint(&name, "{s}.png", .{"cat"}) catch unreachable,
+            .name = std.mem.print(&name, "{s}.png", .{"cat"}) catch unreachable,
             .types = &.{.{ .name = "Pictures", .endings = &.{"png"} }},
         });
         if (ui.button("Open", .{})) ui.chooseFiles("open", .{ .what = .files });

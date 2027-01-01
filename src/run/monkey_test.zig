@@ -167,8 +167,8 @@ test "a monkey at a window, its menus and its compositor: no rule is broken, and
                 if (busy) os.sys.sleepNs(200 * std.time.ns_per_us);
             } else return error.NeverStill;
             const s = w.r.window.surface.wanted();
-            const at: usize = @intFromFloat(s.px(30));
-            const down: usize = @intFromFloat(s.px(70));
+            const at: usize = @trunc(s.px(30));
+            const down: usize = @trunc(s.px(70));
             try testing.expectEqual(s.bufferSize(420, 260), [2]u32{ @intCast(w.comp.bufferSize(w.r.window.surface.id).?[0]), @intCast(w.comp.bufferSize(w.r.window.surface.id).?[1]) });
             try testing.expectEqual(@as(?u32, draw.Color.hex(@intCast(w.page.color)).pixel()), w.comp.pixel(w.r.window.surface.id, at, down));
         }

@@ -46,7 +46,7 @@ pub fn Why(comptime Kind: type) type {
         /// A failure with `fmt` filled in as its detail.
         pub fn make(kind: Kind, comptime fmt: []const u8, args: anytype) Self {
             var why: Self = .{ .kind = kind };
-            const text = std.fmt.bufPrint(&why.buf, fmt, args) catch blk: {
+            const text = std.mem.print(&why.buf, fmt, args) catch blk: {
                 // Too long: keep what fits, cut on a character boundary.
                 var cut = why.buf.len - 3;
                 while (cut > 0 and (why.buf[cut] & 0xc0) == 0x80) cut -= 1;
@@ -115,9 +115,9 @@ test "failures read as the app's sentences, and long ones are cut on a character
     const W = Why(TestKind);
     var buf: [600]u8 = undefined;
     const links = W.make(.links, "line {d}: {s}", .{ 3, "a comma is missing" });
-    try std.testing.expectEqualStrings("Can't read the links file: line 3: a comma is missing", try std.fmt.bufPrint(&buf, "{f}", .{&links}));
+    try std.testing.expectEqualStrings("Can't read the links file: line 3: a comma is missing", try std.mem.print(&buf, "{f}", .{&links}));
     const no_device = W.make(.no_device, "", .{});
-    try std.testing.expectEqualStrings("Can't reach the speakers: no sound device is connected", try std.fmt.bufPrint(&buf, "{f}", .{&no_device}));
+    try std.testing.expectEqualStrings("Can't reach the speakers: no sound device is connected", try std.mem.print(&buf, "{f}", .{&no_device}));
     var long: [900]u8 = undefined;
     @memset(&long, 'x');
     // A Devanagari letter (3 bytes) across the cut.
@@ -140,5 +140,5 @@ test "a plain enum gives error.Failed and the detail alone" {
     const W = Why(enum { a, b });
     try std.testing.expectEqual(error.Failed, W.fail(.b, "{s}", .{"words"}));
     var buf: [16]u8 = undefined;
-    try std.testing.expectEqualStrings("words", try std.fmt.bufPrint(&buf, "{f}", .{&W.last}));
+    try std.testing.expectEqualStrings("words", try std.mem.print(&buf, "{f}", .{&W.last}));
 }

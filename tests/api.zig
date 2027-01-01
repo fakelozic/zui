@@ -103,7 +103,7 @@ const roots_names = blk: {
 /// Whether `name` is an entry's own name, and so has its members listed under it.
 fn canonical(all: [files.len][]const u8, name: []const u8) bool {
     var buf: [256]u8 = undefined;
-    const start = std.fmt.bufPrint(&buf, "\n{{\"name\":\"{s}\",", .{name}) catch return false;
+    const start = std.mem.print(&buf, "\n{{\"name\":\"{s}\",", .{name}) catch return false;
     for (all) |bytes| if (std.mem.find(u8, bytes, start) != null) return true;
     return false;
 }

@@ -32,7 +32,7 @@ fn linesOf(h: *const Harness, whole: []const u8, out: []draw.list.Text) usize {
     for (h.ui.list.commands.items) |*cmd| switch (cmd.*) {
         .text => |*t| {
             const words = h.ui.list.textOf(t);
-            if (words.len == 0 or std.mem.indexOf(u8, whole, words) == null or n == out.len) continue;
+            if (words.len == 0 or std.mem.find(u8, whole, words) == null or n == out.len) continue;
             out[n] = t.*;
             n += 1;
         },
@@ -253,7 +253,7 @@ test "flex: a narrow mixer shrinks its labels to their floor, keeps button label
     clickAt(&h, .{ (up.rect.x + edge) / 2, up.rect.y + up.rect.h / 2 });
     _ = try h.settle(mixerView, &s);
     try testing.expectEqual(@as(u32, 1), s.ups);
-    try testing.expect(h.pixel(@intFromFloat(edge + 2), @intFromFloat(up.rect.y + up.rect.h / 2)) == h.theme.background.pixel());
+    try testing.expect(h.pixel(@trunc(edge + 2), @trunc(up.rect.y + up.rect.h / 2)) == h.theme.background.pixel());
     clickAt(&h, .{ edge + 2, up.rect.y + up.rect.h / 2 });
     _ = try h.settle(mixerView, &s);
     try testing.expectEqual(@as(u32, 1), s.ups);
@@ -687,9 +687,9 @@ test "flex: a button, a handle and a text target take input exactly where their 
         for ([_]root.Node{ half, grip, entry }) |n| {
             // Each control's logical box goes past the clip; the hidden columns show background.
             try testing.expect(n.rect.x < inside and n.rect.right() > 130);
-            const y: usize = @intFromFloat(@floor((n.rect.y + n.rect.h / 2) * f));
-            try testing.expect(h.pixel(@intFromFloat(edge - 1), y) != h.theme.background.pixel());
-            try testing.expectEqual(h.theme.background.pixel(), h.pixel(@intFromFloat(edge), y));
+            const y: usize = @trunc(@floor((n.rect.y + n.rect.h / 2) * f));
+            try testing.expect(h.pixel(@trunc(edge - 1), y) != h.theme.background.pixel());
+            try testing.expectEqual(h.theme.background.pixel(), h.pixel(@trunc(edge), y));
         }
 
         // The button: a click past the painted edge reaches nothing, one before it clicks.

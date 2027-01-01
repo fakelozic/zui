@@ -221,8 +221,8 @@ pub const Warp = struct {
         while (i < w.n and w.from[i] < from) i += 1;
         if (i > 0 and !roomy(from - w.from[i - 1], to - w.to[i - 1], meets)) return false;
         if (i < w.n and !roomy(w.from[i] - from, w.to[i] - to, meets)) return false;
-        std.mem.copyBackwards(f32, w.from[i + 1 .. w.n + 1], w.from[i..w.n]);
-        std.mem.copyBackwards(f32, w.to[i + 1 .. w.n + 1], w.to[i..w.n]);
+        @memmove(w.from[i + 1 .. w.n + 1], w.from[i..w.n]);
+        @memmove(w.to[i + 1 .. w.n + 1], w.to[i..w.n]);
         w.from[i] = from;
         w.to[i] = to;
         w.n += 1;

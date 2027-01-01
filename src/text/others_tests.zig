@@ -214,7 +214,7 @@ test "a width that another font had a part in is not remembered: the font may co
             try testing.expectEqual(pen.x, wide[with]);
             var lines: [8][]const u8 = undefined;
             const n = layout.wrap(&k.fonts, style, words, pen.x / 2, &lines);
-            for (lines[0..n], 1..) |line, i| if (i < n) try testing.expect(layout.measure(&k.fonts, style, line) <= pen.x / 2 or std.mem.indexOfScalar(u8, line, ' ') == null);
+            for (lines[0..n], 1..) |line, i| if (i < n) try testing.expect(layout.measure(&k.fonts, style, line) <= pen.x / 2 or std.mem.findScalar(u8, line, ' ') == null);
         }
         if (words[0] != 'x') try testing.expect(wide[0] != wide[1]);
     }
@@ -282,7 +282,7 @@ test "measure, fit and wrap agree with the pen in mixed text" {
             try testing.expectEqual(layout.measure(&k.fonts, style, got.text), got.width);
             try testing.expect(got.total <= most);
             if (!got.dots) continue;
-            const drawn = try std.fmt.bufPrint(&joined, "{s}{s}", .{ got.text, layout.ellipsis });
+            const drawn = try std.mem.print(&joined, "{s}{s}", .{ got.text, layout.ellipsis });
             try testing.expectApproxEqAbs(layout.measure(&k.fonts, style, drawn), got.total, 1e-3);
         }
         var lines: [20][]const u8 = undefined;
@@ -411,7 +411,7 @@ test "golden: letters from other fonts beside Inter, regular and bold, at 1× an
             _ = r.drawText(&c, .{ .face = face, .size = 13 }, 8, y + 22, .black, "ひらがな、カタっー。 วัดี 写真", null);
         }
         var name: [40]u8 = undefined;
-        try draw.golden.expect(testing.allocator, try std.fmt.bufPrint(&name, "text-others-{d}x", .{s}), &c);
+        try draw.golden.expect(testing.allocator, try std.mem.print(&name, "text-others-{d}x", .{s}), &c);
     }
 }
 

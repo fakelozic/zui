@@ -149,7 +149,7 @@ pub const Font = struct {
         font.ascender += v.ascender;
         font.descender += v.descender;
         // An axis may reach past a u16, if never in a real font.
-        if (v.weight) |w| font.weight = @intFromFloat(@round(std.math.clamp(w, 0, 65535)));
+        if (v.weight) |w| font.weight = @trunc(@round(std.math.clamp(w, 0, 65535)));
         font.variation = v;
         return font;
     }

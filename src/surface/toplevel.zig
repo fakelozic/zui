@@ -219,7 +219,7 @@ pub const Toplevel = struct {
         fn remember(pk: *Picked, s: [2]u32) void {
             for (pk.earlier[0..pk.earlier_count]) |e| if (std.meta.eql(e, s)) return;
             if (pk.earlier_count == max_earlier) {
-                std.mem.copyForwards([2]u32, pk.earlier[0 .. max_earlier - 1], pk.earlier[1..]);
+                @memmove(pk.earlier[0 .. max_earlier - 1], pk.earlier[1..]);
                 pk.earlier_count -= 1;
             }
             pk.earlier[pk.earlier_count] = s;

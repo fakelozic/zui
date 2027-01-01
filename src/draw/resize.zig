@@ -30,13 +30,13 @@ const Axis = struct {
         const ratio = @as(f64, @floatFromInt(old)) / @as(f64, @floatFromInt(new));
         // Made smaller, a pixel takes in all it covers and a little round it.
         const wide = @max(ratio, 1);
-        const most: u32 = @intFromFloat(@min(@ceil(4 * wide) + 1, @as(f64, @floatFromInt(old))));
+        const most: u32 = @trunc(@min(@ceil(4 * wide) + 1, @as(f64, @floatFromInt(old))));
         const taps = try gpa.alloc(Taps, new);
         errdefer gpa.free(taps);
         const weights = try gpa.alloc(f32, @as(usize, new) * most);
         for (taps, 0..) |*t, i| {
             const middle = (@as(f64, @floatFromInt(i)) + 0.5) * ratio;
-            const first: u32 = @intFromFloat(@max(@floor(middle - 2 * wide), 0));
+            const first: u32 = @trunc(@max(@floor(middle - 2 * wide), 0));
             const end = @min(first + most, old);
             const mine = weights[i * most ..][0 .. end - first];
             var sum: f32 = 0;
@@ -101,7 +101,7 @@ pub fn resize(gpa: std.mem.Allocator, out: []u32, w: u32, h: u32, image: Image, 
             // Past an edge a channel may come out above the alpha, or below nothing.
             const alpha = @min(@max(sum[3], 0), 255);
             const kept = @round(@min(@max(sum, @as(Four, @splat(0))), @as(Four, @splat(alpha))));
-            p.* = @bitCast(@as(@Vector(4, u8), @intFromFloat(kept)));
+            p.* = @bitCast(@as(@Vector(4, u8), @trunc(kept)));
         }
     }
 }

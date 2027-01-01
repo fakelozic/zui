@@ -100,7 +100,7 @@ pub const FakeBus = struct {
         var w: std.Io.Writer = .fixed(&expected);
         try w.writeAll("\x00AUTH EXTERNAL ");
         var uid_buf: [16]u8 = undefined;
-        for (try std.fmt.bufPrint(&uid_buf, "{d}", .{linux.getuid()})) |ch| try w.print("{x:0>2}", .{ch});
+        for (try std.mem.print(&uid_buf, "{d}", .{linux.getuid()})) |ch| try w.print("{x:0>2}", .{ch});
         try std.testing.expectEqualStrings(w.buffered(), line);
         try f.writeAll("OK 0123456789abcdef0123456789abcdef\r\n");
         try f.settle(c);
@@ -359,7 +359,7 @@ pub const FakeBus = struct {
     /// Waits for more bytes from the client, flushing the client while it waits.
     fn readMore(f: *FakeBus) !void {
         if (f.in_start > 0) {
-            std.mem.copyForwards(u8, f.in[0 .. f.in_end - f.in_start], f.in[f.in_start..f.in_end]);
+            @memmove(f.in[0 .. f.in_end - f.in_start], f.in[f.in_start..f.in_end]);
             f.in_end -= f.in_start;
             f.in_start = 0;
         }
@@ -455,7 +455,7 @@ pub const PrivateDaemon = struct {
         const socket = try sys.Path.join(&.{ dir.slice(), "bus" });
         const config_path = try sys.Path.join(&.{ dir.slice(), "bus.conf" });
         var config_buf: [1024]u8 = undefined;
-        const config = try std.fmt.bufPrint(&config_buf,
+        const config = try std.mem.print(&config_buf,
             \\<!DOCTYPE busconfig PUBLIC "-//freedesktop//DTD D-Bus Bus Configuration 1.0//EN"
             \\ "http://www.freedesktop.org/standards/dbus/1.0/busconfig.dtd">
             \\<busconfig>
@@ -473,9 +473,9 @@ pub const PrivateDaemon = struct {
         try os.private_file.replace(config_path.slice(), config);
 
         var config_arg_buf: [4096 + 16]u8 = undefined;
-        const config_arg = try std.fmt.bufPrintSentinel(&config_arg_buf, "--config-file={s}", .{config_path.slice()}, 0);
+        const config_arg = try std.mem.printSentinel(&config_arg_buf, "--config-file={s}", .{config_path.slice()}, 0);
         var runtime_buf: [4096 + 24]u8 = undefined;
-        const runtime = try std.fmt.bufPrintSentinel(&runtime_buf, "XDG_RUNTIME_DIR={s}", .{dir.slice()}, 0);
+        const runtime = try std.mem.printSentinel(&runtime_buf, "XDG_RUNTIME_DIR={s}", .{dir.slice()}, 0);
         const env = [_:null]?[*:0]const u8{ path_var, runtime.ptr };
         var core: linux.rlimit = .{ .cur = 0, .max = 0 };
         _ = linux.getrlimit(.CORE, &core);

@@ -60,7 +60,7 @@ tests() {
 }
 
 release() {
-    zig build "${jobs[@]}" test -Doptimize=ReleaseSafe -Dcheck-run="$run_id-safe" --summary line
+    zig build "${jobs[@]}" test -Doptimize=safe -Dcheck-run="$run_id-safe" --summary line
 }
 
 # The fake compositor's thread and the test's share state, ordered by sockets; `wl/sys.zig`'s
@@ -82,7 +82,7 @@ replays() {
 
 # It doesn't compile, and says why.
 refused() {
-    zig build painter -Doptimize=ReleaseFast 2>&1 | grep -q "error: build the painter with"
+    zig build painter -Doptimize=fast 2>&1 | grep -q "error: build the painter with"
 }
 
 # zui is for every desktop (docs/what-zui-is.md): our own may be named in comments, never in what runs.
@@ -95,7 +95,7 @@ step "no desktop of ours is named in the code" names_no_desktop_of_ours
 step "tests and motion evaluations" tests
 step "ReleaseSafe build and tests" release
 step "ThreadSanitizer" races
-step "the painter" zig build painter -Doptimize=ReleaseSafe
+step "the painter" zig build painter -Doptimize=safe
 # It reads what other programs write, so it never goes without its checks.
 step "the painter is refused without its checks" refused
 step "doccheck" zig build doccheck

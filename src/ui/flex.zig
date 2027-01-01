@@ -362,7 +362,7 @@ pub fn extent(fonts: *const text.Fonts, style: text.Style, words: []const u8) [2
         const line = std.mem.trimEnd(u8, raw, "\r");
         const width = text.measure(fonts, style, line);
         full = @max(full, width);
-        if (std.mem.indexOfScalar(u8, line, ' ') == null) {
+        if (std.mem.findScalar(u8, line, ' ') == null) {
             widest = @max(widest, width);
         } else {
             var tokens = std.mem.tokenizeScalar(u8, line, ' ');

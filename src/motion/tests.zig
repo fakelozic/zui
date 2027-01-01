@@ -977,8 +977,8 @@ test "a whole sequence goes back the way it came, from wherever it is, when a tr
     // Closed again before it was open: as long back as it had come.
     try at.tween(0, ms(240), .linear, ms(1240));
     for ([_]u64{ 0, 60, 120, 200 }) |back| {
-        const s: u64 = @intFromFloat(@as(f64, at.value(ms(1240 + back))) * std.time.ns_per_ms);
-        const same: u64 = @intFromFloat((there - @as(f64, @floatFromInt(back))) * std.time.ns_per_ms);
+        const s: u64 = @trunc(@as(f64, at.value(ms(1240 + back))) * std.time.ns_per_ms);
+        const same: u64 = @trunc((there - @as(f64, @floatFromInt(back))) * std.time.ns_per_ms);
         for (0..2) |i| try testing.expectApproxEqAbs(whole.sample(i, 0, same).value, whole.sample(i, 0, s).value, 1e-4);
     }
 }

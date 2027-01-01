@@ -5,6 +5,7 @@
 //! interrupted or cut short, damage, idle, memory and pictures. Every frame is also checked byte
 //! for byte against a whole redraw (`Harness.check_every_frame`).
 
+const builtin = @import("builtin");
 const std = @import("std");
 const draw = @import("draw");
 const text = @import("text");
@@ -672,7 +673,7 @@ test "segmented: two choices with one label and no key are a duplicate id" {
     try h.init(testing.allocator, .{ .size = .{ 300, 60 }, .motion = false });
     defer h.deinit();
     var s: Twice = .{};
-    if (!std.debug.runtime_safety) return error.SkipZigTest;
+    if (!builtin.mode.runtimeSafety()) return error.SkipZigTest;
     try testing.expectError(error.DuplicateId, h.frame(Twice.view, &s));
     try testing.expectEqualStrings("Auto", h.ui.duplicate());
 }
@@ -932,11 +933,11 @@ test "segmented: picked, hover, held, focus and disabled each look different" {
     const Probe = struct {
         fn fill(k: *Harness, label: []const u8) !u32 {
             const n = try k.choice("Panel position", label);
-            return k.pixel(@intFromFloat(n.rect.x + 6), @intFromFloat(n.rect.y + n.rect.h / 2));
+            return k.pixel(@trunc(n.rect.x + 6), @trunc(n.rect.y + n.rect.h / 2));
         }
         fn edge(k: *Harness, label: []const u8) !u32 {
             const n = try k.choice("Panel position", label);
-            return k.pixel(@intFromFloat(n.rect.x + 1), @intFromFloat(n.rect.y + n.rect.h / 2));
+            return k.pixel(@trunc(n.rect.x + 1), @trunc(n.rect.y + n.rect.h / 2));
         }
     };
     const rest = try Probe.fill(&h, "Right");
@@ -985,7 +986,7 @@ test "toggle: on, off, hover, held, focus and disabled each look different" {
             const n = try k.toggle(label);
             const sw = root.toggle.switchRect(k.ui.theme, n.rect);
             const x = if (on) sw.x + 6 else sw.right() - 6;
-            return k.pixel(@intFromFloat(x), @intFromFloat(sw.y + sw.h / 2));
+            return k.pixel(@trunc(x), @trunc(sw.y + sw.h / 2));
         }
     };
     const off = try Probe.track(&h, "Blur behind", false);
@@ -1012,8 +1013,8 @@ test "toggle: on, off, hover, held, focus and disabled each look different" {
     // Focus: a ring around the switch, outside it, only with the keyboard.
     const n = try h.toggle("Blur behind");
     const sw = root.toggle.switchRect(t, n.rect);
-    const ring_x: usize = @intFromFloat(sw.x + sw.w / 2);
-    const ring_y: usize = @intFromFloat(sw.y - t.focus_gap - t.focus_width / 2);
+    const ring_x: usize = @trunc(sw.x + sw.w / 2);
+    const ring_y: usize = @trunc(sw.y - t.focus_gap - t.focus_width / 2);
     try testing.expectEqual(t.background.pixel(), h.pixel(ring_x, ring_y));
     // The click focused it without the ring; the keyboard shows it.
     try testing.expect(n.focused);

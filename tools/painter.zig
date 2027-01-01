@@ -117,9 +117,9 @@ fn onlyItsDriver(env: os.Environ) void {
     var buf: [64]u8 = undefined;
     for (128..192) |i| {
         // The card `Card.open` takes: the first that opens.
-        const node = std.fmt.bufPrintSentinel(&buf, "/dev/dri/renderD{d}", .{i}, 0) catch unreachable;
+        const node = std.mem.printSentinel(&buf, "/dev/dri/renderD{d}", .{i}, 0) catch unreachable;
         sys.close(sys.open(node, .{ .ACCMODE = .RDWR, .CLOEXEC = true }, 0) catch continue);
-        const link = std.fmt.bufPrintSentinel(&buf, "/sys/class/drm/renderD{d}/device/driver", .{i}, 0) catch unreachable;
+        const link = std.mem.printSentinel(&buf, "/sys/class/drm/renderD{d}/device/driver", .{i}, 0) catch unreachable;
         var to: [256]u8 = undefined;
         const len = sys.check(linux.readlink(link, &to, to.len)) catch return;
         if (!std.mem.endsWith(u8, to[0..len], "/nvidia")) return;

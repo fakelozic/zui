@@ -286,7 +286,7 @@ pub const Outline = struct {
 
     fn lines(over: f32) usize {
         if (!(over > 1)) return 1; // also what is no number
-        return @intFromFloat(@ceil(@min(@sqrt(over), most_lines)));
+        return @trunc(@ceil(@min(@sqrt(over), most_lines)));
     }
 };
 
@@ -505,7 +505,7 @@ pub const Cover = struct {
         var points: [130]Point = undefined;
         // Within a 100th of a pixel.
         const px = r * c.to.most();
-        const n: usize = @intFromFloat(std.math.clamp(@ceil(@abs(sweep) * @sqrt(px / (8 * 0.01))), 1, 128));
+        const n: usize = @trunc(std.math.clamp(@ceil(@abs(sweep) * @sqrt(px / (8 * 0.01))), 1, 128));
         points[0] = p;
         for (points[1..][0 .. n + 1], 0..) |*q, i| {
             const angle = from + sweep * @as(f32, @floatFromInt(i)) / @as(f32, @floatFromInt(n));
@@ -549,8 +549,8 @@ pub const Cover = struct {
         const edges = c.edges.items;
         var last: f32 = 0;
         for (edges) |e| last = @max(last, e.y1);
-        const top: u32 = @intFromFloat(std.math.clamp(@floor(edges[0].y0), 0, @as(f32, @floatFromInt(height))));
-        const end: u32 = @intFromFloat(std.math.clamp(@ceil(last), 0, @as(f32, @floatFromInt(height))));
+        const top: u32 = @trunc(std.math.clamp(@floor(edges[0].y0), 0, @as(f32, @floatFromInt(height))));
+        const end: u32 = @trunc(std.math.clamp(@ceil(last), 0, @as(f32, @floatFromInt(height))));
         const right: f32 = @floatFromInt(width);
         const weight = 1 / @as(f32, @floatFromInt(cuts));
         const row = c.row[0 .. width + 2];
@@ -605,8 +605,8 @@ pub const Cover = struct {
                 }
             }
             if (!(hi > lo)) continue;
-            const x0: u32 = @intFromFloat(lo);
-            const x1: u32 = @min(@as(u32, @intFromFloat(@ceil(hi))), width);
+            const x0: u32 = @trunc(lo);
+            const x1: u32 = @min(@as(u32, @trunc(@ceil(hi))), width);
             var sum: f32 = 0;
             var x = x0;
             // Most of a shape is its inside: where no edge is, eight pixels at once.
@@ -633,7 +633,7 @@ pub const Cover = struct {
         const h: f32 = @floatFromInt(height);
         const k: f32 = @floatFromInt(cuts);
         var all: u64 = 0;
-        for (c.edges.items) |e| all += 1 + @as(u64, @intFromFloat(@max(0, std.math.clamp(e.y1, 0, h) - std.math.clamp(e.y0, 0, h)) * k));
+        for (c.edges.items) |e| all += 1 + @as(u64, @trunc(@max(0, std.math.clamp(e.y1, 0, h) - std.math.clamp(e.y0, 0, h)) * k));
         return all;
     }
 
@@ -643,7 +643,7 @@ pub const Cover = struct {
 
     /// From `x` on, `by` more is covered.
     fn step(row: []f32, x: f32, by: f32) void {
-        const i: usize = @intFromFloat(x);
+        const i: usize = @trunc(x);
         const part = x - @as(f32, @floatFromInt(i));
         row[i] += by * (1 - part);
         row[i + 1] += by * part;

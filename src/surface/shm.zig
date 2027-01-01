@@ -408,7 +408,7 @@ test "a pool's buffers are made, released by id, and caught up by age" {
 /// How many pages of `memory` hold something (shared memory's pages go when a hole is made in them).
 fn resident(memory: []align(std.heap.page_size_min) const u8) !usize {
     var seen: [4096]u8 = undefined;
-    const n = std.math.divCeil(usize, memory.len, std.heap.pageSize()) catch unreachable;
+    const n = @divCeil(memory.len, std.heap.pageSize());
     if (linux.errno(linux.syscall3(.mincore, @intFromPtr(memory.ptr), memory.len, @intFromPtr(&seen))) != .SUCCESS) return error.Failed;
     var count: usize = 0;
     for (seen[0..n]) |s| count += s & 1;

@@ -412,13 +412,13 @@ test "menus and tips look as they should, light and dark" {
         };
         var buf: [64]u8 = undefined;
         _ = try h.settle(View.view, o);
-        try h.expectGolden(try std.fmt.bufPrint(&buf, "{s}{s}", .{ name, tail }));
+        try h.expectGolden(try std.mem.print(&buf, "{s}{s}", .{ name, tail }));
         h.ui.invalidate();
         _ = try h.settle(View.beside, o);
-        try h.expectGolden(try std.fmt.bufPrint(&buf, "{s}-beside{s}", .{ name, tail }));
+        try h.expectGolden(try std.mem.print(&buf, "{s}-beside{s}", .{ name, tail }));
         h.ui.invalidate();
         _ = try h.settle(View.tip, {});
-        try h.expectGolden(try std.fmt.bufPrint(&buf, "{s}-tip{s}", .{ name, tail }));
+        try h.expectGolden(try std.mem.print(&buf, "{s}-tip{s}", .{ name, tail }));
     };
 }
 
@@ -459,7 +459,7 @@ test "only the two rows that change are drawn again when another is lit" {
     try testing.expect(s.o.levels[0].changed);
     const out = try s.h.frame(Pane.view, s.o);
     const row = (s.o.levels[0].size[0] - 10) * 26;
-    try testing.expect(out.damage.area() <= @as(u64, @intFromFloat(2 * row)));
+    try testing.expect(out.damage.area() <= @as(u64, @trunc(2 * row)));
     try testing.expect(!s.o.levels[0].changed);
 }
 

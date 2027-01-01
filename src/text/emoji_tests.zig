@@ -650,7 +650,7 @@ test "golden: emoji among letters at 1×, 1.5× and 2×" {
     _ = try render.addText(&l, &fonts, .{ .face = 1, .size = 12 }, 8, 126, light, "|😀|🇫🇩|👧\u{200d}👨|🔥|", 125);
     for ([_]struct { draw.Scale, []const u8 }{ .{ .one, "1x" }, .{ .{ .per120 = 180 }, "1.5x" }, .{ .whole(2), "2x" } }) |entry| {
         var name: [32]u8 = undefined;
-        try golden(try std.fmt.bufPrint(&name, "text-emoji-{s}", .{entry[1]}), &l, &r, 300, 150, entry[0]);
+        try golden(try std.mem.print(&name, "text-emoji-{s}", .{entry[1]}), &l, &r, 300, 150, entry[0]);
     }
 }
 

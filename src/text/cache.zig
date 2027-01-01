@@ -215,7 +215,7 @@ pub const GlyphCache = struct {
         /// `face`, numbered `face_id`, at `px_size` device pixels an em.
         pub fn of(face_id: face_mod.FaceId, face: *const face_mod.Face, px_size: f32) Sized {
             const some = px_size > 0 and px_size <= 4096;
-            return .{ .id = face_id, .face = face, .size = if (some) @intFromFloat(@round(px_size * 16)) else 0, .variation = face.variationKey() };
+            return .{ .id = face_id, .face = face, .size = if (some) @trunc(@round(px_size * 16)) else 0, .variation = face.variationKey() };
         }
 
         /// What stands for glyph `id`, `quarter` quarters of a pixel right of a whole one. Never 0. Another
@@ -386,10 +386,10 @@ pub const GlyphCache = struct {
         // Said so that a NaN is refused too.
         const most: f32 = @floatFromInt(c.max_side);
         if (!(w_f <= most and h_f <= most and @abs(lead_f) < 16384 and @abs(above_f) < 16384)) return error.Refused;
-        const lead: i32 = @intFromFloat(lead_f);
-        const above: i32 = @intFromFloat(above_f);
-        const box_w: usize = @intFromFloat(w_f);
-        const box_h: usize = @intFromFloat(h_f);
+        const lead: i32 = @trunc(lead_f);
+        const above: i32 = @trunc(above_f);
+        const box_w: usize = @trunc(w_f);
+        const box_h: usize = @trunc(h_f);
         // Counted finely: nearly every letter of a font whose weight can be changed is made of parts that lie over
         // each other. A big one is drawn some rows at a time, so that it needs no more memory for it.
         const cells = @max(fine_cells, (box_w + 2) * box_h);

@@ -299,7 +299,7 @@ pub const Maker = struct {
         const outer = e.rect.snap(scale);
         const s: draw.canvas.Shape = .init(outer, scale.px(e.radius), e.exponent);
         // How far a corner reaches, and where two of them meet in a small window.
-        const reach: i32 = @intFromFloat(@min(@ceil(s.r) + 1, shape_mod.far));
+        const reach: i32 = @trunc(@min(@ceil(s.r) + 1, shape_mod.far));
         const x0 = @min(reach, @divFloor(window.x1, 2));
         const x1 = @max(window.x1 - reach, x0);
         const y0 = @min(reach, @divFloor(window.y1, 2));
@@ -322,7 +322,7 @@ pub const Maker = struct {
         const color = e.outline orelse return;
         const line_: draw.list.Box = .{ .rect = e.rect, .style = .{ .radius = e.radius, .exponent = e.exponent, .border = .{ .width = 1, .color = color } } };
         // Only where it is: the card needn't try every pixel of the window.
-        const thin: i32 = @as(i32, @intFromFloat(@ceil(scale.line(1)))) + 1;
+        const thin: i32 = @as(i32, @trunc(@ceil(scale.line(1)))) + 1;
         const left = @min(thin, x0);
         const right = @max(window.x1 - thin, x1);
         for ([4]draw.DeviceRect{
@@ -368,7 +368,7 @@ pub const Maker = struct {
         };
         // One that moves reaches into the next pixel. What lies under its middle doesn't show at its edges.
         const reach = if (b.moving) outer.grow(1) else outer;
-        const middle = outer.grow(-@as(i32, @intFromFloat(@ceil(@min(@max(s.r, width), shape_mod.far)))) - 2);
+        const middle = outer.grow(-@as(i32, @trunc(@ceil(@min(@max(s.r, width), shape_mod.far)))) - 2);
         var room: Grounds.Split = undefined;
         for (m.grounds.split(all.meet(reach), middle, &room)) |piece| {
             const part_ = piece.area.meet(seen);
@@ -409,7 +409,7 @@ pub const Maker = struct {
         };
         // A large box has nothing of it under its middle: four strips around that, not a pixel of it for the card to try.
         // One that moves lies up to a pixel further in.
-        const middle = outer.grow(-@as(i32, @intFromFloat(@ceil(own.r))) - 2).meet(seen);
+        const middle = outer.grow(-@as(i32, @trunc(@ceil(own.r))) - 2).meet(seen);
         if (middle.isEmpty() or middle.area() < 64 * 64) return m.put(one);
         for ([4]draw.DeviceRect{
             .{ .x0 = seen.x0, .y0 = seen.y0, .x1 = seen.x1, .y1 = middle.y0 },
@@ -427,7 +427,7 @@ pub const Maker = struct {
     fn fine(v: f32) Trouble!i16 {
         const at = v * draw.canvas.Cast.fine;
         if (@abs(at) > std.math.maxInt(i16)) return error.TooBig;
-        return @intFromFloat(at);
+        return @trunc(at);
     }
 
     fn put(m: *Maker, s: Shape) Trouble!void {
@@ -497,7 +497,7 @@ pub const Maker = struct {
             y += @floatFromInt(which.top);
             if (!(@abs(x) <= shape_mod.far and @abs(y) <= std.math.maxInt(i16))) return error.TooBig;
             try m.kept.ensureUnusedCapacity(m.gpa, 1);
-            m.kept.appendAssumeCapacity(.{ .x = @intFromFloat(x), .y = @intFromFloat(y), .what = .{ .mark = @intCast(which.mark), .picture = p.emoji } });
+            m.kept.appendAssumeCapacity(.{ .x = @trunc(x), .y = @trunc(y), .what = .{ .mark = @intCast(which.mark), .picture = p.emoji } });
         }
         const made = m.kept.items[start..];
         try m.runs.put(m.gpa, key, .{ .start = @intCast(start), .len = @intCast(made.len), .seen = m.frame });
@@ -581,7 +581,7 @@ pub const Maker = struct {
         std.debug.assert(m.fits(pixels.len));
         if (m.free.items.len == 0 and m.next >= Limits.marks) return error.Full;
         var known = what;
-        known.mark = m.free.getLastOrNull() orelse m.next;
+        known.mark = m.free.last() orelse m.next;
         try m.numbers.put(m.gpa, key, known);
         if (m.free.pop() == null) m.next += 1;
         m.bytes.appendSliceAssumeCapacity(pixels);

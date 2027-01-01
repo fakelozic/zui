@@ -188,14 +188,14 @@ pub const Bases = struct {
     /// From the environment, the spec's order. Copies into `arena`. Repeats are dropped.
     pub fn fromEnv(arena: std.mem.Allocator, home: ?[]const u8, data_home: ?[]const u8, data_dirs: ?[]const u8) error{OutOfMemory}!Bases {
         var list: std.ArrayList([]const u8) = .empty;
-        if (home) |h| if (h.len > 0) try addUnique(arena, &list, try std.fs.path.join(arena, &.{ h, ".icons" }));
+        if (home) |h| if (h.len > 0) try addUnique(arena, &list, try std.Io.Dir.path.join(arena, &.{ h, ".icons" }));
         if (data_home) |d| {
-            if (d.len > 0) try addUnique(arena, &list, try std.fs.path.join(arena, &.{ d, "icons" }));
+            if (d.len > 0) try addUnique(arena, &list, try std.Io.Dir.path.join(arena, &.{ d, "icons" }));
         } else if (home) |h| {
-            if (h.len > 0) try addUnique(arena, &list, try std.fs.path.join(arena, &.{ h, ".local/share/icons" }));
+            if (h.len > 0) try addUnique(arena, &list, try std.Io.Dir.path.join(arena, &.{ h, ".local/share/icons" }));
         }
         var dirs = std.mem.splitScalar(u8, if (data_dirs) |d| (if (d.len > 0) d else usual) else usual, ':');
-        while (dirs.next()) |d| if (d.len > 0 and d[0] == '/') try addUnique(arena, &list, try std.fs.path.join(arena, &.{ d, "icons" }));
+        while (dirs.next()) |d| if (d.len > 0 and d[0] == '/') try addUnique(arena, &list, try std.Io.Dir.path.join(arena, &.{ d, "icons" }));
         const pix = try arena.alloc([]const u8, 1);
         pix[0] = "/usr/share/pixmaps";
         return .{ .dirs = list.items, .pixmaps = pix };
@@ -705,7 +705,7 @@ pub const Fixture = struct {
         var cwd: [4096]u8 = undefined;
         const here = try std.Io.Dir.cwd().realPath(std.testing.io, &cwd);
         var buf: [64]u8 = undefined;
-        const leaf = try std.fmt.bufPrint(&buf, "{s}-{d}", .{ tag, linux.getpid() });
+        const leaf = try std.mem.print(&buf, "{s}-{d}", .{ tag, linux.getpid() });
         const root = try sys.Path.join(&.{ cwd[0..here], ".zig-cache/tmp", leaf });
         std.Io.Dir.cwd().deleteTree(std.testing.io, root.slice()) catch {};
         try sys.makePath(root.slice(), 0o700);

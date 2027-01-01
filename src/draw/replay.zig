@@ -96,10 +96,10 @@ pub fn covers(cmd: *const list_mod.Command, area: DeviceRect, scale: geom.Scale)
             if (width == 0 and radius == 0 and !b.moving) return true;
             if (!(width < 1 << 20 and radius < 1 << 20)) return false;
             // One that moves lies up to a pixel further in than its whole pixels.
-            const inner = outer.grow(-(@as(i32, @intFromFloat(@ceil(@max(width, 0)))) + @as(i32, if (b.moving) 2 else 0)));
+            const inner = outer.grow(-(@as(i32, @trunc(@ceil(@max(width, 0)))) + @as(i32, if (b.moving) 2 else 0)));
             if (!inner.holds(area)) return false;
             // The corners are squares as large as the radius: `area` keeps clear of them by its rows or by its columns.
-            const corner = @as(i32, @intFromFloat(@ceil(@max(radius, 0)))) + 1;
+            const corner = @as(i32, @trunc(@ceil(@max(radius, 0)))) + 1;
             return (area.y0 >= inner.y0 +| corner and area.y1 <= inner.y1 -| corner) or (area.x0 >= inner.x0 +| corner and area.x1 <= inner.x1 -| corner);
         },
         .gradient => |g| {
@@ -223,10 +223,10 @@ fn paintSplit(c: *Canvas, l: *const List, area: DeviceRect, opts: Options, helpe
         cache.shadows.draws += 1;
     }
     defer if (c.cache) |cache| cache.busy.unlock();
-    const rows = std.math.divCeil(u32, area.height(), @intCast(parts)) catch unreachable;
+    const rows = @divCeil(area.height(), @as(u32, @intCast(parts)));
     const lands = if (l.commands.items.len <= shared_places.len) placesOf(l, c, &shared_places) else null;
     var strips: Strips = .{ .c = c, .l = l, .area = area, .opts = opts, .lands = lands, .rows = rows };
-    helpers.each(helpers.ctx, std.math.divCeil(u32, area.height(), rows) catch unreachable, &strips, Strips.work);
+    helpers.each(helpers.ctx, @divCeil(area.height(), rows), &strips, Strips.work);
     const whole = !strips.missed.load(.monotonic);
     if (c.cache) |cache| {
         cache.addCorners(&strips.corners);

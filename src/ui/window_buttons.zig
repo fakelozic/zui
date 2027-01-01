@@ -264,7 +264,7 @@ test "on the side and in the order that was chosen" {
 
 test "a list and a canvas show the same, at every scale, and nothing lies outside" {
     for ([_]draw_mod.Scale{ .one, .{ .per120 = 150 }, .whole(2), .whole(3) }) |scale| for (std.enums.values(Button)) |which| for ([_]bool{ false, true }) |maximized| {
-        const size: usize = @intFromFloat(@ceil(scale.device(36)));
+        const size: usize = @trunc(@ceil(scale.device(36)));
         var pixels: [2][108 * 108]u32 = @splat(@splat(0xff202020));
         const r: Rect = .{ .x = 4, .y = 5, .w = 28, .h = 26 };
         const style: Style = .{ .ink = .white, .lit = .white, .plate = .hex(0x808080), .maximized = maximized, .over = 0.5 };

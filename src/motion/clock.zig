@@ -35,7 +35,7 @@ pub const Clock = struct {
         const gone = now - c.since;
         if (c.rate == 1) return c.base +| gone; // exact, however long it has run
         const local = @floor(@as(f64, @floatFromInt(gone)) * c.rate);
-        return c.base +| (if (local >= 0x1p64) std.math.maxInt(u64) else @as(u64, @intFromFloat(local)));
+        return c.base +| (if (local >= 0x1p64) std.math.maxInt(u64) else @as(u64, @trunc(local)));
     }
 
     /// Runs on from where it stands. Nothing if it already runs.
@@ -72,7 +72,7 @@ pub const Clock = struct {
         if (due <= c.base) return .{ .at = c.since };
         if (c.rate == 1) return .{ .at = c.since +| (due - c.base) };
         const real = @ceil(@as(f64, @floatFromInt(due - c.base)) / c.rate);
-        var t = c.since +| (if (real >= 0x1p64) std.math.maxInt(u64) else @as(u64, @intFromFloat(real)));
+        var t = c.since +| (if (real >= 0x1p64) std.math.maxInt(u64) else @as(u64, @trunc(real)));
         // The division can round to just before it: step over that, by what an f64 can tell apart.
         while (c.at(t) < due and t < std.math.maxInt(u64)) t +|= @max(1, (t - c.since) >> 50);
         return .{ .at = t };

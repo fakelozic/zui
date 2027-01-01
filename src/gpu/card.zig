@@ -139,7 +139,7 @@ pub const Card = struct {
         if (path) |p| return os.sys.open(p, how, 0) catch null;
         var name_buf: [32]u8 = undefined;
         for (128..192) |i| {
-            const at = std.fmt.bufPrintSentinel(&name_buf, "/dev/dri/renderD{d}", .{i}, 0) catch unreachable;
+            const at = std.mem.printSentinel(&name_buf, "/dev/dri/renderD{d}", .{i}, 0) catch unreachable;
             return os.sys.open(at, how, 0) catch continue;
         }
         return null;

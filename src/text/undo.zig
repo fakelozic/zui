@@ -525,7 +525,7 @@ fn random(seed: u64, ops: usize, limit: usize, stray: bool) !void {
     const rnd = prng.random();
     var arena: std.heap.ArenaAllocator = .init(gpa);
     defer arena.deinit();
-    var states: std.AutoArrayHashMapUnmanaged(Id, []const u8) = .empty;
+    var states: std.array_hash_map.Auto(Id, []const u8) = .empty;
     try states.put(arena.allocator(), .begin, "");
     var x: Text = .{};
     defer x.deinit();

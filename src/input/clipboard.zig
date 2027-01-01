@@ -429,7 +429,7 @@ pub const Clipboard = struct {
 
     fn markOf(number: u64) [mark_start.len + 16]u8 {
         var mark: [mark_start.len + 16]u8 = undefined;
-        _ = std.fmt.bufPrint(&mark, "{s}{x:0>16}", .{ mark_start, number }) catch unreachable;
+        _ = std.mem.print(&mark, "{s}{x:0>16}", .{ mark_start, number }) catch unreachable;
         return mark;
     }
 

@@ -136,7 +136,7 @@ test "Inter names itself as fontconfig does" {
     for ([_][]const u8{ inter_medium, @embedFile("inter_bold"), @embedFile("inter_variable") }) |data| {
         const got = family(data, &buf).?;
         try testing.expect(std.mem.startsWith(u8, got, "Inter"));
-        try testing.expect(std.mem.indexOf(u8, got, "Medium") == null);
+        try testing.expect(std.mem.find(u8, got, "Medium") == null);
     }
 }
 

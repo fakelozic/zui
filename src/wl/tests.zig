@@ -191,7 +191,7 @@ test "events are decoded by opcode, strings without their NUL" {
     try expectEqualStrings("wl_output", event.global.interface);
     try expectEqual(@as(u32, 4), event.global.version);
     var text: [64]u8 = undefined;
-    try expectEqualStrings("wl_registry#2.global(7, \"wl_output\", 4)", try std.fmt.bufPrint(&text, "{f}", .{message}));
+    try expectEqualStrings("wl_registry#2.global(7, \"wl_output\", 4)", try std.mem.print(&text, "{f}", .{message}));
     // Decoding as the wrong interface is refused rather than read as garbage.
     try std.testing.expectError(error.BadMessage, message.decode(p.wl_output));
     // The buffer is empty and the fd is not a socket: the read fails, so the connection is closed.
@@ -605,7 +605,7 @@ test "open finds the compositor from the environment" {
     defer tmp.cleanup();
     // A relative runtime dir keeps the socket path short and out of /run/user.
     var dir_buf: [64]u8 = undefined;
-    const dir = try std.fmt.bufPrint(&dir_buf, ".zig-cache/tmp/{s}", .{tmp.sub_path});
+    const dir = try std.mem.print(&dir_buf, ".zig-cache/tmp/{s}", .{tmp.sub_path});
     const listener: sys.fd_t = @intCast(try sys.check(linux.socket(linux.AF.UNIX, linux.SOCK.STREAM | linux.SOCK.CLOEXEC, 0)));
     defer sys.close(listener);
     const addr = try sys.unixAddress(dir, "wl-test");
@@ -620,13 +620,13 @@ test "open finds the compositor from the environment" {
     const pair = try sys.socketPair();
     defer sys.close(pair[1]);
     var fd_text: [32:0]u8 = undefined;
-    const socket_var = try std.fmt.bufPrintSentinel(&fd_text, "WAYLAND_SOCKET={d}", .{pair[0]}, 0);
+    const socket_var = try std.mem.printSentinel(&fd_text, "WAYLAND_SOCKET={d}", .{pair[0]}, 0);
     var inherited = try Conn.open(environ(&.{socket_var.ptr}));
     try expectEqual(pair[0], inherited.fd);
     inherited.deinit();
 
     var runtime_buf: [96:0]u8 = undefined;
-    const runtime = try std.fmt.bufPrintSentinel(&runtime_buf, "XDG_RUNTIME_DIR={s}", .{dir}, 0);
+    const runtime = try std.mem.printSentinel(&runtime_buf, "XDG_RUNTIME_DIR={s}", .{dir}, 0);
     var by_name = try Conn.open(environ(&.{ runtime.ptr, "WAYLAND_DISPLAY=wl-test" }));
     by_name.deinit();
 

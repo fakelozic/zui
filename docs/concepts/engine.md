@@ -91,7 +91,7 @@ all others.
 `tools/measure/halves.py` counts the processor's instructions for one picture, and says in which half they were spent:
 
 ```sh
-zig build measure-bin -Doptimize=ReleaseSafe -Dmeasure-detail=false -p /somewhere
+zig build measure-bin -Doptimize=safe -Dmeasure-detail=false -p /somewhere
 python3 tools/measure/halves.py /somewhere/bin/zui-measure --cases click,partial,scroll --top 10
 ```
 

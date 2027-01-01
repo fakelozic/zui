@@ -161,7 +161,7 @@ both axes (`./zig-out/bin/typography`):
 
 ### What it costs
 
-`zig build bench-typography -Doptimize=ReleaseSafe` measures it with no window. On a Core
+`zig build bench-typography -Doptimize=safe` measures it with no window. On a Core
 i5-12400F, one thread, 2026-12-22 (medians):
 
 | | Static Inter Medium | Inter Variable, between weights |

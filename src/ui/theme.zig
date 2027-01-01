@@ -502,7 +502,7 @@ test "each fault of a theme is found and named" {
     var buf: [80]u8 = undefined;
     for ([_]Theme{ orange, orange.stronger() }) |t| {
         const f = t.faults();
-        try std.testing.expectEqualStrings("primary_label: #ffffff on #ff8000 is 2.52, needs 4.5", try std.fmt.bufPrint(&buf, "{f}", .{f.slice()[0]}));
+        try std.testing.expectEqualStrings("primary_label: #ffffff on #ff8000 is 2.52, needs 4.5", try std.mem.print(&buf, "{f}", .{f.slice()[0]}));
     }
     // Dark letters on it do; and the way from one state to the next counts, not only its ends.
     orange.primary = .{ .fill = .hex(0xff8000), .hover = .hex(0xff9020), .pressed = .hex(0xf07000), .text = .hex(0x1b1e24) };

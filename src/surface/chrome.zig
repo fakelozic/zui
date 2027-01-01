@@ -203,7 +203,7 @@ pub const Chrome = struct {
         // The regions are worked out pixel by pixel `rim` logical rows and columns in from each corner:
         // the curve reaches `radius` in, and one more takes a device pixel that straddles it. Past
         // that every device pixel is drawn whole.
-        const rim = @as(i64, @intFromFloat(@ceil(c.radius))) + 1;
+        const rim = @as(i64, @trunc(@ceil(c.radius))) + 1;
         // In a window smaller than two of them both sides look at the row or column in the middle.
         const rows = @min(rim, @divFloor(h + 1, 2));
         const cols = @min(rim, @divFloor(w + 1, 2));
@@ -232,12 +232,12 @@ pub const Chrome = struct {
     }
 
     fn edgesAt(c: *const Chrome, scale: draw.Scale) draw.Edges {
-        return .{ .corner = c.reach(scale), .line = if (c.outline == null) 0 else @intFromFloat(@ceil(scale.line(1))) };
+        return .{ .corner = c.reach(scale), .line = if (c.outline == null) 0 else @trunc(@ceil(scale.line(1))) };
     }
 
     /// How far a corner's curve stays within both sides, in device pixels.
     fn reach(c: *const Chrome, scale: draw.Scale) i32 {
-        return @intFromFloat(@ceil(scale.px(c.radius)) + 1);
+        return @trunc(@ceil(scale.px(c.radius)) + 1);
     }
 
     /// After the app has painted: clears what lies outside the corners, smooths the curve, and draws
@@ -357,22 +357,18 @@ fn whole(shape: *const Shape, xs: [2]i64, ys: [2]i64) bool {
 /// The device pixels whose centres lie in logical [`a`, `b`) at `per` 120ths, as [first, end):
 /// pixel i's centre is at (2i + 1) × 60 / `per` logical.
 fn centred(a: i64, b: i64, per: i64) [2]i64 {
-    return .{ divCeil(a * per - 60, 120), divCeil(b * per - 60, 120) };
+    return .{ @divCeil(a * per - 60, 120), @divCeil(b * per - 60, 120) };
 }
 
 /// The device pixels that logical [`a`, `b`) overlaps at all, as [first, end).
 fn touched(a: i64, b: i64, per: i64) [2]i64 {
-    return .{ @divFloor(a * per, 120), divCeil(b * per, 120) };
+    return .{ @divFloor(a * per, 120), @divCeil(b * per, 120) };
 }
 
 /// `span` cut to the buffer's [0, `len`).
 fn within(span: [2]i64, len: u32) [2]i64 {
     const end: i64 = len;
     return .{ std.math.clamp(span[0], 0, end), std.math.clamp(span[1], 0, end) };
-}
-
-fn divCeil(a: i64, b: i64) i64 {
-    return -@divFloor(-a, b);
 }
 
 /// A region's rectangles as `wl_region` takes them: x, y, width, height.
@@ -399,13 +395,13 @@ const CornerTable = struct {
         if (@floor(2 * shape.cx) != 2 * shape.cx or @floor(2 * shape.cy) != 2 * shape.cy) return null;
         if (@floor(shape.cx - shape.hw) != shape.cx - shape.hw or @floor(shape.cy - shape.hh) != shape.cy - shape.hh) return null;
         if (t.shape) |s| if (std.meta.eql(s, shape.*) and t.reach == reach) return t;
-        const x0: i32 = @intFromFloat(shape.cx - shape.hw);
-        const y0: i32 = @intFromFloat(shape.cy - shape.hh);
+        const x0: i32 = @trunc(shape.cx - shape.hw);
+        const y0: i32 = @trunc(shape.cy - shape.hh);
         for (0..@intCast(reach)) |j| for (0..@intCast(reach)) |i| {
             const x = x0 + @as(i32, @intCast(i));
             const y = y0 + @as(i32, @intCast(j));
             const cover = coverAt(shape, x, y);
-            t.k[j * size + i] = if (cover >= 1) keep else if (cover <= 0) 0 else @intFromFloat(@round(cover * 256));
+            t.k[j * size + i] = if (cover >= 1) keep else if (cover <= 0) 0 else @trunc(@round(cover * 256));
         };
         t.shape = shape.*;
         t.reach = reach;
@@ -415,10 +411,10 @@ const CornerTable = struct {
     /// The factor for pixel (`x`, `y`), or null when its mirror lies outside the table.
     fn at(t: *const CornerTable, x: i32, y: i32) ?u16 {
         const s = t.shape.?;
-        const x0: i32 = @intFromFloat(s.cx - s.hw);
-        const y0: i32 = @intFromFloat(s.cy - s.hh);
-        const mx: i32 = @intFromFloat(2 * s.cx);
-        const my: i32 = @intFromFloat(2 * s.cy);
+        const x0: i32 = @trunc(s.cx - s.hw);
+        const y0: i32 = @trunc(s.cy - s.hh);
+        const mx: i32 = @trunc(2 * s.cx);
+        const my: i32 = @trunc(2 * s.cy);
         // Pixel x mirrors to 2cx - 1 - x.
         const fx = if (@as(f32, @floatFromInt(x)) + 0.5 < s.cx) x else mx - 1 - x;
         const fy = if (@as(f32, @floatFromInt(y)) + 0.5 < s.cy) y else my - 1 - y;
@@ -459,7 +455,7 @@ fn scaleBy(px: u32, k: u32) u32 {
 
 fn fade(px: u32, cover: f32) u32 {
     if (cover <= 0) return 0;
-    const k: u32 = @intFromFloat(@round(cover * 256));
+    const k: u32 = @trunc(@round(cover * 256));
     const rb = ((px & 0x00ff00ff) * k >> 8) & 0x00ff00ff;
     const ag = ((px >> 8 & 0x00ff00ff) * k) & 0xff00ff00;
     return rb | ag;

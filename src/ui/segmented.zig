@@ -408,7 +408,7 @@ fn paint(ui: *Ui, rect: draw.Rect, sg: *const flex_mod.Segmented) error{OutOfMem
     // rest the track's, cut along its edge: one colour for a whole word reads on neither side of it.
     const chosen: ?flex_mod.Segment = if (pill) |p| for (segs) |seg| {
         if (seg.picked) break seg;
-    } else segs[@intFromFloat(@round(p))] else null;
+    } else segs[@trunc(@round(p))] else null;
     const fill = if (chosen) |c| (if (c.enabled) button_mod.shade(t.primary, c.shown).fill else t.primary.fill.fade(t.disabled_fill)) else draw.Color.transparent;
     // Letters can only be hidden by what can't be seen through.
     const hides = fill.a >= 1;
@@ -509,7 +509,7 @@ fn paintTabs(ui: *Ui, rect: draw.Rect, sg: *const flex_mod.Segmented, segs: []co
         _ = try text.render.addMeasured(&ui.list, ui.fonts, style, at.x + (at.w - w) / 2, body.y + (body.h - line_h) / 2, ink, ui.region.bytesOf(seg.label), seg.label_w, flex_mod.Region.most(seg.label_w, at.w));
     }
     if (pill) |p| {
-        const from: usize = @intFromFloat(@floor(p));
+        const from: usize = @trunc(@floor(p));
         const a = underTab(t, rect, segs, from);
         const b = underTab(t, rect, segs, @min(from + 1, segs.len - 1));
         const way = p - @floor(p);
@@ -517,7 +517,7 @@ fn paintTabs(ui: *Ui, rect: draw.Rect, sg: *const flex_mod.Segmented, segs: []co
         const right = a[1] + (b[1] - a[1]) * way;
         const thick = s.line(tab_line) / f;
         const accent = if (t.chosen_edge.isClear()) t.primary.fill else t.chosen_edge;
-        const live = sg.enabled and segs[@intFromFloat(@round(p))].enabled;
+        const live = sg.enabled and segs[@trunc(@round(p))].enabled;
         try ui.list.box(.{ .x = left, .y = foot - thick, .w = right - left, .h = thick }, .{ .radius = thick / 2, .exponent = draw.circle_exponent, .fill = accent.fade(if (live) 1 else t.disabled_fill) }, null);
     }
     for (segs, 0..) |seg, i| if (seg.ring) {

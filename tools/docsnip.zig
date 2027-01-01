@@ -271,7 +271,7 @@ const FileReader = struct {
     fn read(context: *anyopaque, gpa: std.mem.Allocator, path: []const u8) ?[]u8 {
         const self: *FileReader = @ptrCast(@alignCast(context));
         // Only paths inside the root.
-        if (std.fs.path.isAbsolute(path)) return null;
+        if (std.Io.Dir.path.isAbsolute(path)) return null;
         // A `..` component leaves the root; `a..b.zig` is an ordinary name.
         var parts = std.mem.splitScalar(u8, path, '/');
         while (parts.next()) |part| if (std.mem.eql(u8, part, "..")) return null;
@@ -322,7 +322,7 @@ pub fn main(init: std.process.Init) !void {
         defer walker.deinit();
         while (try walker.next(io)) |entry| {
             if (entry.kind != .file or !std.mem.endsWith(u8, entry.path, ".md")) continue;
-            try files.append(arena, try std.fs.path.join(arena, &.{ arg, entry.path }));
+            try files.append(arena, try std.Io.Dir.path.join(arena, &.{ arg, entry.path }));
         }
     }
     std.mem.sort([]const u8, files.items, {}, struct {
@@ -506,7 +506,7 @@ test "a marker shown inside another code block is left alone" {
     defer r.deinit(std.testing.allocator);
     try std.testing.expectEqual(@as(usize, 0), r.problems.len);
     try std.testing.expectEqual(@as(usize, 1), r.changed);
-    try std.testing.expect(std.mem.startsWith(u8, r.text, md[0 .. std.mem.indexOf(u8, md, "````\n\n").? + 6]));
+    try std.testing.expect(std.mem.startsWith(u8, r.text, md[0 .. std.mem.find(u8, md, "````\n\n").? + 6]));
     try std.testing.expect(std.mem.endsWith(u8, r.text, "```zig\nconst x = 1;\n\n_ = x;\n```\n"));
 }
 

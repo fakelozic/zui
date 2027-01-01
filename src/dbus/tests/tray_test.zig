@@ -130,7 +130,7 @@ test "the item takes its name, follows the watcher and registers; offline when i
     try start(&c);
     defer fake.stop(&c);
     var name_buf: [64]u8 = undefined;
-    const expected = try std.fmt.bufPrint(&name_buf, "org.kde.StatusNotifierItem-{d}-1", .{std.os.linux.getpid()});
+    const expected = try std.mem.print(&name_buf, "org.kde.StatusNotifierItem-{d}-1", .{std.os.linux.getpid()});
     try testing.expectEqualStrings(expected, app.tray.busName());
     try testing.expect(!app.tray.online());
 
@@ -913,11 +913,11 @@ test "introspection lists both objects' interfaces" {
     const got = (try ask(&c, tray.item_path, bus.introspectable_interface, "Introspect", "", .{})).?;
     var r = got.body();
     const xml = try r.string();
-    try testing.expect(std.mem.indexOf(u8, xml, "<interface name=\"org.kde.StatusNotifierItem\">") != null);
-    try testing.expect(std.mem.indexOf(u8, xml, "<property name=\"ToolTip\" type=\"(sa(iiay)ss)\" access=\"read\"/>") != null);
+    try testing.expect(std.mem.find(u8, xml, "<interface name=\"org.kde.StatusNotifierItem\">") != null);
+    try testing.expect(std.mem.find(u8, xml, "<property name=\"ToolTip\" type=\"(sa(iiay)ss)\" access=\"read\"/>") != null);
     const m = (try ask(&c, tray.menu_path, bus.introspectable_interface, "Introspect", "", .{})).?;
     r = m.body();
-    try testing.expect(std.mem.indexOf(u8, try r.string(), "<method name=\"GetLayout\">") != null);
+    try testing.expect(std.mem.find(u8, try r.string(), "<method name=\"GetLayout\">") != null);
 }
 
 // ---- fuzzing: anything any program on the bus can send ----

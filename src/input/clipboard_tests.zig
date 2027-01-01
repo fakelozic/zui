@@ -283,7 +283,7 @@ test "files: every form, and KDE's mark says whether they were cut" {
     for ([_]bool{ true, false }) |cut| {
         try b.clip.copy(.{ .files = "cut\nfile:///a", .uris = "file:///a\r\n", .text = "/a", .cut = cut }, 1);
         try b.pump();
-        try testing.expect(std.mem.indexOf(u8, b.h.comp.sourceMimes(), "application/x-kde-cutselection\n") != null);
+        try testing.expect(std.mem.find(u8, b.h.comp.sourceMimes(), "application/x-kde-cutselection\n") != null);
         const fd = try b.reader("application/x-kde-cutselection", null);
         defer sys.close(fd);
         const got = try readAll(fd);

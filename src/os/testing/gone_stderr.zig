@@ -16,7 +16,7 @@ pub fn main(init: std.process.Init.Minimal) u8 {
     _ = args.next();
     const parent = args.next() orelse return 10;
     var folder_buf: [4096]u8 = undefined;
-    const folder = std.fmt.bufPrintSentinel(&folder_buf, "{s}/logs", .{parent}, 0) catch return 10;
+    const folder = std.mem.printSentinel(&folder_buf, "{s}/logs", .{parent}, 0) catch return 10;
     // Zig's own start code ignores SIGPIPE; an app that starts from C, or resets it, has the default.
     const default: linux.Sigaction = .{ .handler = .{ .handler = linux.SIG.DFL }, .mask = linux.sigemptyset(), .flags = 0 };
     _ = linux.sigaction(.PIPE, &default, null);

@@ -183,7 +183,7 @@ pub const BoxStyle = struct {
             a = std.math.clamp(line, 0, 1);
             if (b.border.over) a += fill * (1 - a);
         }
-        return @intFromFloat(@round(a * 3));
+        return @trunc(@round(a * 3));
     }
 };
 
@@ -457,9 +457,9 @@ pub const Ink = struct {
             // Mixing light instead of numbers bends the coverage `a` by about a(1 - a)(ink - ground)/(ink + ground).
             // The ink over its ground is at least as far from 0 as from the ground, so no bend passes `whole`.
             const lit = @as(f32, @floatFromInt(c +| color_mod.mul255(dark_ground, keep)));
-            up.* = @intFromFloat(@floor(color_mod.unit(tone.light) * whole / (lit + dark_ground)));
+            up.* = @trunc(@floor(color_mod.unit(tone.light) * whole / (lit + dark_ground)));
             const unlit = @as(f32, @floatFromInt(c +| color_mod.mul255(light_ground, keep)));
-            down.* = @intFromFloat(@floor(color_mod.unit(tone.dark) * whole / @max(unlit + light_ground, 255)));
+            down.* = @trunc(@floor(color_mod.unit(tone.dark) * whole / @max(unlit + light_ground, 255)));
         }
         return ink;
     }
@@ -784,7 +784,7 @@ pub const Canvas = struct {
         var paints: Paints = .{ .fill = .init(fill, c.tone), .edge = .init(if (bw > 0) inks.at(@intCast(area.y0)) else Premul.zero, c.tone) };
         var below = paints.edge.color;
         // Between the corners a row is its border and its fill, and all of them are alike.
-        const border: i32 = @intFromFloat(bw);
+        const border: i32 = @trunc(bw);
         const even = @trunc(bw) == bw and 2 * bw + 1 <= 2 * s.hw;
         const straight = @min(0, s.r - 0.5 - bw);
         // Only the rows of the top half that are, or mirror, a row of the area.
@@ -847,7 +847,7 @@ pub const Canvas = struct {
                     const outer_r = s.r + diagonal;
                     const reach = s.hw - s.r + @sqrt(@max(outer_r * outer_r - qy * qy, 0));
                     const est = @ceil(s.cx - reach - 0.5);
-                    x = if (est <= @as(f32, @floatFromInt(left))) left else if (est >= @as(f32, @floatFromInt(xm))) xm else @intFromFloat(est);
+                    x = if (est <= @as(f32, @floatFromInt(left))) left else if (est >= @as(f32, @floatFromInt(xm))) xm else @trunc(est);
                     while (x > left and s.distance(@as(f32, @floatFromInt(x - 1)) + 0.5, py) < diagonal) x -= 1;
                 }
                 while (x < xm) : (x += 1) {
@@ -1529,7 +1529,7 @@ const Columns = struct {
     fn prepare(c: *Columns, p: Pixels, x0: usize, x1: usize) void {
         for (x0..x1, 0..) |x, i| {
             const fx = Pixels.place(p.across(x), p.img.width, p.dest.width());
-            c.first[i] = @intFromFloat(fx);
+            c.first[i] = @trunc(fx);
             c.second[i] = @min(c.first[i] + 1, p.img.width - 1);
             c.share[i] = fx - @as(f32, @floatFromInt(c.first[i]));
         }
@@ -1547,7 +1547,7 @@ const Columns = struct {
     /// same operations in the same order on `at_once` pixels at a time.
     fn row(c: *const Columns, p: Pixels, y: usize, from: usize, out: []u32) void {
         const fy = Pixels.place(p.down(y), p.img.height, p.dest.height());
-        const y0: usize = @intFromFloat(fy);
+        const y0: usize = @trunc(fy);
         const y1 = @min(y0 + 1, p.img.height - 1);
         const wy = fy - @as(f32, @floatFromInt(y0));
         const above = p.img.pixels[y0 * p.stride ..][0..p.img.width];
@@ -1564,7 +1564,7 @@ const Columns = struct {
             const bottom = channels(below, first) * (one - share) + channels(below, second) * share;
             const sum = top * (one - down) + bottom * down;
             const kept = @round(@min(@max(sum, @as(Channels, @splat(0))), @as(Channels, @splat(255))));
-            out[i..][0..at_once].* = @as(@Vector(at_once, u32), @bitCast(@as(@Vector(at_once * 4, u8), @intFromFloat(kept))));
+            out[i..][0..at_once].* = @as(@Vector(at_once, u32), @bitCast(@as(@Vector(at_once * 4, u8), @trunc(kept))));
         }
         for (out[i..], from + i..) |*o, at| {
             o.* = blend4(above[c.first[at]], above[c.second[at]], below[c.first[at]], below[c.second[at]], c.share[at], wy);
@@ -1595,7 +1595,7 @@ const Means = struct {
             if (of < n) {
                 const place = Pixels.place(i, of, n);
                 const part = place - @floor(place);
-                return .{ .from = @intFromFloat(place), .between = 0, .first = 1 - part, .last = part };
+                return .{ .from = @trunc(place), .between = 0, .first = 1 - part, .last = part };
             }
             const start = @as(u64, i) * of;
             const end = start + of;
@@ -1624,7 +1624,7 @@ const Means = struct {
         for (0..down.between) |i| m.add(p, down.from + 1 + i, 1, from, sums[0..out.len]);
         if (down.last > 0) m.add(p, down.from + 1 + down.between, down.last, from, sums[0..out.len]);
         for (out, sums[0..out.len]) |*o, sum| {
-            const mean: @Vector(4, u8) = @intFromFloat(@round(@min(sum * @as(Sum, @splat(m.each)), @as(Sum, @splat(255)))));
+            const mean: @Vector(4, u8) = @trunc(@round(@min(sum * @as(Sum, @splat(m.each)), @as(Sum, @splat(255)))));
             o.* = @bitCast(mean);
         }
     }
@@ -1788,7 +1788,7 @@ fn bytesOf(v: Floats) PerPixel {
     const zero: Floats = @splat(0);
     const kept = @select(f32, v > zero, @min(v, @as(Floats, @splat(1))), zero);
     @setRuntimeSafety(false); // 0 to 255, by the line above
-    return @intFromFloat(@round(kept * @as(Floats, @splat(255))));
+    return @trunc(@round(kept * @as(Floats, @splat(255))));
 }
 
 /// `color.byte` of each value. Whether any isn't 0.
@@ -1856,8 +1856,8 @@ inline fn maskStep(comptime n: comptime_int, comptime solid: bool, comptime form
 /// version the compiler makes 32-bit products as soon as the result is shifted: six times the work.
 const Products = struct {
     /// How many numbers of 16 bits an instruction takes, 0 when it is left to the compiler.
-    const wide = if (builtin.zig_backend != .stage2_llvm or builtin.cpu.arch != .x86_64) 0 else if (builtin.cpu.has(.x86, .avx2)) 16 else 8;
-    const rounds = wide == 16 or (wide == 8 and builtin.cpu.has(.x86, .ssse3));
+    const wide = if (builtin.zig_backend != .stage2_llvm or builtin.target.cpu.arch != .x86_64) 0 else if (builtin.target.cpu.has(.x86, .avx2)) 16 else 8;
+    const rounds = wide == 16 or (wide == 8 and builtin.target.cpu.has(.x86, .ssse3));
 
     extern fn @"llvm.x86.avx2.pmulh.w"(@Vector(16, i16), @Vector(16, i16)) @Vector(16, i16);
     extern fn @"llvm.x86.avx2.pmul.hr.sw"(@Vector(16, i16), @Vector(16, i16)) @Vector(16, i16);
@@ -2214,7 +2214,7 @@ inline fn power(comptime T: type, x: T, e: f32) T {
     const log = @as(T, @floatFromInt(k)) + every(T, 2.8853900817779268) * t * (every(T, 1) + t2 * (every(T, 1.0 / 3.0) + t2 * (every(T, 1.0 / 5.0) + t2 * (every(T, 1.0 / 7.0) + t2 * every(T, 1.0 / 9.0)))));
     const y = @min(@max(log * every(T, e), every(T, -126)), every(T, 127));
     // To the nearest whole number. `@round` calls a function for each lane on processors before SSE 4.1.
-    const whole = @as(Bits, @intFromFloat(y + every(T, 128.5))) - all(128);
+    const whole = @as(Bits, @trunc(y + every(T, 128.5))) - all(128);
     const f = (y - @as(T, @floatFromInt(whole))) * every(T, 0.6931471805599453);
     const part = every(T, 1) + f * (every(T, 1) + f * (every(T, 1.0 / 2.0) + f * (every(T, 1.0 / 6.0) + f * (every(T, 1.0 / 24.0) + f * (every(T, 1.0 / 120.0) + f * every(T, 1.0 / 720.0))))));
     return part * @as(T, @bitCast((whole + all(127)) << by));
@@ -2236,7 +2236,7 @@ inline fn fifthRoot(comptime T: type, v: T) T {
     const Bits = if (T == f32) i32 else @Vector(@typeInfo(T).vector.len, i32);
     const offset: Bits = if (T == f32) 851972573 else @splat(851972573);
     const bits: Bits = @bitCast(x);
-    const guess: Bits = @intFromFloat(@as(T, @floatFromInt(bits)) * every(T, 0.2));
+    const guess: Bits = @trunc(@as(T, @floatFromInt(bits)) * every(T, 0.2));
     var y: T = @bitCast(guess + offset);
     inline for (0..2) |_| {
         const y5 = (y * y) * (y * y) * y;
@@ -2436,7 +2436,7 @@ pub const Shape = struct {
         if (!(reach > 0)) return .{ area.x1, area.x1 };
         const from = std.math.clamp(@ceil(s.cx - reach - 0.5), first, last);
         const to = std.math.clamp(@floor(s.cx + reach - 0.5) + 1, from, last);
-        return if (from < to) .{ @intFromFloat(from), @intFromFloat(to) } else .{ area.x1, area.x1 };
+        return if (from < to) .{ @trunc(from), @trunc(to) } else .{ area.x1, area.x1 };
     }
 
     /// The pixels of the row whose centre is at `py` that lie whole inside the edge drawn `inset` device
@@ -2455,7 +2455,7 @@ pub const Shape = struct {
             if (!(reach > 0)) return none;
             const lo = std.math.clamp(@ceil(s.cx - reach - 0.5), first, last);
             const hi = std.math.clamp(@floor(s.cx + reach - 0.5) + 1, lo, last);
-            return .{ @intFromFloat(lo), @intFromFloat(hi) };
+            return .{ @trunc(lo), @trunc(hi) };
         }
         // Rows through the corners. A circle is nothing but corners: before 2026-12-14 every
         // pixel of one worked out its own distance (a calculator's 35 round keys took 6 of its
@@ -2479,8 +2479,8 @@ pub const Shape = struct {
         const v = qy / left_in;
         const u = if (s.e == 2) @sqrt(@max(1 - v * v, 0)) else rootE(f32, @max(1 - powE(f32, v, s.e), 0), s.e);
         const reach = s.hw - s.r + left_in * u;
-        var lo: usize = @intFromFloat(std.math.clamp(@ceil(s.cx - reach - 0.5), first, last));
-        var hi: usize = @intFromFloat(std.math.clamp(@floor(s.cx + reach - 0.5) + 1, @as(f32, @floatFromInt(lo)), last));
+        var lo: usize = @trunc(std.math.clamp(@ceil(s.cx - reach - 0.5), first, last));
+        var hi: usize = @trunc(std.math.clamp(@floor(s.cx + reach - 0.5) + 1, @as(f32, @floatFromInt(lo)), last));
         // The curve there is exact for circles and within a pixel or two otherwise: step in
         // from a failed end in growing strides, then out again while the next pixel passes.
         var stride: usize = 1;
@@ -2516,14 +2516,14 @@ pub const Shape = struct {
         const outer = s.r + s.cornerDepth();
         const wide = s.hw - s.r + @sqrt(@max(outer * outer - qy * qy, 0));
         const from = std.math.clamp(@floor(s.cx - wide - 0.5), first, last);
-        out.from = @intFromFloat(from);
-        out.to = @intFromFloat(std.math.clamp(@ceil(s.cx + wide - 0.5) + 1, from, last));
+        out.from = @trunc(from);
+        out.to = @trunc(std.math.clamp(@ceil(s.cx + wide - 0.5) + 1, from, last));
         const inner = s.r - inset - s.cornerDepth();
         if (!(inner > qy)) return out;
         const reach = s.hw - s.r + @sqrt(inner * inner - qy * qy);
         const lo = std.math.clamp(@ceil(s.cx - reach - 0.5), first, last);
         const hi = std.math.clamp(@floor(s.cx + reach - 0.5) + 1, lo, last);
-        if (lo < hi) out.whole = .{ @intFromFloat(lo), @intFromFloat(hi) };
+        if (lo < hi) out.whole = .{ @trunc(lo), @trunc(hi) };
         return out;
     }
 
@@ -2560,8 +2560,8 @@ pub const Shape = struct {
         const last: f32 = @floatFromInt(x_end);
         // The estimates sit left and right of the centre, so the uncovered pixel found next to
         // each end lies on its own side.
-        var lo: usize = @intFromFloat(std.math.clamp(@ceil(s.cx - reach - 0.5), first, last));
-        var hi: usize = @intFromFloat(std.math.clamp(@floor(s.cx + reach - 0.5) + 1, first, last));
+        var lo: usize = @trunc(std.math.clamp(@ceil(s.cx - reach - 0.5), first, last));
+        var hi: usize = @trunc(std.math.clamp(@floor(s.cx + reach - 0.5) + 1, first, last));
         while (lo > x0 and s.covers(lo - 1, py)) lo -= 1;
         while (hi < x_end and s.covers(hi, py)) hi += 1;
         // Then in past any uncovered pixels, each checked.
@@ -2589,8 +2589,8 @@ pub const Shape = struct {
         if (!(reach >= 0)) return none;
         const first: f32 = @floatFromInt(x0);
         const last: f32 = @floatFromInt(x_end);
-        var lo: usize = @intFromFloat(std.math.clamp(@ceil(s.cx - reach - 0.5), first, last));
-        var hi: usize = @intFromFloat(std.math.clamp(@floor(s.cx + reach - 0.5) + 1, first, last));
+        var lo: usize = @trunc(std.math.clamp(@ceil(s.cx - reach - 0.5), first, last));
+        var hi: usize = @trunc(std.math.clamp(@floor(s.cx + reach - 0.5) + 1, first, last));
         // The estimate is within a pixel of the true ends; a few checked steps settle it.
         for (0..3) |_| {
             if (lo > x0 and s.straightAt(lo - 1)) lo -= 1;
@@ -2818,7 +2818,7 @@ const Corners = struct {
         if (!(s.r >= 1 and s.r <= side) or @trunc(border) != border or border > 1024 or
             @max(outer.width(), outer.height()) > 1 << 17 or
             @min(outer.x0, outer.y0) < -far or @max(outer.x1, outer.y1) > far) return null;
-        return .{ .radius = @intFromFloat(s.r * 64), .border = @intFromFloat(border), .exponent = @bitCast(s.e) };
+        return .{ .radius = @trunc(s.r * 64), .border = @trunc(border), .exponent = @bitCast(s.e) };
     }
 
     fn find(cache: *const Corners, key: Key) ?usize {
@@ -2853,7 +2853,7 @@ const Corners = struct {
         const border: f32 = @floatFromInt(key.border);
         const s: Shape = .{ .hw = r, .hh = r, .cx = r, .cy = r, .r = r, .e = @bitCast(key.exponent) };
         const deep = border + s.cornerDepth();
-        corner.n = @intFromFloat(@ceil(r - 0.5));
+        corner.n = @trunc(@ceil(r - 0.5));
         for (corner.rows[0..corner.n], 0..) |*row, y| {
             const py = @as(f32, @floatFromInt(y)) + 0.5;
             const solid_ok = s.solidRow(r - py, deep);
@@ -2931,8 +2931,8 @@ const ShadowTiles = struct {
             const start = @max(a - inner_a, b - inner_b) + 2;
             const end = @min(a + inner_a, b + inner_b) - 2;
             const limit: f32 = @floatFromInt(n);
-            const left: usize = @intFromFloat(std.math.clamp(@ceil(start), 0, limit));
-            const right: usize = @intFromFloat(std.math.clamp(@floor(end), 0, limit));
+            const left: usize = @trunc(std.math.clamp(@ceil(start), 0, limit));
+            const right: usize = @trunc(std.math.clamp(@floor(end), 0, limit));
             if (left >= right) return .{ .first = n, .last = n, .stride = n };
             return .{ .first = left, .last = right, .stride = n - (right - left) + 1 };
         }
@@ -3190,7 +3190,7 @@ const Ramp = struct {
         var ch: [4]u8 = undefined;
         for (&ch, p.from, p.slope) |*out, from, slope| {
             const v = (from + slope * row_.start + row_.bias[x % step]) + (slope * row_.per) * px;
-            out.* = @intFromFloat(@max(0, @min(255, v)));
+            out.* = @trunc(@max(0, @min(255, v)));
         }
         return .{ .r = ch[0], .g = ch[1], .b = ch[2], .a = ch[3] };
     }
@@ -3207,7 +3207,7 @@ const Ramp = struct {
             for (r.parts[0..part]) |*p| bound = @max(bound, p.end);
             break :blk (bound - row_.at(x)) / row_.per - 1;
         } else room;
-        return @as(usize, @intFromFloat(std.math.clamp(@floor(far), 0, room))) / step;
+        return @as(usize, @trunc(std.math.clamp(@floor(far), 0, room))) / step;
     }
 
     /// Whole steps inside one part, over what `dst` holds.
@@ -3247,7 +3247,7 @@ const Ramp = struct {
         const px = @as(F, @splat(@floatFromInt(x))) + comptime @as(F, std.simd.iota(f32, step)) + @as(F, @splat(0.5));
         var word: W = @splat(0);
         inline for (.{ 16, 8, 0, 24 }, base, slope) |shift, b, s| {
-            const v: @Vector(step, i32) = @intFromFloat(@max(zero, @min(most, b + s * px)));
+            const v: @Vector(step, i32) = @trunc(@max(zero, @min(most, b + s * px)));
             word |= @as(W, @bitCast(v)) << @splat(shift);
         }
         return word;
@@ -3277,8 +3277,8 @@ fn premulF(c: Color) [4]f32 {
 }
 
 fn bilinear(px: []const u32, stride: usize, w: u32, h: u32, fx: f32, fy: f32) Premul {
-    const x0: usize = @intFromFloat(fx);
-    const y0: usize = @intFromFloat(fy);
+    const x0: usize = @trunc(fx);
+    const y0: usize = @trunc(fy);
     const x1 = @min(x0 + 1, w - 1);
     const y1 = @min(y0 + 1, h - 1);
     const wx = fx - @as(f32, @floatFromInt(x0));
@@ -3297,7 +3297,7 @@ fn blend4(a: u32, b: u32, cc: u32, d: u32, wx: f32, wy: f32) u32 {
         }.ch;
         const top = ch(a) * (1 - wx) + ch(b) * wx;
         const bottom = ch(cc) * (1 - wx) + ch(d) * wx;
-        out |= @as(u32, @intFromFloat(@round(std.math.clamp(top * (1 - wy) + bottom * wy, 0, 255)))) << shift;
+        out |= @as(u32, @trunc(@round(std.math.clamp(top * (1 - wy) + bottom * wy, 0, 255)))) << shift;
     }
     return out;
 }
@@ -3420,7 +3420,7 @@ const Grid = struct {
         if (i < g.n and g.from[i] - at < 0.25) return;
         if (i > 0 and at - g.from[i - 1] < 0.25) return;
         if (g.n == most) return;
-        std.mem.copyBackwards(f32, g.from[i + 1 .. g.n + 1], g.from[i..g.n]);
+        @memmove(g.from[i + 1 .. g.n + 1], g.from[i..g.n]);
         g.from[i] = at;
         g.n += 1;
     }
@@ -3821,7 +3821,7 @@ const StrokeTile = struct {
         const first = @ceil(lo - reach - 0.5 - at);
         const end = @floor(hi + reach - 0.5 - at) + 1;
         if (!(first < most_ and end > 0 and first < end)) return .{ 0, 0 };
-        return .{ @intFromFloat(@max(first, 0)), @intFromFloat(@min(end, most_)) };
+        return .{ @trunc(@max(first, 0)), @trunc(@min(end, most_)) };
     }
 
     /// Puts a segment where it is nearer than what is there.
@@ -5557,7 +5557,7 @@ fn meanPlain(img: Image, stride: usize, dest: DeviceRect, x: usize, y: usize) u3
         }
     }
     var out: [4]u8 = undefined;
-    for (&out, sums) |*o, s| o.* = @intFromFloat(@min(255, @round(s)));
+    for (&out, sums) |*o, s| o.* = @trunc(@min(255, @round(s)));
     return @bitCast(out);
 }
 
@@ -5733,7 +5733,7 @@ test "what drawing keeps is given back, and the same shadow and path are painted
         var c = Canvas.init(p, 300, 200, .xrgb8888, .one);
         c.shadowOf(box, .{ .radius = 9, .exponent = 5, .fill = .white }, shadow);
         try testing.expect(c.shadowCached(box, .{ .radius = 9, .exponent = 5, .fill = .white }, shadow));
-        try testing.expect(std.mem.indexOfNone(u8, std.mem.asBytes(&shared_cache.shadows.masks), &.{0}) != null);
+        try testing.expect(std.mem.findNone(u8, std.mem.asBytes(&shared_cache.shadows.masks), &.{0}) != null);
         if (i == 0) {
             giveBack();
             try testing.expect(!c.shadowCached(box, .{ .radius = 9, .exponent = 5, .fill = .white }, shadow));
@@ -5893,8 +5893,8 @@ test "a big symbol is drawn, sharp or not, whatever its size" {
         const side = size * 20 / 24;
         try testing.expectApproxEqAbs(side * side, @as(f32, @floatFromInt(sum)) / 255, side * 4);
         // In the right place: the first and last rows and columns.
-        const first: usize = @intFromFloat(@round(9.3 + size * 2 / 24));
-        const last: usize = @intFromFloat(@round(9.3 + size * 22 / 24));
+        const first: usize = @trunc(@round(9.3 + size * 2 / 24));
+        const last: usize = @trunc(@round(9.3 + size * 22 / 24));
         try testing.expect(pixels[300 * w + first + 1] == 0xffffffff and pixels[300 * w + last - 2] == 0xffffffff);
         try testing.expect(pixels[300 * w + first - 2] == 0 and pixels[300 * w + last + 1] == 0);
         // A part of it is the same.
@@ -5950,14 +5950,14 @@ test "a sharp symbol has nothing between full and clear on its straight lines, a
             // Along the middle of the left side, and up through the bar and the line below.
             var lines: [2]usize = @splat(0);
             const k = c.scale.factor() * size / 24;
-            const row: usize = @intFromFloat((at[1] * c.scale.factor()) + 10.5 * k);
-            const column: usize = @intFromFloat((at[0] * c.scale.factor()) + 15 * k);
+            const row: usize = @trunc((at[1] * c.scale.factor()) + 10.5 * k);
+            const column: usize = @trunc((at[0] * c.scale.factor()) + 15 * k);
             for (0..80) |i| for ([_]u32{ px[row * 80 + i], px[i * 80 + column] }, &lines) |p, *n| {
                 try testing.expect(p == 0 or p == 0xffffffff);
                 n.* += @intFromBool(p != 0);
             };
             // Three upright lines and three level ones, equally thick.
-            const thick: usize = @intFromFloat(wholeWidth(size / 24 * 1.75 * c.scale.factor()));
+            const thick: usize = @trunc(wholeWidth(size / 24 * 1.75 * c.scale.factor()));
             try testing.expectEqual([2]usize{ 3 * thick, 3 * thick }, lines);
             // A place that rounds to the same pixel gives the same picture.
             const near = @round(at[0] * c.scale.factor()) == @round(4 * c.scale.factor()) and @round(at[1] * c.scale.factor()) == @round(4 * c.scale.factor());
@@ -6084,8 +6084,8 @@ test "a path in several squares is the path in one, and any part of it the same"
     // No seam where two squares meet: along the ring's middle all is white.
     for (0..720) |i| {
         const a = @as(f32, @floatFromInt(i)) / 720 * 2 * std.math.pi;
-        const x: usize = @intFromFloat(3.4 + (12 + 8 * @cos(a)) * k);
-        const y: usize = @intFromFloat(5.7 + (12 + 8 * @sin(a)) * k);
+        const x: usize = @trunc(3.4 + (12 + 8 * @cos(a)) * k);
+        const y: usize = @trunc(5.7 + (12 + 8 * @sin(a)) * k);
         try testing.expectEqual(@as(u32, 0xffffffff), px[y * w + x]);
     }
     try testing.expectEqual(@as(u32, 0xff000000), px[625 * w + 625]);
@@ -6120,7 +6120,7 @@ test "a sharp circle's four sides are as clear as a square's, however finely it 
         c.tone = .plain;
         c.symbol(.{ .x = 6, .y = 6, .w = size, .h = size }, .{ 24, 24 }, points[0..n], &.{@intCast(n)}, .{ .stroke = .white, .stroke_width = 1, .closed = true, .sharp = 1 });
         // Through the middle both ways: two clear pixels each, and next to nothing beside them.
-        const middle: usize = @intFromFloat(6 + size / 2);
+        const middle: usize = @trunc(6 + size / 2);
         for (0..2) |way| {
             var clear: usize = 0;
             for (0..40) |i| {

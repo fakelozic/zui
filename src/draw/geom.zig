@@ -55,7 +55,7 @@ pub const Scale = struct {
 
     /// A logical coordinate moved onto the nearest device pixel edge: what is drawn there has a sharp side.
     pub fn onPixel(s: Scale, at: f32) f32 {
-        return s.fromDevice(@intFromFloat(@round(s.device(at))));
+        return s.fromDevice(@trunc(@round(s.device(at))));
     }
 
     /// A line or border width in whole device pixels: 0 stays 0, anything thicker is at least 1, so
@@ -167,7 +167,7 @@ pub const Rect = struct {
 pub fn toInt(v: f32) i32 {
     const limit: f32 = 1 << 28;
     if (!(v == v)) return 0;
-    return @intFromFloat(std.math.clamp(v, -limit, limit));
+    return @trunc(std.math.clamp(v, -limit, limit));
 }
 
 /// A rectangle of whole device pixels, end exclusive. The default is empty.

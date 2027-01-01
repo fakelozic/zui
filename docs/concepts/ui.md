@@ -348,7 +348,7 @@ one before committing it.
 
 ## Measuring frame pacing
 
-Run `zig build bench-counter -Doptimize=ReleaseSafe` on Linux with Mutter, Bubblewrap and
+Run `zig build bench-counter -Doptimize=safe` on Linux with Mutter, Bubblewrap and
 D-Bus installed. It starts a private headless Mutter with a 1280×800 virtual monitor at 144 Hz.
 The benchmark runs the counter's view and Wayland runner. It sends a synthetic click to the UI
 every ten frame callbacks, so the button animates between clicks without forcing a redraw.

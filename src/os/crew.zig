@@ -198,7 +198,7 @@ pub noinline fn releaseStack() void {
         _ = linux.madvise(@ptrFromInt(from), to - from, linux.MADV.DONTNEED);
         return;
     }
-    if (comptime !(builtin.link_libc and builtin.abi.isGnu())) return;
+    if (comptime !(builtin.link_libc and builtin.target.abi.isGnu())) return;
     var attr: std.c.pthread_attr_t = undefined;
     if (pthread_getattr_np(std.c.pthread_self(), &attr) != 0) return;
     defer _ = std.c.pthread_attr_destroy(&attr);

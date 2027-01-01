@@ -106,7 +106,7 @@ test "icons are sharp at each scale, in both themes" {
             defer s.icons.deinit();
             _ = try h.settle(view, &s);
             var buf: [64]u8 = undefined;
-            try h.expectGolden(try std.fmt.bufPrint(&buf, "{s}{s}", .{ name, how }));
+            try h.expectGolden(try std.mem.print(&buf, "{s}{s}", .{ name, how }));
         }
     }
 }

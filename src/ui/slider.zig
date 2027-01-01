@@ -74,12 +74,12 @@ pub const Options = struct {
 
 /// A value from 0 to 1 as "80%".
 pub fn percent(buf: []u8, value: f32) []const u8 {
-    return std.fmt.bufPrint(buf, "{d:.0}%", .{whole0(value * 100)}) catch "";
+    return std.mem.print(buf, "{d:.0}%", .{whole0(value * 100)}) catch "";
 }
 
 /// A value as a whole number: "12".
 pub fn whole(buf: []u8, value: f32) []const u8 {
-    return std.fmt.bufPrint(buf, "{d:.0}", .{whole0(value)}) catch "";
+    return std.mem.print(buf, "{d:.0}", .{whole0(value)}) catch "";
 }
 
 /// Rounded, and never "-0".

@@ -379,13 +379,13 @@ const Line = struct {
     fn near(l: Line) usize {
         return switch (Places.of(l.ui, &l.f.plan)) {
             .letters => text.caret.near(l.ui.fonts, l.f.plan.style, l.f.text(), l.x()),
-            .dots => |step| nth(l.f.text(), @intFromFloat(@max(l.x() / step + 0.5, 0))),
+            .dots => |step| nth(l.f.text(), @trunc(@max(l.x() / step + 0.5, 0))),
         };
     }
     fn under(l: Line) usize {
         return switch (Places.of(l.ui, &l.f.plan)) {
             .letters => text.caret.under(l.ui.fonts, l.f.plan.style, l.f.text(), l.x()),
-            .dots => |step| nth(l.f.text(), @intFromFloat(@max(l.x() / step, 0))),
+            .dots => |step| nth(l.f.text(), @trunc(@max(l.x() / step, 0))),
         };
     }
 
@@ -504,9 +504,9 @@ fn paintAll(f: *TextField, ui: *Ui, area: types.Area) error{OutOfMemory}!void {
         // As even as the letters' places: on whole device pixels.
         const size = @max(scale.onPixel(p.style.size * 0.38), scale.fromDevice(2));
         const y = scale.onPixel(rect.y + (rect.h - size) / 2);
-        const n: usize = @intFromFloat(@round(all / step));
-        const first: usize = @intFromFloat(@max(f.painted / step - 1, 0));
-        for (first..@min(n, first + 2 + @as(usize, @intFromFloat(room / step + 1)))) |i| {
+        const n: usize = @trunc(@round(all / step));
+        const first: usize = @trunc(@max(f.painted / step - 1, 0));
+        for (first..@min(n, first + 2 + @as(usize, @trunc(room / step + 1)))) |i| {
             const at = scale.onPixel(start + step * @as(f32, @floatFromInt(i)) + (step - size) / 2);
             try list.box(.{ .x = at, .y = y, .w = size, .h = size }, .{ .radius = size / 2, .exponent = draw.circle_exponent, .fill = if (p.enabled) l.text else ui.theme.disabled_text }, null);
         }

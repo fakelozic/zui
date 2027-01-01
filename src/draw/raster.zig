@@ -95,7 +95,7 @@ pub const Raster = struct {
     /// The rows of pixels any edge has touched: from the first, up to but not the second.
     pub fn inked(r: *const Raster) [2]usize {
         const k: usize = if (r.fine) cells_a_side else 1;
-        return if (r.top < r.bottom) .{ r.top / k, std.math.divCeil(usize, r.bottom, k) catch unreachable } else .{ 0, 0 };
+        return if (r.top < r.bottom) .{ r.top / k, @divCeil(r.bottom, k) } else .{ 0, 0 };
     }
 
     fn map(r: *const Raster, x: f32, y: f32) [2]f32 {
@@ -193,7 +193,7 @@ pub const Raster = struct {
 
     fn segments(v: f32) usize {
         // A bound on the work per curve: a fuzzed font can't make one curve cost seconds.
-        return 1 + @as(usize, @intFromFloat(@floor(std.math.clamp(v, 0, 4096))));
+        return 1 + @as(usize, @trunc(@floor(std.math.clamp(v, 0, 4096))));
     }
 
     fn lerp(t: f32, a: [2]f32, b: [2]f32) [2]f32 {
@@ -216,8 +216,8 @@ pub const Raster = struct {
         const dir: f32, const p0, const p1 = if (a[1] < b[1]) .{ 1, a, b } else .{ -1, b, a };
         if (p1[1] <= 0) return;
         const k: usize = if (r.fine) cells_a_side else 1;
-        const y0: usize = @max(r.rows[0] * k, if (p0[1] < 0) 0 else @as(usize, @intFromFloat(p0[1])));
-        const y_end: usize = @min(r.rows[1] * k, @as(usize, @intFromFloat(@ceil(p1[1]))));
+        const y0: usize = @max(r.rows[0] * k, if (p0[1] < 0) 0 else @as(usize, @trunc(p0[1])));
+        const y_end: usize = @min(r.rows[1] * k, @as(usize, @trunc(@ceil(p1[1]))));
         if (y0 >= y_end) return;
         r.top = @min(r.top, y0);
         r.bottom = @max(r.bottom, y_end);
@@ -254,9 +254,9 @@ pub const Raster = struct {
             const x0 = @min(x, xnext);
             const x1 = @max(x, xnext);
             const x0floor = @floor(x0);
-            const x0i: Cell = @intFromFloat(x0floor);
+            const x0i: Cell = @trunc(x0floor);
             const x1ceil = @ceil(x1);
-            const x1i: Cell = @intFromFloat(x1ceil);
+            const x1i: Cell = @trunc(x1ceil);
             if (x1i <= x0i + 1) {
                 const xmf = 0.5 * (x + xnext) - x0floor;
                 row.add(x0i, d - d * xmf);

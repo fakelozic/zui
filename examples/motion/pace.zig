@@ -1,5 +1,5 @@
 //! The motion example in a real window, paced by a real compositor: `zig build bench-motion-live
-//! -Doptimize=ReleaseSafe` runs it on a private, invisible KWin, then on a private Mutter at 144 Hz
+//! -Doptimize=safe` runs it on a private, invisible KWin, then on a private Mutter at 144 Hz
 //! (bench.sh). The example's own view and zui's own runner; a click every 40 callbacks keeps it moving.
 //!
 //! It counts **frame callbacks**: how often the compositor says it is ready for the next frame, and how

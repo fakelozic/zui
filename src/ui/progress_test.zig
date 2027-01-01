@@ -27,10 +27,10 @@ const Bar = struct {
 /// How much of the bar has the accent, 0 to 1.
 fn filled(h: *Harness) f32 {
     const r = h.ui.find(.progress, "Copying").?.rect;
-    const y: usize = @intFromFloat(r.y + r.h / 2);
+    const y: usize = @trunc(r.y + r.h / 2);
     const accent = h.theme.chosen_edge.pixel() & 0xffffff;
     var n: f32 = 0;
-    for (@intFromFloat(r.x)..@intFromFloat(r.right())) |x| {
+    for (@trunc(r.x)..@trunc(r.right())) |x| {
         if (h.pixel(x, y) & 0xffffff == accent) n += 1;
     }
     return n / r.w;

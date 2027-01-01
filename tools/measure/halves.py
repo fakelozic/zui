@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """How much of the work is the engine's and how much the UI's, for what a person does: scrolling, clicking, writing.
 
-    zig build measure-bin -Doptimize=ReleaseSafe -Dmeasure-detail=false -p DIR
+    zig build measure-bin -Doptimize=safe -Dmeasure-detail=false -p DIR
     python3 tools/measure/halves.py DIR/bin/zui-measure [DIR2/bin/zui-measure] [--cases scroll,click] [--top 12]
 
 It counts instructions with `perf` and looks up, for one in some hundred thousand, in which file of zui it was. Nothing in zui is

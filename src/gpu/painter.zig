@@ -51,10 +51,10 @@ fn drivenBy(device: u64, name: []const u8) bool {
     const major = (device >> 8 & 0xfff) | (device >> 32 & ~@as(u64, 0xfff));
     const minor = (device & 0xff) | (device >> 12 & ~@as(u64, 0xff));
     var buf: [96]u8 = undefined;
-    const link = std.fmt.bufPrintSentinel(&buf, "/sys/dev/char/{d}:{d}/device/driver", .{ major, minor }, 0) catch return true;
+    const link = std.mem.printSentinel(&buf, "/sys/dev/char/{d}:{d}/device/driver", .{ major, minor }, 0) catch return true;
     var to: [256]u8 = undefined;
     const len = sys.check(linux.readlink(link, &to, to.len)) catch return true;
-    return std.mem.eql(u8, std.fs.path.basename(to[0..len]), name);
+    return std.mem.eql(u8, std.Io.Dir.path.basename(to[0..len]), name);
 }
 
 const calls = callsNamed("accept4 recvfrom sendmsg getsockopt setsockopt memfd_create ftruncate fcntl close ppoll clock_gettime " ++
@@ -82,7 +82,7 @@ inline fn callsNamed(comptime names: []const u8) []const linux.SYS {
 /// Paints for every app that connects, on one thread.
 pub fn Painter(comptime Hand: type) type {
     // Here, where it reads what other programs write: a program's own mode says nothing about this module's.
-    if (!builtin.is_test and !builtin.mode.runtimeSafety()) @compileError("build the painter with -Doptimize=ReleaseSafe: it reads what other programs write");
+    if (!builtin.is_test and !builtin.mode.runtimeSafety()) @compileError("build the painter with -Doptimize=safe: it reads what other programs write");
     return struct {
         gpa: std.mem.Allocator,
         hand: *Hand,

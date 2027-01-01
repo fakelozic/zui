@@ -36,9 +36,9 @@ fn files(ui: *z.Ui, s: *State) !void {
         if (i % 2 == 0) try l.box(.{ .x = area.x, .y = y, .w = area.w, .h = row_high }, .{ .fill = .hexAlpha(0xffffff, 0.04), .radius = 5 }, null);
         try l.box(.{ .x = area.x + 8, .y = y + 5, .w = 16, .h = 16 }, .{ .fill = .hex(0x458fff), .radius = 4 }, null);
         var buf: [64]u8 = undefined;
-        const name = std.fmt.bufPrint(&buf, "Holiday picture {d}.png", .{i * 7919 % 10007}) catch unreachable;
+        const name = std.mem.print(&buf, "Holiday picture {d}.png", .{i * 7919 % 10007}) catch unreachable;
         _ = try z.text.addText(l, ui.fonts, .{ .face = 0, .size = 13 }, area.x + 34, y + 18, .white, name, area.w / 2);
-        const much = std.fmt.bufPrint(&buf, "{d}.{d} MB", .{ i * 31 % 90, i % 10 }) catch unreachable;
+        const much = std.mem.print(&buf, "{d}.{d} MB", .{ i * 31 % 90, i % 10 }) catch unreachable;
         _ = try z.text.addText(l, ui.fonts, .{ .face = 0, .size = 13 }, area.x + area.w * 0.72, y + 18, .hex(0x9aa4b2), much, area.w / 4);
     }
     try l.popClip();

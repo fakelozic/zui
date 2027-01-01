@@ -395,7 +395,7 @@ const Area = struct {
     fn edit(a: Area, k: event.KeyEvent) bool {
         const f = a.f;
         if (!k.down or k.mods.alt or k.mods.super) return false;
-        const page: isize = @intFromFloat(@max(@floor((a.rect.h - a.f.plan.over) / a.f.plan.row) - 1, 1));
+        const page: isize = @trunc(@max(@floor((a.rect.h - a.f.plan.over) / a.f.plan.row) - 1, 1));
         switch (k.key) {
             .up, .down, .page_up, .page_down => a.rowsOn(switch (k.key) {
                 .up => -1,
@@ -588,7 +588,7 @@ fn paintAll(f: *TextArea, ui: *Ui, area: types.Area) error{OutOfMemory}!void {
             try list.element(area.key ^ rows_domain);
             if (hint.len > 0) _ = try text.addText(list, ui.fonts, p.style, a.left(), above, if (p.enabled) l.hint else ui.theme.disabled_text, hint, @max(rect.w - 2 * p.pad, 0));
         }
-        const first: usize = @intFromFloat(@max((inside.y - above) / p.row, 0));
+        const first: usize = @trunc(@max((inside.y - above) / p.row, 0));
         for (first..count) |i| {
             const top = above + @as(f32, @floatFromInt(i)) * p.row;
             if (top >= inside.bottom()) break;

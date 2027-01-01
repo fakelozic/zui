@@ -57,7 +57,7 @@ fn read(h: *Harness, labels: []const []const u8, settled: bool) !void {
             first = x;
         }
         last = x;
-        try testing.expect(x - first <= @as(usize, @intFromFloat(@ceil(h.scale.factor()))) + 1);
+        try testing.expect(x - first <= @as(usize, @trunc(@ceil(h.scale.factor()))) + 1);
     };
     try testing.expect(pixels > 50 and strips <= @as(usize, if (settled) 0 else 2));
 }
@@ -157,7 +157,7 @@ test "a switch's knob is seen in every frame of a slide, turned round on its way
         const whole = (try h.toggle("Focus follows the mouse")).rect;
         const sw: [2]f32 = .{ whole.right() - theme.switch_size[0] / 2, whole.y + whole.h / 2 };
         const px = h.scale.factor();
-        const y: usize = @intFromFloat(sw[1] * px);
+        const y: usize = @trunc(sw[1] * px);
         // On, off again halfway, on again near where the colours change, then to rest; the pointer comes and goes.
         for (0..60) |n| {
             switch (n) {
@@ -174,8 +174,8 @@ test "a switch's knob is seen in every frame of a slide, turned round on its way
             var most: f32 = 0;
             for ([_]f32{ sw[0] - 19, sw[0] + 19 }) |end| {
                 var run: f32 = 0;
-                for (row[@intFromFloat((sw[0] - 20) * px)..@intFromFloat((sw[0] + 20) * px)]) |c| {
-                    run = if (ratio(c, row[@intFromFloat(end * px)]) >= 3) run + 1 else 0;
+                for (row[@trunc((sw[0] - 20) * px)..@trunc((sw[0] + 20) * px)]) |c| {
+                    run = if (ratio(c, row[@trunc(end * px)]) >= 3) run + 1 else 0;
                     most = @max(most, run);
                 }
             }
@@ -198,11 +198,11 @@ test "the picked choice stands out from its track without its colour" {
             if (step == 2) h.press(c[0], c[1]);
             _ = try h.settle(Settings.view, &s);
             const px = scale.factor();
-            const row = h.pixels[@as(usize, @intFromFloat(c[1] * px)) * h.width ..][0..h.width];
-            const track = row[@intFromFloat((at.rect.x + 1.5) * px)];
+            const row = h.pixels[@as(usize, @trunc(c[1] * px)) * h.width ..][0..h.width];
+            const track = row[@trunc((at.rect.x + 1.5) * px)];
             try testing.expectEqual(theme.track.fill.pixel(), track);
             var least: f32 = 1;
-            for (row[@intFromFloat(at.rect.x * px)..][0..@intFromFloat(6 * px)]) |p| least = @max(least, ratio(p, track));
+            for (row[@trunc(at.rect.x * px)..][0..@trunc(6 * px)]) |p| least = @max(least, ratio(p, track));
             try testing.expect(least >= 3);
         }
     };
@@ -247,15 +247,15 @@ fn ringed(h: *Harness, rect: draw.Rect, straight: f32) [2]f32 {
         const long = if (across) rect.w else rect.h;
         // The middle: past the corners.
         const part: f32 = if (across) 0.4 else straight;
-        const from: i32 = @intFromFloat(((if (across) rect.x else rect.y) + long * (1 - part) / 2) * px);
-        const count: i32 = @intFromFloat(long * part * px);
+        const from: i32 = @trunc(((if (across) rect.x else rect.y) + long * (1 - part) / 2) * px);
+        const count: i32 = @trunc(long * part * px);
         var has: f32 = 0;
         var n: i32 = 0;
         while (n < count) : (n += 1) {
             const edge: f32 = if (in[0] + in[1] > 0) (if (across) rect.y else rect.x) * px - 5 * px else (if (across) rect.bottom() else rect.right()) * px + 5 * px;
-            var at: i32 = @intFromFloat(edge);
+            var at: i32 = @trunc(edge);
             var seen = false;
-            for (0..@intFromFloat(12 * px)) |_| {
+            for (0..@trunc(12 * px)) |_| {
                 defer at += in[0] + in[1];
                 const x = if (across) from + n else at;
                 const y = if (across) at else from + n;
@@ -292,7 +292,7 @@ test "the focus ring is seen on all four sides, however little room there is, an
             else => "OK",
         }).?.rect;
         s.clip = clip;
-        try h.resize(.{ @intFromFloat(@ceil(s.rect.right() + pad)), @intFromFloat(@ceil(s.rect.bottom() + pad)) });
+        try h.resize(.{ @trunc(@ceil(s.rect.right() + pad)), @trunc(@ceil(s.rect.bottom() + pad)) });
         _ = try h.settle(One.view, &s);
         try testing.expectEqual(@as(f32, 0), ringed(&h, s.rect, 0.5)[1]);
         // A click gives it the focus without a ring, which shows once a key is pressed.

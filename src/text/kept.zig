@@ -114,7 +114,7 @@ pub const Kept = struct {
             put(&w, "{s}\n", .{line});
         }
         const rest = w.buffered();
-        _ = std.fmt.bufPrint(out[0..start], mark ++ " {x:0>16}", .{Hash.hash(3, rest)}) catch return;
+        _ = std.mem.print(out[0..start], mark ++ " {x:0>16}", .{Hash.hash(3, rest)}) catch return;
         sys.makePath(file.parent().?, 0o700) catch return;
         os.private_file.replaceQuick(file.slice(), out[0 .. start + rest.len]) catch {};
     }
@@ -175,7 +175,7 @@ pub const Long = struct {
         var w: std.Io.Writer = .fixed(out[start..]);
         w.print(" {x} {x}\n{s}", .{ l.stamp, l.now, text }) catch return;
         const rest = w.buffered();
-        _ = std.fmt.bufPrint(out[0..start], long_mark ++ " {x:0>16}", .{Hash.hash(3, rest)}) catch return;
+        _ = std.mem.print(out[0..start], long_mark ++ " {x:0>16}", .{Hash.hash(3, rest)}) catch return;
         sys.makePath(l.file.parent().?, 0o700) catch return;
         os.private_file.replaceQuick(l.file.slice(), out[0 .. start + rest.len]) catch {};
     }
@@ -237,12 +237,12 @@ const Home = struct {
 
     fn init(h: *Home, name: []const u8) !void {
         h.* = .{ .dir = try os.private_file.testing_dir.make(name) };
-        h.block[0] = (try std.fmt.bufPrintSentinel(&h.vars[0], "HOME={s}", .{h.dir.slice()}, 0)).ptr;
+        h.block[0] = (try std.mem.printSentinel(&h.vars[0], "HOME={s}", .{h.dir.slice()}, 0)).ptr;
         try h.lang("C");
     }
 
     fn lang(h: *Home, l: []const u8) !void {
-        h.block[1] = (try std.fmt.bufPrintSentinel(&h.vars[1], "LANG={s}", .{l}, 0)).ptr;
+        h.block[1] = (try std.mem.printSentinel(&h.vars[1], "LANG={s}", .{l}, 0)).ptr;
     }
 
     fn path(h: *const Home, rest: []const u8) sys.Path {
@@ -313,7 +313,7 @@ test "answers go when a font, a setting or a day has come, and when the file is 
     // Settings of the person's own, named by the environment.
     const own = home.path("own.conf");
     var said: [4200]u8 = undefined;
-    const named = [_:null]?[*:0]const u8{ home.block[0], home.block[1], try std.fmt.bufPrintSentinel(&said, "FONTCONFIG_FILE={s}", .{own.slice()}, 0) };
+    const named = [_:null]?[*:0]const u8{ home.block[0], home.block[1], try std.mem.printSentinel(&said, "FONTCONFIG_FILE={s}", .{own.slice()}, 0) };
     const own_env: sys.Environ = .{ .block = &named };
     k.open(own_env, 1000);
     k.add(&.{keep});

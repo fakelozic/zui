@@ -98,7 +98,7 @@ if (link.room()) |room| switch (try maker.make(room, &list, &words, .{ .size = s
 
 ## The painter's side
 
-`zig build painter -Doptimize=ReleaseSafe` builds `zui-painter`. It won't compile without safety checks. systemd holds its door and starts
+`zig build painter -Doptimize=safe` builds `zui-painter`. It won't compile without safety checks. systemd holds its door and starts
 it when the first app connects:
 
 ```ini

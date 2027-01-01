@@ -139,7 +139,7 @@ pub fn started() bool {
 
 /// A new run id: the start time in ms, in hex.
 pub fn newRun(buf: *[16]u8) []const u8 {
-    return std.fmt.bufPrint(buf, "{x}", .{sys.wallNs() / std.time.ns_per_ms}) catch unreachable;
+    return std.mem.print(buf, "{x}", .{sys.wallNs() / std.time.ns_per_ms}) catch unreachable;
 }
 
 /// A milestone, in the file and on stderr.
@@ -227,7 +227,7 @@ fn save(l: *Log, files: *const Files, level: record.Level, name: []const u8, det
     if (dropped > 0) {
         var what: [96]u8 = undefined;
         var out: std.Io.Writer = .fixed(&buf);
-        const text = std.fmt.bufPrint(&what, "event={s} lines={d}", .{ name[0..@min(name.len, 40)], dropped }) catch "";
+        const text = std.mem.print(&what, "event={s} lines={d}", .{ name[0..@min(name.len, 40)], dropped }) catch "";
         l.writer.line(&out, millis, .warn, "log.suppressed", text) catch {};
         if (append(files, day, out.buffered(), false)) |_| {} else |problem| broken(problem);
     }
@@ -264,7 +264,7 @@ fn append(files: *const Files, day: i64, line: []const u8, vital: bool) !bool {
 /// For the panic handler: logs the message. The default handler then prints and aborts.
 pub fn panicked(msg: []const u8, address: ?usize) void {
     var buf: [600]u8 = undefined;
-    const text = std.fmt.bufPrint(&buf, "at=0x{x} message={s}", .{ address orelse 0, msg[0..@min(msg.len, 500)] }) catch msg;
+    const text = std.mem.print(&buf, "at=0x{x} message={s}", .{ address orelse 0, msg[0..@min(msg.len, 500)] }) catch msg;
     write(.@"error", "process.panic", text, true);
     flush();
 }
@@ -405,7 +405,7 @@ const echo = struct {
         const clear = if (terminal) "\r\x1b[K" else "";
         const name = app_buf[0..app_len.load(.acquire)];
         const sep = if (name.len > 0) ": " else "";
-        const head = try std.fmt.bufPrint(out, "{s}{s}{s}", .{ clear, name, sep });
+        const head = try std.mem.print(out, "{s}{s}{s}", .{ clear, name, sep });
         // A file's name or a program's output may hold escape sequences, which a terminal would obey (the
         // second set of control characters too, U+0080 to U+009F), or a line break and a made-up line.
         for (head[clear.len..]) |*c| if (std.ascii.isControl(c.*)) {
@@ -515,8 +515,8 @@ test "lines land in today's file as JSON, with the home folder hidden" {
     const path = try sys.Path.join(&.{ folder.slice(), record.fileName(&name, "zuitest", day) });
     var buf: [1024]u8 = undefined;
     const text = try @import("private_file.zig").read(path.z(), &buf);
-    try std.testing.expect(std.mem.indexOf(u8, text, "\"event\":\"test.note\",\"process\":\"window\",\"run\":\"abc\"") != null);
-    try std.testing.expect(std.mem.indexOf(u8, text, "\"detail\":\"at ~/x\"") != null);
-    try std.testing.expect(std.mem.indexOf(u8, text, "\"detail\":\"3 things\"") != null);
-    try std.testing.expect(std.mem.indexOf(u8, text, "/home/someone") == null);
+    try std.testing.expect(std.mem.find(u8, text, "\"event\":\"test.note\",\"process\":\"window\",\"run\":\"abc\"") != null);
+    try std.testing.expect(std.mem.find(u8, text, "\"detail\":\"at ~/x\"") != null);
+    try std.testing.expect(std.mem.find(u8, text, "\"detail\":\"3 things\"") != null);
+    try std.testing.expect(std.mem.find(u8, text, "/home/someone") == null);
 }

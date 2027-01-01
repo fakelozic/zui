@@ -637,7 +637,7 @@ const Painter = struct {
                     }
                     k *= @as(Eight, @floatFromInt(v)) * @as(Eight, @splat(1.0 / 255.0));
                 }
-                const parts: @Vector(8, u32) = @intFromFloat(k * @as(Eight, @splat(255)) + @as(Eight, @splat(0.5)));
+                const parts: @Vector(8, u32) = @trunc(k * @as(Eight, @splat(255)) + @as(Eight, @splat(0.5)));
                 if (@reduce(.Or, parts) == 0) continue;
                 const from = how.eight(@as(f32, @floatFromInt(x + i)) + 0.5, @as(f32, @floatFromInt(y)) + 0.5);
                 if (n == 8) {
@@ -719,7 +719,7 @@ const Painter = struct {
                 .repeat => safe - @floor(safe),
                 .reflect => one - @abs(safe - @as(Eight, @splat(2)) * @floor(safe * @as(Eight, @splat(0.5))) - one),
             };
-            const index: [8]i32 = @as(@Vector(8, i32), @intFromFloat(u * @as(Eight, @splat(@floatFromInt(g.steps.len - 1))) + @as(Eight, @splat(0.5))));
+            const index: [8]i32 = @as(@Vector(8, i32), @trunc(u * @as(Eight, @splat(@floatFromInt(g.steps.len - 1))) + @as(Eight, @splat(0.5))));
             for (&out, index) |*o, i| o.* = g.steps[@intCast(i)];
             return out;
         }
@@ -753,7 +753,7 @@ const Painter = struct {
                 .repeat => t - @floor(t),
                 .reflect => 1 - @abs(@mod(t, 2) - 1),
             };
-            return g.steps[@intFromFloat(u * @as(f32, @floatFromInt(g.steps.len - 1)) + 0.5)];
+            return g.steps[@trunc(u * @as(f32, @floatFromInt(g.steps.len - 1)) + 0.5)];
         }
     };
 
@@ -887,8 +887,8 @@ const Painter = struct {
         }
 
         fn one(g: *const Picture, x: f32, y: f32) Px {
-            const u: usize = @intFromFloat(std.math.clamp(x, 0, @as(f32, @floatFromInt(g.pic.width - 1))));
-            const v: usize = @intFromFloat(std.math.clamp(y, 0, @as(f32, @floatFromInt(g.pic.height - 1))));
+            const u: usize = @trunc(std.math.clamp(x, 0, @as(f32, @floatFromInt(g.pic.width - 1))));
+            const v: usize = @trunc(std.math.clamp(y, 0, @as(f32, @floatFromInt(g.pic.height - 1))));
             const c = g.pic.rgba[(v * g.pic.width + u) * 4 ..][0..4];
             const a = @as(f32, @floatFromInt(c[3])) / 255;
             return .{ @as(f32, @floatFromInt(c[0])) * a / 255, @as(f32, @floatFromInt(c[1])) * a / 255, @as(f32, @floatFromInt(c[2])) * a / 255, a };
@@ -920,7 +920,7 @@ const Painter = struct {
         p.cover.clear(m);
         p.cover.fill(&p.outline);
         const to: [6]f32 = .{ narrow(back.a), narrow(back.b), narrow(back.c), narrow(back.d), narrow(back.e), narrow(back.f) };
-        const dense: u32 = @intFromFloat(std.math.clamp(@ceil(back.most()), 1, 16));
+        const dense: u32 = @trunc(std.math.clamp(@ceil(back.most()), 1, 16));
         try p.work.spend(@as(u64, p.w) * p.h * dense * dense / 4);
         var brush: Brush = .{ .p = p, .s = &s, .how = if (s.only_shape) .{ .plain = .{ .color = 0xffffffff } } else .{ .picture = .{ .to = to, .pic = &pic, .opacity = opacity, .n = dense } } };
         try p.runs(.any, &brush);
@@ -1012,7 +1012,7 @@ const Painter = struct {
     }
 
     fn edge(v: f32, most: u32) u32 {
-        return @intFromFloat(std.math.clamp(@round(v), 0, @as(f32, @floatFromInt(most))));
+        return @trunc(std.math.clamp(@round(v), 0, @as(f32, @floatFromInt(most))));
     }
 
     /// Does to `sheet` what the filter `f` says.
@@ -1064,8 +1064,8 @@ const Painter = struct {
                 .feOffset => {
                     const o = m.at(.{ d.length(c, .dx, 1) orelse 0, d.length(c, .dy, 1) orelse 0 });
                     const zero = m.at(.{ 0, 0 });
-                    const dx: i64 = @intFromFloat(@round(o[0] - zero[0]));
-                    const dy: i64 = @intFromFloat(@round(o[1] - zero[1]));
+                    const dx: i64 = @trunc(@round(o[0] - zero[0]));
+                    const dy: i64 = @trunc(@round(o[1] - zero[1]));
                     for (out, 0..) |*v, at| {
                         const x = @as(i64, @intCast(at % w)) - dx;
                         const y = @as(i64, @intCast(at / w)) - dy;
@@ -1248,7 +1248,7 @@ fn blur(px: []Px, from: usize, step: usize, n: u32, sigma: f32, line: []Px) void
     if (sigma < 2) {
         // The real curve, for what is so small that the steps of the means would show.
         var k: [8]f32 = undefined;
-        const r: usize = @min(@as(usize, @intFromFloat(@ceil(3 * sigma))), k.len - 1);
+        const r: usize = @min(@as(usize, @trunc(@ceil(3 * sigma))), k.len - 1);
         var sum: f32 = 0;
         for (k[0 .. r + 1], 0..) |*v, i| {
             const x = @as(f32, @floatFromInt(i)) / sigma;
@@ -1263,7 +1263,7 @@ fn blur(px: []Px, from: usize, step: usize, n: u32, sigma: f32, line: []Px) void
         for (line[0..n], 0..) |v, i| px[from + i * step] = v;
         return;
     }
-    const d: i64 = @intFromFloat(@floor(@min(sigma, 4096) * 3 * @sqrt(2 * std.math.pi) / 4 + 0.5));
+    const d: i64 = @trunc(@floor(@min(sigma, 4096) * 3 * @sqrt(2 * std.math.pi) / 4 + 0.5));
     // For an even width two lean to one side and the third is one wider, as SVG says.
     const spans: [3][2]i64 = if (@mod(d, 2) == 1) .{ .{ @divFloor(d, 2), @divFloor(d, 2) }, .{ @divFloor(d, 2), @divFloor(d, 2) }, .{ @divFloor(d, 2), @divFloor(d, 2) } } else .{ .{ @divFloor(d, 2), @divFloor(d, 2) - 1 }, .{ @divFloor(d, 2) - 1, @divFloor(d, 2) }, .{ @divFloor(d, 2), @divFloor(d, 2) } };
     for (spans) |s| {
@@ -1334,7 +1334,7 @@ fn toPx(v: u32) Px {
 
 fn fromPx(v: Px) u32 {
     const c = @min(@max(@shuffle(f32, v, undefined, [4]i32{ 2, 1, 0, 3 }), @as(Px, @splat(0))), @as(Px, @splat(1)));
-    const four: [4]u8 = @as(@Vector(4, u8), @intFromFloat(c * @as(Px, @splat(255)) + @as(Px, @splat(0.5))));
+    const four: [4]u8 = @as(@Vector(4, u8), @trunc(c * @as(Px, @splat(255)) + @as(Px, @splat(0.5))));
     return @bitCast(four);
 }
 

@@ -1,5 +1,6 @@
 //! What `Ui` keeps of each widget between frames, by its id, and how the frame on screen shows it.
 
+const builtin = @import("builtin");
 const std = @import("std");
 const draw = @import("draw");
 const Ui = @import("ui.zig").Ui;
@@ -181,7 +182,7 @@ pub fn claim(ui: *Ui, id: Id, role: Role, visible_label: []const u8) ?*WidgetSta
         const n = @min(visible_label.len, ui.duplicate_buf.len);
         @memcpy(ui.duplicate_buf[0..n], visible_label[0..n]);
         ui.duplicate_len = n;
-        if (std.debug.runtime_safety) ui.fail(error.DuplicateId);
+        if (builtin.mode.runtimeSafety()) ui.fail(error.DuplicateId);
         return null;
     }
     // A widget not built last frame starts afresh: no fade from an old life.

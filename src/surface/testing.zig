@@ -753,7 +753,7 @@ pub const Compositor = struct {
         if (comp.problem_count < comp.problems.len) {
             const buf = &comp.problems[comp.problem_count];
             @memset(buf, 0);
-            _ = std.fmt.bufPrint(buf[0 .. buf.len - 1], fmt, args) catch {};
+            _ = std.mem.print(buf[0 .. buf.len - 1], fmt, args) catch {};
         }
         comp.problem_count += 1;
     }
@@ -913,7 +913,7 @@ pub const Compositor = struct {
                     const gone = for (&comp.surfaces, 0..) |*s, i| {
                         if (s.destroyed) break i;
                     } else return error.TooManySurfaces;
-                    std.mem.copyForwards(SurfaceState, comp.surfaces[gone .. max - 1], comp.surfaces[gone + 1 ..]);
+                    @memmove(comp.surfaces[gone .. max - 1], comp.surfaces[gone + 1 ..]);
                     comp.surface_count -= 1;
                 }
                 comp.surfaces[comp.surface_count] = .{ .id = args[0].new_id };
@@ -1100,14 +1100,14 @@ pub const Compositor = struct {
         if (m.is(p.xdg_activation_token_v1) and eq(name, "commit")) {
             comp.tokens += 1;
             var text: [32]u8 = undefined;
-            const token = try std.fmt.bufPrint(&text, "token-{d}", .{comp.tokens});
+            const token = try std.mem.print(&text, "token-{d}", .{comp.tokens});
             try f.post(p.xdg_activation_token_v1, m.id, .{ .done = .{ .token = token } });
             return false;
         }
         if (m.is(p.zxdg_exporter_v2) and eq(name, "export_toplevel")) {
             comp.exports += 1;
             var text: [32]u8 = undefined;
-            try f.post(p.zxdg_exported_v2, args[0].new_id, .{ .handle = .{ .handle = try std.fmt.bufPrint(&text, "window-{d}", .{args[1].object}) } });
+            try f.post(p.zxdg_exported_v2, args[0].new_id, .{ .handle = .{ .handle = try std.mem.print(&text, "window-{d}", .{args[1].object}) } });
             return false;
         }
         if (m.is(p.wp_viewporter) and eq(name, "get_viewport")) {

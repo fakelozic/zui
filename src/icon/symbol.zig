@@ -139,7 +139,7 @@ pub const Symbol = enum {
     pub fn svg(s: Symbol, px: u32, buf: *[room]u8) []const u8 {
         const size: f32 = @floatFromInt(@max(px, 1));
         const line = if (px < 18) 2 else @round(size / 12) * 24 / size;
-        return std.fmt.bufPrint(buf, "<svg viewBox='0 0 24 24' fill='none' stroke='#000' stroke-width='{d:.3}' stroke-linecap='round' stroke-linejoin='round'>{s}</svg>", .{ line, s.lines() }) catch unreachable;
+        return std.mem.print(buf, "<svg viewBox='0 0 24 24' fill='none' stroke='#000' stroke-width='{d:.3}' stroke-linecap='round' stroke-linejoin='round'>{s}</svg>", .{ line, s.lines() }) catch unreachable;
     }
 
     fn lines(s: Symbol) []const u8 {

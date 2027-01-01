@@ -458,7 +458,7 @@ test "slider: a drag allocates nothing, redraws only the slider, and then the wi
         try h.expectFullRedraw();
         const n = try h.slider("Volume");
         for (h.damage_total.items()) |r| {
-            try testing.expect(r.y0 >= @as(i32, @intFromFloat(n.rect.y)) and r.y1 <= @as(i32, @intFromFloat(n.rect.bottom())));
+            try testing.expect(r.y0 >= @as(i32, @trunc(n.rect.y)) and r.y1 <= @as(i32, @trunc(n.rect.bottom())));
         }
         h.release(to[0], to[1]);
         _ = try h.settle(Page.view, &s);

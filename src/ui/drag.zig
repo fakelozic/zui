@@ -166,7 +166,7 @@ pub const Drags = struct {
 
     fn settle(d: *Drags, i: usize) void {
         d.owed_len -= 1;
-        std.mem.copyForwards(Open, d.owed[i..d.owed_len], d.owed[i + 1 ..][0 .. d.owed_len - i]);
+        @memmove(d.owed[i..d.owed_len], d.owed[i + 1 ..][0 .. d.owed_len - i]);
     }
 
     /// The handle `id` is gone: so is its drag.
@@ -215,7 +215,7 @@ pub const Drags = struct {
 
     fn remove(d: *Drags, i: usize) void {
         d.len -= 1;
-        std.mem.copyForwards(Waiting, d.queue[i..d.len], d.queue[i + 1 ..][0 .. d.len - i]);
+        @memmove(d.queue[i..d.len], d.queue[i + 1 ..][0 .. d.len - i]);
     }
 
     fn note(d: *Drags, x: f32, y: f32, at: ?u64) void {

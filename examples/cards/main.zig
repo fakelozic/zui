@@ -17,7 +17,7 @@ const second_words = [_][]const u8{ "Rivers", "Rooms", "Lights", "Gardens", "Let
 const covers = [_]u24{ 0x5b7fa6, 0x7a9a7e, 0xb98a5e, 0x8f7aa8, 0xa86b6b, 0x5f9a9c, 0x9a9264 };
 
 fn title(buf: []u8, n: usize) []const u8 {
-    return std.fmt.bufPrint(buf, "{s} {s} {d}", .{ first_words[n % 10], second_words[n / 10 % 10], n + 1 }) catch unreachable; // 32 bytes hold it
+    return std.mem.print(buf, "{s} {s} {d}", .{ first_words[n % 10], second_words[n / 10 % 10], n + 1 }) catch unreachable; // 32 bytes hold it
 }
 
 /// What the app keeps.

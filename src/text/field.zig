@@ -474,7 +474,7 @@ const History = struct {
     }
 
     fn last(h: *const History) ?Was {
-        return h.items.getLastOrNull();
+        return h.items.last();
     }
 
     /// The last one is done; its words are the caller's.
@@ -542,7 +542,7 @@ test "field: the word at a place, blanks together, a sign alone" {
         .{ "日", "\u{1f44d}日本" },
     };
     for (cases) |c| {
-        const r = f.wordAt(std.mem.indexOf(u8, words, c[0]).?);
+        const r = f.wordAt(std.mem.find(u8, words, c[0]).?);
         try testing.expectEqualStrings(c[1], words[r[0]..r[1]]);
     }
     try testing.expectEqual([2]usize{ words.len, words.len }, f.wordAt(words.len));

@@ -179,7 +179,7 @@ pub const Strikes = struct {
             var sum: Rgba = @splat(0);
             var it = down.over(y);
             while (it.next()) |part| sum += rows[part.at * job.w + x] * @as(Rgba, @splat(part.much));
-            const v: @Vector(4, u32) = @intFromFloat(@max(@min(sum, @as(Rgba, @splat(255))), @as(Rgba, @splat(0))) + @as(Rgba, @splat(0.5)));
+            const v: @Vector(4, u32) = @trunc(@max(@min(sum, @as(Rgba, @splat(255))), @as(Rgba, @splat(0))) + @as(Rgba, @splat(0.5)));
             out[y * job.w + x] = v[3] << 24 | @min(v[0], v[3]) << 16 | @min(v[1], v[3]) << 8 | @min(v[2], v[3]);
         };
     }
@@ -204,8 +204,8 @@ const Axis = struct {
         return .{
             .start = start,
             .end = middle + half,
-            .at = @intFromFloat(std.math.clamp(@floor(start), 0, len)),
-            .last = @intFromFloat(std.math.clamp(@ceil(middle + half), 0, len)),
+            .at = @trunc(std.math.clamp(@floor(start), 0, len)),
+            .last = @trunc(std.math.clamp(@ceil(middle + half), 0, len)),
         };
     }
 
@@ -231,7 +231,7 @@ test "made smaller or larger, all of a picture counts, and each of its pixels al
     for ([_]f32{ 0.25, 0.8, 1, 1.7, 6.8 }) |per| {
         const a: Axis = .{ .from = 0, .per = per, .len = 136 };
         var got: [136]f32 = @splat(0);
-        const ours: usize = @intFromFloat(@ceil(136 / per));
+        const ours: usize = @trunc(@ceil(136 / per));
         for (0..ours) |i| {
             var sum: f32 = 0;
             var it = a.over(i);

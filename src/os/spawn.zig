@@ -88,7 +88,7 @@ pub fn spawn(path: [*:0]const u8, argv: []const [*:0]const u8, options: Options)
     }
     for (options.set) |s| {
         if (count == env.len) return error.TooBig;
-        const text = std.fmt.bufPrintSentinel(extra[extra_len..], "{s}={s}", .{ s.name, s.value }, 0) catch return error.TooBig;
+        const text = std.mem.printSentinel(extra[extra_len..], "{s}={s}", .{ s.name, s.value }, 0) catch return error.TooBig;
         env[count] = text.ptr;
         count += 1;
         extra_len += text.len + 1;
@@ -472,7 +472,7 @@ test "the child keeps only its stdio and the descriptors in keep" {
     defer sys.close(out[0]);
     // `[` is built into sh, so /proc/self is the child itself.
     var script: [160]u8 = undefined;
-    const text = try std.fmt.bufPrintSentinel(&script, "if [ -e /proc/self/fd/{d} ]; then echo leaked; fi; echo kept >&{d}", .{ loose[0], loose[1] }, 0);
+    const text = try std.mem.printSentinel(&script, "if [ -e /proc/self/fd/{d} ]; then echo leaked; fi; echo kept >&{d}", .{ loose[0], loose[1] }, 0);
     const pid = try spawn(bin.sh, &.{ "sh", "-c", text }, .{ .environ = test_env.get(), .stdout = out[1], .keep = &.{loose[1]} });
     sys.close(out[1]);
     try std.testing.expect((try wait(pid)).success());
@@ -525,8 +525,8 @@ test "a program that may open more files starts others with the usual number" {
     var buf: [64]u8 = undefined;
     const got = buf[0..try sys.read(pipe[0], &buf)];
     var want: [64]u8 = undefined;
-    const hard = if (was.max == linux.RLIM.INFINITY) "unlimited" else try std.fmt.bufPrint(want[32..], "{d}", .{was.max});
-    try std.testing.expectEqualStrings(try std.fmt.bufPrint(want[0..32], "{d}\n{s}\n", .{ low.cur, hard }), got);
+    const hard = if (was.max == linux.RLIM.INFINITY) "unlimited" else try std.mem.print(want[32..], "{d}", .{was.max});
+    try std.testing.expectEqualStrings(try std.mem.print(want[0..32], "{d}\n{s}\n", .{ low.cur, hard }), got);
 }
 
 test "without close_range, the fallback marks every descriptor above 2 close-on-exec" {
@@ -545,6 +545,6 @@ test "without close_range, the fallback marks every descriptor above 2 close-on-
 
 test "the exit status prints as Rust prints it" {
     var buf: [64]u8 = undefined;
-    try std.testing.expectEqualStrings("exit status: 1", try std.fmt.bufPrint(&buf, "{f}", .{Exit{ .code = 1 }}));
-    try std.testing.expectEqualStrings("signal: 11 (SIGSEGV)", try std.fmt.bufPrint(&buf, "{f}", .{Exit{ .signal = 11 }}));
+    try std.testing.expectEqualStrings("exit status: 1", try std.mem.print(&buf, "{f}", .{Exit{ .code = 1 }}));
+    try std.testing.expectEqualStrings("signal: 11 (SIGSEGV)", try std.mem.print(&buf, "{f}", .{Exit{ .signal = 11 }}));
 }

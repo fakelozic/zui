@@ -112,7 +112,7 @@ pub const Queue = struct {
         if (q.len == 0 or q.items[0].id != id) return null;
         const w = q.items[0];
         q.len -= 1;
-        std.mem.copyForwards(Waiting, q.items[0..q.len], q.items[1..][0..q.len]);
+        @memmove(q.items[0..q.len], q.items[1..][0..q.len]);
         return .{ .at = w.at, .typed = switch (w.what) {
             .text => |t| .{ .text = q.bytes[t.start..][0..t.len] },
             .key => |k| .{ .key = k },
@@ -134,7 +134,7 @@ pub const Queue = struct {
         var to: usize = 0;
         for (q.items[0..q.len]) |*w| if (w.what == .text) {
             const t = &w.what.text;
-            std.mem.copyForwards(u8, q.bytes[to..][0..t.len], q.bytes[t.start..][0..t.len]);
+            @memmove(q.bytes[to..][0..t.len], q.bytes[t.start..][0..t.len]);
             t.start = @intCast(to);
             to += t.len;
         };

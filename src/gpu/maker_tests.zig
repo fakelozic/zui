@@ -391,7 +391,7 @@ test "a large picture crosses once, in tiles and over several frames, and then o
         var far: [2]u32 = .{ 0, 0 };
         for (a.d.checked[0..a.d.maker.shapes.items.len]) |*s| {
             try testing.expectEqual(shape_mod.pairBytes(2100, 1100), s.low);
-            for (&far, [2]u32{ @intFromFloat(s.rect[2]), @intFromFloat(s.rect[3]) }, 0..) |*to, side, k| to.* = @max(to.*, std.mem.readInt(u16, s.edge[2 * k ..][0..2], .little) + side);
+            for (&far, [2]u32{ @trunc(s.rect[2]), @trunc(s.rect[3]) }, 0..) |*to, side, k| to.* = @max(to.*, std.mem.readInt(u16, s.edge[2 * k ..][0..2], .little) + side);
         }
         try testing.expectEqual([2]u32{ 2100, 1100 }, far);
     }

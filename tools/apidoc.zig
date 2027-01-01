@@ -99,7 +99,7 @@ const Index = struct {
     queue: std.ArrayList(struct { name: []const u8, target: Target }) = .empty,
 
     fn problem(x: *Index, comptime fmt: []const u8, args: anytype) !void {
-        try x.problems.append(x.arena, try std.fmt.allocPrint(x.arena, fmt, args));
+        try x.problems.append(x.arena, try x.arena.print(fmt, args));
     }
 
     fn file(x: *Index, path: []const u8) !?*File {
@@ -163,7 +163,7 @@ const Index = struct {
                 const quoted = tree.tokenSlice(tree.nodeMainToken(arg));
                 const what = quoted[1 .. quoted.len - 1];
                 const path = if (std.mem.endsWith(u8, what, ".zig"))
-                    try std.fs.path.join(x.arena, &.{ std.fs.path.dirname(f.path) orelse "", what })
+                    try std.Io.Dir.path.join(x.arena, &.{ std.Io.Dir.path.dirname(f.path) orelse "", what })
                 else for (modules) |m| {
                     if (std.mem.eql(u8, m[0], what)) break m[1];
                 } else return null;
@@ -204,7 +204,7 @@ const Index = struct {
                 e.doc = try docBefore(x.arena, tree, proto.visib_token orelse proto.ast.fn_token);
                 if (returnsType(target) != null) {
                     inner = target;
-                    inner_name = try std.fmt.allocPrint(x.arena, "{s}()", .{name});
+                    inner_name = try x.arena.print("{s}()", .{name});
                     e.fields = try x.fieldsOf(tree, returnsType(target).?);
                 }
             } else {
@@ -233,7 +233,7 @@ const Index = struct {
                     else => {
                         e.kind = "const";
                         e.signature = try signature(x.arena, tree, v.ast.mut_token, tree.lastToken(init));
-                        if (e.signature.len > 240) e.signature = try std.fmt.allocPrint(x.arena, "{s}…", .{prefix(e.signature, 240)});
+                        if (e.signature.len > 240) e.signature = try x.arena.print("{s}…", .{prefix(e.signature, 240)});
                     },
                 }
             }
@@ -260,7 +260,7 @@ const Index = struct {
     }
 
     fn join(x: *Index, parent: []const u8, name: []const u8) ![]const u8 {
-        return std.fmt.allocPrint(x.arena, "{s}.{s}", .{ parent, std.mem.trim(u8, name, "@\"") });
+        return x.arena.print("{s}.{s}", .{ parent, std.mem.trim(u8, name, "@\"") });
     }
 
     /// Links the regions of `path` that say what they show.
@@ -282,7 +282,7 @@ const Index = struct {
                 try x.problem("{s}:{d}: nothing is shown: no // snippet: line follows", .{ path, s.line });
                 continue;
             };
-            const link = try std.fmt.allocPrint(x.arena, "{s}#{s}", .{ path, region });
+            const link = try x.arena.print("{s}#{s}", .{ path, region });
             var words = std.mem.tokenizeScalar(u8, s.words, ' ');
             while (words.next()) |word| if (try x.named(word, path, s.line)) |e| try e.examples.append(x.arena, link);
         }
@@ -453,7 +453,7 @@ fn importName(tree: *const Ast, name: []const u8) ?[]const u8 {
         const call = tree.firstToken(init);
         if (!std.mem.eql(u8, tree.tokenSlice(call), "@import")) return null;
         const path = std.mem.trim(u8, tree.tokenSlice(call + 2), "\"");
-        return std.fs.path.stem(path);
+        return std.Io.Dir.path.stem(path);
     }
     return null;
 }
@@ -538,7 +538,7 @@ pub fn main(init: std.process.Init) !void {
         defer sub.close(io);
         var walker = try sub.walk(arena);
         while (try walker.next(io)) |entry| {
-            if (entry.kind == .file and std.mem.endsWith(u8, entry.path, ".zig")) try paths.append(arena, try std.fs.path.join(arena, &.{ name, entry.path }));
+            if (entry.kind == .file and std.mem.endsWith(u8, entry.path, ".zig")) try paths.append(arena, try std.Io.Dir.path.join(arena, &.{ name, entry.path }));
         }
     }
     std.mem.sort([]const u8, paths.items, {}, struct {
@@ -554,7 +554,7 @@ pub fn main(init: std.process.Init) !void {
         const have = DirReader.read(&dir, arena, o.file) orelse "";
         if (std.mem.eql(u8, want, have)) continue;
         if (!check) {
-            try root.createDirPath(io, std.fs.path.dirname(o.file).?);
+            try root.createDirPath(io, std.Io.Dir.path.dirname(o.file).?);
             try root.writeFile(io, .{ .sub_path = o.file, .data = want });
             try w.print("{s}: written\n", .{o.file});
             continue;

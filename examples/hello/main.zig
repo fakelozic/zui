@@ -132,7 +132,7 @@ fn loadFonts() !text.Fonts {
 
 /// Opens the window and runs it until the compositor closes it.
 pub fn main(init: std.process.Init.Minimal) !void {
-    var gpa_state: std.heap.DebugAllocator(.{}) = .init;
+    var gpa_state: std.heap.SafeAllocator = .init(std.heap.page_allocator, .{});
     defer _ = gpa_state.deinit();
     const gpa = gpa_state.allocator();
 

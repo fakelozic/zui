@@ -359,7 +359,7 @@ const Known = struct {
         from: u16,
         len: u16,
         /// Which blocks it has characters in; empty until it was looked at.
-        blocks: std.StaticBitSet(768) = .empty,
+        blocks: std.bit_set.Static(768) = .empty,
         state: enum { unread, read, useless } = .unread,
         /// Set while it stays mapped: it had a character that was asked for.
         file: ?others_mod.File = null,
@@ -405,7 +405,7 @@ const Known = struct {
     /// The font for a script, or null: there is none, or none yet.
     fn askBest(k: *Known, q: *Question, lang: []const u8, bold: bool) ?others_mod.File {
         var buf: [64]u8 = undefined;
-        const pat = std.fmt.bufPrintSentinel(&buf, "sans-serif:lang={s}:weight={s}", .{ lang, weightOf(bold) }, 0) catch unreachable;
+        const pat = std.mem.printSentinel(&buf, "sans-serif:lang={s}:weight={s}", .{ lang, weightOf(bold) }, 0) catch unreachable;
         var kept: kept_mod.Kept = undefined;
         if (q.state == .new) {
             kept.open(k.env, sys.wallNs());
@@ -458,7 +458,7 @@ const Known = struct {
     fn list(k: *Known, bold: bool) void {
         if (k.listing.state == .done) return;
         var buf: [64]u8 = undefined;
-        const pat = std.fmt.bufPrintSentinel(&buf, "sans-serif:weight={s}", .{weightOf(bold)}, 0) catch unreachable;
+        const pat = std.mem.printSentinel(&buf, "sans-serif:weight={s}", .{weightOf(bold)}, 0) catch unreachable;
         const long = kept_mod.Long.of(k.env, if (bold) "fonts-bold" else "fonts-regular", sys.wallNs(), pat);
         const text = (if (long != null and k.listing.state == .new) long.?.read(&k.text) else null) orelse blk: {
             if (k.listing.state == .new) k.listing.ask = .startAll(k.env, pat);
@@ -988,7 +988,7 @@ const Fake = struct {
         try f.tmp.dir.writeFile(io, .{ .sub_path = "R.ttf", .data = inter_medium });
         try f.tmp.dir.writeFile(io, .{ .sub_path = "B.ttf", .data = inter_bold });
         var script_buf: [6000]u8 = undefined;
-        const script = try std.fmt.bufPrint(&script_buf,
+        const script = try std.mem.print(&script_buf,
             \\#!/bin/sh
             \\PATH=/usr/bin:/bin
             \\D='{s}'
@@ -998,7 +998,7 @@ const Fake = struct {
         , .{ f.dir(), body });
         try f.tmp.dir.writeFile(io, .{ .sub_path = "fc-match", .data = script });
         var path_buf: [4200]u8 = undefined;
-        const program = try std.fmt.bufPrintSentinel(&path_buf, "{s}/fc-match", .{f.dir()}, 0);
+        const program = try std.mem.printSentinel(&path_buf, "{s}/fc-match", .{f.dir()}, 0);
         _ = try sys.check(linux.chmod(program, 0o755));
         try f.setVar("PATH", "");
         try f.setVar("XDG_CONFIG_HOME", "/home");
@@ -1011,7 +1011,7 @@ const Fake = struct {
 
     /// `name` set to the folder with `rest` after it.
     fn setVar(f: *Fake, key: []const u8, rest: []const u8) !void {
-        const text = try std.fmt.bufPrintSentinel(&f.vars[f.count], "{s}={s}{s}", .{ key, f.dir(), rest }, 0);
+        const text = try std.mem.printSentinel(&f.vars[f.count], "{s}={s}{s}", .{ key, f.dir(), rest }, 0);
         f.block[f.count] = text.ptr;
         f.count += 1;
     }
@@ -1019,7 +1019,7 @@ const Fake = struct {
     fn write(f: *Fake, folder: []const u8, text: []const u8) !void {
         try f.tmp.dir.createDirPath(testing.io, folder);
         var buf: [64]u8 = undefined;
-        try f.tmp.dir.writeFile(testing.io, .{ .sub_path = try std.fmt.bufPrint(&buf, "{s}/kdeglobals", .{folder}), .data = text });
+        try f.tmp.dir.writeFile(testing.io, .{ .sub_path = try std.mem.print(&buf, "{s}/kdeglobals", .{folder}), .data = text });
     }
 
     fn env(f: *const Fake) sys.Environ {
@@ -1035,7 +1035,7 @@ const Fake = struct {
         var buf: [256 * 1024]u8 = undefined;
         const maps = readWhole("/proc/self/maps", &buf);
         var path_buf: [4200]u8 = undefined;
-        const path = try std.fmt.bufPrint(&path_buf, "{s}/{s}", .{ f.dir(), file });
+        const path = try std.mem.print(&path_buf, "{s}/{s}", .{ f.dir(), file });
         var n: usize = 0;
         var lines = std.mem.splitScalar(u8, maps, '\n');
         while (lines.next()) |l| n += @intFromBool(std.mem.endsWith(u8, l, path));
@@ -1094,7 +1094,7 @@ test "the settings cascade: the person's file over XDG_CONFIG_DIRS, whose first 
     var buf: [9000]u8 = undefined;
     // Undo the default folders for two of our own.
     f.count = 2;
-    try f.setVar("XDG_CONFIG_DIRS", try std.fmt.bufPrint(&buf, "/first:relative:{s}/last", .{f.dir()}));
+    try f.setVar("XDG_CONFIG_DIRS", try std.mem.print(&buf, "/first:relative:{s}/last", .{f.dir()}));
     try f.write("last", "[General]\nfont=Last Sans,10\nfixed=Last Mono,10\n");
     try testing.expectEqualStrings("Last Sans", Settings.read(f.env()).of(.sans).family);
     try f.write("first", "[General]\nfont=First Sans,10\n");
@@ -1313,7 +1313,7 @@ test "a named instance of a variable font is taken: its number is in the high ha
     for ([_][]const u8{ "0", "65536", "589824" }) |index| {
         var body: [64]u8 = undefined;
         var f: Fake = undefined;
-        try f.init(try std.fmt.bufPrint(&body, "printf '{s}:Some:%s' \"$D/R.ttf\"", .{index}));
+        try f.init(try std.mem.print(&body, "printf '{s}:Some:%s' \"$D/R.ttf\"", .{index}));
         defer f.deinit();
         var fonts: fonts_mod.Fonts = .{};
         var loaded = try load(&fonts, f.env(), &.{.{}}, limit_ns);
@@ -1400,8 +1400,8 @@ test "the emoji font: fontconfig's answer, kept, or else a common file with pict
     // Of the common files the first that can be used.
     try f.tmp.dir.writeFile(testing.io, .{ .sub_path = "C.ttf", .data = noto });
     var common: [2][4200]u8 = undefined;
-    const bold = try std.fmt.bufPrintSentinel(&common[0], "{s}/B.ttf", .{f.dir()}, 0);
-    const colour = try std.fmt.bufPrintSentinel(&common[1], "{s}/C.ttf", .{f.dir()}, 0);
+    const bold = try std.mem.printSentinel(&common[0], "{s}/B.ttf", .{f.dir()}, 0);
+    const colour = try std.mem.printSentinel(&common[1], "{s}/C.ttf", .{f.dir()}, 0);
     try testing.expectEqualSlices(u8, noto, find(&f, &.{ "/none", bold, colour }).?);
     try testing.expectEqual(0, try f.mappings("B.ttf"));
     var buf: [64]u8 = undefined;

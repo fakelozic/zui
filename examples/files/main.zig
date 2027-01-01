@@ -35,7 +35,7 @@ pub const State = struct {
     /// A new file comes in above the others.
     pub fn add(s: *State) void {
         if (s.len == most) s.len -= 1;
-        std.mem.copyBackwards(File, s.files[1 .. s.len + 1], s.files[0..s.len]);
+        @memmove(s.files[1 .. s.len + 1], s.files[0..s.len]);
         s.newest += 1;
         s.files[0] = .{ .id = s.newest };
         s.len += 1;
@@ -97,7 +97,7 @@ fn rows(ui: *zui.Ui, s: *State, box: zui.draw.Rect) !void {
         try ui.list.element(f.id); // moved, it is only drawn again where it was and is
         if (s.picked == f.id) try ui.list.box(.{ .x = 8, .y = y, .w = box.w - 28, .h = row_height }, .{ .radius = 6, .fill = ui.theme.track.fill }, null);
         var buf: [32]u8 = undefined;
-        const words = std.fmt.bufPrint(&buf, "File {d}.txt", .{f.id}) catch unreachable; // 32 bytes hold it
+        const words = std.mem.print(&buf, "File {d}.txt", .{f.id}) catch unreachable; // 32 bytes hold it
         _ = try zui.text.render.addText(&ui.list, ui.fonts, .{ .face = ui.faces.body, .size = 14 }, 16, y + 5, ui.theme.text, words, null);
     }
     try ui.list.popClip();

@@ -198,7 +198,7 @@ pub fn unit(v: f32) f32 {
 pub fn byte(v: f32) u8 {
     if (!(v > 0)) return 0; // also NaN
     if (v >= 1) return 255;
-    return @intFromFloat(@round(v * 255));
+    return @trunc(@round(v * 255));
 }
 
 test "a colour on another is what the canvas blends, and what is under it is solid" {

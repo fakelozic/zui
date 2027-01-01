@@ -78,7 +78,7 @@ pub const Pictures = struct {
     /// A picture's name: which font, which size (to 1/16 of a pixel) and which glyph.
     fn keyOf(font: *const EmojiFont, size: f32, glyph: u16) ?u64 {
         if (!(size > 0) or size > 4000) return null;
-        const step: u64 = @intFromFloat(@round(size * 16));
+        const step: u64 = @trunc(@round(size * 16));
         if (step == 0) return null;
         return @as(u64, font.serial) << 32 | step << 16 | glyph;
     }
@@ -142,10 +142,10 @@ pub const Pictures = struct {
         if (!(wide > 0 and wide <= most and high > 0 and high <= most and @abs(x0) < 16384 and @abs(y0) < 16384)) return p.refuse(limits, key);
         var job: @import("colr.zig").Colr.Job = .{
             .scale = scale,
-            .left = @intFromFloat(x0),
-            .top = @intFromFloat(y0),
-            .w = @intFromFloat(wide),
-            .h = @intFromFloat(high),
+            .left = @trunc(x0),
+            .top = @trunc(y0),
+            .w = @trunc(wide),
+            .h = @trunc(high),
             .ink = .{ ink.r, ink.g, ink.b, 1 },
         };
         const need = @as(usize, job.w) * job.h;
@@ -235,7 +235,7 @@ pub const Pictures = struct {
         // Nothing to see: remembered as that.
         if (x1 == 0) return .{};
         const cut = x1 - x0;
-        for (y0..y1, 0..) |y, i| std.mem.copyForwards(u32, px[i * cut ..][0..cut], px[y * w + x0 ..][0..cut]);
+        for (y0..y1, 0..) |y, i| @memmove(px[i * cut ..][0..cut], px[y * w + x0 ..][0..cut]);
         return .{ .w = @intCast(cut), .h = @intCast(y1 - y0), .left = @intCast(x0), .top = @intCast(y0) };
     }
 };

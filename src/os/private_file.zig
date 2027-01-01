@@ -99,7 +99,7 @@ fn put(path: []const u8, bytes: []const u8, seen: ?*sys.Version, sure: bool) (sy
     var random: u64 = undefined;
     _ = try sys.check(std.os.linux.getrandom(std.mem.asBytes(&random), @sizeOf(u64), 0));
     var suffix_buf: [40]u8 = undefined;
-    const suffix = std.fmt.bufPrint(&suffix_buf, ".tmp.{x:0>16}", .{random}) catch unreachable;
+    const suffix = std.mem.print(&suffix_buf, ".tmp.{x:0>16}", .{random}) catch unreachable;
     var temp = target;
     temp.len = try tempCut(path, temp.buf.len - 1, suffix.len);
     @memcpy(temp.buf[temp.len..][0..suffix.len], suffix);
@@ -157,7 +157,7 @@ pub const testing_dir = struct {
     /// in the current folder (where `std.testing.tmpDir` puts its own), not in /tmp.
     pub fn make(name: []const u8) !sys.Path {
         var buf: [96]u8 = undefined;
-        const leaf = try std.fmt.bufPrint(&buf, "zui-os-{s}-{d}", .{ name, std.os.linux.getpid() });
+        const leaf = try std.mem.print(&buf, "zui-os-{s}-{d}", .{ name, std.os.linux.getpid() });
         // Absolute, so a test that changes folder still finds it.
         var cwd: [4096]u8 = undefined;
         const here = try sys.currentFolder(&cwd);

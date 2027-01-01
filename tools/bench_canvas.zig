@@ -1,4 +1,4 @@
-//! CPU canvas benchmark. Run with `zig build bench-canvas -Doptimize=ReleaseSafe`.
+//! CPU canvas benchmark. Run with `zig build bench-canvas -Doptimize=safe`.
 //! Time the pixels only. Build the list and allocate the buffer once outside the loop.
 
 const std = @import("std");

@@ -123,7 +123,7 @@ pub fn grid(ui: *Ui, name: []const u8, rect: draw.Rect, g: *Grid, options: Optio
     const old = g.plan;
     g.plan = planFor(ui.info.scale, rect, options);
     const p = &g.plan;
-    const rows = std.math.divCeil(usize, options.count, p.columns) catch unreachable;
+    const rows = @divCeil(options.count, p.columns);
     const all = @as(f64, @floatFromInt(rows)) * p.step[1] - (p.step[1] - p.card[1]) + 2 * p.pad;
     const long: f32 = if (rows == 0) 0 else @floatCast(all);
 

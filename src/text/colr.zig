@@ -251,7 +251,7 @@ pub const Colr = struct {
                 .dy = @as(f32, @floatFromInt(-job.top)) - @as(f32, @floatFromInt(y)),
             };
             // Each band has its share, so a glyph out of work isn't cut at some row.
-            p.work += @intCast(@divFloor(budget, @as(i64, @intCast(std.math.divCeil(usize, job.h, rows) catch unreachable))));
+            p.work += @intCast(@divFloor(budget, @as(i64, @intCast(@divCeil(job.h, rows)))));
             const had = p.work;
             p.layers = 0;
             const done = switch (root) {
@@ -278,7 +278,7 @@ fn pixelOf(v: Rgba) u32 {
     // Never brighter than its alpha allows. Written so that a NaN gives 0.
     const most = @min(a, @as(Rgba, @splat(1)));
     const kept = @select(f32, v > zero, @min(v, most), zero);
-    const bytes: @Vector(4, u8) = @intFromFloat(@round(@select(f32, kept == kept, kept, zero) * @as(Rgba, @splat(255))));
+    const bytes: @Vector(4, u8) = @trunc(@round(@select(f32, kept == kept, kept, zero) * @as(Rgba, @splat(255))));
     return @as(u32, bytes[3]) << 24 | @as(u32, bytes[0]) << 16 | @as(u32, bytes[1]) << 8 | bytes[2];
 }
 
@@ -367,7 +367,7 @@ const Affine = struct {
         }
         const Edge = struct {
             fn of(v: f32) i32 {
-                return @intFromFloat(std.math.clamp(v, -1 << 24, 1 << 24));
+                return @trunc(std.math.clamp(v, -1 << 24, 1 << 24));
             }
         };
         return within.meet(.{ .x0 = Edge.of(@floor(lo[0])), .y0 = Edge.of(@floor(lo[1])), .x1 = Edge.of(@ceil(hi[0])), .y1 = Edge.of(@ceil(hi[1])) });
@@ -417,7 +417,7 @@ const Edges = struct {
         // As fine as letters (`draw.Raster.fineness`): at 20, big ones were up to 21 levels in 255 off.
         const fine = 256;
         if (!(square * fine >= 1) or (from[0] <= 0 and by[0] <= 0 and to[0] <= 0)) return e.line(from, to);
-        const n: usize = @intFromFloat(std.math.clamp(@ceil(@sqrt(@sqrt(square * fine))), 1, 512));
+        const n: usize = @trunc(std.math.clamp(@ceil(@sqrt(@sqrt(square * fine))), 1, 512));
         const step = 1 / @as(f32, @floatFromInt(n));
         var last = from;
         for (1..n) |i| {
@@ -440,7 +440,7 @@ const Edges = struct {
         const h: f32 = @floatFromInt(e.raster.height);
         // A line costs about as much as the rows it crosses.
         const rows = @min(@max(a[1], b[1]), h) - @max(@min(a[1], b[1]), 0);
-        e.work.* -= 8 + 6 * @as(i64, @intFromFloat(std.math.clamp(rows, 0, 4096)));
+        e.work.* -= 8 + 6 * @as(i64, @trunc(std.math.clamp(rows, 0, 4096)));
         e.raster.line(a, b);
     }
 };
@@ -885,7 +885,7 @@ const Painter = struct {
             from: Layer,
             fn at(s: *const @This(), x: f32, y: f32) Rgba {
                 const b = s.from.box;
-                return s.from.px[b.row(@intFromFloat(y)) + @as(usize, @intFromFloat(x)) - @as(usize, @intCast(b.x0))];
+                return s.from.px[b.row(@trunc(y)) + @as(usize, @trunc(x)) - @as(usize, @intCast(b.x0))];
             }
         };
         const source: Copy = .{ .from = from };

@@ -619,7 +619,7 @@ run; yours will differ.
 the pictures. This is tested with the same program on one machine; another CPU or compiler may round the
 last bit of a sine differently.
 
-**CPU time**, `zig build bench-motion -Doptimize=ReleaseSafe`, 3,000 samples after 300 to warm up, ns for
+**CPU time**, `zig build bench-motion -Doptimize=safe`, 3,000 samples after 300 to warm up, ns for
 one track:
 
 | | median | p95 | p99 |
@@ -646,7 +646,7 @@ The headless test builds the view, finds the damage and paints the changed areas
 
 6.94 ms is a frame at 144 Hz. After the warm-up these frames allocate nothing, which is also a test.
 
-**Against a compositor**, `zig build bench-motion-live -Doptimize=ReleaseSafe`, in a private sandbox:
+**Against a compositor**, `zig build bench-motion-live -Doptimize=safe`, in a private sandbox:
 
 - **Mutter 51.2 on a virtual 144 Hz monitor** delivered 143.77 callbacks per second. Two of the 1,000
   intervals exceeded 1.5 times the median. The runner took 1.52 ms at the median, 3.28 ms at p95

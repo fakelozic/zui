@@ -71,7 +71,7 @@ pub fn view(ui: *zui.Ui, s: *State) void {
             parts.setting(ui, "Pictures", .{ .note = switch (s.pictures.items.len) {
                 0 => "None yet.",
                 1 => s.pictures.items[0],
-                else => |n| std.fmt.bufPrint(&words, "{d}, the last one is {s}", .{ n, s.pictures.items[n - 1] }) catch "Many.",
+                else => |n| std.mem.print(&words, "{d}, the last one is {s}", .{ n, s.pictures.items[n - 1] }) catch "Many.",
             } });
             defer ui.end();
             if (ui.button("Add…", .{ .enabled = free })) ui.chooseFiles("add", .{ .what = .files, .title = "Add pictures", .types = &pictures });
@@ -135,7 +135,7 @@ test "pictures are added, and the list of them is saved where the person says" {
     defer tmp.cleanup();
     const path = try tmp.dir.realPathFileAlloc(testing.io, ".", testing.allocator);
     defer testing.allocator.free(path);
-    const file = try std.fs.path.joinZ(testing.allocator, &.{ path, "list.txt" });
+    const file = try std.Io.Dir.path.joinZ(testing.allocator, &.{ path, "list.txt" });
     defer testing.allocator.free(file);
     try h.click("Save as…");
     try h.calm(view, &s);

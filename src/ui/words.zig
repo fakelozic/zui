@@ -163,7 +163,7 @@ test "a line measured once is placed, cut, drawn and damaged as one measured, th
                 ui.row(.{ .gap = 4 });
                 for ([_]usize{ 0, s.n }) |n| {
                     var buf: [64]u8 = undefined;
-                    const words = std.fmt.bufPrint(&buf, "AV To {d} “Wävy”", .{n}) catch unreachable;
+                    const words = std.mem.print(&buf, "AV To {d} “Wävy”", .{n}) catch unreachable;
                     if (s.once) ui.label("{s}", .{words}) else twice(ui, ui.theme.body, words);
                 }
                 ui.end();

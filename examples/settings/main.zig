@@ -115,6 +115,6 @@ test "how the page looks, wide and narrow" {
         var s: State = .{};
         _ = try h.settle(view, &s);
         var buf: [64]u8 = undefined;
-        try h.expectGolden(try std.fmt.bufPrint(&buf, "example-settings-{s}-{s}-2x", .{ name, how }));
+        try h.expectGolden(try std.mem.print(&buf, "example-settings-{s}-{s}-2x", .{ name, how }));
     };
 }
