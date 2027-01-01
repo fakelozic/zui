@@ -110,9 +110,9 @@ pub const Size = struct {
     /// Its content, then a share of the space left over.
     pub const grow: Size = .{ .rule = .grow };
 
-    /// Exactly `v` logical pixels.
+    /// Exactly `v` logical pixels. Less than none is none: what is left of a window after the margins can be less than that, in a very small one.
     pub fn fixed(v: f32) Size {
-        return .{ .rule = .{ .fixed = v } };
+        return .{ .rule = .{ .fixed = if (v < 0) 0 else v } };
     }
 
     /// `fraction` (0 to 1) of the parent's inner span.

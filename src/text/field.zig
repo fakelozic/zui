@@ -101,7 +101,8 @@ pub const Field = struct {
     }
 
     /// Starts with `words`, its first `pick` bytes selected and the caret after them (a file's name
-    /// without its ending, say). There is nothing to undo then. Without memory it is empty.
+    /// without its ending, say). There is nothing to undo then. Without memory it is empty. Words that aren't UTF-8, such as the name of
+    /// an old file, stay byte for byte what they are.
     pub fn set(f: *Field, gpa: std.mem.Allocator, words: []const u8, pick: usize) void {
         if (f.isOwn(words)) {
             const copy = f.memory(gpa).dupe(u8, words) catch "";

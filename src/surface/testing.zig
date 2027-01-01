@@ -908,7 +908,14 @@ pub const Compositor = struct {
         }
         if (m.is(p.wl_compositor)) {
             if (eq(name, "create_surface")) {
-                if (comp.surface_count == max) return error.TooManySurfaces;
+                // Where there is no more room, the oldest that is gone makes it.
+                if (comp.surface_count == max) {
+                    const gone = for (&comp.surfaces, 0..) |*s, i| {
+                        if (s.destroyed) break i;
+                    } else return error.TooManySurfaces;
+                    std.mem.copyForwards(SurfaceState, comp.surfaces[gone .. max - 1], comp.surfaces[gone + 1 ..]);
+                    comp.surface_count -= 1;
+                }
                 comp.surfaces[comp.surface_count] = .{ .id = args[0].new_id };
                 comp.surface_count += 1;
                 if (comp.whole_scale > 0) try f.post(p.wl_surface, args[0].new_id, .{ .preferred_buffer_scale = .{ .factor = comp.whole_scale } });

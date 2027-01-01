@@ -704,6 +704,7 @@ test {
     std.testing.refAllDecls(Runner(struct {}));
     _ = @import("tests.zig");
     _ = @import("card_tests.zig");
+    _ = @import("monkey_test.zig");
 }
 
 fn typedKey(key: input.Key, letters: []const u8, mods: input.Mods) input.KeyEvent {

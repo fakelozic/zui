@@ -435,7 +435,7 @@ fn settingsView(ui: *Ui, s: *Settings) void {
         }
         ui.custom(.{ .w = .grow, .h = .fixed(Settings.puck) }, s, knobPaint);
         ui.custom(.{ .w = .{ .rule = .grow, .max = 240 }, .h = .fixed(28) }, s, fieldPaint);
-        if (s.bad) ui.custom(.{ .w = .fixed(-1) }, s, knobPaint);
+        if (s.bad) ui.custom(.{ .w = .fixed(std.math.nan(f32)) }, s, knobPaint);
     }
     if (ui.button("Reset", .{})) s.add("reset");
 }

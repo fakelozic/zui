@@ -71,11 +71,7 @@ pub fn take(ui: *Ui, ev: Event, at: ?u64) bool {
         },
         .pointer_cancel => {
             ui.pointer = null;
-            if (ui.active != null) {
-                ui.drags.cancel(at);
-                ui.active = null;
-                ui.needs = true;
-            }
+            if (ui.active != null) letPressGo(ui, at);
             rehover(ui);
         },
         .scroll => |w| if (ui.pointer) |pt| {
@@ -135,9 +131,18 @@ pub fn rehover(ui: *Ui) void {
     }
 }
 
+/// The press that is held is over, and nothing comes of it.
+fn letPressGo(ui: *Ui, at: ?u64) void {
+    ui.drags.cancel(at);
+    ui.active = null;
+    ui.needs = true;
+}
+
 fn press(ui: *Ui, x: f32, y: f32, at: ?u64) void {
     if (modal_mod.early(ui, at)) return;
     addTurn(ui, x, y, null, at);
+    // One is held still: its release got lost, or there are two mice. What was held hears that it is over, or it would go on by itself.
+    if (ui.active != null) letPressGo(ui, at);
     const hit = hitTest(ui, x, y) orelse return;
     const st = state_mod.shown(ui, hit) orelse return;
     // A disabled widget takes the press (nothing behind it gets it) but does nothing.

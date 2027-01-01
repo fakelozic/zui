@@ -569,6 +569,41 @@ test "text field: a pointer held beyond the end pulls the text along, as fast at
     for (went) |w| try testing.expectApproxEqAbs(80, w, 1);
 }
 
+test "text field: pressed somewhere else before the button came up, it doesn't go on pulling its text along by itself" {
+    var c: Scene = undefined;
+    try c.init(.{}, small);
+    defer c.deinit();
+    const words = "The quick brown fox jumps over the lazy dog and runs away";
+    c.s.name.set(testing.allocator, words);
+    c.s.city.set(testing.allocator, words);
+    const n = try c.h.textTarget("Name");
+    const m = try c.h.textTarget("City");
+    try c.pressAt(4);
+    c.h.move(n.rect.right() + 10, n.rect.y + 5);
+    _ = try c.h.frame(Page.view, &c.s);
+    try testing.expect(c.h.ui.needsFrame());
+    // No release comes.
+    c.h.press(m.rect.x + 20, m.rect.y + 5);
+    _ = try c.h.frame(Page.view, &c.s);
+    try c.settle();
+    try testing.expectEqual(@as(f32, 0), c.s.name.shift);
+    c.h.release(m.rect.x + 20, m.rect.y + 5);
+    try c.settle();
+}
+
+test "text field: narrower than its own margins it comes to rest too, with the pointer held beyond it" {
+    var c: Scene = undefined;
+    try c.init(.{}, small);
+    defer c.deinit();
+    c.s.name.set(testing.allocator, "The quick brown fox");
+    c.s.width = .fixed(4);
+    try c.settle();
+    const n = try c.h.textTarget("Name");
+    c.h.press(n.rect.x + 2, n.rect.y + 5);
+    c.h.move(n.rect.right() + 40, n.rect.y + 5);
+    try c.settle();
+}
+
 test "text field: disabled under a drag it lets go, takes nothing and keeps its words" {
     for (layouts) |flexible| {
         var c: Scene = undefined;

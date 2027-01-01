@@ -288,6 +288,11 @@ fn secretEnd(ui: *Ui, f: *TextField, id: Id, words: *const Secret) void {
     ui.tip(if (f.shown) words.hide else words.show);
 }
 
+/// How much of the words can be seen in `room`: the caret after them has its place too.
+fn seen(room: f32) f32 {
+    return @max(room - caret_width, 0);
+}
+
 /// From where the words end to the field's edge.
 fn endOf(p: *const Plan, secret: bool, caps: bool) f32 {
     if (!secret) return p.pad;
@@ -393,7 +398,7 @@ const Line = struct {
             .letters => text.measure(l.ui.fonts, f.plan.style, f.text()),
             .dots => |step| step * @as(f32, @floatFromInt(count(f.text(), 0)[0])),
         };
-        const most = @max(all + caret_width - (l.right - l.left), 0);
+        const most = @max(all - seen(l.right - l.left), 0);
         // Painted on whole pixels it may stop a part of one short of the end.
         const pixel = 1 / l.ui.info.scale.factor();
         if (!p.held or p.clicks.count > 2 or over == 0 or (if (over < 0) f.shift <= 0 else f.shift >= most - pixel)) {
@@ -462,7 +467,7 @@ fn paintAll(f: *TextField, ui: *Ui, area: types.Area) error{OutOfMemory}!void {
     // The caret in sight, and no room left empty at the end that words could fill. While the pointer pulls the text
     // along, only that says how fast: bringing the next letter or word into sight as well would add to it at each frame.
     if (f.on) {
-        const see = @max(room - caret_width, 0);
+        const see = seen(room);
         if (f.press.pulled == 0) f.shift = @max(@min(f.shift, x), x - see);
         f.shift = @min(f.shift, @max(all - see, 0));
     } else f.shift = 0;

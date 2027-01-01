@@ -451,7 +451,7 @@ test "invalid values fail with the node at fault" {
     defer l.deinit(gpa);
     const nan = std.math.nan(f32);
     const bad = [_]Node{
-        .{ .w = .fixed(-1) },
+        .{ .w = .{ .rule = .{ .fixed = -1 } } },
         .{ .w = .fixed(nan) },
         .{ .w = .fixed(inf) },
         .{ .w = .percent(1.5) },

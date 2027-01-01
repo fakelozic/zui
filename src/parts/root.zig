@@ -67,4 +67,5 @@ test {
     @import("std").testing.refAllDecls(@This());
     _ = @import("tests.zig");
     _ = @import("grid_test.zig");
+    _ = @import("monkey_test.zig");
 }
