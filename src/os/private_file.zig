@@ -263,7 +263,7 @@ test "a name as long as a name may be is replaced, whatever its letters" {
 /// (`mkfifo` there: permission denied), where these tests also run.
 fn testFifo(path: [*:0]const u8) !bool {
     const rc = std.os.linux.mknodat(std.os.linux.AT.FDCWD, path, std.os.linux.S.IFIFO | 0o600, 0);
-    if (@import("builtin").abi.isAndroid() and std.os.linux.errno(rc) == .ACCES) return false;
+    if (@import("builtin").target.abi.isAndroid() and std.os.linux.errno(rc) == .ACCES) return false;
     _ = try sys.check(rc);
     return true;
 }

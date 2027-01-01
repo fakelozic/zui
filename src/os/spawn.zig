@@ -335,12 +335,13 @@ pub fn runnable(path: [*:0]const u8) bool {
     return linux.errno(linux.faccessat(linux.AT.FDCWD, path, linux.X_OK, 0)) == .SUCCESS;
 }
 
-/// Finds `name` in `env`'s `$PATH`, like a shell would.
+/// Finds `name` in `env`'s `$PATH`, as a shell would, but only in folders with a whole path: `.` is wherever the app was started, and a
+/// program lying there by chance, or on purpose, isn't meant.
 pub fn onPath(env: sys.Environ, name: []const u8) ?sys.Path {
     const path = env.get("PATH") orelse return null;
     var dirs = std.mem.splitScalar(u8, path, ':');
     while (dirs.next()) |dir| {
-        if (dir.len == 0) continue;
+        if (dir.len == 0 or dir[0] != '/') continue;
         const candidate = sys.Path.join(&.{ dir, name }) catch continue;
         if (runnable(candidate.z())) return candidate;
     }
@@ -364,7 +365,7 @@ const test_env = struct {
 
 /// Where the tests find a shell and the small tools. Android keeps them in /system/bin (toybox),
 /// not /bin and /usr/bin; the tests run there over adb (scripts/android-tests.sh).
-const bin = if (@import("builtin").abi.isAndroid()) struct {
+const bin = if (@import("builtin").target.abi.isAndroid()) struct {
     const sh = "/system/bin/sh";
     const @"true" = "/system/bin/true";
     const @"false" = "/system/bin/false";
@@ -460,6 +461,9 @@ test "an exit descriptor wakes poll when the child ends, and programs are found 
     try std.testing.expect(std.mem.endsWith(u8, sh.slice(), "/sh"));
     try std.testing.expect(onPath(test_env.get(), "zui-no-such-program") == null);
     try std.testing.expect(onPath(.empty, "sh") == null);
+    // The same folder, said from where we are: up past the root, and down again.
+    const near = [_:null]?[*:0]const u8{"PATH=./../../../../../../../../../../../../../../../../../../usr/bin"};
+    try std.testing.expect(onPath(.{ .block = &near }, "sh") == null);
 }
 
 test "the child keeps only its stdio and the descriptors in keep" {

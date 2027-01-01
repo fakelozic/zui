@@ -105,7 +105,7 @@ fn leaveOpen(set: sys.fd_t, handled: u64, path: [*:0]const u8) bool {
 
 /// This machine as the kernel names it to a filter (`AUDIT_ARCH_*`). Zig 0.17.1's `linux.AUDIT` doesn't compile.
 /// Null where nobody has tried: `calls` is then never held.
-const machine_here: ?u32 = switch (@import("builtin").cpu.arch) {
+const machine_here: ?u32 = switch (@import("builtin").target.cpu.arch) {
     .x86_64 => 0xC000003E,
     .aarch64 => 0xC00000B7,
     else => null,
@@ -130,7 +130,7 @@ const Program = struct {
     const number = 0;
     const machine = 4;
     fn argument(n: u32) u32 {
-        const low: u32 = if (@import("builtin").cpu.arch.endian() == .little) 0 else 4;
+        const low: u32 = if (@import("builtin").target.cpu.arch.endian() == .little) 0 else 4;
         return 16 + 8 * n + low;
     }
 

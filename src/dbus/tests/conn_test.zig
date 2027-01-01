@@ -444,7 +444,7 @@ test "connect finds a bus listening at a path, and fails where nothing listens" 
     const bound = linux.bind(listener, @ptrCast(&address.sockaddr), address.len);
     // Android's SELinux refuses socket files to the adb shell, where these tests also run
     // (scripts/android-tests.sh; logcat shows the avc denial).
-    if (@import("builtin").abi.isAndroid() and linux.errno(bound) == .ACCES) return error.SkipZigTest;
+    if (@import("builtin").target.abi.isAndroid() and linux.errno(bound) == .ACCES) return error.SkipZigTest;
     _ = try sys.check(bound);
     _ = try sys.check(linux.listen(listener, 4));
     // Through the environment, as an app does it: the address variable wins, and each of its

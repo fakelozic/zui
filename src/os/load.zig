@@ -86,7 +86,7 @@ pub fn Library(comptime Api: type, comptime soname: [:0]const u8) type {
 }
 
 /// libc's file name: glibc's is versioned, Bionic's (Android) is not.
-const libc_name = if (@import("builtin").abi.isAndroid()) "libc.so" else "libc.so.6";
+const libc_name = if (@import("builtin").target.abi.isAndroid()) "libc.so" else "libc.so.6";
 
 test "a library is loaded by name and its functions called; a missing one says why" {
     // libc itself is always there when zui links libc.

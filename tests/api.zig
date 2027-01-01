@@ -15,6 +15,7 @@ const roots = .{
     .{ "zui.Ui", zui.Ui },
     .{ "zui.parts", zui.parts },
     .{ "zui.runner", zui.runner },
+    .{ "zui.motion.Tracks()", zui.motion.Tracks([2]f32) },
     .{ "zui.ui.testing.Replay()", zui.ui.testing.Replay(struct {}) },
     .{ "zui.runner.Runner()", zui.runner.Runner(struct {}) },
     .{ "zui.runner.Options()", zui.runner.Options(struct {}) },

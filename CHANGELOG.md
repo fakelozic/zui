@@ -32,6 +32,7 @@ After the preview v0.0.1 comes 0.5.0.
   picture and not on all of it.
   At 512 pixels Kiten's takes 0.6 s (4.2 before, and was then refused), KFind's 0.5 (2.8), htop's 0.06 (1.1); 5,280 of 5,288 real icons
   look the same to the last bit, the others differ where nobody sees it. **Migration** — `Outline.done` and `Cover.rows` may say `TooMuch` besides `OutOfMemory`.
+- **Fixed:** `os.spawn.onPath` looks only in the folders of `$PATH` that are whole paths. With `.` in it, `fc-match` could have been a file in the folder the app was started from.
 - **Fixed:** a pasted text longer than 4 KB left copies in memory that was given back, a password's too. They are wiped now.
 - **Fixed:** a damaged PostScript font could make every letter slow, by saying megabytes about itself. It is refused.
 - **A corner inside a corner has the same space all the way round.** A menu and its lit row, a segmented control and its choice, a control and its focus ring.
