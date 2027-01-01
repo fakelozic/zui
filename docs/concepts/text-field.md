@@ -90,6 +90,7 @@ of bytes: `s.name.field.set(gpa, "trip.jpg", 4)`.
 | `style`, `pad` | the font and size of the words, and the space beside them |
 | `look` | colours, edge and corners |
 | `key` | its id, when two fields have the same name |
+| `secret` | `.{}`: for a [password](#passwords) |
 
 The first argument is the field's name. It isn't drawn: put a `label` above it, or give it a `hint`.
 
@@ -103,6 +104,62 @@ _ = ui.textField("Name", &s.name, .{ .look = look });
 
 A `Look` with a transparent `fill` and no `edge` draws only the words, what is picked and the caret. With
 `ui.textFieldAt(name, rect, &s.name, options)` they go into a place of your own.
+
+## Passwords
+
+With `.secret = .{}` the field shows dots. The eye at its end shows the letters, for the pointer and with Tab and Space.
+
+<!-- snippet: examples/login/main.zig#login -->
+```zig
+/// What the app keeps.
+pub const State = struct {
+    gpa: std.mem.Allocator,
+    name: zui.ui.TextField = .{},
+    password: zui.ui.TextField = .{},
+    answer: enum { none, wrong, right } = .none,
+
+    /// Gives the lines' memory back; the password's is wiped.
+    pub fn deinit(s: *State) void {
+        s.name.deinit(s.gpa);
+        s.password.deinit(s.gpa);
+    }
+};
+
+/// The two lines and the button.
+pub fn view(ui: *zui.Ui, s: *State) void {
+    ui.column(.{ .pad = 20, .gap = 10 });
+    defer ui.end();
+    _ = ui.textField("Name", &s.name, .{ .hint = "Name", .width = .grow });
+    const password = ui.textField("Password", &s.password, .{ .secret = .{}, .hint = "Password", .width = .grow });
+    if (password.changed) s.answer = .none;
+    if (ui.button("Log in", .{ .kind = .primary }) or password.entered()) {
+        s.answer = if (std.mem.eql(u8, s.password.text(), "zui")) .right else .wrong;
+        // Nobody needs it any longer.
+        if (s.answer == .right) s.password.set(s.gpa, "");
+    }
+    switch (s.answer) {
+        .none => {},
+        .wrong => ui.label("Wrong password", .{}),
+        .right => ui.label("Welcome", .{}),
+    }
+}
+```
+
+- The letters are dots again after Enter, and when typing goes elsewhere. A press on the eye changes neither the words nor
+  where typing goes.
+- Nothing is copied or cut out of it. Pasting works.
+- While Caps Lock is on, a sign stands before the eye, and an empty field says it in words.
+- It doesn't tell where a word ends: Ctrl with an arrow goes to the end, and a double click picks everything.
+- **The words never reach the disk.** They are in memory that stays out of the swap and of crash dumps, and which a child process
+  doesn't get. Every change wipes what was there before, and nothing is kept to undo. `set(gpa, "")` wipes all of it, and so does
+  `deinit`. Use `text()` right where you need it, and don't copy it.
+- While the letters are shown they are also in the picture and in what it is drawn from. A single letter may stay in the
+  keyboard's memory until the next one. What was pasted is wiped on its way, but the clipboard of the desktop still has it.
+
+`.secret = .{ .show = "Passwort zeigen", ... }` has the words for another language.
+
+An app that draws its own line calls `hide` on its `zui.Field`. An app with its own loop hands on Caps Lock: `runner.translate`
+does.
 
 ## An app with its own loop
 

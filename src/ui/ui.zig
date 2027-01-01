@@ -740,7 +740,11 @@ pub const Ui = struct {
                 if (k.down) menu_mod.stirTip(ui, .acted, at);
                 ui.onKey(k, at);
             },
-            .modifiers => |m| ui.mods = m,
+            .modifiers => |m| {
+                // A password field says it.
+                if (m.caps != ui.mods.caps) ui.needs = true;
+                ui.mods = m;
+            },
             .window_focus => |in| {
                 if (!in) ui.mods = .{};
                 if (ui.window_focused != in) ui.needs = true;

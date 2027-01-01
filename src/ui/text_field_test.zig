@@ -673,3 +673,179 @@ test "text field: in Hebrew the left key goes on, and what is picked is marked w
     try c.settle();
     try testing.expectEqual(@as(usize, 2), c.s.name.field.caret);
 }
+
+/// A password between two other things, in both layouts.
+const Login = struct {
+    password: TextField = .{},
+    name: TextField = .{},
+    flexible: bool = false,
+    enabled: bool = true,
+    there: bool = true,
+    entered: u32 = 0,
+
+    fn deinit(s: *Login) void {
+        s.password.deinit(testing.allocator);
+        s.name.deinit(testing.allocator);
+    }
+
+    fn view(ui: *Ui, s: *Login) void {
+        ui.column(.{ .pad = 12, .gap = 8 });
+        defer ui.end();
+        if (s.flexible) ui.flex(.{ .w = .grow, .gap = 8 });
+        defer if (s.flexible) ui.end();
+        _ = ui.textField("Name", &s.name, .{});
+        if (s.there and ui.textField("Password", &s.password, .{ .secret = .{}, .hint = "Password", .enabled = s.enabled }).entered()) s.entered += 1;
+        _ = ui.button("Log in", .{});
+    }
+
+    fn eye(h: *Harness) !root.Node {
+        return h.ui.find(.toggle, "Show password") orelse error.NoEye;
+    }
+};
+
+/// Whether the words of the picture on screen have `words` in them.
+fn written(h: *const Harness, words: []const u8) bool {
+    return std.mem.indexOf(u8, h.ui.list.bytes.items, words) != null;
+}
+
+test "a password is dots until the eye is pressed, and dots again after Enter and when typing goes elsewhere" {
+    for (layouts) |flexible| {
+        var s: Login = .{ .flexible = flexible };
+        defer s.deinit();
+        var h: Harness = undefined;
+        try h.init(testing.allocator, .{});
+        defer h.deinit();
+        _ = try h.settle(Login.view, &s);
+        h.clickNode(try h.textTarget("Password"));
+        _ = try h.settle(Login.view, &s);
+        _ = h.typeText("hunter");
+        _ = try h.settle(Login.view, &s);
+        try testing.expectEqualStrings("hunter", s.password.text());
+        try testing.expect(!written(&h, "hunter"));
+        for (0..3) |round| {
+            // The eye leaves the typing where it is.
+            h.clickNode(try Login.eye(&h));
+            _ = try h.settle(Login.view, &s);
+            try testing.expect((try Login.eye(&h)).checked and written(&h, "hunter"));
+            try testing.expect(h.ui.find(.text, "Password").?.focused);
+            switch (round) {
+                // The eye again.
+                0 => {
+                    h.clickNode(try Login.eye(&h));
+                },
+                1 => h.tap(.enter, .{}),
+                else => {
+                    h.clickNode(try h.textTarget("Name"));
+                },
+            }
+            _ = try h.settle(Login.view, &s);
+            try testing.expect(!(try Login.eye(&h)).checked and !written(&h, "hunter"));
+            try testing.expectEqualStrings("hunter", s.password.text());
+        }
+        try testing.expectEqual(1, s.entered);
+        // Without a mouse: Tab goes from the field to the eye, and Space presses it.
+        h.tap(.tab, .{});
+        h.tap(.tab, .{});
+        _ = try h.settle(Login.view, &s);
+        try testing.expect((try Login.eye(&h)).focused);
+        h.tap(.space, .{});
+        _ = try h.settle(Login.view, &s);
+        try testing.expect((try Login.eye(&h)).checked and written(&h, "hunter"));
+        // A disabled one shows nothing.
+        s.enabled = false;
+        _ = try h.frame(Login.view, &s);
+        try testing.expect(!written(&h, "hunter") and h.ui.find(.toggle, "Show password") == null);
+    }
+}
+
+test "a password can't be copied or cut, and nothing of it is undone" {
+    var s: Login = .{};
+    defer s.deinit();
+    var h: Harness = undefined;
+    try h.init(testing.allocator, .{});
+    defer h.deinit();
+    _ = try h.settle(Login.view, &s);
+    h.tap(.tab, .{});
+    h.tap(.tab, .{});
+    _ = try h.settle(Login.view, &s);
+    _ = h.typeText("one two");
+    _ = try h.settle(Login.view, &s);
+    try h.setClipboard("from elsewhere");
+    for ([_]bool{ false, true }) |shown| {
+        s.password.shown = shown;
+        for ([_]root.event.Key{ .select_all, .copy, .cut }) |key| {
+            h.tap(key, .{ .ctrl = true });
+            _ = try h.settle(Login.view, &s);
+            try testing.expectEqualStrings("from elsewhere", h.clipboard.items);
+        }
+        try testing.expectEqualStrings("one two", s.password.text());
+    }
+    h.tap(.backspace, .{});
+    h.tap(.undo, .{ .ctrl = true });
+    _ = try h.settle(Login.view, &s);
+    try testing.expectEqualStrings("", s.password.text());
+    // Pasting in works.
+    h.tap(.paste, .{ .ctrl = true });
+    _ = try h.settle(Login.view, &s);
+    try testing.expectEqualStrings("from elsewhere", s.password.text());
+    // And what was brought is wiped as soon as it is in.
+    h.tap(.paste, .{ .ctrl = true });
+    _ = try h.frame(Login.view, &s);
+    try testing.expectEqualStrings("from elsewhere", h.ui.clip.pasted.items);
+    _ = try h.frame(Login.view, &s);
+    try testing.expectEqual(28, s.password.text().len);
+    try testing.expect(std.mem.allEqual(u8, h.ui.clip.pasted.items, 0));
+}
+
+test "the pointer finds the place between two dots, and a double click picks all" {
+    var s: Login = .{};
+    defer s.deinit();
+    var h: Harness = undefined;
+    try h.init(testing.allocator, .{});
+    defer h.deinit();
+    // Letters of one, two and seven bytes.
+    s.password.set(testing.allocator, "aé#\u{fe0f}\u{20e3}d");
+    _ = try h.settle(Login.view, &s);
+    const field = h.ui.find(.text, "Password").?.rect;
+    const left = field.x + h.ui.theme.field_pad;
+    const step = @round(h.ui.theme.body.size * 0.6);
+    const y = field.y + field.h / 2;
+    const starts = [_]usize{ 0, 1, 3, 10, 11 };
+    for (starts, 0..) |at, i| {
+        const x = left + step * @as(f32, @floatFromInt(i));
+        for ([_]f32{ -0.3, 0.3 }) |off| {
+            h.press(x + off * step, y);
+            h.release(x + off * step, y);
+            _ = try h.settle(Login.view, &s);
+            h.advance(text_field.double_ns * 2);
+            try testing.expectEqual(at, s.password.field.caret);
+        }
+    }
+    h.press(left + step, y);
+    h.release(left + step, y);
+    h.press(left + step, y);
+    h.release(left + step, y);
+    _ = try h.settle(Login.view, &s);
+    try testing.expectEqual([2]usize{ 0, 11 }, s.password.field.range());
+}
+
+test "Caps Lock is said while a password is typed, and only then" {
+    for (layouts) |flexible| {
+        var s: Login = .{ .flexible = flexible };
+        defer s.deinit();
+        var h: Harness = undefined;
+        try h.init(testing.allocator, .{});
+        defer h.deinit();
+        _ = try h.settle(Login.view, &s);
+        h.hold(.{ .caps = true });
+        _ = try h.settle(Login.view, &s);
+        try testing.expect(written(&h, "Password") and !written(&h, "Caps Lock is on"));
+        h.tap(.tab, .{});
+        h.tap(.tab, .{});
+        _ = try h.settle(Login.view, &s);
+        try testing.expect(written(&h, "Caps Lock is on"));
+        h.hold(.{});
+        _ = try h.settle(Login.view, &s);
+        try testing.expect(!written(&h, "Caps Lock is on"));
+    }
+}

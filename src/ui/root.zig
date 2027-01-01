@@ -125,6 +125,8 @@ pub const SliderOptions = slider.Options;
 pub const TextField = text_field.TextField;
 /// How a text field is made.
 pub const TextFieldOptions = text_field.Options;
+/// Makes a text field one for a password (`TextFieldOptions.secret`).
+pub const Secret = text_field.Secret;
 /// How far one direction of something is scrolled (`Ui.scrollArea`).
 pub const Scroll = scroll.Scroll;
 /// A row of a menu (`Ui.menuButton`, `Ui.contextMenu`).

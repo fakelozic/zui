@@ -19,6 +19,8 @@ pub const spawn = @import("spawn.zig");
 pub const confine = @import("confine.zig");
 /// Small files of the app's own: safe reads, atomic replaces, lock files.
 pub const private_file = @import("private_file.zig");
+/// Memory for a password.
+pub const secret = @import("secret.zig");
 /// `readable`: whether ZON from a file may go to the parser of `std`, which has no limit of its own.
 pub const zon = @import("zon.zig");
 /// A futex `Mutex`, a fixed-size `Queue` that wakes `poll`, a `Bell` and a `Counter`.

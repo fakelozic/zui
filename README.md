@@ -56,6 +56,7 @@ After `zig build examples`, run an example from `zig-out/bin/`.
 | [list](examples/list/main.zig) | Scroll ten thousand lines with the [wheel, the touchpad or the bar](docs/concepts/scrolling.md). |
 | [files](examples/files/main.zig) | Click in a list while [new files come in above](docs/concepts/scrolling.md#rows-that-change-places). |
 | [form](examples/form/main.zig) | Type, pick words with the pointer, copy and paste in a [text field](docs/concepts/text-field.md). |
+| [login](examples/login/main.zig) | Type a [password](docs/concepts/text-field.md#passwords), show it with the eye, and try to copy it. |
 | [menus](examples/menus/main.zig) | Open [menus and tips](docs/concepts/menus.md) that go past the edge of a small window. |
 | [names](examples/names/main.zig) | Chinese, Japanese and Korean beside the app's own font: [letters from other fonts](docs/concepts/text.md#letters-from-other-fonts). |
 | [typography](examples/typography/main.zig) | Change weight and optical size in a [variable font](docs/concepts/text.md#variable-fonts). |

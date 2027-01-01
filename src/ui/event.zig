@@ -68,6 +68,8 @@ pub const Mods = struct {
     alt: bool = false,
     /// Super (the logo key).
     super: bool = false,
+    /// Caps Lock is on: a password field says so.
+    caps: bool = false,
 };
 
 /// A key going down or up.

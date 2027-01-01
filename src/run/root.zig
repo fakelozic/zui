@@ -550,7 +550,7 @@ pub fn translate(ev: input.Event, window: u32, out: *[max_events]ui.Event) []ui.
 }
 
 fn modsOf(m: input.Mods) ui.event.Mods {
-    return .{ .shift = m.shift, .ctrl = m.ctrl, .alt = m.alt, .super = m.super };
+    return .{ .shift = m.shift, .ctrl = m.ctrl, .alt = m.alt, .super = m.super, .caps = m.caps_lock };
 }
 
 /// What `k` is to a widget. With a keysym it goes by that: Escape is where the person put it (a

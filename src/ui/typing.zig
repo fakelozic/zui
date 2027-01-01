@@ -138,6 +138,8 @@ pub const Queue = struct {
             t.start = @intCast(to);
             to += t.len;
         };
+        // What was typed may have been a password.
+        std.crypto.secureZero(u8, q.bytes[to..q.used]);
         q.used = to;
     }
 };

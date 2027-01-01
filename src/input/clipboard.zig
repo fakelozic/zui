@@ -740,10 +740,11 @@ pub const Reading = struct {
     /// What `step` can fail with. After any of them there is nothing to paste.
     pub const Error = sys.Error || error{ OutOfMemory, TooBig, TimedOut };
 
-    /// Ends it, whole or not, and frees what arrived.
+    /// Ends it, whole or not, wipes what arrived (it may be a password) and frees it.
     pub fn deinit(r: *Reading) void {
         if (r.fd >= 0) sys.close(r.fd);
         r.fd = -1;
+        std.crypto.secureZero(u8, r.got.items);
         r.got.deinit(r.gpa);
         r.got = .empty;
     }

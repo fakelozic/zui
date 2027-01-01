@@ -29,6 +29,15 @@
 //! **Clipboard.** The field says what it wants (`Ui.takeClip`) and the platform brings it (`Ui.paste`): `zui.run`
 //! does, as long as it is asked for typing (`.text = true`).
 //!
+//! **Passwords.** With `Options.secret` it shows dots, and an eye at its end shows the letters. They are dots again after
+//! Enter, and when typing goes elsewhere. Nothing is copied or cut out of it, and nothing is kept to undo. It says when Caps
+//! Lock is on. The words stay in memory that never reaches the disk (`text.Field.hide`), but for letters that are shown: those are
+//! in the picture, and in what it is drawn from.
+//!
+//! ```zig
+//! if (ui.textField("Password", &s.password, .{ .secret = .{}, .hint = "Password" }).entered()) s.login();
+//! ```
+//!
 //! Its id is its name in the current scope, or `Options.key`. Queries: `Ui.find(.text, name)`.
 //! `text.Field` is the line without looks and pointer, for an app that draws its own.
 
@@ -57,6 +66,8 @@ pub const TextField = struct {
     /// Typing went here in the last build.
     on: bool = false,
     press: Press = .{},
+    /// A password's letters are to be seen.
+    shown: bool = false,
     plan: Plan = .{},
 
     /// Gives its memory back: `gpa` is the `Ui`'s.
@@ -100,6 +111,11 @@ const Plan = struct {
     style: text.Style = .{},
     pad: f32 = 0,
     look: Look = .{},
+    /// A password's, if it is one: its words are dots.
+    dots: bool = false,
+    eye: ?struct { id: Id, state: ?u32 = null, lit: bool = false, ring: bool = false } = null,
+    /// Caps Lock is on.
+    caps: bool = false,
     /// Kept in the region's bytes, or the app's own when it is painted at once.
     hint: union(enum) { now: []const u8, later: flex_mod.Span } = .{ .now = "" },
 };
@@ -153,6 +169,18 @@ pub const Options = struct {
     pad: ?f32 = null,
     /// Its colours and corners; null for the theme's. Start from `Look.of(ui.theme)`.
     look: ?Look = null,
+    /// It is for a password. Once it was, its `TextField` stays one.
+    secret: ?Secret = null,
+};
+
+/// The words of a password field, for an app in another language.
+pub const Secret = struct {
+    /// For the eye, while the letters are dots.
+    show: []const u8 = "Show password",
+    /// For the eye, while they can be read.
+    hide: []const u8 = "Hide password",
+    /// Where the hint is, while it is empty and Caps Lock is on.
+    caps: []const u8 = "Caps Lock is on",
 };
 
 /// What the person did with it since the last build.
@@ -257,14 +285,24 @@ const pull_least: f32 = 60;
 
 /// The words are painted under the widget's paint key mixed with this.
 const words_domain: u64 = 0x7465_7874_0000_0001;
+/// And the eye under it mixed with this; its id is the field's with the same.
+const eye_domain: u64 = 0x7465_7874_0000_0002;
+
+/// How wide the eye's plate is, and what else is at the end of a password field. Logical pixels.
+const eye_wide: f32 = 28;
+const eye_side: f32 = 4;
+const sign: f32 = 16;
 
 /// What a key does to a line of text. True: it was for the line, also when nothing changed. False: it means
 /// something to someone else (Enter, Escape, Up, Down, the clipboard's), or nothing.
 pub fn edit(f: *text.Field, gpa: std.mem.Allocator, k: event.KeyEvent) bool {
+    return editLine(f, gpa, k, text.direction(f.text()) == .rtl);
+}
+
+fn editLine(f: *text.Field, gpa: std.mem.Allocator, k: event.KeyEvent, turned: bool) bool {
     if (!k.down or k.mods.alt or k.mods.super) return false;
     const step: text.field.Step = if (k.mods.ctrl) .word else .letter;
-    // Where the line runs from the right, as Arabic does, what comes next is on the left.
-    const turned = text.direction(f.text()) == .rtl;
+    // Where the line runs from the right (`turned`), as Arabic does, what comes next is on the left.
     switch (k.key) {
         .left => f.move(if (turned) .on else .back, step, k.mods.shift),
         .right => f.move(if (turned) .back else .on, step, k.mods.shift),
@@ -298,10 +336,11 @@ pub fn textField(ui: *Ui, name: []const u8, f: *TextField, options: Options) Sai
         paint(f, ui, .{ .rect = ui.place(@min(@max(wide, options.width.min), options.width.max), h), .key = key });
         return said;
     }
-    p.hint = .{ .later = ui.region.copy(ui.gpa, options.hint) orelse {
+    const hint = ui.region.copy(ui.gpa, p.hint.now) orelse {
         ui.fail(error.OutOfMemory);
         return said;
-    } };
+    };
+    p.hint = .{ .later = hint };
     const face = ui.fonts.get(p.style.face);
     const node: layout.Node = .{ .w = options.width, .content = .{
         .w = t.field_width,
@@ -336,6 +375,11 @@ fn act(ui: *Ui, name: []const u8, f: *TextField, options: *const Options) Said {
         .pad = options.pad orelse ui.theme.field_pad,
         .look = options.look orelse .of(ui.theme),
         .hint = .{ .now = options.hint },
+        .dots = options.secret != null,
+    };
+    if (options.secret != null) f.field.hide(ui.gpa) catch {
+        ui.fail(error.OutOfMemory);
+        return .{};
     };
     const st = ui.claim(id, .text, name) orelse return .{};
     f.plan.state = @intCast((@intFromPtr(st) - @intFromPtr(ui.states.items.ptr)) / @sizeOf(ui_mod.WidgetState));
@@ -344,10 +388,12 @@ fn act(ui: *Ui, name: []const u8, f: *TextField, options: *const Options) Said {
     st.drags = options.enabled;
     if (st.fresh) {
         f.on = false;
+        f.shown = false;
         f.press = .{};
     }
     if (!options.enabled) {
         f.on = false;
+        f.shown = false;
         f.press = .{};
         ui.forgetSlider(id);
         return .{};
@@ -359,14 +405,25 @@ fn act(ui: *Ui, name: []const u8, f: *TextField, options: *const Options) Said {
         // The one that had it was drawn with it.
         ui.refresh();
     }
+    const eye = id ^ eye_domain;
+    if (options.secret != null) {
+        // A press on the eye leaves the typing where it was.
+        if (ui.focus == eye and !ui.focus_visible) ui.focus = id;
+        if (ui.focus != id and ui.focus != eye) f.shown = false;
+        if (ui.clicked(eye)) f.shown = !f.shown;
+    }
     if (ui.focus == id and !f.on and ui.focus_visible) f.field.pickAll();
     f.on = ui.focus == id;
 
     const at: draw.Rect = if (st.hit) |h| h.rect else .{};
-    const line: Line = .{ .ui = ui, .f = f, .left = at.x + f.plan.pad, .right = at.right() - f.plan.pad };
+    f.plan.dots = options.secret != null and !f.shown;
+    const line: Line = .{ .ui = ui, .f = f, .left = at.x + f.plan.pad, .right = at.right() - endOf(&f.plan, options.secret != null, ui.mods.caps and f.on) };
     var said: Said = .{ .focused = f.on };
     const before = f.field.changes;
-    if (ui.takePasted(id)) |words| f.field.paste(ui.gpa, words);
+    if (ui.takePasted(id)) |words| {
+        f.field.paste(ui.gpa, words);
+        if (options.secret != null) std.crypto.secureZero(u8, ui.clip.pasted.items);
+    }
     // One wish at a time, so that each finds the clipboard as the last one left it.
     while (ui.clip.wants == .nothing) switch (ui.fieldInput(id) orelse break) {
         .drag => |d| line.drag(d),
@@ -375,8 +432,8 @@ fn act(ui: *Ui, name: []const u8, f: *TextField, options: *const Options) Said {
             if (!f.press.held) f.press.clicks = 0;
             switch (typed) {
                 .text => |words| f.field.put(ui.gpa, words),
-                .key => |k| if (!edit(&f.field, ui.gpa, k)) switch (k.key) {
-                    .copy, .cut => if (f.field.picked().len > 0) {
+                .key => |k| if (!editLine(&f.field, ui.gpa, k, !f.plan.dots and text.direction(f.text()) == .rtl)) switch (k.key) {
+                    .copy, .cut => if (f.field.picked().len > 0 and options.secret == null) {
                         if (ui.clip.copy(ui.gpa, f.field.picked()) and k.key == .cut) f.field.put(ui.gpa, "");
                     },
                     .paste => {
@@ -384,6 +441,7 @@ fn act(ui: *Ui, name: []const u8, f: *TextField, options: *const Options) Said {
                         ui.clip.field = id;
                     },
                     else => {
+                        if (k.key == .enter) f.shown = false;
                         said.key = k;
                         break;
                     },
@@ -393,7 +451,69 @@ fn act(ui: *Ui, name: []const u8, f: *TextField, options: *const Options) Said {
     };
     line.pullAlong();
     said.changed = f.field.changes != before;
+    if (options.secret) |*words| secretEnd(ui, f, eye, words);
     return said;
+}
+
+/// What is at the end of a password field: the eye, and the sign for Caps Lock.
+fn secretEnd(ui: *Ui, f: *TextField, id: Id, words: *const Secret) void {
+    const p = &f.plan;
+    p.dots = !f.shown;
+    p.caps = f.on and ui.mods.caps and ui.window_focused;
+    if (p.caps and f.text().len == 0) p.hint = .{ .now = words.caps };
+    p.eye = .{ .id = id };
+    // Tips and menus asked for next are the field's.
+    const last = ui.menus.last;
+    defer ui.menus.last = last;
+    const st = ui.claim(id, .toggle, words.show) orelse return;
+    st.enabled = true;
+    st.focusable = true;
+    st.checked = f.shown;
+    const holds = ui.holds().on(id, true);
+    p.eye = .{
+        .id = id,
+        .state = @intCast((@intFromPtr(st) - @intFromPtr(ui.states.items.ptr)) / @sizeOf(ui_mod.WidgetState)),
+        .lit = holds.hovered or holds.held,
+        .ring = ui.focus == id and ui.focus_visible and ui.window_focused,
+    };
+    ui.tip(if (f.shown) words.hide else words.show);
+}
+
+/// From where the words end to the field's edge.
+fn endOf(p: *const Plan, secret: bool, caps: bool) f32 {
+    if (!secret) return p.pad;
+    return eye_side + eye_wide + eye_side + if (caps) sign + eye_side else 0;
+}
+
+/// The places in a line of letters, or of dots. Both count from the line's start, in logical pixels.
+const Places = union(enum) {
+    letters,
+    /// How far from one dot to the next.
+    dots: f32,
+
+    fn of(ui: *const Ui, p: *const Plan) Places {
+        return if (p.dots) .{ .dots = @max(sharp(ui.info.scale, p.style.size * 0.6), 1) } else .letters;
+    }
+};
+
+/// How many letters `words` is, and before which of them the byte `at` is.
+fn count(words: []const u8, at: usize) struct { usize, usize } {
+    var it: text.field.Letters = .{ .s = words };
+    var n: usize = 0;
+    var before: usize = 0;
+    while (it.next()) |end| {
+        n += 1;
+        if (end <= at) before = n;
+    }
+    return .{ n, before };
+}
+
+/// Where the letter `n` of `words` begins.
+fn nth(words: []const u8, n: usize) usize {
+    var it: text.field.Letters = .{ .s = words };
+    var at: usize = 0;
+    for (0..n) |_| at = it.next() orelse return words.len;
+    return at;
 }
 
 /// The line as the frame on screen shows it, for the pointer.
@@ -455,10 +575,16 @@ const Line = struct {
         return @min(@max(l.f.press.x, l.left), @max(l.right, l.left)) - l.left + l.f.painted;
     }
     fn near(l: Line) usize {
-        return text.caret.near(l.ui.fonts, l.f.plan.style, l.f.text(), l.x());
+        return switch (Places.of(l.ui, &l.f.plan)) {
+            .letters => text.caret.near(l.ui.fonts, l.f.plan.style, l.f.text(), l.x()),
+            .dots => |step| nth(l.f.text(), @intFromFloat(@max(l.x() / step + 0.5, 0))),
+        };
     }
     fn under(l: Line) usize {
-        return text.caret.under(l.ui.fonts, l.f.plan.style, l.f.text(), l.x());
+        return switch (Places.of(l.ui, &l.f.plan)) {
+            .letters => text.caret.under(l.ui.fonts, l.f.plan.style, l.f.text(), l.x()),
+            .dots => |step| nth(l.f.text(), @intFromFloat(@max(l.x() / step, 0))),
+        };
     }
 
     /// Moves the text along while the pointer is held beyond an end with more to see there.
@@ -466,7 +592,11 @@ const Line = struct {
         const f = l.f;
         const p = &f.press;
         const over = if (p.x < l.left) p.x - l.left else @max(p.x - l.right, 0);
-        const most = @max(text.measure(l.ui.fonts, f.plan.style, f.text()) + caret_width - (l.right - l.left), 0);
+        const all = switch (Places.of(l.ui, &f.plan)) {
+            .letters => text.measure(l.ui.fonts, f.plan.style, f.text()),
+            .dots => |step| step * @as(f32, @floatFromInt(count(f.text(), 0)[0])),
+        };
+        const most = @max(all + caret_width - (l.right - l.left), 0);
         // Painted on whole pixels it may stop a part of one short of the end.
         const pixel = 1 / l.ui.info.scale.factor();
         if (!p.held or p.clicks > 2 or over == 0 or (if (over < 0) f.shift <= 0 else f.shift >= most - pixel)) {
@@ -499,7 +629,19 @@ fn paint(f: *TextField, ui: *Ui, area: ui_mod.Area) void {
         ui.next_order += 1;
         ui.drawn(st);
     }
+    if (f.plan.eye) |e| if (e.state) |i| {
+        const st = &ui.states.items[i];
+        st.rect = eyeAt(area.rect);
+        st.order = ui.next_order;
+        ui.next_order += 1;
+        ui.drawn(st);
+    };
     paintAll(f, ui, area) catch ui.fail(error.OutOfMemory);
+}
+
+fn eyeAt(rect: draw.Rect) draw.Rect {
+    const h = @min(eye_wide - 2, rect.h);
+    return .{ .x = rect.right() - eye_side - eye_wide, .y = rect.y + (rect.h - h) / 2, .w = eye_wide, .h = h };
 }
 
 fn paintAll(f: *TextField, ui: *Ui, area: ui_mod.Area) error{OutOfMemory}!void {
@@ -521,17 +663,28 @@ fn paintAll(f: *TextField, ui: *Ui, area: ui_mod.Area) error{OutOfMemory}!void {
     const high = face.lineHeight(p.style.size);
     const top = rect.y + (rect.h - high) / 2;
     const left = rect.x + p.pad;
-    const room = @max(rect.w - 2 * p.pad, 0);
+    const room = @max(rect.w - p.pad - endOf(p, f.field.secret and p.eye != null, p.caps), 0);
     const words = f.text();
     const picked = f.field.range();
 
     // Where the caret is, and how wide it all is, in one walk.
+    const places: Places = .of(ui, p);
     var x: f32 = 0;
-    var stops: text.caret.Stops = .init(ui.fonts, p.style, words);
-    while (stops.next()) |s| {
-        if (s.at <= f.field.caret) x = s.x;
+    var all: f32 = 0;
+    switch (places) {
+        .letters => {
+            var stops: text.caret.Stops = .init(ui.fonts, p.style, words);
+            while (stops.next()) |s| {
+                if (s.at <= f.field.caret) x = s.x;
+            }
+            all = stops.width();
+        },
+        .dots => |step| {
+            const n, const before = count(words, f.field.caret);
+            x = step * @as(f32, @floatFromInt(before));
+            all = step * @as(f32, @floatFromInt(n));
+        },
     }
-    const all = stops.width();
 
     // The caret in sight, and no room left empty at the end that words could fill. While the pointer pulls the text
     // along, only that says how fast: bringing the next letter or word into sight as well would add to it at each frame.
@@ -544,6 +697,10 @@ fn paintAll(f: *TextField, ui: *Ui, area: ui_mod.Area) error{OutOfMemory}!void {
     f.painted = sharp(scale, f.shift);
     const start = left - f.painted;
 
+    if (p.eye) |e| {
+        try list.element(area.key ^ eye_domain);
+        try paintEnd(list, ui, p, eyeAt(rect), e.lit, e.ring, f.shown, shows);
+    }
     try list.element(area.key ^ words_domain);
     // Room for the caret at either end, and for a letter that leans out.
     try list.pushClip(.{ .x = left - 1, .y = rect.y, .w = room + 2, .h = rect.h });
@@ -551,7 +708,11 @@ fn paintAll(f: *TextField, ui: *Ui, area: ui_mod.Area) error{OutOfMemory}!void {
     if (f.on and picked[0] != picked[1]) {
         const back = if (ui.window_focused) l.picked else l.picked.fade(0.5);
         var marks: text.caret.Marks = .init(ui.fonts, p.style, words, picked);
-        while (marks.next()) |m|
+        var dots: ?[2]f32 = switch (places) {
+            .letters => null,
+            .dots => |step| .{ step * @as(f32, @floatFromInt(count(words, picked[0])[1])), step * @as(f32, @floatFromInt(count(words, picked[1])[1])) },
+        };
+        while (if (places == .letters) marks.next() else dots) |m| : (dots = null)
             try list.box(.fromCorners(sharp(scale, start + m[0]), sharp(scale, top), sharp(scale, start + m[1]), sharp(scale, top + high)), .{ .radius = 2, .exponent = draw.circle_exponent, .fill = back }, null);
     }
     if (words.len == 0) {
@@ -560,6 +721,17 @@ fn paintAll(f: *TextField, ui: *Ui, area: ui_mod.Area) error{OutOfMemory}!void {
             .later => |s| ui.region.bytesOf(s),
         };
         if (hint.len > 0) _ = try text.addText(list, ui.fonts, p.style, left, top, if (p.enabled) l.hint else ui.theme.disabled_text, hint, room);
+    } else if (places == .dots) {
+        const step = places.dots;
+        // As even as the letters' places: on whole device pixels.
+        const size = @max(sharp(scale, p.style.size * 0.38), scale.fromDevice(2));
+        const y = sharp(scale, rect.y + (rect.h - size) / 2);
+        const n: usize = @intFromFloat(@round(all / step));
+        const first: usize = @intFromFloat(@max(f.painted / step - 1, 0));
+        for (first..@min(n, first + 2 + @as(usize, @intFromFloat(room / step + 1)))) |i| {
+            const at = sharp(scale, start + step * @as(f32, @floatFromInt(i)) + (step - size) / 2);
+            try list.box(.{ .x = at, .y = y, .w = size, .h = size }, .{ .radius = size / 2, .exponent = draw.circle_exponent, .fill = if (p.enabled) l.text else ui.theme.disabled_text }, null);
+        }
     } else {
         _ = try text.render.addMeasured(list, ui.fonts, p.style, start, top, if (p.enabled) l.text else ui.theme.disabled_text, words, all, null);
     }
@@ -568,6 +740,21 @@ fn paintAll(f: *TextField, ui: *Ui, area: ui_mod.Area) error{OutOfMemory}!void {
         const wide = scale.fromDevice(@intFromFloat(scale.line(caret_width)));
         try list.box(.fromCorners(at, sharp(scale, top), at + wide, sharp(scale, top + high)), .{ .fill = l.text }, null);
     }
+}
+
+/// The eye, crossed out while the letters can be read, and an arrow for Caps Lock before it.
+fn paintEnd(list: *draw.List, ui: *const Ui, p: *const Plan, r: draw.Rect, lit: bool, ring: bool, shown: bool, shows: f32) error{OutOfMemory}!void {
+    const l = &p.look;
+    if (lit) try list.box(r, .{ .radius = 5, .exponent = 3.3, .fill = l.text.withAlpha(0.1) }, null);
+    const ink = (if (lit) l.text else l.hint).fade(shows);
+    const style: draw.canvas.PathStyle = .{ .stroke = ink, .stroke_width = 1.5 };
+    const box: draw.Rect = .{ .x = r.x + (r.w - sign) / 2, .y = r.y + (r.h - sign) / 2, .w = sign, .h = sign };
+    try list.svg(box, .{ 16, 16 }, if (shown)
+        "M1.5 8c1.5-2.9 3.8-4.4 6.5-4.4s5 1.5 6.5 4.4c-1.5 2.9-3.8 4.4-6.5 4.4s-5-1.5-6.5-4.4ZM10.1 8a2.1 2.1 0 1 1-4.2 0a2.1 2.1 0 1 1 4.2 0ZM3 13.5l10-11"
+    else
+        "M1.5 8c1.5-2.9 3.8-4.4 6.5-4.4s5 1.5 6.5 4.4c-1.5 2.9-3.8 4.4-6.5 4.4s-5-1.5-6.5-4.4ZM10.1 8a2.1 2.1 0 1 1-4.2 0a2.1 2.1 0 1 1 4.2 0Z", style);
+    if (p.caps) try list.svg(.{ .x = r.x - eye_side - sign, .y = box.y, .w = sign, .h = sign }, .{ 16, 16 }, "M8 2.5l5 5.3h-2.6v2.7h-4.8v-2.7h-2.6ZM5.6 13.3h4.8", .{ .stroke = l.text.fade(shows), .stroke_width = 1.5 });
+    if (ring) try list.box(r, .{ .radius = 5, .exponent = 3.3, .fill = .transparent, .border = .{ .width = ui.theme.focus_width, .color = ui.theme.focus } }, null);
 }
 
 /// The nearest place between two device pixels.

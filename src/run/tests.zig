@@ -1064,6 +1064,7 @@ test "the shortcuts of a text field go by the letters of the person's layout, an
     try testing.expectEqual(K.delete, says(.delete, 0, ctrl).?);
     try testing.expectEqual(null, says(.insert, 0, .{}));
     try testing.expectEqual(ui.Event{ .modifiers = .{ .shift = true } }, translated(.{ .modifiers = shift })[0]);
+    try testing.expectEqual(ui.Event{ .modifiers = .{ .caps = true } }, translated(.{ .modifiers = .{ .caps_lock = true } })[0]);
     // An app that takes the keys itself still has Delete with Shift, and the clipboard is its own.
     var f: text.Field = .{};
     defer f.deinit(testing.allocator);

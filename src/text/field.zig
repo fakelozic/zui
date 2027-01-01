@@ -9,6 +9,7 @@ const std = @import("std");
 const Breaker = @import("unicode.zig").Breaker;
 const Chars = @import("layout.zig").Chars;
 const Class = @import("find.zig").Class;
+const secret_memory = @import("os").secret.allocator;
 
 /// Which way from the caret.
 pub const Way = enum {
@@ -42,16 +43,45 @@ pub const Field = struct {
     undone: History = .{},
     /// The last change was one letter typed: the next one belongs to the same undo.
     typing: bool = false,
+    /// It is a password (`hide`).
+    secret: bool = false,
 
     /// The most bytes typing and pasting make it. `set` takes what it is given.
     pub const most = 1000;
 
     /// Gives its memory back.
     pub fn deinit(f: *Field, gpa: std.mem.Allocator) void {
-        f.words.deinit(gpa);
+        f.words.deinit(f.memory(gpa));
         f.past.clear(gpa);
         f.undone.clear(gpa);
         f.* = undefined;
+    }
+
+    /// From now on it holds a password: in memory that never reaches the disk (`os.secret`), wiped as it changes, with
+    /// nothing kept to undo. Nor does it tell where a word ends: a step by words goes to the end.
+    pub fn hide(f: *Field, gpa: std.mem.Allocator) error{OutOfMemory}!void {
+        if (f.secret) return;
+        // As much as it ever needs, so that it stays in one place.
+        var words: std.ArrayList(u8) = try .initCapacity(secret_memory, @max(most, f.words.items.len));
+        words.appendSliceAssumeCapacity(f.words.items);
+        std.crypto.secureZero(u8, f.words.allocatedSlice());
+        f.words.deinit(gpa);
+        f.words = words;
+        for ([_]*History{ &f.past, &f.undone }) |h| {
+            for (h.items[0..h.len]) |w| std.crypto.secureZero(u8, w.words);
+            h.clear(gpa);
+        }
+        f.secret = true;
+        f.typing = false;
+    }
+
+    fn memory(f: *const Field, gpa: std.mem.Allocator) std.mem.Allocator {
+        return if (f.secret) secret_memory else gpa;
+    }
+
+    /// Nothing of what was taken away stays behind the words.
+    fn wipe(f: *Field) void {
+        if (f.secret) std.crypto.secureZero(u8, f.words.unusedCapacitySlice());
     }
 
     /// What is typed.
@@ -63,15 +93,16 @@ pub const Field = struct {
     /// without its ending, say). There is nothing to undo then. Without memory it is empty.
     pub fn set(f: *Field, gpa: std.mem.Allocator, words: []const u8, pick: usize) void {
         if (f.isOwn(words)) {
-            const copy = gpa.dupe(u8, words) catch "";
-            defer gpa.free(copy);
+            const copy = f.memory(gpa).dupe(u8, words) catch "";
+            defer f.memory(gpa).free(copy);
             return f.set(gpa, copy, pick);
         }
         f.past.clear(gpa);
         f.undone.clear(gpa);
         f.typing = false;
         f.words.clearRetainingCapacity();
-        f.words.appendSlice(gpa, words) catch {};
+        f.words.appendSlice(f.memory(gpa), words) catch {};
+        f.wipe();
         f.changes +%= 1;
         f.mark = 0;
         f.caret = f.whole(pick);
@@ -104,8 +135,8 @@ pub const Field = struct {
     /// that is what `undo` brings back.
     fn replace(f: *Field, gpa: std.mem.Allocator, r: [2]usize, s: []const u8) void {
         if (f.isOwn(s)) {
-            const copy = gpa.dupe(u8, s) catch return;
-            defer gpa.free(copy);
+            const copy = f.memory(gpa).dupe(u8, s) catch return;
+            defer f.memory(gpa).free(copy);
             return f.replace(gpa, r, copy);
         }
         const len = f.words.items.len - (r[1] - r[0]) + s.len;
@@ -114,10 +145,11 @@ pub const Field = struct {
         // Letters typed one after the other are undone together, word by word.
         const letter = r[0] == r[1] and s.len > 0 and s.len <= 4 and s[0] != ' ';
         // Room first: without it nothing changes, and there is nothing to undo.
-        f.words.ensureTotalCapacity(gpa, len) catch return;
-        if (!(letter and f.typing)) f.past.add(gpa, f);
+        f.words.ensureTotalCapacity(f.memory(gpa), len) catch return;
+        if (!(letter and f.typing) and !f.secret) f.past.add(gpa, f);
         f.undone.clear(gpa);
         f.words.replaceRangeAssumeCapacity(r[0], r[1] - r[0], s);
+        f.wipe();
         f.changes +%= 1;
         f.caret = r[0] + s.len;
         f.mark = f.caret;
@@ -130,6 +162,7 @@ pub const Field = struct {
         const r = f.range();
         const room = most -| (f.words.items.len - (r[1] - r[0]));
         var buf: [most]u8 = undefined;
+        defer if (f.secret) std.crypto.secureZero(u8, &buf);
         var n: usize = 0;
         const t = std.mem.trimEnd(u8, s, "\r\n");
         var i: usize = 0;
@@ -206,6 +239,7 @@ pub const Field = struct {
     pub fn wordAt(f: *const Field, at: usize) [2]usize {
         const Kind = enum { word, blank, sign };
         const s = f.words.items;
+        if (f.secret) return if (at < s.len) .{ 0, s.len } else .{ s.len, s.len };
         var it: Letters = .{ .s = s };
         var start: usize = 0;
         var first: usize = 0;
@@ -259,7 +293,7 @@ pub const Field = struct {
     fn from(f: *const Field, way: Way, step: Step) usize {
         const s = f.words.items;
         var i = f.caret;
-        switch (step) {
+        switch (if (f.secret and step == .word) .all else step) {
             .all => return if (way == .back) 0 else s.len,
             .word => {
                 // Back to the start of the last word that starts before the caret, on to the end of
@@ -356,6 +390,37 @@ const History = struct {
 };
 
 const testing = std.testing;
+
+test "field: a password leaves no copy behind, and tells nothing of its words" {
+    const gpa = testing.allocator;
+    var f: Field = .{};
+    defer f.deinit(gpa);
+    f.set(gpa, "one two", 0);
+    f.move(.on, .all, false);
+    f.put(gpa, " three");
+    try f.hide(gpa);
+    try testing.expectEqualStrings("one two three", f.text());
+    try testing.expect(!f.undo(gpa) and !f.redo(gpa));
+    const place = f.words.items.ptr;
+    f.move(.back, .word, false);
+    try testing.expectEqual(0, f.caret);
+    f.move(.on, .word, true);
+    try testing.expectEqualStrings("one two three", f.picked());
+    try testing.expectEqual([2]usize{ 0, 13 }, f.wordAt(5));
+    // Typed over, pasted over, and its own words put in again.
+    f.put(gpa, "äb");
+    try testing.expect(std.mem.allEqual(u8, f.words.allocatedSlice()[f.text().len..], 0));
+    f.paste(gpa, "more words\n");
+    f.put(gpa, f.text()[0..4]);
+    f.move(.back, .letter, false);
+    f.erase(gpa, .back, .word);
+    try testing.expectEqualStrings("m", f.text());
+    try testing.expect(std.mem.allEqual(u8, f.words.allocatedSlice()[f.text().len..], 0));
+    try testing.expect(!f.undo(gpa) and f.past.len == 0);
+    f.set(gpa, "", 0);
+    try testing.expect(std.mem.allEqual(u8, f.words.allocatedSlice(), 0));
+    try testing.expectEqual(place, f.words.items.ptr);
+}
 
 test "field: the word at a place, blanks together, a sign alone" {
     const gpa = testing.allocator;
