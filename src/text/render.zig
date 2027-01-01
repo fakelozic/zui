@@ -8,6 +8,7 @@
 const meter = @import("metrics");
 const std = @import("std");
 const draw = @import("draw");
+const bidi = @import("bidi.zig");
 const layout = @import("layout.zig");
 const cache_mod = @import("cache.zig");
 const Picture = @import("pictures.zig").Picture;
@@ -33,8 +34,15 @@ fn addShown(l: *draw.List, fonts: *const layout.Fonts, style: layout.Style, x: f
     const width = shown.total;
     // Too narrow for even "…": nothing to draw.
     if (shown.cut and !shown.dots) return 0;
+    var bounds = inkBounds(face, style, x, top, width);
+    if (layout.reachesFar(shown.text)) {
+        // Letters of scripts that stack their marks, and hang lower than English ones.
+        const more = style.size * 0.5;
+        bounds.y -= more;
+        bounds.h += 2 * more;
+    }
     const run: draw.list.Text = .{
-        .bounds = inkBounds(face, style, x, top, width),
+        .bounds = bounds,
         .x = x,
         .baseline = top + face.ascent(style.size),
         .face = style.face,
@@ -42,6 +50,7 @@ fn addShown(l: *draw.List, fonts: *const layout.Fonts, style: layout.Style, x: f
         .size = style.size,
         .spacing = style.spacing,
         .tabular = style.tabular,
+        .direction = style.direction,
         .color = color,
     };
     if (shown.dots) {
@@ -102,6 +111,7 @@ pub const Renderer = struct {
             .size = style.size,
             .spacing = style.spacing,
             .tabular = style.tabular,
+            .direction = style.direction,
             .color = color,
         };
         // One pass over the line when it isn't cut: the pen that draws it measures it too.
@@ -142,9 +152,15 @@ pub const Renderer = struct {
     /// Draws a run and returns how far the pen moved. From a `*const GlyphCache` it only looks
     /// glyphs up, and gives null at the first one that isn't there.
     fn paint(fonts: *const layout.Fonts, cache: anytype, canvas: *draw.Canvas, run: *const draw.list.Text, words: []const u8) ?f32 {
+        // Apart, so that a line that runs from the left doesn't pay for the others.
+        const turned = run.direction == .rtl or bidi.any(words);
+        return if (turned) paintLine(layout.Line, fonts, cache, canvas, run, words) else paintLine(layout.Pen, fonts, cache, canvas, run, words);
+    }
+
+    fn paintLine(comptime Walk: type, fonts: *const layout.Fonts, cache: anytype, canvas: *draw.Canvas, run: *const draw.list.Text, words: []const u8) ?f32 {
         const timer = meter.start();
         defer meter.finish(.text_paint, timer);
-        const style: layout.Style = .{ .face = run.face, .size = run.size, .spacing = run.spacing, .tabular = run.tabular };
+        const style: layout.Style = .{ .face = run.face, .size = run.size, .spacing = run.spacing, .tabular = run.tabular, .direction = run.direction };
         const ink: draw.canvas.Ink = .init(run.color.premultiplied(), canvas.tone);
         if (ink.color.a == 0) return layout.measure(fonts, style, words);
         const s = canvas.scale.factor();
@@ -156,17 +172,20 @@ pub const Renderer = struct {
         const part: u8 = if (run.moving) @intFromFloat(std.math.clamp((exact - @floor(exact)) * 256, 0, 255)) else 0;
         const face = fonts.get(run.face);
         const sized: cache_mod.GlyphCache.Sized = .of(run.face, face, px_size);
-        var pen: layout.Pen = .init(fonts, style, words);
-        while (pen.move()) |step| {
+        const turned = Walk == layout.Line;
+        var walk: Walk = if (turned) undefined else .init(fonts, style, words);
+        if (turned) walk.start(fonts, style, words);
+        const pen = if (turned) &walk.pen else &walk;
+        while (true) {
             // Never by its address: then the compiler keeps the step in registers. In memory it was written in
             // pieces and read back whole, which a processor waits for (7 % of drawing text, measured 2027-01-01).
-            const p = step.placed;
+            const p = if (turned) walk.next() orelse break else (walk.move() orelse break).placed;
             if (p.emoji) {
                 if (!paintEmoji(pen.emoji.?.open().?, cache, face, canvas, run, p.glyph, p.x, baseline, part)) return null;
                 continue;
             }
             if (p.other != 0) {
-                if (!paintOther(pen.others.?, cache, canvas, run, p.other, p.glyph, p.x, baseline, part, &ink)) return null;
+                if (!paintOther(pen.faceOf(p.other), pen.idOf(p.other), cache, canvas, run, p.glyph, .{ p.x, p.y }, baseline, part, &ink)) return null;
                 continue;
             }
             // Where it goes, in quarters of a pixel: a whole pixel, and which of its quarters.
@@ -188,12 +207,13 @@ pub const Renderer = struct {
         return pen.x;
     }
 
-    /// Draws letter `glyph` of another font at `x` of a run. As `paintEmoji` in all else.
-    noinline fn paintOther(others: *const layout.Others, cache: anytype, canvas: *draw.Canvas, run: *const draw.list.Text, slot: u8, glyph: u16, x: f32, baseline: i32, part: u8, ink: *const draw.canvas.Ink) bool {
+    /// Draws `glyph` of `face`, which is another font or that of a joined word, at `place` of a run: along it, and up.
+    /// Up is in whole pixels, as the glyphs kept are at one height. As `paintEmoji` in all else.
+    noinline fn paintOther(face: *const layout.Face, id: layout.FaceId, cache: anytype, canvas: *draw.Canvas, run: *const draw.list.Text, glyph: u16, place: [2]f32, line: i32, part: u8, ink: *const draw.canvas.Ink) bool {
         const s = canvas.scale.factor();
-        const face = others.face(slot);
-        const sized: cache_mod.GlyphCache.Sized = .of(layout.Others.id(slot), face, run.size * s);
-        const at = draw.geom.toInt(@floor((run.x + x) * s * 4));
+        const sized: cache_mod.GlyphCache.Sized = .of(id, face, run.size * s);
+        const baseline = line -| draw.geom.toInt(@round(place[1] * s));
+        const at = draw.geom.toInt(@floor((run.x + place[0]) * s * 4));
         const quarter: u2 = @truncate(@as(u32, @bitCast(at)));
         const g = if (@TypeOf(cache) == *const cache_mod.GlyphCache)
             cache.findIn(&sized, glyph, quarter) orelse return false

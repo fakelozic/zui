@@ -100,5 +100,5 @@ const SearchBox = struct {
 - **Copying**: `field.picked()` is what is selected. To cut, `erase` it afterwards.
 - **`set`** starts anew, with the first bytes selected: a file's name without its ending, to rename it.
 
-Typing and pasting stop at 1,000 bytes. Text that runs from right to left and input methods for Chinese and
-Japanese aren't supported yet.
+Typing and pasting stop at 1,000 bytes. Input methods for Chinese and Japanese aren't supported
+yet. For text that runs from right to left, `zui.text.caret.Stops` says where the caret is and `Marks` what to mark.

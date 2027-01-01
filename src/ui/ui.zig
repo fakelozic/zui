@@ -1669,8 +1669,7 @@ pub const Ui = struct {
         const rect = ui.place(@min(widest, most), @as(f32, @floatFromInt(@max(n, 1))) * lh);
         ui.list.element(key) catch return ui.fail(error.OutOfMemory);
         for (r.wrapped[0..n], widths[0..n], 0..) |ln, w, k| {
-            _ = text.render.addMeasured(&ui.list, ui.fonts, style, rect.x, rect.y + @as(f32, @floatFromInt(k)) * lh, color, ln, w, most) catch
-                return ui.fail(error.OutOfMemory);
+            flex_mod.addLine(ui, style, rect, rect.y + @as(f32, @floatFromInt(k)) * lh, color, ln, w, flex_mod.runsLeft(words, ln));
         }
     }
 
@@ -1882,8 +1881,7 @@ pub const Ui = struct {
                     const lh = ui.fonts.get(p.style.face).lineHeight(p.style.size);
                     for (r.lines.items[p.lines.start..][0..p.lines.len], 0..) |ln, k| {
                         const top = rect.y + @as(f32, @floatFromInt(k)) * lh;
-                        _ = text.render.addMeasured(&ui.list, ui.fonts, p.style, rect.x, top, p.color, r.bytesOf(ln.bytes), ln.width, flex_mod.Region.most(ln.width, rect.w)) catch
-                            ui.fail(error.OutOfMemory);
+                        flex_mod.addLine(ui, p.style, rect, top, p.color, r.bytesOf(ln.bytes), ln.width, ln.rtl);
                     }
                 },
                 .button => |*bt| bt.paint(ui, rect, bt),

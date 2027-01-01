@@ -6,21 +6,15 @@ plainly, what it can't do.
 
 ## What it can't do
 
-- **No complex scripts.** Arabic, Hebrew, Hindi, Tamil and others need shaping: letters
-  change form and order. zui places one glyph per character, left to right. Text in these
-  scripts will look wrong. Thai reads right, but a tone mark above another mark can touch it.
 - **No emoji until you ask for them**, and then only from a font with colour pictures: see
   [Emoji](#emoji).
 - **No letters from other fonts until you ask for them.** A character missing from the font draws as a box.
-  One line brings Chinese, Japanese, Korean and more: see [Letters from other fonts](#letters-from-other-fonts).
-- **No ligatures or other OpenType features**, apart from kerning.
+  One line brings Chinese, Arabic, Hindi and more: see [Letters from other fonts](#letters-from-other-fonts).
+- **No ligatures or other OpenType features** in English and other European text, apart from kerning.
 - **Marks are placed only through the font's own letters.** "e" and a separate U+0301 draw as
   the font's "é", but a mark with no such letter (the stress in Russian "а́", "x̣") is drawn
   where the pen is, not where the font's anchors would put it. See
   [Whole characters](#whole-characters).
-
-These come with an optional HarfBuzz tier, not built yet. Until then, use the default tier
-for Latin, Greek and Cyrillic UI text, and with other fonts for Chinese, Japanese and Korean.
 
 ## Fonts and faces
 
@@ -234,8 +228,8 @@ fonts do.
 - **It doesn't depend on what was drawn before**: the same words have the same width every time.
 - **Weight** follows the app's face, in steps of 100, where the other font has weights.
 - **Lines break** between Chinese and Japanese characters, which have no spaces, but not before `。` or after `「`.
-- **The line box stays the app's own font's.** Ink may rise a quarter of the text's size above and below it, as before;
-  what a font draws beyond that is cut.
+- **The line box stays the app's own font's.** Ink may rise a quarter of the text's size above and below it, as before,
+  and three quarters for the scripts of the next section. What a font draws beyond that is cut.
 
 **What it costs.** Text the app's font has takes the same time as without: drawing it got 1% faster, and laying out
 2,171 letters again takes 0.5 µs longer than the 12.6 it took. Measured on a Core i5-12400F, one thread, ReleaseSafe,
@@ -247,6 +241,58 @@ fonts do.
 | the same at every later start | 0.07 to 0.2 ms: the answer is kept in `zui/fonts-regular` and `fonts-bold` in the cache folder |
 | drawing a short line of them, once they were drawn before | 5 to 9 µs |
 | memory of a window with Chinese, Japanese, Korean and Thai in it | 0.12 MB more of its own; GTK takes 0.95 MB |
+
+## Arabic, Hebrew, Hindi and others
+
+Arabic joins its letters, Hindi puts some before the one they follow, and Arabic and Hebrew run from right to left.
+With `fonts.others` set, or a font of the app's own that has the letters, that needs nothing more: `measure`, `fit`, `wrap`,
+drawing, `Ui` and its text fields all do it.
+
+**Joining** is done by HarfBuzz, which GTK, Qt and the browsers use too. It is the system's own `libharfbuzz.so.0`, opened
+when the first such word is laid out. An app that shows none never opens it, and building needs nothing. On a computer
+without it the letters come unjoined, and still in the right direction; `text.shape.why` says what the loader said. Words
+of 50 scripts go through it, among them Persian, Urdu, Bengali, Punjabi, Gujarati, Tamil, Telugu, Thai, Khmer, Burmese and
+Tibetan.
+
+**From right to left** follows Unicode's rules (UAX #9, Unicode 18.0): an English word or a number inside a Hebrew line still
+runs from the left, and brackets turn round. A line runs as its first letter does. That is right for a name or a label. A
+line of a longer text needs the direction of that text, or one that starts with "Google" would go the other way:
+
+<!-- snippet: src/text/docs_test.zig#direction -->
+```zig
+/// Where a line of a longer text goes: at the left edge, or at the right one in Hebrew and Arabic.
+fn placeLine(fonts: *const text.Fonts, whole: []const u8, line: []const u8, width: f32) struct { text.Style, f32 } {
+    const style: text.Style = .{ .size = 14, .direction = text.direction(whole) };
+    const free = width - text.measure(fonts, style, line);
+    return .{ style, if (style.direction == .rtl) free else 0 };
+}
+```
+
+`Ui.paragraph` does this by itself, and starts such lines at the right edge. A label stays where it is put.
+
+- **`Pen` and `Line`.** `Pen` goes through a text in the order it is read, always to the right: for widths. To draw glyphs
+  yourself, or to know where a letter is seen, use `text.Line`: `next` gives each glyph where it goes, and `at` says which bytes
+  it is of and where their left and right edges are. Several glyphs may be of the same bytes, and `Placed.y` lifts a mark
+  above its letter.
+- **The caret** is between the letters as they are seen. Where a Hebrew word meets an English one there are two such spots, and
+  it stays beside the letter just typed. Selected text that runs both ways is marked in pieces (`text.caret.Marks`). In a line
+  that runs from the right, the left key goes on and the right key back.
+- **Letter spacing** is left out inside words whose letters touch.
+- **Long words** are laid out 48 characters at a time, and still join. Directions are worked out for 512 characters at
+  a time: in a longer line that mixes both, a part may stand on the other side of the one before.
+
+**What it costs.** English text does up to 1% more work and takes the same time. Measured on a Core i5-12400F, one
+thread, ReleaseSafe, 2027-01-01, with the fonts already found:
+
+| | |
+|---|---|
+| the first such word of an app | 0.5 to 0.7 ms and 0.9 MB, nearly all of it HarfBuzz |
+| the first word of each further script | 0.1 to 1 ms and 0.1 to 0.3 MB |
+| a word that was seen before | 30 to 40 ns a letter; an English letter takes 5 |
+
+What it doesn't do: forms that only one language has where several share a script (Urdu's and Serbian's), and Thai, Khmer
+and Burmese lines break only at spaces, as they need a dictionary. A name with a hidden sign that turns it around
+("gpj.exe" shown as "exe.jpg") is shown turned around, as Unicode has it: an app that warns of files looks at the bytes.
 
 ## Emoji
 
@@ -378,7 +424,7 @@ clusters (UAX #29, Unicode 18.0), and:
   They were the font's "missing" box. The Hangul fillers are the exception, as in HarfBuzz: a font
   that has one draws it.
 
-`Pen` gives one glyph for a letter joined with its marks, and its `char` spans all their bytes.
+`Pen` gives one glyph for a European letter joined with its marks, and its `char` spans all their bytes.
 Its `code` is then the one character ("é"), which the bytes don't hold.
 
 What it costs: measuring a 49-character ASCII line takes 1% more instructions than before, a line
@@ -387,8 +433,8 @@ The tables are 12 KB.
 
 What it doesn't do:
 
-- Lines still break only at spaces, so Chinese, Japanese and Thai text wraps only where a word
-  is too long for a line. A zero-width space is no break either.
+- Lines break only at spaces and between Chinese and Japanese characters. Thai text wraps only where a word is too
+  long for a line. A zero-width space is no break either.
 - A mark with no letter for it in the font, and marks out of Unicode's order, stay glyphs of their
   own, drawn where the pen is ([What it can't do](#what-it-cant-do)).
 - One font draws a run, and one more its emoji: a character the font lacks is still its "missing"

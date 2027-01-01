@@ -44,6 +44,16 @@ pub const Box = struct {
     moving: bool = false,
 };
 
+/// Which way a line of text runs: where it starts, and where the signs and blanks in it go.
+pub const Direction = enum(u8) {
+    /// As its first letter does. From the left without one.
+    auto,
+    /// From the left, as English.
+    ltr,
+    /// From the right, as Arabic and Hebrew.
+    rtl,
+};
+
 /// A line of text, already laid out by `zui.text`: the run is drawn from `x` along `baseline` in
 /// face `face` of the text renderer's fonts. `bounds` is where its ink can reach (for damage).
 pub const Text = struct {
@@ -61,6 +71,8 @@ pub const Text = struct {
     spacing: f32 = 0,
     /// Every digit as wide as the widest, so counting numbers don't shift.
     tabular: bool = false,
+    /// Which way the line runs.
+    direction: Direction = .auto,
     color: Color,
     /// It moves: drawn between two pixel rows, where it is, and a little softer. `Glide` sets it.
     moving: bool = false,

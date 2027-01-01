@@ -146,6 +146,6 @@ a click. `h.clipboard` is the clipboard; `h.setClipboard` puts something there, 
 ## Not yet
 
 - Typing Chinese, Japanese and Korean: that needs an input method (`text-input-v3`).
-- Arabic, Hebrew and Hindi aren't shaped, here as in all of zui's text.
+- Text that runs from the right starts at the field's left edge all the same.
 - Pasting with the middle button.
 - Password fields, and text of several lines.

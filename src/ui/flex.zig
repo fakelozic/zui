@@ -36,7 +36,27 @@ pub const Span = struct {
 pub const Line = struct {
     bytes: Span,
     width: f32,
+    /// The text it is of runs from the right: then it starts at its box's right edge.
+    rtl: bool,
 };
+
+/// Whether `line`, a part of `words`, is of a text that runs from the right: as the first letter of its explicit line
+/// does, so that all its wrapped lines do the same.
+pub fn runsLeft(words: []const u8, line: []const u8) bool {
+    if (!text.bidi.any(words)) return false;
+    const at = line.ptr - words.ptr;
+    const start = if (std.mem.findScalarLast(u8, words[0..at], '\n')) |n| n + 1 else 0;
+    const end = std.mem.findScalarPos(u8, words, at, '\n') orelse words.len;
+    return text.direction(words[start..end]) == .rtl;
+}
+
+/// Adds a wrapped line to the draw list, `width` wide, in a box at `rect` and with its top at `top`.
+pub fn addLine(ui: *Ui, style: text.Style, rect: draw.Rect, top: f32, color: draw.Color, words: []const u8, width: f32, rtl: bool) void {
+    var as = style;
+    as.direction = if (rtl) .rtl else .ltr;
+    const x = if (rtl) rect.x + @max(rect.w - width, 0) else rect.x;
+    _ = text.render.addMeasured(&ui.list, ui.fonts, as, x, top, color, words, width, Region.most(width, rect.w)) catch ui.fail(error.OutOfMemory);
+}
 
 /// What a button keeps until its region is placed. `paint` is the button's own (button.zig).
 pub const Button = struct {
@@ -267,6 +287,7 @@ pub const Region = struct {
                     r.lines.appendAssumeCapacity(.{
                         .bytes = .{ .start = p.bytes.start + at, .len = @intCast(line.len) },
                         .width = text.measure(fonts, p.style, line),
+                        .rtl = runsLeft(words, line),
                     });
                 }
                 p.lines = .{ .start = @intCast(first), .len = @intCast(n) };

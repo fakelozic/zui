@@ -168,12 +168,13 @@ const Kit = struct {
 };
 
 /// What a pen makes of `words`: the font each glyph is of ("." for the app's own, "?" for its box), and how many bytes
-/// it stands for.
+/// it stands for. One more mark drawn for the same bytes isn't counted.
 fn pieces(fonts: *const layout.Fonts, words: []const u8, buf: []u8) ![]const u8 {
     var w: std.Io.Writer = .fixed(buf);
     var pen: layout.Pen = .init(fonts, .{ .size = 14 }, words);
     var at: usize = 0;
     while (pen.next()) |p| {
+        if (at > 0 and p.char.end == at) continue;
         try testing.expectEqual(at, p.char.start);
         at = p.char.end;
         if (w.end > 0) try w.writeByte(' ');
@@ -200,7 +201,7 @@ test "a character is of one font with all its marks" {
     try k.init(&.{ han, thai });
     var buf: [200]u8 = undefined;
     // Two letters, each with a vowel above it.
-    try testing.expectEqualStrings("1:3 1:3 1:3 1:3", try pieces(&k.fonts, "วัดี", &buf));
+    try testing.expectEqualStrings("1:6 1:6", try pieces(&k.fonts, "วัดี", &buf));
     // Its marks have no width of their own.
     try testing.expectEqual(layout.measure(&k.fonts, .{}, "ว"), layout.measure(&k.fonts, .{}, "วั"));
     // Letter spacing goes after the whole of it: the mark stays over its letter.

@@ -1256,3 +1256,45 @@ test "words with room to spare are never cut or wrapped, whatever the pads and t
             };
     }
 }
+
+test "flex: each text of a paragraph starts at its own side, and all its lines stay there" {
+    // The second runs from the right, also on the line that starts with an English word.
+    const note = "From the left\nשלום עולם שלום Google עולם שלום עולם\nand back";
+    for ([_]bool{ true, false }) |flexible| {
+        const Page = struct {
+            flexible: bool,
+            fn view(ui: *Ui, s: *@This()) void {
+                ui.column(.{ .pad = 12 });
+                defer ui.end();
+                if (s.flexible) ui.flex(.{ .w = .grow });
+                defer if (s.flexible) ui.end();
+                ui.paragraph("{s}", .{note});
+            }
+        };
+        var h: Harness = undefined;
+        try h.init(testing.allocator, .{ .size = .{ 160, 300 }, .motion = false });
+        defer h.deinit();
+        var s: Page = .{ .flexible = flexible };
+        _ = try h.settle(Page.view, &s);
+        var right: f32 = 0;
+        var turned: usize = 0;
+        for (h.ui.list.commands.items) |*cmd| switch (cmd.*) {
+            .text => |t| {
+                const words = textOf(&h, t);
+                const end = t.x + bodyWidth(&h, words);
+                if (std.mem.find(u8, note, words).? < 14 or std.mem.find(u8, "and back", words) != null) {
+                    try testing.expectEqual(.ltr, t.direction);
+                    try testing.expectEqual(@as(f32, 12), t.x);
+                } else {
+                    try testing.expectEqual(.rtl, t.direction);
+                    // They end at one place.
+                    if (turned > 0) try testing.expectApproxEqAbs(right, end, 0.01);
+                    right = end;
+                    turned += 1;
+                }
+            },
+            else => {},
+        };
+        try testing.expect(turned >= 2 and right <= 148.01);
+    }
+}

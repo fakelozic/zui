@@ -3,8 +3,8 @@
 //! The default text tier is our own: `glyf` outlines, `cmap` 4 and 12, advances, GPOS pair kerning
 //! and the font-rs rasteriser (in `zui.draw`). It keeps grapheme clusters together when cutting
 //! text and combines common accents when the font has the corresponding letter. Emoji are drawn from a
-//! colour font (`Fonts.emoji`), and letters the app's font lacks from other fonts (`Fonts.others`). Complex shaping
-//! (Arabic, Indic) awaits the optional HarfBuzz tier, not built yet.
+//! colour font (`Fonts.emoji`), and letters the app's font lacks from other fonts (`Fonts.others`). Words of
+//! Arabic, Hindi and the like are joined by the system's HarfBuzz (shape.zig), and lines may run from the right (line.zig).
 //! docs/concepts/text.md says what that means for an app.
 
 const std = @import("std");
@@ -15,6 +15,10 @@ pub const font = @import("font.zig");
 pub const variable = @import("variable.zig");
 /// Faces, styles, measuring, the "…" cut and wrapping.
 pub const layout = @import("layout.zig");
+/// Which way the letters of a line run: Arabic and Hebrew from the right.
+pub const bidi = @import("bidi.zig");
+/// Words whose letters change with their neighbours, as in Arabic and Hindi.
+pub const shape = @import("shape.zig");
 /// The glyph cache.
 pub const cache = @import("cache.zig");
 /// Fitting letters to the pixel grid.
@@ -72,6 +76,10 @@ pub const Style = layout.Style;
 pub const Fit = layout.Fit;
 /// Walks a string glyph by glyph.
 pub const Pen = layout.Pen;
+/// A line as it is seen: its glyphs where they are drawn, also those that run from the right.
+pub const Line = layout.Line;
+/// Which way a text runs as a whole.
+pub const direction = layout.direction;
 /// Rasterised glyphs, kept.
 pub const GlyphCache = cache.GlyphCache;
 /// How letters are fitted to the pixel grid.
@@ -118,6 +126,8 @@ test {
     std.testing.refAllDecls(desktop);
     _ = @import("kept.zig");
     _ = @import("memo.zig");
+    _ = bidi;
+    std.testing.refAllDecls(shape);
     std.testing.refAllDecls(name);
     _ = find;
     _ = undo;
@@ -127,6 +137,7 @@ test {
     std.testing.refAllDecls(Others);
     std.testing.refAllDecls(@import("cff.zig"));
     _ = @import("others_tests.zig");
+    _ = @import("shape_tests.zig");
     std.testing.refAllDecls(colr.Colr);
     std.testing.refAllDecls(pictures.Pictures);
     std.testing.refAllDecls(grid);

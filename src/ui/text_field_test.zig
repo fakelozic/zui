@@ -648,3 +648,28 @@ test "text field: pictures in both themes" {
         try c.h.expectGolden(name);
     }
 }
+
+test "text field: in Hebrew the left key goes on, and what is picked is marked where it is seen" {
+    var c: Scene = undefined;
+    try c.init(.{}, small);
+    defer c.deinit();
+    try c.clickAt(0);
+    try testing.expect(c.h.typeText("שלום"));
+    try c.settle();
+    // After the last letter, which is the leftmost.
+    const end = try c.spot(8);
+    const start = try c.spot(0);
+    try testing.expect(end[0] < start[0]);
+    c.h.tap(.right, .{ .shift = true });
+    try c.settle();
+    try c.expect("שלום", "ם");
+    c.h.tap(.left, .{});
+    c.h.tap(.right, .{});
+    c.h.tap(.backspace, .{});
+    try c.settle();
+    try c.expect("שלם", "");
+    // A press beside a letter's left edge goes after it.
+    try c.clickAt(2);
+    try c.settle();
+    try testing.expectEqual(@as(usize, 2), c.s.name.field.caret);
+}

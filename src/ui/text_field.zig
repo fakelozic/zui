@@ -263,9 +263,11 @@ const words_domain: u64 = 0x7465_7874_0000_0001;
 pub fn edit(f: *text.Field, gpa: std.mem.Allocator, k: event.KeyEvent) bool {
     if (!k.down or k.mods.alt or k.mods.super) return false;
     const step: text.field.Step = if (k.mods.ctrl) .word else .letter;
+    // Where the line runs from the right, as Arabic does, what comes next is on the left.
+    const turned = text.direction(f.text()) == .rtl;
     switch (k.key) {
-        .left => f.move(.back, step, k.mods.shift),
-        .right => f.move(.on, step, k.mods.shift),
+        .left => f.move(if (turned) .on else .back, step, k.mods.shift),
+        .right => f.move(if (turned) .back else .on, step, k.mods.shift),
         .home => f.move(.back, .all, k.mods.shift),
         .end => f.move(.on, .all, k.mods.shift),
         .backspace => f.erase(gpa, .back, step),
@@ -523,22 +525,19 @@ fn paintAll(f: *TextField, ui: *Ui, area: ui_mod.Area) error{OutOfMemory}!void {
     const words = f.text();
     const picked = f.field.range();
 
-    // Where the caret and the ends of what is picked are, in one walk.
-    var x: [3]f32 = .{ 0, 0, 0 };
-    var all: f32 = 0;
+    // Where the caret is, and how wide it all is, in one walk.
+    var x: f32 = 0;
     var stops: text.caret.Stops = .init(ui.fonts, p.style, words);
     while (stops.next()) |s| {
-        for (&x, [_]usize{ f.field.caret, picked[0], picked[1] }) |*to, at| if (s.at <= at) {
-            to.* = s.x;
-        };
-        all = s.x;
+        if (s.at <= f.field.caret) x = s.x;
     }
+    const all = stops.width();
 
     // The caret in sight, and no room left empty at the end that words could fill. While the pointer pulls the text
     // along, only that says how fast: bringing the next letter or word into sight as well would add to it at each frame.
     if (f.on) {
         const see = @max(room - caret_width, 0);
-        if (f.press.pulled == 0) f.shift = @max(@min(f.shift, x[0]), x[0] - see);
+        if (f.press.pulled == 0) f.shift = @max(@min(f.shift, x), x - see);
         f.shift = @min(f.shift, @max(all - see, 0));
     } else f.shift = 0;
     // On a whole device pixel, so that the letters look the same wherever they stand.
@@ -550,9 +549,10 @@ fn paintAll(f: *TextField, ui: *Ui, area: ui_mod.Area) error{OutOfMemory}!void {
     try list.pushClip(.{ .x = left - 1, .y = rect.y, .w = room + 2, .h = rect.h });
     defer list.popClip() catch ui.fail(error.OutOfMemory);
     if (f.on and picked[0] != picked[1]) {
-        const from = sharp(scale, start + x[1]);
         const back = if (ui.window_focused) l.picked else l.picked.fade(0.5);
-        try list.box(.fromCorners(from, sharp(scale, top), sharp(scale, start + x[2]), sharp(scale, top + high)), .{ .radius = 2, .exponent = draw.circle_exponent, .fill = back }, null);
+        var marks: text.caret.Marks = .init(ui.fonts, p.style, words, picked);
+        while (marks.next()) |m|
+            try list.box(.fromCorners(sharp(scale, start + m[0]), sharp(scale, top), sharp(scale, start + m[1]), sharp(scale, top + high)), .{ .radius = 2, .exponent = draw.circle_exponent, .fill = back }, null);
     }
     if (words.len == 0) {
         const hint = switch (p.hint) {
@@ -564,7 +564,7 @@ fn paintAll(f: *TextField, ui: *Ui, area: ui_mod.Area) error{OutOfMemory}!void {
         _ = try text.render.addMeasured(list, ui.fonts, p.style, start, top, if (p.enabled) l.text else ui.theme.disabled_text, words, all, null);
     }
     if (typing and picked[0] == picked[1]) {
-        const at = sharp(scale, start + x[0]);
+        const at = sharp(scale, start + x);
         const wide = scale.fromDevice(@intFromFloat(scale.line(caret_width)));
         try list.box(.fromCorners(at, sharp(scale, top), at + wide, sharp(scale, top + high)), .{ .fill = l.text }, null);
     }

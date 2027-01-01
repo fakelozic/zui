@@ -68,9 +68,21 @@ licences. Each is listed here with where it lives in this repository and what wa
 - **Changes:** only some 40 and some 10 characters are left in them, and the static one has a single weight.
   `src/text/testing/other_fonts.py` makes them, and beside them `CffSteps.otf`, which is zui's own.
 
+## Noto Sans Arabic, Hebrew and Devanagari, for tests only (SIL Open Font License 1.1)
+
+- **Where:** `src/text/testing/NotoArabic-subset.ttf`, `NotoHebrew-subset.ttf` and `NotoDevanagari-subset.ttf`, which zui's
+  tests lay words out with. No app holds them.
+- **From:** Noto Sans Arabic, <https://github.com/notofonts/arabic>, Noto Sans Hebrew, <https://github.com/notofonts/hebrew>, and
+  Noto Sans Devanagari, <https://github.com/notofonts/devanagari>, as Fedora ships them.
+- **Copyright:** The Noto Project Authors; each font's own line is in its file.
+- **Licence:** SIL Open Font License, Version 1.1. The full text is in `src/text/testing/OFL-NotoEmoji.txt`, next to
+  the fonts, and holds for them too.
+- **Changes:** only the letters of a few words are left in them, and only the Arabic one has weights.
+  `src/text/testing/joined_fonts.py` makes them.
+
 ## Unicode Character Database (Unicode License V3)
 
-- **Where:** `src/text/unicode_tables.zig` (tables made from the data) and
+- **Where:** `src/text/unicode_tables.zig` and `src/text/bidi_tables.zig` (tables made from the data) and
   `src/text/testing/GraphemeBreakTest.txt` (unchanged).
 - **From:** the Unicode Character Database 18.0.0, <https://www.unicode.org/Public/18.0.0/ucd/>:
   `auxiliary/GraphemeBreakProperty.txt`, `emoji/emoji-data.txt`, `DerivedCoreProperties.txt`,
@@ -81,7 +93,7 @@ licences. Each is listed here with where it lives in this repository and what wa
 - **Changes:** the tables keep only what zui's layout needs (grapheme cluster classes, default
   ignorable characters, compositions with a mark from U+0300 to U+036F, and which characters are
   emoji), in Zig.
-  `src/text/testing/unicode.py` makes them, and checks them and the test file with `--check`.
+  `src/text/testing/unicode.py` and `bidi.py` make them. The first checks them and the test file with `--check`.
 
 ## Ideas used, no code copied
 

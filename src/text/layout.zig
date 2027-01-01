@@ -20,6 +20,8 @@ const unicode = @import("unicode.zig");
 const memo = @import("memo.zig");
 const emoji_mod = @import("emoji.zig");
 const others_mod = @import("others.zig");
+const bidi = @import("bidi.zig");
+const shape = @import("shape.zig");
 
 const Font = font_mod.Font;
 const Kerning = font_mod.Kerning;
@@ -46,6 +48,9 @@ pub const Style = struct {
     /// Every digit as wide as the widest digit, centred in that width, so changing numbers
     /// (clocks, counters) don't shift. Done by spacing, not by the font's `tnum` glyphs.
     tabular: bool = false,
+    /// Which way a whole line runs. `auto` is as its first letter does, which is right for any text that stands by
+    /// itself. A line of a longer text needs the direction of that text (`text.direction`).
+    direction: bidi.Base = .auto,
 };
 
 /// One font at one weight, ready to lay out.
@@ -278,8 +283,11 @@ pub const Placed = struct {
     /// `glyph` is a picture of `Fonts.emoji`, not a letter of the face. How it is drawn at `x` is
     /// `EmojiFont.place`.
     emoji: bool = false,
-    /// Above 0, `glyph` is of another font: `Others.face(other)`.
+    /// Above 0, `glyph` is of another font, or of a word whose letters change with their neighbours: `Pen.faceOf` has
+    /// its face, and `y` counts.
     other: u8 = 0,
+    /// How far up from the baseline its origin is, in logical pixels: a mark above a letter.
+    y: f32 = 0,
 };
 
 /// How many glyphs pens have placed on this thread. Tests count `wrap`'s work with it, which says
@@ -292,6 +300,12 @@ threadlocal var placed_in_tests: if (builtin.is_test) usize else void = if (buil
 /// Characters that are never drawn (joiners, selectors, soft hyphens) are a space with no width,
 /// and the letters on either side kern as if they weren't there, as HarfBuzz has it. With
 /// `Fonts.emoji`, all the characters of an emoji are one glyph too, and nothing kerns with it.
+///
+/// Words of Arabic, Hindi and other scripts whose letters change with their neighbours are laid out by shape.zig.
+/// Then several glyphs may stand for the same bytes: the pen is past all of them with the first.
+///
+/// It goes through the text in the order it is read, always to the right. Arabic and Hebrew run to the left: where
+/// their letters are seen is `Line`'s business. How wide a text is, is the same either way.
 pub const Pen = struct {
     face: *const Face,
     style: Style,
@@ -314,6 +328,13 @@ pub const Pen = struct {
     other_at: usize = std.math.maxInt(usize),
     /// The face's own glyph for a letter whose mark it lacks, if no other font has both.
     bare: ?memo.Letter = null,
+    /// Where the word shape.zig laid out ends: a byte offset, 0 before the first. Then the word itself, where it
+    /// starts, its next glyph, and where the letter that is of is.
+    word_end: usize = 0,
+    word: shape.Laid = undefined,
+    word_start: usize = undefined,
+    word_glyph: u32 = undefined,
+    word_x: f32 = undefined,
 
     /// A pen at the start of `words`.
     pub fn init(fonts: *const Fonts, style: Style, words: []const u8) Pen {
@@ -345,6 +366,8 @@ pub const Pen = struct {
         const at = p.chars.at;
         // Nothing before "©" is an emoji by itself or never drawn.
         if (c.code >= 0xa9) {
+            // A word's letters stay ahead of `chars` until their last glyph is out, so each of them comes by here.
+            if (c.start < p.word_end or shape.needs(c.code)) if (p.spell(c.code, c.start)) |m| return m;
             if (p.emoji) |font| if (unicode.maybeEmoji(c.code)) if (p.picture(font, c.code, c.start)) |m| return m;
             if (unicode.ignorable(c.code)) if (p.hidden(c.code, c.start)) |placed| {
                 if (c.code == 0x200d and c.start == p.emoji_end) p.joined_at = c.end;
@@ -365,6 +388,52 @@ pub const Pen = struct {
             break :asked l;
         };
         return p.set(c, known);
+    }
+
+    /// The face of a glyph whose `Placed.other` is above 0.
+    pub fn faceOf(p: *const Pen, other: u8) *const Face {
+        return if (other == shape.own) p.face else p.others.?.face(other);
+    }
+
+    /// What that face is numbered in the glyph cache.
+    pub fn idOf(p: *const Pen, other: u8) FaceId {
+        return if (other == shape.own) p.style.face else others_mod.Others.id(other);
+    }
+
+    /// The next glyph of a word laid out by shape.zig, or the first of the one that starts at `start`. Null when no font
+    /// has it.
+    noinline fn spell(p: *Pen, code: u21, start: usize) ?Move {
+        const ask: shape.Ask = .{ .face = p.face, .others = p.others, .text = p.chars.bytes, .start = if (start < p.word_end) p.word_start else start };
+        if (start >= p.word_end) {
+            p.word = shape.word(&ask) orelse return null;
+            p.word_start = start;
+            p.word_end = start + p.word.len;
+            p.word_glyph = 0;
+        }
+        const g = shape.glyph(&ask, &p.word, p.word_glyph);
+        p.word_glyph += 1;
+        var placed: Placed = .{
+            .glyph = g.id,
+            .x = undefined,
+            .char = .{ .code = code, .start = p.word_start + g.start, .end = p.word_start + g.end },
+            .other = p.word.other,
+        };
+        const per_unit = p.faceOf(placed.other).perUnit(p.style.size);
+        var advance: f32 = 0;
+        if (g.first) {
+            p.word_x = p.x;
+            advance = g.advance * per_unit;
+            // No space inside a word whose letters touch.
+            if (advance != 0 and (!p.word.joined or placed.char.end == p.word_end)) advance += p.style.spacing;
+            p.x += advance;
+            p.prev = null;
+            p.prev_tabular = false;
+            p.other_at = std.math.maxInt(usize);
+        }
+        placed.x = p.word_x + g.x * per_unit;
+        placed.y = g.y * per_unit;
+        p.chars.at = if (g.last) placed.char.end else placed.char.start;
+        return .{ .placed = placed, .kerning = 0, .advance = advance };
     }
 
     /// The character just read. `move` hands on its parts, never the address of its own: with that it would keep
@@ -550,6 +619,16 @@ fn clusterEnd(words: []const u8, start: usize) usize {
     return words.len;
 }
 
+/// Where the cluster starts that ends at `end`.
+fn clusterBefore(words: []const u8, end: usize) usize {
+    var start: usize = 0;
+    while (true) {
+        const next = clusterEnd(words, start);
+        if (next >= end) return start;
+        start = next;
+    }
+}
+
 /// Whether the cluster that starts at `at` is a space and nothing else. A space can carry a mark.
 fn spaceAt(words: []const u8, at: usize) bool {
     return at < words.len and words[at] == ' ' and clusterEnd(words, at) == at + 1;
@@ -580,6 +659,28 @@ fn takesNext(words: []const u8) bool {
     return last.end == words.len and unicode.class(last.code) == .prepend;
 }
 
+/// Where the letters of a line are seen.
+pub const Line = @import("line.zig").Line;
+/// Which way a text runs as a whole, for `Style.direction` of each of its lines: `.rtl` when its first letter does.
+pub fn direction(words: []const u8) bidi.Base {
+    return if (@import("line.zig").baseOf(.auto, words) == 1) .rtl else .ltr;
+}
+
+/// Whether some of `words` is laid out by shape.zig, whose letters may reach further up and down than the line box.
+pub inline fn reachesFar(words: []const u8) bool {
+    return !bidi.plain(words) and reaches(words);
+}
+
+noinline fn reaches(words: []const u8) bool {
+    for (words, 0..) |b, i| {
+        // They all start with one of these bytes, and no letter of Europe does.
+        if (b < 0xd6) continue;
+        var chars: Chars = .{ .bytes = words, .at = i };
+        if (shape.needs(chars.next().?.code)) return true;
+    }
+    return false;
+}
+
 /// How wide `words` is, in logical pixels.
 pub fn measure(fonts: *const Fonts, style: Style, words: []const u8) f32 {
     const timer = meter.start();
@@ -604,10 +705,11 @@ pub fn ink(fonts: *const Fonts, style: Style, words: []const u8) ?Ink {
         found: ?Ink = null,
         per_unit: f32,
         x: f32 = 0,
+        up: f32 = 0,
 
         fn add(b: *@This(), fx: f32, fy: f32) void {
             const x = b.x + fx * b.per_unit;
-            const y = -fy * b.per_unit;
+            const y = -fy * b.per_unit - b.up;
             if (b.found) |*i| {
                 i.left = @min(i.left, x);
                 i.right = @max(i.right, x);
@@ -631,9 +733,11 @@ pub fn ink(fonts: *const Fonts, style: Style, words: []const u8) ?Ink {
         /// Ends a contour.
         pub fn close(_: *@This()) void {}
     };
-    var pen: Pen = .init(fonts, style, words);
+    var line: Line = undefined;
+    line.start(fonts, style, words);
+    const pen = &line.pen;
     var box: Box = .{ .per_unit = pen.per_unit };
-    while (pen.next()) |p| {
+    while (line.next()) |p| {
         if (p.emoji) {
             const font = pen.emoji.?.open().?;
             const place = font.place(pen.face, style.size, p.glyph);
@@ -647,10 +751,12 @@ pub fn ink(fonts: *const Fonts, style: Style, words: []const u8) ?Ink {
         }
         box.x = p.x;
         if (p.other != 0) {
-            const face = pen.others.?.face(p.other);
+            const face = pen.faceOf(p.other);
             const own = box.per_unit;
             box.per_unit = face.perUnit(style.size);
+            box.up = p.y;
             face.font.outline(p.glyph, &box, .identity) catch {};
+            box.up = 0;
             box.per_unit = own;
             continue;
         }
@@ -693,6 +799,17 @@ pub fn fit(fonts: *const Fonts, style: Style, words: []const u8, max: f32) Fit {
         end = p.char.end;
         end_x = pen.x;
         total = with;
+    }
+    if (pen.word_end != 0) {
+        // The last letter before the cut looks otherwise without the next one, and may be wider.
+        while (true) {
+            var cut: Pen = .init(fonts, style, words[0..end]);
+            while (cut.move()) |_| {}
+            end_x = cut.x;
+            total = cut.x + cut.kern(dots_glyph, false) + dots;
+            if (total <= max or end == 0) break;
+            end = clusterBefore(words, end);
+        }
     }
     return .{ .text = words[0..end], .cut = true, .dots = true, .width = end_x, .total = total };
 }
@@ -768,7 +885,15 @@ pub fn wrap(fonts: *const Fonts, style: Style, words: []const u8, max: f32, line
             break;
         }
         // One long word: as many characters as fit, and at least one.
-        if (end == 0) end = if (cut > 0) cut else clusterEnd(rest, 0);
+        if (end == 0) {
+            end = if (cut > 0) cut else clusterEnd(rest, 0);
+            // See `fit`.
+            if (pen.word_end != 0) while (measure(fonts, style, rest[0..end]) > most) {
+                const before = clusterBefore(rest, end);
+                if (before == 0) break;
+                end = before;
+            };
+        }
         lines[n] = trimEnd(rest[0..end]);
         n += 1;
         rest = trimStart(rest[end..]);

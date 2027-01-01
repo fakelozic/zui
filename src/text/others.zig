@@ -88,12 +88,16 @@ pub const Others = struct {
         return std.math.clamp((own.font.weight + 50) / 100, 1, 9) * 100;
     }
 
+    /// Its number, given the first time it is asked for.
+    pub fn numbered(o: *Others) u32 {
+        const number = o.number.load(.monotonic);
+        if (number != 0) return number;
+        const mine = given.fetchAdd(1, .monotonic) + 1;
+        return o.number.cmpxchgStrong(0, mine, .monotonic, .monotonic) orelse mine;
+    }
+
     fn keyOf(o: *Others, weight: u16, codes: []const u21) u64 {
-        var number = o.number.load(.monotonic);
-        if (number == 0) {
-            const mine = given.fetchAdd(1, .monotonic) + 1;
-            number = o.number.cmpxchgStrong(0, mine, .monotonic, .monotonic) orelse mine;
-        }
+        const number = o.numbered();
         const step: u64 = weight / 100;
         if (codes.len == 1) return @as(u64, number & 0xffff) << 32 | step << 24 | codes[0];
         return std.hash.Wyhash.hash(@as(u64, number) << 8 | step, std.mem.sliceAsBytes(codes)) | 1 << 63;

@@ -5,6 +5,14 @@ Every change an app might notice, newest first. Breaking changes say how to migr
 
 ## 0.2.0-dev (unreleased)
 
+- Arabic, Hebrew, Hindi and some 50 other scripts are written as they should be: letters join and change places, and Arabic and
+  Hebrew run from right to left, with English words and numbers inside. Everything does it: labels, paragraphs, text
+  fields with their caret and selection, `fit` and `wrap`. Apps need nothing but `fonts.others`. The system's HarfBuzz is opened when
+  the first such word appears; English text costs what it did. See docs/concepts/text.md, "Arabic, Hebrew, Hindi and others".
+- `text.Line` gives a line's glyphs where they are seen, `Style.direction` and `text.direction` say which way a line runs, and
+  `text.caret.Marks` what to mark behind selected text. **Migration** — an app that draws the glyphs of a `text.Pen` itself uses
+  `text.Line` instead (`line.start(fonts, style, words)`), takes the face of those with `Placed.other` above 0 from
+  `line.pen.faceOf(p.other)`, no longer from `Others.face`, and lifts them by `Placed.y`. Several glyphs may now be of the same bytes.
 - Menus and tips, each in a window of its own, so that they go past the edges of the app's window. `Ui.menuButton`,
   `Ui.contextMenu` and `Ui.tip` are all most apps need; `Ui.menuArea`, `openMenu`, `pickedIn` and `menuOpen` are for menus that
   depend on what is there. Rows have symbols, shortcuts and menus of their own; the pointer, the keys and first letters work.
@@ -22,12 +30,11 @@ Every change an app might notice, newest first. Breaking changes say how to migr
 - The round corners of pictures and gradients too: a picture of 200 × 150 with corners of 11 takes 25 µs instead of 33.
 - Letters the app's font doesn't have come from the desktop's fonts, with one line:
   `fonts.others = zui.text.desktop.others(environ)`. Chinese, Japanese, Korean, Thai, symbols and more are drawn instead of boxes,
-  bold where the text is bold; `text.Others` takes fonts of the app's own. Without the line all is as before. Arabic, Hebrew and
-  Hindi letters are drawn too, but not yet joined or in their right order. See docs/concepts/text.md and the `names` example.
+  bold where the text is bold; `text.Others` takes fonts of the app's own. Without the line all is as before. See docs/concepts/text.md and the `names` example.
 - Fonts with PostScript outlines (`.otf`, and `CFF2` ones with weights) work wherever a font does.
 - `text.wrap`, and with it `Ui`'s labels, also breaks lines between Chinese and Japanese characters.
 - **Migration** — `text.Placed` has one more field, `other`: an app that draws the glyphs of a `text.Pen` itself takes those above 0 from
-  `Others.face(other)`. A font file may be 128 MB now, not 16.
+  `Pen.faceOf(other)`. A font file may be 128 MB now, not 16.
 - Drawing text is 1% faster.
 - `Ui.textField` and `TextField`: one line people type in, with what they expect of one. Clicks, drags, double and triple clicks,
   Shift with a click, the clipboard, undo, and long text that moves along with the caret. `Ui.textFieldAt` puts one in a place of

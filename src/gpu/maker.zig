@@ -336,8 +336,8 @@ pub const Maker = struct {
         if (on.len == 1) on[0].area = all else on = m.grounds.split(all, .{}, &room);
         const at: Shape = .{ .rect = .{ 0, baseline, 0, 0 }, .clip = @splat(0), .fill = rgba(color), .width = lower, .kind = 0 };
         const said = l.textOf(t);
-        const Look = extern struct { x: f32, size: f32, spacing: f32, per120: u32, variation: u32, color: u32, face: u32, tabular: u32 };
-        const look: Look = .{ .x = t.x, .size = t.size, .spacing = t.spacing, .per120 = scale.per120, .variation = face.variationKey(), .color = color.pixel(), .face = t.face, .tabular = @intFromBool(t.tabular) };
+        const Look = extern struct { x: f32, size: f32, spacing: f32, per120: u32, variation: u32, color: u32, face: u32, tabular: u16, direction: u16 };
+        const look: Look = .{ .x = t.x, .size = t.size, .spacing = t.spacing, .per120 = scale.per120, .variation = face.variationKey(), .color = color.pixel(), .face = t.face, .tabular = @intFromBool(t.tabular), .direction = @backingInt(t.direction) };
         const key = hash(1, std.mem.asBytes(&look), said);
         if (m.runs.getPtr(key)) |run| {
             run.seen = m.frame;
@@ -348,8 +348,10 @@ pub const Maker = struct {
         const k = scale.factor();
         const px = t.size * k;
         const sized: text.GlyphCache.Sized = .of(t.face, face, px);
-        var pen: text.Pen = .init(words.fonts, .{ .face = t.face, .size = t.size, .spacing = t.spacing, .tabular = t.tabular }, said);
-        while (pen.next()) |p| {
+        var turned: text.Line = undefined;
+        turned.start(words.fonts, .{ .face = t.face, .size = t.size, .spacing = t.spacing, .tabular = t.tabular, .direction = t.direction }, said);
+        const pen = &turned.pen;
+        while (turned.next()) |p| {
             // Where it goes, in quarters of a pixel, as `text.Renderer` has it.
             const quarters = draw.geom.toInt(@floor((t.x + p.x) * k * 4));
             var x: f32 = @floatFromInt(quarters >> 2);
@@ -361,8 +363,8 @@ pub const Maker = struct {
                 y = @round(place.down * k);
                 break :blk try m.emoji(font, place.size * k, p.glyph, t.color, words) orelse continue;
             } else if (p.other != 0) blk: {
-                const other = pen.others.?.face(p.other);
-                const its: text.GlyphCache.Sized = .of(text.Others.id(p.other), other, px);
+                const its: text.GlyphCache.Sized = .of(pen.idOf(p.other), pen.faceOf(p.other), px);
+                y = -@round(p.y * k);
                 break :blk try m.letter(&its, p.glyph, @truncate(@as(u32, @bitCast(quarters))), words) orelse continue;
             } else try m.letter(&sized, p.glyph, @truncate(@as(u32, @bitCast(quarters))), words) orelse continue;
             x += @floatFromInt(which.left);

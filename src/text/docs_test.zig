@@ -66,6 +66,26 @@ comptime {
     _ = &withOthers;
 }
 
+// snippet: direction
+/// Where a line of a longer text goes: at the left edge, or at the right one in Hebrew and Arabic.
+fn placeLine(fonts: *const text.Fonts, whole: []const u8, line: []const u8, width: f32) struct { text.Style, f32 } {
+    const style: text.Style = .{ .size = 14, .direction = text.direction(whole) };
+    const free = width - text.measure(fonts, style, line);
+    return .{ style, if (style.direction == .rtl) free else 0 };
+}
+// end-snippet
+
+test "docs: a line that starts in English still belongs to its Hebrew text" {
+    var fonts: text.Fonts = .{};
+    _ = try fonts.add(@embedFile("inter_medium"));
+    const hebrew, const from_right = placeLine(&fonts, "\u{5d0}\u{5d1} Google", "Google", 200);
+    try std.testing.expectEqual(.rtl, hebrew.direction);
+    try std.testing.expect(from_right > 100);
+    const english, const from_left = placeLine(&fonts, "Google", "Google", 200);
+    try std.testing.expect(english.direction != .rtl);
+    try std.testing.expectEqual(@as(f32, 0), from_left);
+}
+
 test "docs: the desktop's emoji in one line" {
     const fonts = try withEmoji(@embedFile("inter_medium"), .empty);
     // No emoji, so no font is looked for.

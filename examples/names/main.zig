@@ -10,7 +10,7 @@ const zui = @import("zui");
 /// Less memory in every thread (see `zui.os.signal_stack_size`).
 pub const std_options: std.Options = .{ .signal_stack_size = zui.os.signal_stack_size };
 
-const names = [_][]const u8{ "王小明 Wang Xiaoming", "山田花子 Yamada Hanako", "김민준 Kim Minjun", "สมชาย Somchai", "Αλέξανδρος Alexandros", "Юлия Yuliya", "Zoë Müller", "会议记录 2027.odt", "請求書(一月).pdf" };
+const names = [_][]const u8{ "王小明 Wang Xiaoming", "山田花子 Yamada Hanako", "김민준 Kim Minjun", "สมชาย Somchai", "Αλέξανδρος Alexandros", "Юлия Yuliya", "Zoë Müller", "محمد أحمد Mohammed Ahmed", "נועה לוי Noa Levi", "प्रिया शर्मा Priya Sharma", "会议记录 2027.odt", "請求書(一月).pdf" };
 
 /// What the app keeps: its fonts, and the line to search in.
 pub const State = struct {
