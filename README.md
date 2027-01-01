@@ -58,6 +58,7 @@ After `zig build examples`, run an example from `zig-out/bin/`.
 | [controls](examples/controls/main.zig) | Toggle a setting and choose a panel position with the [keyboard or pointer](docs/concepts/controls.md). |
 | [icons](examples/icons/main.zig) | Look closely at [icons](docs/concepts/icons.md) at five sizes, and click the star. |
 | [notes](examples/notes/main.zig) | Delete a note and take it back, delete all of them, start a backup: [asking and telling](docs/concepts/asking-and-telling.md). |
+| [album](examples/album/main.zig) | Add pictures, choose a folder, save a list, each in the desktop's own window: [open and save](docs/concepts/open-and-save.md). |
 | [settings](examples/settings/main.zig) | Make a [settings page](docs/concepts/settings-page.md) narrow, and choose a font from a menu. |
 | [list](examples/list/main.zig) | Scroll ten thousand lines with the [wheel, the touchpad or the bar](docs/concepts/scrolling.md). |
 | [files](examples/files/main.zig) | Click in a list while [new files come in above](docs/concepts/scrolling.md#rows-that-change-places). |

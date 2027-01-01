@@ -63,6 +63,8 @@ pub const text_field = @import("text_field.zig");
 pub const menu = @import("menu.zig");
 /// Scrolling with the wheel, the touchpad and a bar.
 pub const scroll = @import("scroll.zig");
+/// Asking for files: what is to be chosen, and what was.
+pub const files = @import("files.zig");
 /// Minimize, maximize and close, for an app that draws its own title bar without a `Ui`.
 pub const window_buttons = @import("window_buttons.zig");
 /// The faces zui ships (Inter).
@@ -124,6 +126,10 @@ pub const ButtonOptions = button.Options;
 pub const ButtonKind = button.Kind;
 /// How a toggle is made (`Ui.toggleWith`).
 pub const ToggleOptions = toggle.Options;
+/// What the desktop's file window is to ask for (`Ui.chooseFiles`).
+pub const FileAsk = files.Ask;
+/// What was chosen in it (`Ui.chosenIn`).
+pub const Chosen = files.Chosen;
 /// One choice of a segmented control.
 pub const Choice = segmented.Choice;
 /// Minimize, maximize and close in an app's own title bar: where they are.
@@ -166,6 +172,7 @@ test {
     _ = @import("contrast_test.zig");
     _ = @import("slider_model.zig");
     _ = @import("slider_test.zig");
+    _ = @import("files_test.zig");
     _ = @import("layer_test.zig");
     _ = @import("progress_test.zig");
     _ = @import("scroll_test.zig");

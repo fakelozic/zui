@@ -153,6 +153,11 @@ pub const Toplevel = struct {
     decoration: u32 = 0,
     /// An activation token being made, or 0.
     token: u32 = 0,
+    /// The `zxdg_exported_v2`, or 0 (`exportHandle`).
+    exported: u32 = 0,
+    handle_buf: [max_handle]u8 = undefined,
+    /// Null: not asked for, or on its way.
+    handle_len: ?u8 = null,
     /// The states from the last applied configure.
     states: States = .{},
     /// Who draws the frame (what the compositor chose).
@@ -286,10 +291,12 @@ pub const Toplevel = struct {
     pub fn deinit(t: *Toplevel) void {
         const c = &t.surface.display.conn;
         if (t.token != 0) p.xdg_activation_token_v1.destroy(c, t.token) catch {};
+        if (t.exported != 0) p.zxdg_exported_v2.destroy(c, t.exported) catch {};
         if (t.decoration != 0) p.zxdg_toplevel_decoration_v1.destroy(c, t.decoration) catch {};
         if (t.toplevel != 0) p.xdg_toplevel.destroy(c, t.toplevel) catch {};
         if (t.xdg_surface != 0) p.xdg_surface.destroy(c, t.xdg_surface) catch {};
         t.token = 0;
+        t.exported = 0;
         t.decoration = 0;
         t.toplevel = 0;
         t.xdg_surface = 0;
@@ -368,8 +375,39 @@ pub const Toplevel = struct {
                 },
             }
         }
+        if (t.exported != 0 and m.id == t.exported and m.is(p.zxdg_exported_v2)) {
+            switch (try m.decode(p.zxdg_exported_v2)) {
+                .handle => |e| {
+                    const n = if (e.handle.len <= t.handle_buf.len) e.handle.len else 0;
+                    @memcpy(t.handle_buf[0..n], e.handle[0..n]);
+                    t.handle_len = @intCast(n);
+                },
+            }
+            return null;
+        }
         return t.surface.handle(m);
     }
+
+    /// Asks for a name of this window that other programs can use, such as the desktop's file window, which then
+    /// stays in front of it. It comes with the next messages: see `exportedHandle`. Asked again it does nothing.
+    pub fn exportHandle(t: *Toplevel) wl.Error!void {
+        const d = t.surface.display;
+        if (t.exported != 0 or t.handle_len != null) return;
+        if (d.exporter == 0) {
+            t.handle_len = 0;
+            return;
+        }
+        t.exported = try p.zxdg_exporter_v2.export_toplevel(&d.conn, d.exporter, t.surface.id);
+    }
+
+    /// The name `exportHandle` asked for: null while it is on its way, empty where the compositor gives none.
+    /// It is good as long as the window is. Before a portal it is written as `wayland:NAME`.
+    pub fn exportedHandle(t: *const Toplevel) ?[]const u8 {
+        return t.handle_buf[0 .. t.handle_len orelse return null];
+    }
+
+    /// The longest name taken: they are some 40 characters long everywhere.
+    pub const max_handle = 128;
 
     /// A proposed side as the configure gives it: 0 (ours to choose) when it is 0, negative, or
     /// past `surface.max_side`.

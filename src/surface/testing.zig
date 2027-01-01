@@ -325,6 +325,10 @@ pub const Compositor = struct {
     screen: Picture = .{},
     /// Offer xdg-decoration (Mutter doesn't).
     offer_decorations: bool = true,
+    /// Offer xdg-foreign, which names a window for other programs.
+    offer_exporter: bool = true,
+    /// How many windows asked for such a name.
+    exports: u32 = 0,
     /// Offer the background effect, and whether it says blur works.
     blur: bool = true,
     /// The client's `ext_background_effect_manager_v1`, once bound.
@@ -402,6 +406,7 @@ pub const Compositor = struct {
         add(comp, &n, &P.xdg_wm_base.interface, 6);
         if (comp.offer_decorations) add(comp, &n, &P.zxdg_decoration_manager_v1.interface, 1);
         add(comp, &n, &P.xdg_activation_v1.interface, 1);
+        if (comp.offer_exporter) add(comp, &n, &P.zxdg_exporter_v2.interface, 1);
         if (comp.offer_fractional) {
             add(comp, &n, &P.wp_viewporter.interface, 1);
             add(comp, &n, &P.wp_fractional_scale_manager_v1.interface, 1);
@@ -945,6 +950,12 @@ pub const Compositor = struct {
             var text: [32]u8 = undefined;
             const token = try std.fmt.bufPrint(&text, "token-{d}", .{comp.tokens});
             try f.post(p.xdg_activation_token_v1, m.id, .{ .done = .{ .token = token } });
+            return false;
+        }
+        if (m.is(p.zxdg_exporter_v2) and eq(name, "export_toplevel")) {
+            comp.exports += 1;
+            var text: [32]u8 = undefined;
+            try f.post(p.zxdg_exported_v2, args[0].new_id, .{ .handle = .{ .handle = try std.fmt.bufPrint(&text, "window-{d}", .{args[1].object}) } });
             return false;
         }
         if (m.is(p.wp_viewporter) and eq(name, "get_viewport")) {

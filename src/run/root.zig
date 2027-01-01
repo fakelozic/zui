@@ -104,6 +104,7 @@ pub fn run(init: std.process.Init, comptime State: type, state: *State, options:
     var r: Runner(State) = undefined;
     try r.init(init.gpa, &display, state, with_locale, themeFrom(environ));
     defer r.deinit();
+    r.files.env = environ;
     desk.settle(@import("dbus").look.limit_ns);
     r.follow(&desk, wish);
     var loop = surface.Loop.init(&display.conn);
@@ -159,6 +160,9 @@ pub fn runOn(gpa: std.mem.Allocator, display: *surface.Display, comptime State: 
     try loop.run(&r);
 }
 
+/// The desktop's file window, for the views that ask for files (files.zig).
+pub const FileWindow = @import("files.zig").FileWindow;
+
 /// The menus and tips of a window, in windows of their own (popups.zig).
 pub const Popups = popups_mod.Popups;
 const popups_mod = @import("popups.zig");
@@ -180,6 +184,8 @@ pub fn Runner(comptime State: type) type {
         ui: ui.Ui,
         /// The clipboard, for text fields: with `Options.text`.
         clipboard: ?FieldClipboard = null,
+        /// The desktop's file window, when the view asks for files. Without an `env` there is none (`runOn`).
+        files: FileWindow,
         /// Its menus and tips.
         popups: Popups,
         /// The pointer is a caret now.
@@ -215,6 +221,7 @@ pub fn Runner(comptime State: type) type {
                 .window = undefined,
                 .seat = undefined,
                 .ui = undefined,
+                .files = .{ .gpa = gpa },
                 .popups = undefined,
                 .fonts = options.fonts orelse &r.shipped,
                 .shipped = if (options.fonts == null) ui.fonts.inter() else .{},
@@ -252,6 +259,7 @@ pub fn Runner(comptime State: type) type {
         /// Closes the window and frees everything.
         pub fn deinit(r: *Self) void {
             r.popups.deinit();
+            r.files.deinit();
             r.window.deinit();
             if (r.clipboard) |*c| c.deinit();
             r.seat.deinit();
@@ -322,6 +330,7 @@ pub fn Runner(comptime State: type) type {
             while (r.seat.repeat(now)) |ev| r.feed(ev);
             r.feedText(now); // the key that ended a dead-key sequence repeats as text alone
             if (r.clipboard) |*c| try c.update(&r.ui, loop, now);
+            r.files.update(&r.ui, loop, &r.window);
             r.popups.update(&r.ui, now);
             _ = r.window.surface.check(now);
             const s = &r.window.surface;
@@ -358,6 +367,7 @@ pub fn Runner(comptime State: type) type {
             };
             try r.popups.show(.{ .toplevel = &r.window }, &r.ui, &r.seat, loop, now);
             if (r.clipboard) |*c| try c.wait(loop);
+            try r.files.wait(loop);
             loop.wakeAt(s.deadline());
             loop.wakeAt(r.seat.deadline());
             // A time the view waits for. Once it has passed while the compositor isn't ready, its
@@ -379,6 +389,7 @@ pub fn Runner(comptime State: type) type {
                 r.window.surface.damageChange(&out.change, .{});
                 r.builds += 1;
                 if (r.clipboard) |*c| c.serve(&r.ui, r.seat.lastSerial());
+                try r.files.serve(&r.ui, &r.window);
                 // A click changed the app's state: show a frame that agrees with it.
                 if (!r.ui.needs) break;
             }

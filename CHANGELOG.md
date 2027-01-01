@@ -6,6 +6,10 @@ After the preview v0.0.1 comes 0.5.0.
 
 ## 0.5.0-dev (unreleased)
 
+- **Open and save with the desktop's own window.** `Ui.chooseFiles` opens KDE's, GNOME's or whichever there is, in front of the app's, and
+  `Ui.chosenIn` has what was chosen. `run.FileWindow` does it for an app with its own loop. Under them: `dbus.choose`, and
+  `surface.Toplevel.exportHandle`, a name for a window that other programs can use. Needs `xdg-desktop-portal`, which every desktop
+  brings. See docs/concepts/open-and-save.md and the `album` example.
 - **Dialogs, short messages, tabs and progress bars.** `zui.parts.dialog` asks over the whole window, `zui.parts.toast` says what was done
   and offers to undo it, `Ui.tabs` are the pages of a window and `Ui.progressBar` shows how far something is, or that nobody knows.
   The bricks under them are there for every app: `Ui.layer` lies over the window, `Ui.modal` has it to itself and gives the keyboard

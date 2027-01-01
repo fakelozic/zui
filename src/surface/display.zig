@@ -112,6 +112,8 @@ pub const Display = struct {
     decorations: u32 = 0,
     /// `xdg_activation_v1`, or 0.
     activation: u32 = 0,
+    /// `zxdg_exporter_v2`, or 0: gives a window a name that other programs can put theirs in front of.
+    exporter: u32 = 0,
     /// `wp_viewporter`, or 0. Fractional scaling needs it.
     viewporter: u32 = 0,
     /// `wp_fractional_scale_manager_v1`, or 0.
@@ -172,6 +174,7 @@ pub const Display = struct {
         d.wm_base = try d.bindRange(p.xdg_wm_base, 1, 6) orelse 0;
         d.decorations = try d.bindRange(p.zxdg_decoration_manager_v1, 1, 1) orelse 0;
         d.activation = try d.bindRange(p.xdg_activation_v1, 1, 1) orelse 0;
+        d.exporter = try d.bindRange(p.zxdg_exporter_v2, 1, 1) orelse 0;
         d.viewporter = try d.bindRange(p.wp_viewporter, 1, 1) orelse 0;
         d.fractional = try d.bindRange(p.wp_fractional_scale_manager_v1, 1, 1) orelse 0;
         // v2 for `set_layer`, which ryos and lull's glass don't need; any version will do.

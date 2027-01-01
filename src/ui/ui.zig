@@ -63,6 +63,7 @@ const window_buttons_mod = @import("window_buttons.zig");
 const anim_mod = @import("anim.zig");
 const drag_mod = @import("drag.zig");
 const menu_mod = @import("menu.zig");
+const files_mod = @import("files.zig");
 const typing_mod = @import("typing.zig");
 const motion_mod = @import("motion");
 const layout = @import("layout.zig");
@@ -634,6 +635,8 @@ pub const Ui = struct {
     clip: text_field_mod.Clip = .{},
     /// Its menus and tips.
     menus: menu_mod.Desk = .{},
+    /// What it asks the desktop's file window for.
+    files: files_mod.Desk = .{},
     /// The modals of the frame on screen, the topmost last, and those of the build.
     fronts: [max_modals]Front = undefined,
     front_len: usize = 0,
@@ -691,6 +694,7 @@ pub const Ui = struct {
         ui.marks.deinit(ui.gpa);
         ui.region.deinit(ui.gpa);
         ui.clip.deinit(ui.gpa);
+        ui.files.deinit();
         if (ui.menus.wish) |o| o.destroy();
         ui.menus.tip.words.deinit(ui.gpa);
         ui.* = undefined;
@@ -1287,6 +1291,7 @@ pub const Ui = struct {
         ui.took = .none;
         ui.typing.compact();
         ui.clip.begin(ui.gpa);
+        ui.files.begin();
         ui.menus.last = null;
         ui.coming_len = 0;
         ui.wanted = null;
@@ -1375,6 +1380,8 @@ pub const Ui = struct {
             ui.menus.second = null;
         } else if (ui.menus.picked != null or ui.menus.second != null) ui.needs = true;
         menu_mod.endTip(ui);
+        // And for the files that came.
+        if (ui.files.end(ui.took == .none)) ui.needs = true;
 
         // An area that was built has taken its own.
         ui.turn_len = 0;
@@ -2435,7 +2442,7 @@ pub const Ui = struct {
             ui.fail(error.OutOfMemory);
     }
 
-    // ── menus and tips ───────────────────────────────────────────────────────────────────────
+    // ── menus ────────────────────────────────────────────────────────────────────────────────
 
     /// A button that opens a menu with `items` below it when it is pressed. Gives the `MenuItem.id` of the row that was
     /// picked, once. The menu is in a window of its own (`zui.run`, or `runner.Popups` in an app with its own loop).
@@ -2501,6 +2508,48 @@ pub const Ui = struct {
         ui.caused(.click, p.at);
         return p.id;
     }
+
+    // ── files ────────────────────────────────────────────────────────────────────────────────
+
+    /// Opens the desktop's own window for choosing files, or where to save, in front of this one. What was chosen comes
+    /// out of `chosenIn` with the same key, in a later build: the view goes on meanwhile. There is one at a time: with
+    /// one open this does nothing. Needs `zui.run`, or `run.FileWindow` in an app with its own loop. See files.zig.
+    pub fn chooseFiles(ui: *Ui, key: []const u8, ask: files_mod.Ask) void {
+        ui.files.put(ui.gpa, filesId(ui, key), ask);
+        ui.needs = true;
+    }
+
+    /// What was chosen in the window that `chooseFiles` opened with this key, once. Ask in every build. The paths are
+    /// good until the next `beginFrame`.
+    pub fn chosenIn(ui: *Ui, key: []const u8) ?files_mod.Chosen {
+        if (ui.files.state != .answered or ui.took != .none or ui.click_len > 0) return null;
+        const chosen = ui.files.answerFor(filesId(ui, key)) orelse return null;
+        ui.caused(.click, null);
+        return chosen;
+    }
+
+    /// Whether the file window is open, or about to be: for a button that waits for it.
+    pub fn choosing(ui: *const Ui) bool {
+        return ui.files.busy();
+    }
+
+    fn filesId(ui: *const Ui, key: []const u8) Id {
+        return id_mod.of(ui.scopeId(), key) ^ 0x6669_6c65_0000_0003;
+    }
+
+    /// What the view wants to have chosen, once: for the platform, after `endFrame` (`zui.run` does it). It stays as it
+    /// is until `filesChosen`. Left lying, the view is told in the next build that it failed.
+    pub fn takeFileAsk(ui: *Ui) ?*const files_mod.Ask {
+        return ui.files.take();
+    }
+
+    /// The answer to what `takeFileAsk` gave, however late. The paths are copied.
+    pub fn filesChosen(ui: *Ui, chosen: files_mod.Chosen) void {
+        ui.files.bring(chosen);
+        ui.needs = true;
+    }
+
+    // ── tips ─────────────────────────────────────────────────────────────────────────────────
 
     /// Words for the widget made just before this: they show when the pointer rests on it, and go when it leaves or
     /// something is pressed. For a button with only a symbol, or one whose shortcut is worth knowing.

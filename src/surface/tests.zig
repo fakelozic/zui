@@ -936,6 +936,30 @@ test "a token request that fails after the old one was destroyed leaves no id to
     try h.finish();
 }
 
+test "a window gets a name for other programs, once, and an empty one where there is none to get" {
+    for ([_]bool{ true, false }) |offered| {
+        var h: Harness = .{};
+        h.comp.offer_exporter = offered;
+        try h.start();
+        defer h.finish() catch {};
+        var t: Toplevel = undefined;
+        try t.init(&h.display, .{});
+        defer t.deinit();
+        _ = try h.pump(&t);
+        try testing.expectEqual(null, t.exportedHandle());
+        try t.exportHandle();
+        try t.exportHandle();
+        try testing.expectEqual(offered, t.exportedHandle() == null);
+        _ = try h.pump(&t);
+        try t.exportHandle();
+        try h.sync();
+        var name: [32]u8 = undefined;
+        try testing.expectEqualStrings(if (offered) try std.fmt.bufPrint(&name, "window-{d}", .{t.surface.id}) else "", t.exportedHandle().?);
+        try testing.expectEqual(@intFromBool(offered), h.comp.exports);
+        try h.finish();
+    }
+}
+
 // ---- Scale ----
 
 test "fractional scale draws through a viewport and a change redraws whole" {

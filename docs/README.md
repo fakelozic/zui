@@ -9,6 +9,7 @@ The [changelog](../CHANGELOG.md) lists API changes and migration steps.
 |---|---|
 | Open my first window | [Run the counter](getting-started.md#run-an-example) or [add zui to my build](getting-started.md#adding-zui-to-an-app) |
 | Ask something, or say what was done | [Asking and telling](concepts/asking-and-telling.md) |
+| Open and save files | [Open and save](concepts/open-and-save.md) |
 | Build a settings view | [A settings page](concepts/settings-page.md), [layout](concepts/layout.md) and [controls](concepts/controls.md) |
 | Support keyboard layouts and Compose | [Text targets](concepts/ui.md#typing-into-a-text-target) and [typed input](concepts/input.md#typed-text-dead-keys-and-compose) |
 | Transfer files or text between apps | [Clipboard](concepts/input.md#the-clipboard), [drag out](concepts/input.md#dragging-files-and-text-into-other-apps) and [accept drops](concepts/input.md#files-and-text-dragged-in) |
@@ -41,6 +42,7 @@ The [changelog](../CHANGELOG.md) lists API changes and migration steps.
 | [Widgets](concepts/ui.md) | `Ui` and `zui.run`: the counter app, a frame, ids, keys and scopes, the button, the theme, testing a view without a window |
 | [Controls](concepts/controls.md) | Toggles, segmented choices and sliders, keyboard navigation, disabled states, sizing and testing |
 | [Asking and telling](concepts/asking-and-telling.md) | Dialogs, short messages with Undo, progress bars, tabs, and layers of your own |
+| [Open and save](concepts/open-and-save.md) | The desktop's own window for choosing files and where to save |
 | [A settings page](concepts/settings-page.md) | Rows with a name, a note and a control, wide and narrow; dropdowns |
 | [Icons](concepts/icons.md) | Small symbols, app icons and the desktop's icon theme, sharp at every size |
 | [Text fields](concepts/text-field.md) | A line people type in: picking with the pointer, the clipboard, undo, long text |

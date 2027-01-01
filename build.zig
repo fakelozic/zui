@@ -268,7 +268,7 @@ pub fn build(b: *std.Build) void {
     const examples = b.step("examples", "Build the examples into zig-out/bin");
     b.getInstallStep().dependOn(examples);
     const test_examples = b.step("test-examples", "Run the examples' tests");
-    inline for (.{ "hello", "probe", "counter", "typography", "motion", "curves", "layout", "controls", "list", "files", "form", "icons", "login", "menus", "names", "notes", "settings", "strips" }) |name| {
+    inline for (.{ "album", "hello", "probe", "counter", "typography", "motion", "curves", "layout", "controls", "list", "files", "form", "icons", "login", "menus", "names", "notes", "settings", "strips" }) |name| {
         const module = b.createModule(.{
             .root_source_file = b.path("examples/" ++ name ++ "/main.zig"),
             .target = ctx.target,
@@ -559,6 +559,7 @@ pub const protocol_files = [_][]const u8{
     "xdg-decoration-unstable-v1",
     "xdg-activation-v1",
     "xdg-output-unstable-v1",
+    "xdg-foreign-unstable-v2",
     "wlr-layer-shell-unstable-v1",
     "ext-session-lock-v1",
     "viewporter",

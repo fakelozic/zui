@@ -140,7 +140,7 @@ binds one at the newest version both sides know: `try globals.bind(&conn, p.wl_c
 
 ## The protocols zui ships
 
-zui generates 11 protocols from `protocols/` and exposes them as `zui.wl.protocol`:
+zui generates 12 protocols from `protocols/` and exposes them as `zui.wl.protocol`:
 
 | Protocol | For |
 |---|---|
@@ -148,6 +148,7 @@ zui generates 11 protocols from `protocols/` and exposes them as `zui.wl.protoco
 | `xdg-shell` | ordinary windows and popups |
 | `xdg-decoration-unstable-v1` | asking for server-side window borders (KWin) |
 | `xdg-activation-v1` | handing focus to another window |
+| `xdg-foreign-unstable-v2` | a name for a window, so another program can put its own in front of it |
 | `xdg-output-unstable-v1` | output names and logical sizes |
 | `wlr-layer-shell-unstable-v1` | panels, overlays and wallpapers |
 | `ext-session-lock-v1` | lock screens |

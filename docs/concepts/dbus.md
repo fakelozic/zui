@@ -26,6 +26,8 @@ the desktop's dark or light theme, and how tests stay off the real bus. The code
   never more than a quarter of a second. The other app may only read the files (`.read`). Give
   `.change` when the person asked for more: with a setting of your app, or by cutting the files,
   not copying them. An app that has the folder anyway isn't held by either.
+- **`dbus.choose`** opens the desktop's own window for choosing files. Apps take `Ui.chooseFiles`:
+  [open and save](open-and-save.md).
 - **`dbus.testing`** is a fake bus on a socket pair, for tests.
 
 ## Memory

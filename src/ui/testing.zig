@@ -25,6 +25,7 @@ const event = @import("event.zig");
 const slider_model = @import("slider_model.zig");
 const menu_mod = @import("menu.zig");
 const fonts_mod = @import("fonts.zig");
+const files = @import("files.zig");
 
 const Ui = ui_mod.Ui;
 
@@ -93,6 +94,8 @@ pub const Harness = struct {
     damage_total: draw.Region = .{},
     /// The clipboard: what a text field copied last, or what the test put there, for the next one that pastes.
     clipboard: std.ArrayList(u8) = .empty,
+    /// What the file window that is open asks for (`chooseFiles`).
+    asked: ?*const files.Ask = null,
     /// The menu that is open, if one is: `pick` goes through it.
     menu: ?*menu_mod.Open = null,
 
@@ -181,6 +184,7 @@ pub const Harness = struct {
             .copy => |words| try h.setClipboard(words),
             .paste => h.ui.paste(h.clipboard.items),
         };
+        if (h.ui.takeFileAsk()) |ask| h.asked = ask;
         if (h.ui.takeMenu()) |o| {
             if (h.menu) |old| old.destroy();
             h.menu = o;
@@ -375,6 +379,14 @@ pub const Harness = struct {
     pub fn setClipboard(h: *Harness, words: []const u8) !void {
         h.clipboard.clearRetainingCapacity();
         try h.clipboard.appendSlice(h.gpa, words);
+    }
+
+    /// Chooses these paths in the file window that is open, as the person would. None: they close it.
+    /// `h.asked` is what it was to ask for.
+    pub fn chooseFiles(h: *Harness, paths: []const [:0]const u8) error{NothingAsked}!void {
+        if (h.asked == null) return error.NothingAsked;
+        h.asked = null;
+        h.ui.filesChosen(if (paths.len == 0) .none else .{ .files = paths });
     }
 
     /// Picks the row that says `words` in the menu that is open (the last one of several), or opens that row's own menu.

@@ -1403,3 +1403,144 @@ test "a tip comes in a window of its own below its button, and goes when the poi
     for (0..comp.problem_count) |i| std.debug.print("compositor: {s}\n", .{comp.problem(i)});
     try testing.expectEqual(@as(usize, 0), comp.problem_count);
 }
+
+const Saver = struct {
+    got: u32 = 0,
+    closed: u32 = 0,
+    failed: u32 = 0,
+    path: [32]u8 = @splat(0),
+
+    fn view(u: *ui.Ui, s: *Saver) void {
+        u.column(.{ .pad = 16 });
+        defer u.end();
+        if (u.button("Save", .{})) u.chooseFiles("save", .{ .what = .save, .name = "a.png", .types = &.{.{ .name = "Pictures", .endings = &.{"png"} }} });
+        if (u.chosenIn("save")) |c| switch (c) {
+            .files => |files| {
+                s.got += 1;
+                @memcpy(s.path[0..files[0].len], files[0]);
+            },
+            .none => s.closed += 1,
+            .failed => s.failed += 1,
+        };
+    }
+};
+
+test "the desktop's file window: asked for in front of this one, answered while the app goes on, and nothing stays open" {
+    const gpa = testing.allocator;
+    const linux = std.os.linux;
+    const sys = os.sys;
+    const dbus = @import("dbus");
+    const State = struct {
+        var fake: dbus.testing.FakeBus = .{};
+    };
+    const fake = &State.fake;
+    fake.* = .{};
+
+    // A session bus to connect to.
+    const testing_dir = os.private_file.testing_dir;
+    const dir = try testing_dir.make("zui-files");
+    defer testing_dir.removeTree(dir.slice()) catch {};
+    const socket_path = try sys.Path.join(&.{ dir.slice(), "bus" });
+    const ear: sys.fd_t = @intCast(try sys.check(linux.socket(linux.AF.UNIX, linux.SOCK.STREAM | linux.SOCK.CLOEXEC, 0)));
+    defer sys.close(ear);
+    const address = try dbus.conn.Address.path(socket_path.slice());
+    _ = try sys.check(linux.bind(ear, @ptrCast(&address.sockaddr), address.len));
+    _ = try sys.check(linux.listen(ear, 4));
+    var value: [512]u8 = undefined;
+    const entry = try std.fmt.bufPrintSentinel(&value, "DBUS_SESSION_BUS_ADDRESS=unix:path={s}", .{socket_path.slice()}, 0);
+    const block = [_:null]?[*:0]const u8{entry.ptr};
+
+    var comp: Compositor = .{ .watchdog_ns = 10 * std.time.ns_per_s };
+    var display: surface.Display = undefined;
+    const conn = try comp.start();
+    display.initConn(conn) catch |err| {
+        comp.join() catch {};
+        return err;
+    };
+    var state: Saver = .{};
+    var r: run.Runner(Saver) = undefined;
+    {
+        errdefer {
+            display.deinit();
+            comp.join() catch {};
+        }
+        try r.init(gpa, &display, &state, .{ .size = .{ 240, 140 }, .view = Saver.view }, &ui.Theme.dark);
+        defer r.deinit();
+        r.ui.setMotion(false);
+        var loop = surface.Loop.init(&display.conn);
+        const click = struct {
+            fn on(q: *run.Runner(Saver), c: *Compositor, l: *surface.Loop) !void {
+                const b = (q.ui.find(.button, "Save") orelse return error.NoButton).rect;
+                _ = q.ui.input(.{ .pointer_press = .{ .x = b.x + 4, .y = b.y + 4 } });
+                _ = q.ui.input(.{ .pointer_release = .{ .x = b.x + 4, .y = b.y + 4 } });
+                try runTurns(q, c, l, 4);
+            }
+        }.on;
+        try runTurns(&r, &comp, &loop, 4);
+        try testing.expectEqual(0, comp.exports);
+
+        // Without an environment there is no desktop to ask.
+        try click(&r, &comp, &loop);
+        try testing.expectEqual(1, state.failed);
+        r.files.env = .{ .block = &block };
+
+        for (0..2) |round| {
+            try click(&r, &comp, &loop);
+            const c = r.files.open orelse return error.NotOpen;
+            try testing.expect(r.files.slot != null and r.ui.choosing());
+            fake.* = .{};
+            fake.fd = @intCast(try sys.check(linux.accept4(ear, null, null, linux.SOCK.CLOEXEC)));
+            defer sys.close(fake.fd);
+            try fake.handshake(&c.conn);
+            const turn = struct {
+                fn turn(q: *run.Runner(Saver), cp: *Compositor, l: *surface.Loop) !void {
+                    l.wakeAt(sys.monoNs() + 20 * std.time.ns_per_ms);
+                    try l.wait();
+                    try runTurns(q, cp, l, 1);
+                }
+            }.turn;
+            // The fake's own handshake has read what the loop would have woken for.
+            try testing.expectEqual(null, c.step());
+            const call = try fake.receiveOther();
+            try testing.expect(call.is(dbus.choose.interface, "SaveFile"));
+            var body = call.body();
+            var name: [48]u8 = undefined;
+            try testing.expectEqualStrings(try std.fmt.bufPrint(&name, "wayland:window-{d}", .{r.window.surface.id}), try body.string());
+
+            var path: [256]u8 = undefined;
+            const at = path[0..c.path_len];
+            @memcpy(at, c.path_buf[0..c.path_len]);
+            var w = fake.signal(dbus.bus.bus_name, dbus.bus.bus_path, dbus.bus.bus_name, "NameOwnerChanged", "sss");
+            w.string(dbus.portal.portal_name);
+            w.string("");
+            w.string(":1.20");
+            fake.send(&w);
+            w = fake.replyFrom(":1.20", &call, "o");
+            w.path(at);
+            fake.send(&w);
+            w = fake.signal(":1.20", at, dbus.choose.request_interface, "Response", "ua{sv}");
+            w.uint32(@intCast(round));
+            const all = w.beginArray(8);
+            w.entry("uris", "as", @as([]const []const u8, &.{"file:///tmp/a%20b.png"}));
+            w.endArray(all);
+            fake.send(&w);
+            try turn(&r, &comp, &loop);
+            try testing.expect(r.files.open == null and r.files.slot == null and !r.ui.choosing());
+            for (loop.sources) |s| try testing.expect(s.fd < 0);
+        }
+        try testing.expect(state.got == 1 and state.closed == 1 and state.failed == 1);
+        try testing.expectEqualStrings("/tmp/a b.png", std.mem.sliceTo(&state.path, 0));
+        // The window was named once, and the loop sleeps again.
+        try testing.expectEqual(1, comp.exports);
+        loop.deadline = null;
+        try r.update(&loop);
+        try testing.expect(loop.deadline == null and !r.ui.needsFrame());
+
+        // Closed with the file window open: everything goes.
+        try click(&r, &comp, &loop);
+        try testing.expect(r.files.open != null);
+    }
+    display.deinit();
+    try comp.join();
+    try testing.expectEqual(@as(usize, 0), comp.problem_count);
+}
