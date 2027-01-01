@@ -389,24 +389,34 @@ test "what changes while the card paints is on the next picture" {
     try s.close();
 }
 
-test "something too large to cross is painted by the processor, and the card has its memory back" {
-    const pixels = try gpa.alloc(u32, 190 * 1100);
+test "a large photo is painted by the card, and one that is another at every picture by the processor" {
+    const pixels = try gpa.alloc(u32, 1100 * 1000);
     defer gpa.free(pixels);
     @memset(pixels, 0xff808080);
-    const s = try Stage.start(.{ .card = .{} }, .{ .size = .{ 200, 1200 }, .view = Look.view });
+    const s = try Stage.start(.{ .card = .{} }, .{ .size = .{ 1120, 1020 }, .view = Look.view });
     try s.change(0xff0000);
     try testing.expect(s.byCard());
-    s.state.photo = .{ .pixels = pixels, .width = 190, .height = 1100 };
-    try s.change(0x00ff00);
+    s.state.photo = .{ .pixels = pixels, .width = 1100, .height = 1000, .id = 1 };
+    for ([_]u24{ 0x00ff00, 0x0000ff }) |color| {
+        try s.change(color);
+        try s.check();
+        try testing.expect(s.byCard());
+    }
+    // Two tiles, and they stay.
+    try testing.expectEqual(2, s.paper.marks);
+    for (0..6) |_| {
+        s.state.photo.?.id += 1;
+        try s.change(0x00ff00);
+        if (!s.byCard()) break;
+    }
     try testing.expect(!s.byCard());
     try testing.expectEqual(0, s.paper.sheets);
-    try testing.expectEqual(@as(?u32, 0xff808080), s.comp.pixel(s.id(), 100, 1000));
+    try testing.expectEqual(0, s.paper.pages);
+    try testing.expectEqual(@as(?u32, 0xff808080), s.comp.pixel(s.id(), 900, 900));
     try testing.expectEqual(@as(?u32, 0xff00ff00), s.comp.pixel(s.id(), 24, 14));
-    // Gone from the page, the card paints again, after a while.
-    s.state.photo = null;
+    // Standing still, the card paints it again, after a while.
     sys.sleepNs(1010 * std.time.ns_per_ms);
-    for ([_]u24{ 0x00ffff, 0x0000ff }) |color| try s.change(color);
-    try s.check();
+    for (0..8) |i| if (!s.byCard()) try s.change(@intCast(0x00ff00 + i));
     try testing.expect(s.byCard());
     try s.close();
 }

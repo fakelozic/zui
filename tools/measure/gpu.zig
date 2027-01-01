@@ -53,7 +53,9 @@ pub fn run(gpa: std.mem.Allocator, rows: []m.Sample, origin: u64) !void {
         const upload = now();
         if (maker.afresh) gate.forget();
         for (maker.marks.items) |mark| {
-            try card.putMark(&guest, try gate.admit(mark), maker.bytes.items[at..][0..mark.size()]);
+            const place = try gate.admit(mark);
+            if (place.picture and guest.pages == 0) try card.grow(&guest, 1);
+            try card.putMark(&guest, place, maker.bytes.items[at..][0..mark.size()]);
             at += mark.size();
         }
         m.finish(.gpu_upload, upload);

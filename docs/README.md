@@ -54,7 +54,7 @@ The [changelog](../CHANGELOG.md) lists API changes and migration steps.
 | [Menus and tips](concepts/menus.md) | Menus in windows of their own, menus in menus, the right button, tips, what they cost |
 | [Motion](concepts/motion.md) | Springs that turn round, flings, sequences, transforms, the event's time, reduced motion, replaying one instant, debugging, what it costs |
 | [Layout](concepts/layout.md) | Immediate and flexible layout, minimum sizes, alignment, baselines, clipping, hit testing and custom drawing |
-| [The GPU painter](concepts/gpu.md) | Experimental: painting on the card through one locked process, and `os.confine` |
+| [The GPU painter](concepts/gpu.md) | Experimental: a window painted on the card, through one locked process, and `os.confine` |
 
 ## Decisions
 

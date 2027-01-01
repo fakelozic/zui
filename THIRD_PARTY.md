@@ -22,11 +22,11 @@ licences. Each is listed here with where it lives in this repository and what wa
 
 ## Wayland protocol files (MIT, and the older MIT-style licence of wlroots)
 
-- **Where:** `protocols/*.xml` (13 files), which zui's bindings are made from,
+- **Where:** `protocols/*.xml` (14 files), which zui's bindings are made from,
   `src/wl/testing/fixtures/*.xml` (3 files) for tests, and the unchanged
   `tools/measure/presentation-time.xml` for the measurement executable only.
 - **From:** Wayland (`wayland.xml`), wayland-protocols (`xdg-shell`, `xdg-output`, `xdg-decoration`, `xdg-activation`, `xdg-foreign`,
-  `primary-selection`, `viewporter`, `fractional-scale`, `cursor-shape`, `ext-session-lock`, `ext-background-effect`, `presentation-time`), wlr-protocols
+  `primary-selection`, `linux-dmabuf`, `viewporter`, `fractional-scale`, `cursor-shape`, `ext-session-lock`, `ext-background-effect`, `presentation-time`), wlr-protocols
   (`wlr-layer-shell`, `wlr-foreign-toplevel-management`, `wlr-virtual-pointer`) and wlroots (`virtual-keyboard`).
 - **Copyright and licence:** in each file, in its `<copyright>` element. Keep it when you copy one.
 

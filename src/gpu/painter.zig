@@ -121,12 +121,16 @@ pub fn Painter(comptime Hand: type) type {
             fence: sys.fd_t = -1,
             /// It isn't listened to before.
             rest_until: u64 = 0,
+            /// When it last asked for something.
+            asked: u64 = 0,
         };
 
         const Room = struct {
             desk: talk.Desk,
             gate: gate_mod.Gate = .{},
             paints: Hand.Guest,
+            /// How many pages its pictures have, which count as pictures of windows do.
+            pages: u32 = 0,
             windows: [talk.max_windows]Window = @splat(.{}),
             pixels: u64 = 0,
         };
@@ -221,12 +225,23 @@ pub fn Painter(comptime Hand: type) type {
                         error.NoMemory => p.hangUp(slot, .no_memory),
                     };
                     // Whatever an app asks for, a card's fence holds only what the card does. The rest is this thread's
-                    // time, new marks above all, and no app gets more than a quarter of it.
+                    // time, new marks above all, and while another app is at work too, none gets more than a quarter of it.
                     const till = sys.monoNs();
-                    if (slot.*) |still| still.rest_until = @max(still.rest_until, till +| 3 * (till - from));
+                    if (slot.*) |still| {
+                        still.asked = till;
+                        if (p.shared(i, till)) still.rest_until = @max(still.rest_until, till +| 3 * (till - from));
+                    }
                 } else if (g.room == null and now -| g.since >= time_for_hello) p.hangUp(slot, .nonsense);
             }
             if (fds[0].revents != 0) p.letIn();
+        }
+
+        /// Whether an app other than the one at `slot` asked for something in the last second.
+        fn shared(p: *const Self, slot: usize, now: u64) bool {
+            for (p.guests, 0..) |guest, i| if (guest) |g| {
+                if (i != slot and g.asked +| std.time.ns_per_s > now) return true;
+            };
+            return false;
         }
 
         /// How long an app may stay without a word.
@@ -271,6 +286,7 @@ pub fn Painter(comptime Hand: type) type {
             if (why) |w| talk.answer(g.fd, &.{ .kind = @backingInt(Answer.Kind.goodbye), .count = @backingInt(w) }, &.{}) catch {};
             if (g.room) |*r| {
                 for (&r.windows) |*w| p.empty(r, w);
+                p.shrink(r);
                 p.hand.dropGuest(&r.paints);
                 r.desk.close();
             }
@@ -340,11 +356,41 @@ pub fn Painter(comptime Hand: type) type {
             w.* = .{};
         }
 
+        const page_pixels = Limits.atlas * Limits.atlas;
+
+        /// Gives its marks' pages back.
+        fn shrink(p: *Self, r: *Room) void {
+            p.hand.dropPictures(&r.paints);
+            r.pixels -= @as(u64, r.pages) * page_pixels;
+            p.pixels -= @as(u64, r.pages) * page_pixels;
+            r.pages = 0;
+        }
+
+        /// Has at least `least` pages for its pictures.
+        fn grow(p: *Self, r: *Room, least: u32) error{ Lost, NoMemory }!void {
+            if (least <= r.pages) return;
+            // Half as many again: each time all that is there is copied.
+            const to = @min(@max(least, r.pages + r.pages / 2), Limits.pages);
+            const more = @as(u64, to - r.pages) * page_pixels;
+            if (r.pixels + more > max_pixels or p.pixels + more > p.most_pixels) return error.NoMemory;
+            try p.hand.grow(&r.paints, to);
+            r.pages = to;
+            r.pixels += more;
+            p.pixels += more;
+        }
+
         fn window(p: *Self, g: *Guest, r: *Room, a: *const Ask) error{ Lost, Closed, Nonsense, NoMemory }!void {
             const w = &r.windows[a.window];
             var out: Answer = .{ .kind = @backingInt(Answer.Kind.buffers), .window = a.window, .serial = a.serial };
             if (a.width == 0 and a.height == 0) {
                 p.empty(r, w);
+                // With its last window an app's marks go. It starts afresh, should it have another.
+                if (for (&r.windows) |*other| {
+                    if (other.count > 0) break false;
+                } else true) {
+                    r.gate.forget();
+                    p.shrink(r);
+                }
                 return reply(g, &out, &.{});
             }
             if (a.width == 0 or a.height == 0 or a.width > Limits.window or a.height > Limits.window) return error.Nonsense;
@@ -378,7 +424,11 @@ pub fn Painter(comptime Hand: type) type {
             const w = &r.windows[a.window];
             if (a.buffer >= w.count) return error.Nonsense;
             if (a.shapes > Limits.shapes or a.marks > Limits.marks or a.bytes > Limits.bytes) return error.Nonsense;
-            if (a.afresh != 0) r.gate.forget();
+            if (a.afresh != 0) {
+                r.gate.forget();
+                p.shrink(r);
+            }
+            r.gate.empty(a.pages) catch return error.Nonsense;
             var at: usize = 0;
             for (r.desk.marks()[0..a.marks]) |*theirs| {
                 const m = theirs.*;
@@ -387,6 +437,7 @@ pub fn Painter(comptime Hand: type) type {
                 p.mark.resize(p.gpa, m.size()) catch return error.NoMemory;
                 @memcpy(p.mark.items, r.desk.pixels()[at..][0..m.size()]);
                 at += m.size();
+                if (place.picture) try p.grow(r, @as(u32, place.page) + 1);
                 try p.hand.putMark(&r.paints, place, p.mark.items);
             }
             _ = r.gate.pass(r.desk.shapes()[0..a.shapes], p.checked, w.width, w.height) catch |err| switch (err) {

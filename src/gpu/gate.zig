@@ -41,14 +41,25 @@ pub const Fault = error{
 pub const Gate = struct {
     places: [Limits.marks]Place = @splat(.{}),
     letters: shape_mod.Shelves = .{},
-    pictures: shape_mod.Shelves = .{},
+    pictures: [Limits.pages]shape_mod.Shelves = @splat(.{}),
 
     /// Where a mark lies. A width of 0: no such mark.
-    pub const Place = struct { x: u16 = 0, y: u16 = 0, width: u16 = 0, height: u16 = 0, picture: bool = false };
+    pub const Place = struct { x: u16 = 0, y: u16 = 0, width: u16 = 0, height: u16 = 0, picture: bool = false, page: u8 = 0 };
 
     /// Drops every mark; the numbers are free again.
     pub fn forget(g: *Gate) void {
         g.* = .{};
+    }
+
+    /// Drops every picture in the pages whose bits are set. Their numbers and their room are free again.
+    pub fn empty(g: *Gate, pages: u32) Fault!void {
+        if (pages >> Limits.pages != 0) return error.BadMark;
+        for (&g.places) |*at| if (at.picture and pages >> @intCast(at.page) & 1 != 0) {
+            at.* = .{};
+        };
+        for (&g.pictures, 0..) |*page, i| if (pages >> @intCast(i) & 1 != 0) {
+            page.* = .{};
+        };
     }
 
     /// Takes in a new mark and says where its pixels go.
@@ -58,8 +69,9 @@ pub const Gate = struct {
         const slot = &g.places[m.mark];
         if (slot.width != 0) return error.BadMark;
         const picture = m.depth == 4;
-        const at = (if (picture) &g.pictures else &g.letters).place(m.width, m.height) orelse return error.Full;
-        slot.* = .{ .x = at[0], .y = at[1], .width = m.width, .height = m.height, .picture = picture };
+        if (m.page >= @as(u8, if (picture) Limits.pages else 1)) return error.BadMark;
+        const at = (if (picture) &g.pictures[m.page] else &g.letters).place(m.width, m.height) orelse return error.Full;
+        slot.* = .{ .x = at[0], .y = at[1], .width = m.width, .height = m.height, .picture = picture, .page = m.page };
         return slot.*;
     }
 
@@ -114,7 +126,7 @@ pub const Gate = struct {
                 rect[2] = @floatFromInt(at.width);
                 rect[3] = @as(f32, @floatFromInt(at.height)) + lower;
                 s.rect = rect;
-                s.own = .{ @intCast(at.x), @intCast(at.y), 0, 0 };
+                s.own = .{ @intCast(at.x), @intCast(at.y), at.page, 0 };
             },
         }
         const Pair = @Vector(2, f32);
@@ -231,10 +243,33 @@ test "an app reaches only the marks it sent, whatever place it claims" {
         .{ .mark = 1, .depth = 2, .width = 1, .height = 1 },
         .{ .mark = 1, .depth = 1, .width = 0, .height = 1 },
         .{ .mark = 1, .depth = 1, .width = 1, .height = Limits.atlas + 1 },
+        .{ .mark = 1, .depth = 1, .page = 1, .width = 1, .height = 1 },
+        .{ .mark = 1, .depth = 4, .page = Limits.pages, .width = 1, .height = 1 },
     }) |m| try testing.expectError(error.BadMark, a.admit(m));
     a.forget();
     s.mark = 5;
     try testing.expectError(error.UnknownMark, a.pass(&.{s}, &into, 200, 100));
+}
+
+test "emptying a page takes its pictures, and nothing else" {
+    var g: Gate = .{};
+    var into: [1]Shape = undefined;
+    _ = try g.admit(.{ .mark = 0, .depth = 1, .width = 8, .height = 8 });
+    for (1..4) |i| _ = try g.admit(.{ .mark = @intCast(i), .depth = 4, .page = @intCast(i - 1), .width = Limits.atlas, .height = Limits.atlas });
+    try testing.expectError(error.Full, g.admit(.{ .mark = 9, .depth = 4, .page = 1, .width = 1, .height = 1 }));
+    try g.empty(0b10);
+    var s = plain();
+    for ([_]Kind{ .letter, .picture, .picture, .picture }, 0..) |kind, i| {
+        s.kind = @backingInt(kind);
+        s.mark = @intCast(i);
+        const got = g.pass(&.{s}, &into, 200, 100);
+        if (i == 2) try testing.expectError(error.UnknownMark, got) else {
+            _ = try got;
+            try testing.expectEqual(@as(i16, @intCast(i -| 1)), into[0].own[2]);
+        }
+    }
+    _ = try g.admit(.{ .mark = 2, .depth = 4, .page = 1, .width = Limits.atlas, .height = Limits.atlas });
+    try testing.expectError(error.BadMark, g.empty(1 << Limits.pages));
 }
 
 test "a frame that would hold up the card is refused, and a full page isn't" {
@@ -269,7 +304,7 @@ pub fn sound(s: *const Shape, w: u32, h: u32) bool {
     if (!(s.exponent >= 1 and s.exponent <= 20 and s.radius >= 0 and s.width >= 0)) return false;
     if (s.kind < 2 or s.kind == 4) return true;
     const lower: f32 = if (s.width > 0) 1 else 0;
-    return s.width < 1 and s.own[0] >= 0 and s.own[1] >= 0 and @as(f32, @floatFromInt(s.own[0])) + s.rect[2] <= Limits.atlas and
+    return s.width < 1 and s.own[0] >= 0 and s.own[1] >= 0 and s.own[2] >= 0 and s.own[2] < @as(i16, if (s.kind == 3) Limits.pages else 1) and @as(f32, @floatFromInt(s.own[0])) + s.rect[2] <= Limits.atlas and
         @as(f32, @floatFromInt(s.own[1])) + s.rect[3] - lower <= Limits.atlas;
 }
 
@@ -288,10 +323,11 @@ test "fuzz: the gate" {
         if (rng.chance(30)) {
             var m: Mark = undefined;
             rng.random().bytes(std.mem.asBytes(&m));
-            if (rng.chance(80)) m = .{ .mark = @intCast(rng.below(Limits.marks + 3)), .depth = rng.pick(u16, &.{ 0, 1, 2, 4 }), .width = @intCast(rng.below(200)), .height = @intCast(rng.below(200)) };
+            if (rng.chance(80)) m = .{ .mark = @intCast(rng.below(Limits.marks + 3)), .depth = rng.pick(u8, &.{ 0, 1, 2, 4 }), .page = @intCast(rng.below(if (rng.boolean()) 1 else Limits.pages + 2)), .width = @intCast(rng.below(200)), .height = @intCast(rng.below(200)) };
             if (g.admit(m)) |at| {
                 try testing.expect(at.x + @as(u32, at.width) <= Limits.atlas and at.y + @as(u32, at.height) <= Limits.atlas);
             } else |err| if (err == error.Full and rng.boolean()) g.forget();
+            if (rng.chance(5)) g.empty(@as(u32, 1) << @intCast(rng.below(Limits.pages + 1))) catch {};
         }
         var from: [4]Shape = undefined;
         rng.random().bytes(std.mem.asBytes(&from));

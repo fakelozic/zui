@@ -43,6 +43,7 @@ const House = struct {
         // Everything it had from the card went back.
         try testing.expectEqual(0, h.paper.sheets);
         try testing.expectEqual(0, h.paper.guests);
+        try testing.expectEqual(0, h.paper.pages);
         h.folder.cleanup();
         gpa.destroy(h);
     }
@@ -239,22 +240,94 @@ test "an app that wants too much is refused, and may go on with less" {
     try h.close();
 }
 
-test "an app whose asks take long waits longer for its next, whatever they are" {
+/// A picture on each of these pages, after those in `emptied` were emptied.
+fn pictures(l: *gpu.Link, emptied: u32, pages: []const u8) !bool {
+    var m: gpu.Maker = .init(gpa);
+    defer m.deinit();
+    const room = l.room() orelse return false;
+    m.afresh = false;
+    m.pages.emptied = emptied;
+    m.shapes = .initBuffer(room.shapes);
+    m.marks = .initBuffer(room.marks);
+    m.bytes = .initBuffer(room.bytes);
+    for (pages) |page| {
+        m.marks.appendAssumeCapacity(.{ .mark = page, .depth = 4, .page = page, .width = 1024, .height = 9 });
+        m.bytes.appendNTimesAssumeCapacity(200, 1024 * 9 * 4);
+    }
+    return l.frame(0, 0, &m, .{});
+}
+
+test "pages for pictures come as they are needed, count as memory, and go with the last window" {
+    const h = try House.open();
+    {
+        var l = try h.app();
+        defer l.close();
+        try testing.expect(l.window(0, 100, 50, 1, 1));
+        (try h.next(&l)).buffers.close();
+        const bare = h.painter.pixels;
+        try testing.expect(try pictures(&l, 0, &.{ 0, 1 }));
+        sys.close((try h.next(&l)).done.fence);
+        try testing.expectEqual(2, h.paper.pages);
+        try testing.expectEqual(bare + 2 * 1024 * 1024, h.painter.pixels);
+        // The same number again, once its page was emptied.
+        try testing.expect(try pictures(&l, 0b10, &.{ 1, 5 }));
+        sys.close((try h.next(&l)).done.fence);
+        try testing.expectEqual(6, h.paper.pages);
+        try testing.expect(l.window(0, 0, 0, 0, 0));
+        try testing.expectEqual(0, (try h.next(&l)).buffers.count);
+        try testing.expectEqual(0, h.paper.pages);
+        try testing.expectEqual(0, h.painter.pixels);
+    }
+    {
+        // No room for them: the frame is refused, and nothing is counted that isn't there.
+        h.painter.most_pixels = 3 * 1024 * 1024;
+        var l = try h.app();
+        defer l.close();
+        try testing.expect(l.window(0, 100, 50, 1, 1));
+        (try h.next(&l)).buffers.close();
+        try testing.expect(try pictures(&l, 0, &.{7}));
+        try testing.expectEqual(.no_memory, (try h.next(&l)).refused.why.?);
+        try testing.expectEqual(5000, h.painter.pixels);
+    }
+    {
+        // No page has that number.
+        var l = try h.app();
+        defer l.close();
+        h.painter.most_pixels = gpu.painter.max_pixels_of_all;
+        try testing.expect(l.window(0, 100, 50, 1, 1));
+        (try h.next(&l)).buffers.close();
+        try testing.expect(try pictures(&l, 1 << Limits.pages, &.{}));
+        try testing.expectEqual(.nonsense, (try h.next(&l)).gone.?);
+    }
+    try h.painter.turn(0);
+    try h.close();
+}
+
+test "an app whose asks take long waits longer for its next, whatever they are, unless nobody else is there" {
     const h = try House.open();
     var greedy = try h.app();
     defer greedy.close();
     try testing.expect(greedy.window(0, 100, 50, 1, 1));
     (try h.next(&greedy)).buffers.close();
     h.paper.mark_ns = 3 * std.time.ns_per_ms;
-    // Marks and nothing to paint with them: the card is done at once, so no fence holds it.
+    // Marks and nothing to paint with them: the card is done at once, so no fence holds it. Alone, the app has all of the painter's time.
+    try testing.expect(try eight(h, &greedy) < 7 * 3 * h.paper.mark_ns);
+    // At most a quarter of it is one app's when there is another.
+    h.paper.mark_ns = 0;
+    var other = try h.app();
+    defer other.close();
+    h.paper.mark_ns = 3 * std.time.ns_per_ms;
+    try testing.expect(try eight(h, &greedy) >= 7 * 4 * h.paper.mark_ns);
+    try h.close();
+}
+
+fn eight(h: *House, l: *gpu.Link) !u64 {
     const from = sys.monoNs();
     for (0..8) |_| {
-        try testing.expect(try simple(&greedy, 0, 0));
-        sys.close((try h.next(&greedy)).done.fence);
+        try testing.expect(try simple(l, 0, 0));
+        sys.close((try h.next(l)).done.fence);
     }
-    // At most a quarter of the painter's time is one app's.
-    try testing.expect(sys.monoNs() - from >= 7 * 4 * h.paper.mark_ns);
-    try h.close();
+    return sys.monoNs() - from;
 }
 
 test "all apps together have only so much of the card's memory" {
@@ -385,7 +458,7 @@ test "fuzz: the painter, with an app that writes and says anything" {
             .kind = @intCast(rng.below(5)),
             .mark = @intCast(rng.below(4)),
         };
-        for (d.marks()[0..marks]) |*k| k.* = .{ .mark = @intCast(rng.below(4)), .depth = rng.pick(u16, &.{ 1, 4 }), .width = @intCast(1 + rng.below(9)), .height = @intCast(1 + rng.below(9)) };
+        for (d.marks()[0..marks]) |*k| k.* = .{ .mark = @intCast(rng.below(4)), .depth = rng.pick(u8, &.{ 1, 4 }), .width = @intCast(1 + rng.below(9)), .height = @intCast(1 + rng.below(9)) };
         if (rng.chance(20)) rng.random().bytes(std.mem.asBytes(@volatileCast(&d.shapes()[rng.below(6)])));
         if (rng.chance(10)) rng.random().bytes(std.mem.asBytes(@volatileCast(&d.marks()[rng.below(3)])));
         var one: talk.Ask = .{

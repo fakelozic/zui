@@ -4,6 +4,7 @@
 // only loop runs six times whatever it is given.
 precision highp float;
 precision highp int;
+precision highp sampler2DArray;
 flat in vec4 v_rect;
 flat in vec4 v_fill;
 flat in vec4 v_edge;
@@ -12,8 +13,8 @@ flat in vec4 v_ground;
 flat in vec4 v_own;
 flat in vec3 v_look;
 flat in uint v_kind;
-uniform sampler2D u_letters;
-uniform sampler2D u_pictures;
+uniform sampler2DArray u_letters;
+uniform sampler2DArray u_pictures;
 uniform vec2 u_tone; // light, dark
 // What the pixel gets, and how much of what is there goes, a channel at a time.
 layout(location = 0, index = 0) out vec4 o;
@@ -150,13 +151,13 @@ float shadow(vec2 p, vec2 middle, vec2 half_size, float r, float e, float sigma)
 
 // A mark's texel. One that moves lies `lower` of a pixel down, and has one row more: each takes that much from the
 // row above it. Outside the mark there is nothing.
-vec4 texel(sampler2D marks, vec2 p, float lower) {
-    ivec2 at = ivec2(floor(p - v_rect.xy));
-    ivec2 from = ivec2(v_own.xy);
+vec4 texel(sampler2DArray marks, vec2 p, float lower) {
+    ivec3 at = ivec3(floor(p - v_rect.xy), 0);
+    ivec3 from = ivec3(v_own.xyz);
     if (lower <= 0.0) return texelFetch(marks, from + at, 0);
     int rows = int(v_rect.w) - 1;
     vec4 here = at.y < rows ? texelFetch(marks, from + at, 0) : vec4(0.0);
-    vec4 above = at.y > 0 ? texelFetch(marks, from + at - ivec2(0, 1), 0) : vec4(0.0);
+    vec4 above = at.y > 0 ? texelFetch(marks, from + at - ivec3(0, 1, 0), 0) : vec4(0.0);
     return mix(here, above, lower);
 }
 
@@ -191,9 +192,16 @@ void main() {
     }
     if (v_kind == 3u) {
         vec4 colour = texel(u_pictures, p, width);
-        // Its corners are cut here: the light they mix with is what lies under it.
-        if (r > 0.0) ink(colour, cover(near(p, middle, half_size, r, e, 0.0), 0.0));
-        else whole(colour);
+        if (r <= 0.0) {
+            whole(colour);
+            return;
+        }
+        // The corners of the whole picture are cut here: the light they mix with is what lies under it.
+        vec4 begins = floor(v_edge * 255.0 + 0.5);
+        vec4 size = floor(v_low * 255.0 + 0.5);
+        half_size = (size.xz + size.yw * 256.0) * 0.5;
+        middle = v_rect.xy - (begins.xz + begins.yw * 256.0) + half_size;
+        ink(colour, cover(near(p, middle, half_size, r, e, 0.0), 0.0));
         return;
     }
     // Most of a box is its middle.

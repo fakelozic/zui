@@ -16,6 +16,7 @@ pub const Paper = struct {
     /// What there is, to find what isn't given back.
     sheets: usize = 0,
     guests: usize = 0,
+    pages: usize = 0,
     frames: usize = 0,
     marks: usize = 0,
     last: ?Shape = null,
@@ -47,7 +48,7 @@ pub const Paper = struct {
         }
     };
     /// One app.
-    pub const Guest = struct { number: usize };
+    pub const Guest = struct { number: usize, pages: u32 = 0 };
 
     /// As `Card.layouts`.
     pub fn layouts(_: *const Paper) []const u64 {
@@ -86,10 +87,24 @@ pub const Paper = struct {
         p.guests -= 1;
     }
 
+    /// As `Card.grow`.
+    pub fn grow(p: *Paper, g: *Guest, pages: u32) gpu.card.Error!void {
+        std.debug.assert(pages > g.pages and pages <= Limits.pages);
+        p.pages += pages - g.pages;
+        g.pages = pages;
+    }
+
+    /// As `Card.dropPictures`.
+    pub fn dropPictures(p: *Paper, g: *Guest) void {
+        p.pages -= g.pages;
+        g.pages = 0;
+    }
+
     /// As `Card.putMark`.
-    pub fn putMark(p: *Paper, _: *Guest, at: gpu.Gate.Place, pixels: []const u8) gpu.card.Error!void {
+    pub fn putMark(p: *Paper, g: *Guest, at: gpu.Gate.Place, pixels: []const u8) gpu.card.Error!void {
         std.debug.assert(pixels.len == @as(usize, at.width) * at.height * @as(usize, if (at.picture) 4 else 1));
         std.debug.assert(@as(usize, at.x) + at.width <= Limits.atlas and @as(usize, at.y) + at.height <= Limits.atlas);
+        std.debug.assert(at.page < @as(u32, if (at.picture) g.pages else 1));
         p.marks += 1;
         if (p.mark_ns > 0) sys.sleepNs(p.mark_ns);
     }

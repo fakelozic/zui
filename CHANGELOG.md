@@ -6,6 +6,11 @@ After the preview v0.0.1 comes 0.5.0.
 
 ## 0.5.0-dev (unreleased)
 
+- **The graphics card can paint a window:** `.card = &zui.runner.card.way` in `zui.run`, for a large window that scrolls or moves much. Experimental; an app that doesn't ask
+  for it carries none of it. It needs `zui-painter` running ([how](docs/concepts/gpu.md)); without it, with another card, or when something goes wrong, the processor paints
+  the next picture as before. Tested on KWin, Mutter and ryo-cage with an NVIDIA card, not yet on AMD's or Intel's.
+  For an app with a loop of its own: `Surface.lend`, `show` and `takeBack`, `Toplevel.show`, `surface.dmabuf`.
+  **Migration** — for users of `zui.gpu`: a large picture crosses in tiles, so `Maker.make` may also say `.more`, and a painter and its apps have to be of the same version.
 - **A corner inside a corner has the same space all the way round.** A menu and its lit row, a segmented control and its choice, a control and its focus ring.
   New for your own: `draw.corner.inside` and `draw.corner.around`. Only for circles is the inner radius "the outer one less the gap", as it was here for
   every curve. For this, menus and dialogs are rounder (`Menu.radius` 18, was 11), and so are the track of a segmented control and the focus ring.
@@ -245,7 +250,7 @@ After the preview v0.0.1 comes 0.5.0.
 - `os.confine.lock` locks a process in for good: no files, no network, no new programs, and only the kernel calls it named
   (Landlock and seccomp). See docs/concepts/gpu.md.
 - Experimental: `zui.gpu` paints a draw list on the graphics card, and `zig build painter` builds the locked process that does
-  it for every app. `zui.run` doesn't use it yet. See docs/gpu-plan.md.
+  it for every app. See docs/gpu-plan.md.
 - Everything is drawn better, and looks a little different without a change in your app:
   - Letters are fitted to the pixel grid, up to 72 device pixels an em: level strokes lie on whole pixels, and
     letters are as tall as in a browser on Linux (FreeType's light hinting). No width changes. `text.Grid`,

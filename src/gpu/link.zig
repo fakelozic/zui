@@ -126,6 +126,7 @@ pub const Link = struct {
             .marks = @intCast(m.marks.items.len),
             .bytes = @intCast(m.bytes.items.len),
             .afresh = @intFromBool(m.afresh),
+            .pages = m.pages.emptied,
             .area = .{ area.x0, area.y0, area.x1, area.y1 },
             .base = m.base,
         });

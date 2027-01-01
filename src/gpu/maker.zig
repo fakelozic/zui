@@ -2,9 +2,9 @@
 //!
 //! Boxes, shadows, borders and letters become shapes the card fills. An icon is a letter too: the canvas works out once
 //! which part of each pixel it covers, and the card gives it its colour. Whatever else there is (gradients, emoji,
-//! pictures, dithered light) the canvas paints once, in a corner of its own, and it crosses as a small picture. So it
-//! looks as it does without a card, and the card's program stays small. A frame with something too big for that says so
-//! (`Made.cannot`), and the app paints it on the processor.
+//! pictures, dithered light) the canvas paints once, in a corner of its own, and it crosses as a picture, a large one in tiles. So it
+//! looks as it does without a card, and the card's program stays small. Pictures that are more than one frame may bring cross in
+//! several (`Made.more`). A frame with too much for that says so (`Made.cannot`), and the app paints it on the processor.
 //!
 //! Edges mix by light, for which the shader has to know what they lie on. It can't read that, so the maker keeps track
 //! of what it has drawn (`Grounds`).
@@ -40,6 +40,8 @@ pub const Frame = struct {
     background: draw.Color,
     /// The window's own round corners and outline, where no desktop draws them.
     edge: ?Edge = null,
+    /// How many bytes of new pictures it may bring, before `make` says `more`. Always one tile, though.
+    most: usize = Limits.bytes,
 };
 
 /// How a window ends at its corners and sides (`surface.Chrome`): what lies outside of this box goes.
@@ -70,8 +72,18 @@ pub const Maker = struct {
     grounds: Grounds = .{},
 
     numbers: Numbers = .empty,
+    /// The lowest number never given out, and those that are free again.
+    next: u16 = 0,
+    free: std.ArrayList(u16) = .empty,
     letters: shape_mod.Shelves = .{},
-    pictures: shape_mod.Shelves = .{},
+    pages: Pages = .{},
+    /// Bytes of pictures that the frames since the last whole one brought (`Made.more`), and the most for each.
+    brought: usize = 0,
+    most: usize = Limits.bytes,
+    /// Pixels of large pictures that this frame shows, and those that it had to bring.
+    large: struct { shown: u64 = 0, new: u64 = 0 } = .{},
+    /// How many frames in a row brought most of what they showed.
+    restless: u8 = 0,
 
     /// Text runs' letters, as if their baseline were at 0. `seen` is the last frame that drew it.
     runs: std.HashMapUnmanaged(u128, Run, Mix, 80) = .empty,
@@ -106,8 +118,23 @@ pub const Maker = struct {
         what: packed struct(u16) { mark: u15, picture: bool },
     };
 
+    /// The pages of pictures. Small ones go into the first, which fills up and starts afresh as the letters do: kept lines name its
+    /// emoji. What goes into the others is looked up at each frame, so one that no frame shows any more can be emptied by itself.
+    const Pages = struct {
+        shelves: [Limits.pages]shape_mod.Shelves = @splat(.{}),
+        /// The last frame that showed something of it.
+        used: [Limits.pages]u32 = @splat(0),
+        /// How many have been begun.
+        count: u8 = 1,
+        /// Those the painter has to empty before it takes this frame's marks, a bit each.
+        emptied: u32 = 0,
+        /// Before a page that isn't shown is emptied, a new one is begun, for this many frames: what was scrolled away comes back.
+        const patience = 120;
+    };
+
     const Known = struct {
         mark: u16,
+        page: u8 = 0,
         left: i32 = 0,
         top: i32 = 0,
         width: u16,
@@ -118,7 +145,11 @@ pub const Maker = struct {
     /// Whether a frame can go to the card.
     pub const Made = enum {
         yes,
-        /// It has something too big to cross, or too much of it. Paint it on the processor.
+        /// It needs more new pictures than one frame may bring. Hand this one over (`Link.frame`, with an empty area): it paints nothing
+        /// and brings a part of them. Then make the frame again.
+        more,
+        /// It has something too big to cross, or too much of it, or pictures that are others at every frame (one that is
+        /// being zoomed, a film). Paint it on the processor.
         cannot,
     };
 
@@ -130,6 +161,7 @@ pub const Maker = struct {
     /// Frees everything.
     pub fn deinit(m: *Maker) void {
         m.numbers.deinit(m.gpa);
+        m.free.deinit(m.gpa);
         m.runs.deinit(m.gpa);
         m.kept.deinit(m.gpa);
         m.aside.deinit();
@@ -142,8 +174,12 @@ pub const Maker = struct {
         m.numbers.clearRetainingCapacity();
         m.runs.clearRetainingCapacity();
         m.kept.clearRetainingCapacity();
+        m.next = 0;
+        m.free.clearRetainingCapacity();
         m.letters = .{};
-        m.pictures = .{};
+        m.pages = .{};
+        m.brought = 0;
+        m.restless = 0;
         m.afresh = true;
     }
 
@@ -155,34 +191,58 @@ pub const Maker = struct {
         m.bytes = .initBuffer(into.bytes[0..@min(into.bytes.len, Limits.bytes)]);
         m.base = .of(f.background, m.tone);
         // What the last frame sent, the painter has.
-        m.afresh = m.numbers.count() == 0;
-        m.frame +%= 1;
-        m.tidy();
+        m.afresh = m.next == 0;
+        m.pages.emptied = 0;
+        m.most = f.most;
+        // All parts of a frame are one: what an earlier part brought is in use.
+        m.large.shown = 0;
+        if (m.brought == 0) {
+            m.frame +%= 1;
+            m.large.new = 0;
+            m.tidy();
+        }
         // What a frame that never crosses would have sent, the painter doesn't get.
         errdefer m.forget();
-        return m.list(l, words, &f) catch |err| switch (err) {
-            error.OutOfMemory => |e| return e,
-            error.TooBig => {
-                m.forget();
-                return .cannot;
-            },
+        m.list(l, words, &f) catch |first| {
+            var err = first;
             // An atlas is full of what earlier frames drew: once more, with nothing in it.
-            error.Full => {
+            if (err == error.Full) {
+                const brought, const restless = .{ m.brought, m.restless };
                 m.forget();
-                return m.list(l, words, &f) catch |again| switch (again) {
-                    error.OutOfMemory => |e| return e,
-                    error.Full, error.TooBig => {
-                        m.forget();
-                        return .cannot;
-                    },
-                };
-            },
+                m.brought, m.restless = .{ brought, restless };
+                m.large = .{};
+                if (m.list(l, words, &f)) |_| return m.calm() else |again| err = again;
+            }
+            switch (err) {
+                error.OutOfMemory => |e| return e,
+                // That much fills every page twice.
+                error.More => if (m.bytes.items.len > 0 and m.brought < 2 * 4 * Limits.pages * Limits.atlas * Limits.atlas) {
+                    m.brought += m.bytes.items.len;
+                    m.shapes.clearRetainingCapacity();
+                    return .more;
+                },
+                error.TooBig, error.Full => {},
+            }
+            m.forget();
+            return .cannot;
         };
+        return m.calm();
     }
 
-    const Trouble = error{ OutOfMemory, Full, TooBig };
+    /// Ends a frame that is whole. Not if it is one of several whose large pictures were mostly new: what crosses only to be shown once the
+    /// processor had better paint itself.
+    fn calm(m: *Maker) Made {
+        m.brought = 0;
+        const new = m.large.new >= 1 << 20 and m.large.new * 2 >= m.large.shown;
+        m.restless = if (new) m.restless + 1 else 0;
+        if (m.restless < 4) return .yes;
+        m.forget();
+        return .cannot;
+    }
 
-    fn list(m: *Maker, l: *const draw.List, words: *text.Renderer, f: *const Frame) Trouble!Made {
+    const Trouble = error{ OutOfMemory, Full, TooBig, More };
+
+    fn list(m: *Maker, l: *const draw.List, words: *text.Renderer, f: *const Frame) Trouble!void {
         const scale = f.scale;
         const area = f.area;
         m.shapes.clearRetainingCapacity();
@@ -232,7 +292,6 @@ pub const Maker = struct {
             }
         }
         if (f.edge) |*e| try m.finish(e, scale, window, here);
-        return .yes;
     }
 
     /// As `surface.Chrome.cutCorners`: takes away what lies outside the corners, then draws the outline.
@@ -485,7 +544,7 @@ pub const Maker = struct {
             try m.numbers.put(m.gpa, key, .{ .mark = 0, .width = 0, .height = 0 });
             return null;
         }
-        return try m.send(key, 1, .{ .mark = 0, .width = @intCast(g.w), .height = @intCast(g.h), .left = g.left, .top = g.top }, g.coverage);
+        return try m.sendLetter(key, .{ .mark = 0, .width = @intCast(g.w), .height = @intCast(g.h), .left = g.left, .top = g.top }, g.coverage);
     }
 
     /// An emoji's picture, likewise.
@@ -500,6 +559,8 @@ pub const Maker = struct {
         try m.canvas.resize(m.gpa, p.pixels.len);
         for (m.canvas.items, p.pixels) |*to, from| to.* = forCard(draw.Premul.fromPixel(from).scale(alpha).pixel());
         if (p.w > Limits.atlas or p.h > Limits.atlas) return error.TooBig;
+        if (!m.fits(p.pixels.len * 4)) return error.More;
+        if (m.pages.shelves[0].place(p.w, p.h) == null) return error.Full;
         return try m.send(key, 4, .{ .mark = 0, .width = @intCast(p.w), .height = @intCast(p.h), .left = p.left, .top = p.top }, std.mem.sliceAsBytes(m.canvas.items));
     }
 
@@ -508,20 +569,61 @@ pub const Maker = struct {
         return (v & 0xff00ff00) | ((v & 0xff) << 16) | ((v >> 16) & 0xff);
     }
 
-    /// Gives `pixels` a number and a place; `what` is all else about it.
-    fn send(m: *Maker, key: u128, depth: u16, what: Known, pixels: []const u8) Trouble!Known {
+    fn sendLetter(m: *Maker, key: u128, what: Known, pixels: []const u8) Trouble!Known {
         if (what.width > Limits.atlas or what.height > Limits.atlas) return error.TooBig;
-        const number = m.numbers.count();
-        if (number >= Limits.marks) return error.Full;
-        if (pixels.len > m.bytes.capacity - m.bytes.items.len) return error.TooBig;
-        if ((if (depth == 4) &m.pictures else &m.letters).place(what.width, what.height) == null) return error.Full;
+        if (!m.fits(pixels.len)) return error.More;
+        if (m.letters.place(what.width, what.height) == null) return error.Full;
+        return m.send(key, 1, what, pixels);
+    }
+
+    /// Gives `pixels` a number; `what` is all else about it. It has its place already: the painter finds the same one.
+    fn send(m: *Maker, key: u128, depth: u8, what: Known, pixels: []const u8) Trouble!Known {
+        std.debug.assert(m.fits(pixels.len));
+        if (m.free.items.len == 0 and m.next >= Limits.marks) return error.Full;
         var known = what;
-        known.mark = @intCast(number);
-        if (m.marks.items.len == m.marks.capacity) return error.TooBig;
+        known.mark = m.free.getLastOrNull() orelse m.next;
         try m.numbers.put(m.gpa, key, known);
+        if (m.free.pop() == null) m.next += 1;
         m.bytes.appendSliceAssumeCapacity(pixels);
-        m.marks.appendAssumeCapacity(.{ .mark = known.mark, .depth = depth, .width = known.width, .height = known.height });
+        m.marks.appendAssumeCapacity(.{ .mark = known.mark, .depth = depth, .page = known.page, .width = known.width, .height = known.height });
         return known;
+    }
+
+    /// Whether this frame may bring one more mark, of so many bytes.
+    fn fits(m: *const Maker, count: usize) bool {
+        const had = m.bytes.items.len;
+        return count <= m.bytes.capacity - had and (had == 0 or had + count <= m.most) and m.marks.items.len < m.marks.capacity;
+    }
+
+    /// A page with room for a large picture.
+    fn pageFor(m: *Maker, width: u32, height: u32) Trouble!u8 {
+        const p = &m.pages;
+        for (p.shelves[1..p.count], 1..) |*shelves, i| if (shelves.place(width, height) != null) return @intCast(i);
+        // The one that hasn't been shown for longest.
+        var oldest: usize = 0;
+        var age: u32 = 0;
+        for (p.used[1..p.count], 1..) |used, i| if (m.frame -% used > age) {
+            oldest = i;
+            age = m.frame -% used;
+        };
+        const at = if (p.count < Limits.pages and age <= Pages.patience) blk: {
+            p.count += 1;
+            break :blk p.count - 1;
+        } else if (age > 0) oldest else return error.TooBig;
+        if (at == oldest) try m.emptyPage(@intCast(at));
+        _ = p.shelves[at].place(width, height).?;
+        return @intCast(at);
+    }
+
+    fn emptyPage(m: *Maker, page: u8) error{OutOfMemory}!void {
+        try m.free.ensureUnusedCapacity(m.gpa, m.numbers.count());
+        var it = m.numbers.iterator();
+        while (it.next()) |entry| if (entry.value_ptr.page == page) {
+            m.free.appendAssumeCapacity(entry.value_ptr.mark);
+            m.numbers.removeByPtr(entry.key_ptr);
+        };
+        m.pages.shelves[page] = .{};
+        m.pages.emptied |= @as(u32, 1) << @intCast(page);
     }
 
     /// A command near the window's corner, where it looks the same.
@@ -588,7 +690,7 @@ pub const Maker = struct {
                 c.symbolPart(one.rect, one.view, m.aside.pointsOf(one), m.aside.endsOf(one), one.style, which);
                 // White on nothing: its alpha is what it covers.
                 const pixels = m.packed_(&n, u8);
-                break :blk try m.send(key, 1, .{ .mark = 0, .width = @intCast(all.width()), .height = @intCast(all.height()) }, pixels);
+                break :blk try m.sendLetter(key, .{ .mark = 0, .width = @intCast(all.width()), .height = @intCast(all.height()) }, pixels);
             };
             for (on) |*piece| {
                 const part_ = piece.area.meet(seen);
@@ -625,43 +727,85 @@ pub const Maker = struct {
         return std.mem.sliceAsBytes(out[0..i]);
     }
 
-    /// Paints one command with the canvas, on nothing, and sends that. Round corners are left for the card to cut.
+    /// Paints one command with the canvas, on nothing, and sends that: a large one in tiles, and of those only what shows. Round corners
+    /// are left for the card to cut.
     fn asPicture(m: *Maker, l: *const draw.List, cmd: *const draw.Command, scale: draw.Scale, shown: draw.DeviceRect, seen: draw.DeviceRect, words: *text.Renderer) Trouble!void {
         const all = draw.list.paintBounds(cmd, scale);
-        const n: Near = try .of(all, scale, cmd.* == .gradient or cmd.* == .dither);
+        const round: draw.canvas.Shape = switch (cmd.*) {
+            inline .gradient, .image => |*one| .init(all, scale.px(one.radius), one.exponent),
+            else => .init(all, 0, 2),
+        };
+        const most = std.math.maxInt(u16);
+        if (all.width() > most or all.height() > most) return error.TooBig;
+        const small = all.width() <= Limits.small and all.height() <= Limits.small;
+        // More than all pages hold: known before a tile of it is painted.
+        if (!small and seen.area() > Limits.pages * Limits.atlas * Limits.atlas) return error.TooBig;
+        const side = Limits.atlas;
+        var y = all.y0 + @divFloor(seen.y0 - all.y0, side) * side;
+        while (y < seen.y1) : (y += side) {
+            var x = all.x0 + @divFloor(seen.x0 - all.x0, side) * side;
+            while (x < seen.x1) : (x += side) {
+                const tile: draw.DeviceRect = .{ .x0 = x, .y0 = y, .x1 = @min(x + side, all.x1), .y1 = @min(y + side, all.y1) };
+                const known = try m.tileOf(l, cmd, all, tile, scale, small, words);
+                var room: Grounds.Split = undefined;
+                room[0] = .{ .area = shown.meet(tile), .color = .zero };
+                // Only what is cut round mixes with what it lies on.
+                const on = if (round.r > 0) m.grounds.split(room[0].area, .{}, &room) else room[0..1];
+                for (on) |piece| {
+                    const part_ = piece.area.meet(seen);
+                    if (part_.isEmpty()) continue;
+                    try m.put(.{
+                        .rect = .{ @floatFromInt(tile.x0), @floatFromInt(tile.y0), @floatFromInt(known.width), @floatFromInt(known.height) },
+                        .clip = clipOf(part_),
+                        .ground = rgba(piece.color),
+                        .edge = shape_mod.pairBytes(@intCast(tile.x0 - all.x0), @intCast(tile.y0 - all.y0)),
+                        .low = shape_mod.pairBytes(@intCast(all.width()), @intCast(all.height())),
+                        .radius = round.r,
+                        .exponent = round.e,
+                        .kind = @backingInt(Kind.picture),
+                        .mark = known.mark,
+                    });
+                }
+            }
+        }
+    }
+
+    /// `tile` of what `cmd` paints in `all`, sent now if it is new.
+    fn tileOf(m: *Maker, l: *const draw.List, cmd: *const draw.Command, all: draw.DeviceRect, tile: draw.DeviceRect, scale: draw.Scale, small: bool, words: *text.Renderer) Trouble!Known {
+        // An image looks the same wherever it is: it is placed in the screen's pixels here, so that one that scrolls crosses once.
+        const placed = cmd.* == .image;
+        const n: Near = if (placed)
+            .{ .all = tile, .near = .{ .x0 = 0, .y0 = 0, .x1 = @intCast(tile.width()), .y1 = @intCast(tile.height()) }, .by = .{ 0, 0 } }
+        else
+            try .of(tile, scale, cmd.* == .gradient or cmd.* == .dither);
         try m.alone(l, cmd, n.by);
-        var round: draw.canvas.Shape = .init(all, 0, 2);
         switch (m.aside.commands.items[0]) {
-            inline .gradient, .image => |*one| {
-                round = .init(all, scale.px(one.radius), one.exponent);
+            .gradient => |*one| one.radius = 0,
+            .image => |*one| {
                 one.radius = 0;
+                one.rect = .{ .x = @floatFromInt(all.x0 - tile.x0), .y = @floatFromInt(all.y0 - tile.y0), .w = @floatFromInt(all.width()), .h = @floatFromInt(all.height()) };
             },
             else => {},
         }
-        const key = m.lookOf(scale, 3);
-        const known = m.numbers.get(key) orelse blk: {
-            var c = try m.canvasFor(&n, scale);
-            draw.replay(&c, &m.aside, &.{n.near}, .{ .text = words.textRenderer() });
-            const pixels = m.packed_(&n, u32);
-            break :blk try m.send(key, 4, .{ .mark = 0, .width = @intCast(all.width()), .height = @intCast(all.height()) }, pixels);
-        };
-        var room: Grounds.Split = undefined;
-        room[0] = .{ .area = shown, .color = .zero };
-        // Only what is cut round mixes with what it lies on.
-        const on = if (round.r > 0) m.grounds.split(shown, .{}, &room) else room[0..1];
-        for (on) |piece| {
-            const part_ = piece.area.meet(seen);
-            if (part_.isEmpty()) continue;
-            try m.put(.{
-                .rect = .{ @floatFromInt(all.x0), @floatFromInt(all.y0), @floatFromInt(known.width), @floatFromInt(known.height) },
-                .clip = clipOf(part_),
-                .ground = rgba(piece.color),
-                .radius = round.r,
-                .exponent = round.e,
-                .kind = @backingInt(Kind.picture),
-                .mark = known.mark,
-            });
+        const its: draw.Scale = if (placed) .one else scale;
+        const key = m.lookOf(its, 3);
+        if (!small) m.large.shown += tile.area();
+        if (m.numbers.get(key)) |known| {
+            m.pages.used[known.page] = m.frame;
+            return known;
         }
+        if (!m.fits(tile.area() * 4)) return error.More;
+        var what: Known = .{ .mark = 0, .width = @intCast(tile.width()), .height = @intCast(tile.height()) };
+        if (small) {
+            if (m.pages.shelves[0].place(what.width, what.height) == null) return error.Full;
+        } else {
+            what.page = try m.pageFor(what.width, what.height);
+            m.large.new += tile.area();
+        }
+        m.pages.used[what.page] = m.frame;
+        var c = try m.canvasFor(&n, its);
+        draw.replay(&c, &m.aside, &.{n.near}, .{ .text = words.textRenderer() });
+        return m.send(key, 4, what, m.packed_(&n, u32));
     }
 
     /// How many steps of `same` logical pixels lie between the corner and `at`, a device pixel.

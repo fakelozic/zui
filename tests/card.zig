@@ -44,14 +44,26 @@ const App = struct {
         gpa.destroy(a);
     }
 
-    fn paint(a: *App, card: *gpu.Card, sheet: *const gpu.Sheet, l: *const draw.List, scale: draw.Scale, area: draw.DeviceRect, background: draw.Color) !void {
-        try testing.expectEqual(.yes, try a.maker.make(.{ .shapes = &a.shapes, .marks = &a.marks, .bytes = &a.bytes }, l, &a.words, .{ .scale = scale, .size = .{ sheet.width, sheet.height }, .area = area, .background = background, .edge = a.edge }));
+    /// The marks of the frame, as the painter takes them in.
+    fn bring(a: *App, card: *gpu.Card) !void {
         if (a.maker.afresh) a.gate.forget();
+        try a.gate.empty(a.maker.pages.emptied);
         var at: usize = 0;
         for (a.maker.marks.items) |m| {
-            try card.putMark(&a.guest, try a.gate.admit(m), a.maker.bytes.items[at..][0..m.size()]);
+            const place = try a.gate.admit(m);
+            if (place.picture and place.page >= a.guest.pages) try card.grow(&a.guest, place.page + 1);
+            try card.putMark(&a.guest, place, a.maker.bytes.items[at..][0..m.size()]);
             at += m.size();
         }
+    }
+
+    fn paint(a: *App, card: *gpu.Card, sheet: *const gpu.Sheet, l: *const draw.List, scale: draw.Scale, area: draw.DeviceRect, background: draw.Color) !void {
+        while (true) switch (try a.maker.make(.{ .shapes = &a.shapes, .marks = &a.marks, .bytes = &a.bytes }, l, &a.words, .{ .scale = scale, .size = .{ sheet.width, sheet.height }, .area = area, .background = background, .edge = a.edge })) {
+            .yes => break,
+            .more => try a.bring(card),
+            .cannot => return error.Cannot,
+        };
+        try a.bring(card);
         const n = a.maker.shapes.items.len;
         _ = try a.gate.pass(a.maker.shapes.items, &a.checked, sheet.width, sheet.height);
         try finish(try card.paint(sheet, &a.guest, a.checked[0..n], area, a.maker.base));
@@ -240,6 +252,46 @@ test "the card paints what the canvas paints, at five scales, on glass and on a 
         };
     }
     if (different) return error.Different;
+}
+
+test "large pictures look the same in tiles, with the corners of the whole" {
+    var card = try openCard();
+    defer card.close();
+    const app = try App.open(&card);
+    defer app.close(&card);
+    const photo = try gpa.alloc(u32, 2600 * 1300);
+    defer gpa.free(photo);
+    for (photo, 0..) |*p, i| p.* = 0xff000000 | @as(u32, @intCast(i % 2600 / 11)) << 16 | @as(u32, @intCast(i / 2600 / 6)) << 8 | @as(u32, @intCast(i / 3 % 256));
+    var l: draw.List = .init(gpa);
+    defer l.deinit();
+    for ([_]u32{ 120, 150, 180 }) |per120| {
+        const scale: draw.Scale = .{ .per120 = per120 };
+        l.reset();
+        // As it is, smaller, larger than the window, and a gradient under them.
+        var g: draw.canvas.Gradient = .{ .rect = .{ .w = 1500, .h = 1200 }, .angle = 37, .stop_count = 2 };
+        g.stops[0..2].* = .{ .{ .at = 0, .color = .hex(0x2f7cf6) }, .{ .at = 1, .color = .hex(0xef9f3a) } };
+        try l.gradient(g);
+        const image: draw.Image = .{ .pixels = photo, .width = 2600, .height = 1300, .id = 1 };
+        try l.image(.{ .rect = .{ .x = 30.4, .y = 20, .w = 1300, .h = 650 }, .image = image, .radius = 24, .exponent = 5 });
+        try l.image(.{ .rect = .{ .x = -700, .y = 700, .w = 2600, .h = 1300 }, .image = image, .radius = 40, .opacity = 0.8 });
+        const size = scale.bufferSize(1500, 1200);
+        var sheet = try card.makeSheet(size[0], size[1], any);
+        defer card.dropSheet(&sheet);
+        const wanted = try gpa.alloc(u32, @as(usize, size[0]) * size[1]);
+        defer gpa.free(wanted);
+        const got = try gpa.alloc(u32, wanted.len);
+        defer gpa.free(got);
+        const whole: draw.DeviceRect = .whole(size[0], size[1]);
+        try app.paint(&card, &sheet, &l, scale, whole, .black);
+        try card.read(&sheet, got);
+        var c: draw.Canvas = .init(wanted, size[0], size[1], .argb8888, scale);
+        draw.replay(&c, &l, &.{whole}, .{ .background = .black, .text = app.words.textRenderer() });
+        // A corner mixes with the middle colour of the gradient under it, and where the gradient is another by then, a few pixels are 3 apart.
+        var far: usize = 0;
+        for (got, wanted) |one, two| far += @intFromBool(apart(&.{one}, &.{two}) > 2);
+        try testing.expect(apart(got, wanted) <= 3 and far <= 8);
+        try testing.expect(app.guest.pages > 2);
+    }
 }
 
 // The one thing the card can't know: what ink lies under ink. It is told what a line lies on, not that another line

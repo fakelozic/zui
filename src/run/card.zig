@@ -17,7 +17,7 @@
 //!
 //! **Steps of a picture.** Everything here is one line of steps, and none of them waits: `asked` (the painter makes pictures of the
 //! window's size), `making` (the compositor takes them), `painting` (the painter reads the shapes), `drawing` (the card is at it),
-//! shown. The loop sleeps in between.
+//! shown. The loop sleeps in between. Before a page with many new photos comes `bringing`, once or more: frames that only carry pictures.
 
 const std = @import("std");
 const os = @import("os");
@@ -159,6 +159,8 @@ const Card = struct {
         asked: [2]u32,
         /// The compositor has been given the last of `handed`'s files, and says what it makes of it.
         making: struct { room: [2]u32, handed: gpu.Link.Buffers, of: dmabuf.Making },
+        /// The painter takes in pictures for a frame that isn't made yet.
+        bringing,
         painting: Job,
         drawing: struct { job: Job, fence: sys.fd_t },
     };
@@ -202,15 +204,15 @@ const Card = struct {
     /// Ends the conversation and everything that came of it. The window's next frame draws all of it.
     fn hangUp(c: *Card) void {
         switch (c.step) {
-            .idle, .asked => {},
+            .idle, .asked, .bringing => {},
             .making => |*k| {
                 k.of.drop(c.conn());
                 closeFrom(&k.handed, c.set.count + 1);
             },
-            .painting => c.window.surface.takeBack(),
+            .painting => |*job| c.window.surface.takeBack(&job.loan),
             .drawing => |*d| {
                 sys.close(d.fence);
-                c.window.surface.takeBack();
+                c.window.surface.takeBack(&d.job.loan);
             },
         }
         c.step = .idle;
@@ -319,11 +321,15 @@ const Card = struct {
             },
             .done => |d| switch (c.step) {
                 .painting => |job| c.step = .{ .drawing = .{ .job = job, .fence = d.fence } },
+                .bringing => {
+                    sys.close(d.fence);
+                    c.step = .idle;
+                },
                 else => sys.close(d.fence),
             },
             .refused => {
                 switch (c.step) {
-                    .painting => c.window.surface.takeBack(),
+                    .painting => |*job| c.window.surface.takeBack(&job.loan),
                     else => {},
                 }
                 c.step = .idle;
@@ -398,7 +404,7 @@ const Card = struct {
         const s = &c.window.surface;
         switch (c.step) {
             .idle => {},
-            .asked, .making => return c.waits(),
+            .asked, .making, .bringing => return c.waits(),
             else => return true,
         }
         const size = try s.bufferSize();
@@ -425,21 +431,29 @@ const Card = struct {
             .area = area,
             .background = page.background,
             .edge = if (page.chrome) |chrome| c.edgeOf(chrome) else null,
+            // While the processor paints as well, no picture of it may come late.
+            .most = if (c.waits()) gpu.Limits.bytes else 1 << 20,
         }) catch |err| switch (err) {
             error.OutOfMemory => .cannot,
         };
-        if (made == .cannot or !l.frame(0, index, &c.maker, area)) {
-            s.takeBack();
+        if (made == .cannot or !l.frame(0, index, &c.maker, if (made == .more) .{} else area)) {
+            s.takeBack(&loan);
             c.leave(now);
             return false;
         }
-        c.step = .{ .painting = .{ .loan = loan, .index = index } };
         c.until = now + patience_ns;
+        if (made == .more) {
+            // By then the page may look different: it is asked for anew, and all of it, as this picture was taken for painted.
+            s.takeBack(&loan);
+            c.set.age.invalidate();
+            c.step = .bringing;
+            return c.waits();
+        } else c.step = .{ .painting = .{ .loan = loan, .index = index } };
         return true;
     }
 
-    /// While the card's pictures are on their way, the processor goes on, if it has the window's own buffers still. Getting them takes
-    /// some 30 ms, and a list that scrolls would stand still for it. Without them, both would have to be made.
+    /// While the card's pictures are on their way, or the photos on the page are, the processor goes on, if it has the window's own buffers
+    /// still. That takes some 30 ms, with many photos 200, and a list that scrolls would stand still for it. Without them, both would have to be made.
     fn waits(c: *const Card) bool {
         return c.window.surface.pool.count == 0;
     }

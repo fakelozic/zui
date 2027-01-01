@@ -48,8 +48,8 @@ pub const Ask = extern struct {
     base: shape_mod.Base = .{},
     /// `hello`: the app's `version`.
     version: u32 = 0,
-    /// Would be padding, which goes out as whatever lay there.
-    spare: u32 = 0,
+    /// `frame`: the pages of pictures to empty first, a bit each.
+    pages: u32 = 0,
     /// `window`: which of the painter's layouts the compositor can show, a bit each.
     layouts: u64 = 0,
 

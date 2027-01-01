@@ -155,6 +155,7 @@ zui generates 13 protocols from `protocols/` and exposes them as `zui.wl.protoco
 | `ext-session-lock-v1` | lock screens |
 | `viewporter` | scaling a buffer to a surface size |
 | `fractional-scale-v1` | scales like 1.25 and 1.5 |
+| `linux-dmabuf-v1` | pictures that lie in the graphics card's memory, as [the painter](gpu.md) makes them |
 | `cursor-shape-v1` | named cursors without a cursor theme |
 | `ext-background-effect-v1` | blur behind a window (KWin) |
 

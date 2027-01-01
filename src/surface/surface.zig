@@ -256,6 +256,8 @@ pub const Surface = struct {
     shown_size: [2]u32 = .{ 0, 0 },
     /// The next frame is being painted elsewhere (`lend`).
     lent: bool = false,
+    /// What the surface's own buffers hadn't been told when it was lent.
+    lent_todo: draw.Todo = .{},
 
     /// Makes the `wl_surface`, and its fractional-scale and viewport objects when both managers
     /// exist. The role is given afterwards.
@@ -677,16 +679,20 @@ pub const Surface = struct {
         const loan: Loan = .{ .width = size[0], .height = size[1], .scale = scale, .changed = s.damage, .all = s.damage_all };
         // What changes from now on is for the next one.
         s.damage.clear();
+        s.lent_todo = s.todo;
         s.todo.clear();
         s.damage_all = false;
         s.lent = true;
         return loan;
     }
 
-    /// The lent frame won't come: the next one draws everything.
-    pub fn takeBack(s: *Surface) void {
+    /// The lent frame won't come: what it had to show is for the next one again.
+    pub fn takeBack(s: *Surface, loan: *const Loan) void {
         s.lent = false;
-        s.damage_all = true;
+        if (loan.all) s.damage_all = true;
+        s.damage.addRegion(&loan.changed);
+        s.lent_todo.then(&s.todo);
+        s.todo = s.lent_todo;
     }
 
     /// Shows the lent frame: `buffer`, a `wl_buffer` that is theirs, `room` device pixels large, of which the corner is the

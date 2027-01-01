@@ -78,8 +78,8 @@ pub const Card = struct {
         }
     };
 
-    /// One app's marks on the card.
-    pub const Guest = struct { letters: u32, pictures: u32 = 0 };
+    /// One app's marks on the card: a page of letters, and as many pages of pictures as it has needed (`grow`).
+    pub const Guest = struct { letters: u32, pictures: u32 = 0, pages: u32 = 0 };
 
     /// Opens a card: the render node at `path`, or the first one there is. Compiles the program unless the driver kept
     /// it, so do it once and before `os.confine.lock`. `why`, when given, is told what was missing.
@@ -241,8 +241,9 @@ pub const Card = struct {
     var complaint: [1024]u8 = undefined;
 
     const array_buffer = 0x8892;
-    const texture_2d = 0x0DE1;
+    const texture_array = 0x8C1A;
     const framebuffer = 0x8D40;
+    const read_from = 0x8CA8;
     const renderbuffer = 0x8D41;
     const float = 0x1406;
     const bytes = 0x1401;
@@ -261,20 +262,6 @@ pub const Card = struct {
             bad = true;
         }
         if (bad) return error.NoMemory;
-    }
-
-    fn texture(card: *Card, unit: u32, format: u32, width: u32, height: u32) Error!u32 {
-        const gl = card.gl;
-        var t: u32 = 0;
-        gl.glActiveTexture(0x84C0 + unit);
-        gl.glGenTextures(1, &t);
-        gl.glBindTexture(texture_2d, t);
-        gl.glTexStorage2D(texture_2d, 1, format, @intCast(width), @intCast(height));
-        gl.glTexParameteri(texture_2d, 0x2801, 0x2600); // nearest: the shader names the very texel
-        gl.glTexParameteri(texture_2d, 0x2800, 0x2600);
-        errdefer gl.glDeleteTextures(1, &t);
-        try card.settled();
-        return t;
     }
 
     /// Makes a window's picture, clear all over, in one of the layouts whose bit is set in `mask` (`layouts`).
@@ -355,40 +342,78 @@ pub const Card = struct {
         s.* = undefined;
     }
 
-    /// Makes room for an app's letters. Its pictures' room, four times as much, comes with the first picture.
+    /// Makes room for an app's letters. Its pictures have none yet (`grow`).
     pub fn makeGuest(card: *Card) Error!Guest {
-        return .{ .letters = try card.atlas(false) };
+        return .{ .letters = try card.atlases(letters_at, 0x8229, 1, 0, 0) };
     }
 
-    fn atlas(card: *Card, pictures: bool) Error!u32 {
-        const t = try card.texture(@intFromBool(pictures), if (pictures) 0x8058 else 0x8229, Limits.atlas, Limits.atlas);
-        errdefer card.gl.glDeleteTextures(1, &t);
-        // The gate already keeps a shape to marks that were sent. This is the second lock.
+    /// Makes `pages` pages for an app's pictures, and keeps what is on those it has.
+    pub fn grow(card: *Card, g: *Guest, pages: u32) Error!void {
+        std.debug.assert(pages > g.pages and pages <= Limits.pages);
+        const new = try card.atlases(pictures_at, 0x8058, pages, g.pictures, g.pages);
+        card.dropPictures(g);
+        g.pictures = new;
+        g.pages = pages;
+    }
+
+    /// Gives back what an app's pictures lie on.
+    pub fn dropPictures(card: *Card, g: *Guest) void {
+        if (g.pictures != 0) card.gl.glDeleteTextures(1, &g.pictures);
+        g.pictures = 0;
+        g.pages = 0;
+    }
+
+    /// Where the program looks for them: a texture unit each.
+    const letters_at = 0x84C0;
+    const pictures_at = 0x84C1;
+
+    /// `pages` atlases: the first `kept` as in `old`, the others clear.
+    fn atlases(card: *Card, unit: u32, format: u32, pages: u32, old: u32, kept: u32) Error!u32 {
         const gl = card.gl;
-        var f: u32 = 0;
-        gl.glGenFramebuffers(1, &f);
-        defer gl.glDeleteFramebuffers(1, &f);
-        gl.glBindFramebuffer(framebuffer, f);
-        gl.glFramebufferTexture2D(framebuffer, 0x8CE0, texture_2d, t, 0);
-        try card.clear(Limits.atlas, Limits.atlas);
+        var t: u32 = 0;
+        gl.glActiveTexture(unit);
+        gl.glGenTextures(1, &t);
+        errdefer gl.glDeleteTextures(1, &t);
+        gl.glBindTexture(texture_array, t);
+        gl.glTexStorage3D(texture_array, 1, format, Limits.atlas, Limits.atlas, @intCast(pages));
+        gl.glTexParameteri(texture_array, 0x2801, 0x2600); // nearest: the shader names the very texel
+        gl.glTexParameteri(texture_array, 0x2800, 0x2600);
+        try card.settled();
+        var f: [2]u32 = @splat(0);
+        gl.glGenFramebuffers(2, &f[0]);
+        defer gl.glDeleteFramebuffers(2, &f[0]);
+        gl.glBindFramebuffer(framebuffer, f[0]);
+        for (0..pages) |i| {
+            const page: c_int = @intCast(i);
+            gl.glFramebufferTextureLayer(framebuffer, 0x8CE0, t, 0, page);
+            // The gate already keeps a shape to marks that were sent. This is the second lock.
+            try card.clear(Limits.atlas, Limits.atlas);
+            if (i >= kept) continue;
+            // The card copies this by itself. `glCopyTexSubImage` went through the processor with NVIDIA's driver: 3 ms a page.
+            gl.glBindFramebuffer(read_from, f[1]);
+            gl.glFramebufferTextureLayer(read_from, 0x8CE0, old, 0, page);
+            gl.glBlitFramebuffer(0, 0, Limits.atlas, Limits.atlas, 0, 0, Limits.atlas, Limits.atlas, 0x4000, 0x2600);
+            gl.glBindFramebuffer(read_from, f[0]);
+        }
+        try card.settled();
         return t;
     }
 
     /// Gives an app's textures back.
     pub fn dropGuest(card: *Card, g: *Guest) void {
         card.gl.glDeleteTextures(1, &g.letters);
-        if (g.pictures != 0) card.gl.glDeleteTextures(1, &g.pictures);
+        card.dropPictures(g);
         g.* = undefined;
     }
 
-    /// Puts a mark's pixels where the gate said (`Gate.admit`).
+    /// Puts a mark's pixels where the gate said (`Gate.admit`), on a page that is there.
     pub fn putMark(card: *Card, g: *Guest, at: gate_mod.Gate.Place, pixels: []const u8) Error!void {
         std.debug.assert(pixels.len == @as(usize, at.width) * at.height * @as(usize, if (at.picture) 4 else 1));
-        if (at.picture and g.pictures == 0) g.pictures = try card.atlas(true);
+        std.debug.assert(at.page < @as(u32, if (at.picture) g.pages else 1));
         const gl = card.gl;
-        gl.glActiveTexture(0x84C0 + @as(u32, @intFromBool(at.picture)));
-        gl.glBindTexture(texture_2d, if (at.picture) g.pictures else g.letters);
-        gl.glTexSubImage2D(texture_2d, 0, at.x, at.y, at.width, at.height, if (at.picture) 0x1908 else 0x1903, bytes, pixels.ptr);
+        gl.glActiveTexture(if (at.picture) pictures_at else letters_at);
+        gl.glBindTexture(texture_array, if (at.picture) g.pictures else g.letters);
+        gl.glTexSubImage3D(texture_array, 0, at.x, at.y, at.page, at.width, at.height, 1, if (at.picture) 0x1908 else 0x1903, bytes, pixels.ptr);
     }
 
     /// Paints `shapes`, which a gate has passed for this window and this app, over `base` inside `area`. Returns
@@ -411,10 +436,10 @@ pub const Card = struct {
                 if (data.len > card.room) card.room = @max(data.len * 2, 64 * 1024);
                 gl.glBufferData(array_buffer, @intCast(card.room), null, 0x88E0);
                 gl.glBufferSubData(array_buffer, 0, @intCast(data.len), data.ptr);
-                gl.glActiveTexture(0x84C0);
-                gl.glBindTexture(texture_2d, g.letters);
-                gl.glActiveTexture(0x84C1);
-                gl.glBindTexture(texture_2d, g.pictures);
+                gl.glActiveTexture(letters_at);
+                gl.glBindTexture(texture_array, g.letters);
+                gl.glActiveTexture(pictures_at);
+                gl.glBindTexture(texture_array, g.pictures);
                 const strip = 5;
                 gl.glDrawArraysInstanced(strip, 0, 4, @intCast(shapes.len));
             }

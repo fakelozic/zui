@@ -150,8 +150,8 @@ measurements behind those choices.
 
 The Wayland client speaks the wire protocol directly. The desktop build needs no
 C development packages. Optional libraries such as libxkbcommon load at run time
-when a feature needs them. Painting on the graphics card is [an experiment](docs/concepts/gpu.md)
-that no app uses yet; the [design](PLAN.md) describes where it leads, for video and larger views.
+when a feature needs them. The processor paints. For a large window in which much moves, an app
+can have [the graphics card](docs/concepts/gpu.md) paint instead, which is experimental.
 
 ## Development
 

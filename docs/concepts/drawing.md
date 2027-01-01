@@ -2,7 +2,7 @@
 
 zui draws on the CPU into the shared-memory buffer the compositor shows. The UI layer never
 touches pixels. It writes a **draw list**; the canvas reads the list and paints. A GPU painter
-reads the same list; it is [an experiment](gpu.md), and no app uses it yet.
+reads the same list; it is [an experiment](gpu.md) that an app can ask for.
 
 ## Colours
 

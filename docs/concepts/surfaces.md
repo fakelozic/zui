@@ -289,6 +289,23 @@ resize or a scale change damages everything by itself.
 moves the pixels that only went up or down ([Scrolling](drawing.md#scrolling)). `frame.redraw` is
 then what is left to draw.
 
+### A frame painted by somebody else
+
+A frame can come from elsewhere, such as [the graphics card](gpu.md): a `wl_buffer` that isn't the surface's own. `zui.run` does all of this for
+an app with `.card`; by hand it is three calls.
+
+```zig
+const loan = try window.surface.lend() orelse return; // null whenever `begin` would be
+// Somebody paints `loan.changed` (or everything, `loan.all`) at `loan.width` × `loan.height` and `loan.scale`. Then:
+_ = try window.show(&loan, buffer, room);
+// Or, if it won't come: window.surface.takeBack(&loan);
+```
+
+Until `show` or `takeBack` no other frame is begun, and what changes meanwhile is for the next one. `show` says false, and shows nothing, when the window has another
+size by then. `room` is how large the buffer is, and may be more than the window: a viewport shows the corner. After `show` the surface's own buffers are
+given back; `begin` makes new ones when the processor paints again. `surface.dmabuf` makes a `wl_buffer` of a picture in the card's memory, and says which
+layouts the compositor takes (`Takes`).
+
 ## Scale
 
 With `wp_fractional_scale_v1` and `wp_viewporter`, a surface draws at the scale the compositor

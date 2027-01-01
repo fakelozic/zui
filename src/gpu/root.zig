@@ -1,5 +1,5 @@
-//! Painting on the graphics card, for every app by one painter: `zui.gpu`. Nothing in zui uses it yet, and an app that
-//! doesn't name it carries none of it (docs/concepts/gpu.md says why it is built this way, and how far it is).
+//! Painting on the graphics card, for every app by one painter: `zui.gpu`. `zui.run` uses it for an app that asks for it, and one that
+//! doesn't carries none of it (docs/concepts/gpu.md says why it is built this way, and how far it is).
 //!
 //! - `Shape`, `Mark`, `Limits`: what an app hands over (shape.zig).
 //! - `Maker`: the app's half, from a draw list to shapes (maker.zig).

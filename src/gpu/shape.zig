@@ -16,7 +16,7 @@ pub const Kind = enum(u8) {
     shadow = 1,
     /// A mark of one byte a pixel, in the shape's colour.
     letter = 2,
-    /// A mark in its own colours, premultiplied, with round corners if it has a radius.
+    /// A mark in its own colours, premultiplied, with round corners if it has a radius: a picture, or one tile of a large one.
     picture = 3,
     /// What lies outside a box with round corners goes: a window's own corners. It has no colour.
     cut = 4,
@@ -30,16 +30,17 @@ pub const Shape = extern struct {
     /// The pixels it may touch: left, top, right, bottom. Never outside the window.
     clip: [4]i16,
     fill: [4]u8 = @splat(0),
-    /// A box: its border's colour at the top. A shadow: the box's corner radius in 256ths of a pixel (`radiusBytes`).
+    /// A box: its border's colour at the top. A shadow: the box's corner radius in 256ths of a pixel (`radiusBytes`). A picture:
+    /// how far right and down in the whole one this tile begins, two bytes each (`pairBytes`).
     edge: [4]u8 = @splat(0),
-    /// A box: its border's colour at the bottom.
+    /// A box: its border's colour at the bottom. A picture: how wide and high the whole one is, whose corners are round.
     low: [4]u8 = @splat(0),
     /// What it lies on, as far as the app knows. Edges mix by light (`draw.Tone`), and for that the shader has to know
     /// both colours, but can't read what is there. A wrong one costs a little of the edge's look.
     ground: [4]u8 = @splat(0),
     /// A shadow: how far it is moved right and down from its box and how much bigger it is on each side, in 64ths of a
     /// pixel, then `BoxStyle.solid` (`draw.canvas.Cast`). A letter or picture: the painter puts its place in the atlas
-    /// here; what the app wrote is dropped.
+    /// and its page here; what the app wrote is dropped.
     own: [4]i16 = @splat(0),
     radius: f32 = 0,
     exponent: f32 = 2,
@@ -83,6 +84,14 @@ pub fn radiusBytes(radius: f32) [4]u8 {
     return out;
 }
 
+/// Two whole numbers for a picture's `edge` or `low`.
+pub fn pairBytes(a: u16, b: u16) [4]u8 {
+    var out: [4]u8 = undefined;
+    std.mem.writeInt(u16, out[0..2], a, .little);
+    std.mem.writeInt(u16, out[2..4], b, .little);
+    return out;
+}
+
 /// What a window's shapes lie on, and how their edges mix with it.
 pub const Base = extern struct {
     /// Premultiplied `r, g, b, a`.
@@ -112,8 +121,12 @@ pub const Limits = struct {
     pub const bytes = 4 << 20;
     /// The side of a window, in device pixels. `Shape.clip` can hold it.
     pub const window = 16384;
-    /// The side of an atlas: one byte a pixel for letters, four for pictures.
+    /// The side of an atlas: one byte a pixel for letters, four for pictures. Larger pictures come in tiles of this size.
     pub const atlas = 1024;
+    /// How many atlases an app may fill with pictures, 4 MB each: what a 4K window shows, and half as much again.
+    pub const pages = 16;
+    /// The largest side of a picture that goes into the first of them, which is only ever emptied with all the others.
+    pub const small = 256;
 };
 
 /// A letter or small picture that crosses to the painter, before the shapes that use it.
@@ -121,7 +134,9 @@ pub const Mark = extern struct {
     /// Which number it gets. One already in use is refused.
     mark: u16,
     /// 1 for a letter, 4 for a picture: bytes a pixel.
-    depth: u16,
+    depth: u8,
+    /// Which atlas it goes into; 0 for a letter.
+    page: u8 = 0,
     width: u16,
     height: u16,
 

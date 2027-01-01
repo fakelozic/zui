@@ -1618,6 +1618,11 @@ const Picture = struct {
     }
 
     fn begin(pic: *Picture) !root.Frame {
+        pic.change();
+        return (try pic.t.begin()) orelse error.NoFrame;
+    }
+
+    fn change(pic: *Picture) void {
         const r = pic.rng.random();
         const x0 = r.uintLessThan(u32, pic.size[0] - 8);
         const y0 = r.uintLessThan(u32, pic.size[1] - 8);
@@ -1625,7 +1630,6 @@ const Picture = struct {
             pic.want[y * pic.size[0] + x] = @as(u32, 0xff000000) | r.int(u24);
         };
         pic.t.surface.damageRect(.{ .x0 = @intCast(x0), .y0 = @intCast(y0), .x1 = @intCast(x0 + 8), .y1 = @intCast(y0 + 8) });
-        return (try pic.t.begin()) orelse error.NoFrame;
     }
 
     /// What the compositor shows is the right picture, every pixel of it.
@@ -3524,6 +3528,46 @@ test "a buffer prepared in a quiet moment shows the right picture, and the chang
         }
         try h.expectNoProblems();
     };
+}
+
+test "a frame that was lent and didn't come is no loss: the next one has its changes, its scroll and what came after, and no more" {
+    var h: Harness = .{};
+    try h.start();
+    defer h.finish() catch {};
+    var pic: Picture = undefined;
+    try pic.init(&h, .{ 101, 67 }, .{});
+    defer pic.deinit();
+    const s = &pic.t.surface;
+    const w = pic.size[0];
+    const height = pic.size[1];
+    for (0..40) |i| {
+        pic.change();
+        if (i % 3 == 0) {
+            // A list that scrolled by three rows, over all of the window.
+            const by = 3;
+            @memmove(pic.want[by * w ..], pic.want[0 .. (height - by) * w]);
+            @memset(pic.want[0 .. by * w], 0xff000000 | @as(u32, @intCast(i * 1000)));
+            const whole: draw.DeviceRect = .whole(w, height);
+            s.damageChange(&.{ .region = .of(whole), .todo = .{ .move = .{ .area = whole, .dy = by }, .redraw = .of(.whole(w, by)) } }, .{});
+        }
+        const loan = (try s.lend()) orelse return error.NoLoan;
+        try testing.expect(!loan.all and !loan.changed.isEmpty());
+        try testing.expectEqual(null, try pic.t.begin());
+        if (i % 2 == 0) pic.change();
+        s.takeBack(&loan);
+        const f = (try pic.t.begin()) orelse return error.NoFrame;
+        try testing.expect(f.redraw.area() < w * height / 2);
+        try pic.show(&f);
+        _ = try h.pump(&pic.t);
+        try pic.expectShown(&h);
+    }
+    // Lent when everything was to be drawn: everything is again.
+    s.damageAll();
+    const loan = (try s.lend()) orelse return error.NoLoan;
+    s.takeBack(&loan);
+    const f = (try pic.t.begin()) orelse return error.NoFrame;
+    try testing.expectEqual(w * height, f.redraw.area());
+    try pic.show(&f);
 }
 
 test "after a resize the spare buffer is readied too, once nothing was drawn for a moment" {

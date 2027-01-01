@@ -160,10 +160,10 @@ test "an atlas that is full of old letters starts afresh, and too much at once g
     try testing.expect(afresh > 1 and afresh < 30);
 
     d.list.reset();
-    var g: draw.canvas.Gradient = .{ .rect = .{ .w = 2000, .h = 10 }, .stop_count = 1 };
+    var g: draw.canvas.Gradient = .{ .rect = .{ .w = 9000, .h = 9000 }, .stop_count = 1 };
     g.stops[0] = .{ .at = 0, .color = .white };
     try d.list.gradient(g);
-    try testing.expectEqual(.cannot, try d.maker.make(d.room(), &d.list, &d.words, .{ .scale = .one, .size = .{ 2000, 100 }, .area = .whole(2000, 100), .background = .black }));
+    try testing.expectEqual(.cannot, try d.maker.make(d.room(), &d.list, &d.words, .{ .scale = .one, .size = .{ 9000, 9000 }, .area = .whole(9000, 9000), .background = .black }));
     // The next frame that can go sends everything again.
     try d.page(0);
     try d.cross(.one);
@@ -322,4 +322,134 @@ test "under a box that hides everything, nothing crosses" {
     try testing.expectEqual(.yes, try d.maker.make(d.room(), &d.list, &d.words, .{ .scale = .one, .size = .{ 320, 180 }, .area = .sized(30, 60, 14, 22), .background = .black }));
     try testing.expect(d.maker.shapes.items.len > 2);
     try testing.expectEqual([4]u8{ 0x20, 0x21, 0x24, 255 }, d.maker.base.color);
+}
+
+/// Frames with large pictures, and the painter's gate that takes them.
+const Album = struct {
+    d: Desk,
+    bytes: []u8,
+    /// How many frames the last one took.
+    parts: usize = 0,
+    /// Marks it brought.
+    new: usize = 0,
+    /// `Frame.most`.
+    most: usize = Limits.bytes,
+
+    fn open() !*Album {
+        const a = try testing.allocator.create(Album);
+        a.* = .{ .d = undefined, .bytes = try testing.allocator.alloc(u8, Limits.bytes) };
+        try a.d.init();
+        return a;
+    }
+
+    fn close(a: *Album) void {
+        a.d.deinit();
+        testing.allocator.free(a.bytes);
+        testing.allocator.destroy(a);
+    }
+
+    fn frame(a: *Album, scale: draw.Scale, size: [2]u32) !Maker.Made {
+        const d = &a.d;
+        a.parts = 0;
+        a.new = 0;
+        while (true) {
+            const made = try d.maker.make(.{ .shapes = &d.shapes, .marks = &d.marks, .bytes = a.bytes }, &d.list, &d.words, .{ .scale = scale, .size = size, .area = .whole(size[0], size[1]), .background = .black, .most = a.most });
+            try testing.expect(d.maker.bytes.items.len <= a.most or d.maker.marks.items.len == 1);
+            a.parts += 1;
+            if (made == .cannot) return made;
+            if (d.maker.afresh) d.gate.forget();
+            try d.gate.empty(d.maker.pages.emptied);
+            for (d.maker.marks.items) |m| _ = try d.gate.admit(m);
+            a.new += d.maker.marks.items.len;
+            _ = try d.gate.pass(d.maker.shapes.items, &d.checked, size[0], size[1]);
+            if (made == .yes) return made;
+            try testing.expectEqual(0, d.maker.shapes.items.len);
+        }
+    }
+};
+
+/// A picture of one colour in which nobody looks.
+fn blank(width: u32, height: u32, id: u64) !draw.Image {
+    const pixels = try testing.allocator.alloc(u32, width * height);
+    @memset(pixels, 0xff336699);
+    return .{ .pixels = pixels, .width = width, .height = height, .id = id };
+}
+
+test "a large picture crosses once, in tiles and over several frames, and then only moves" {
+    const a = try Album.open();
+    defer a.close();
+    const photo = try blank(2100, 1100, 1);
+    defer testing.allocator.free(photo.pixels);
+    const scale: draw.Scale = .{ .per120 = 150 };
+    for (0..12) |i| {
+        a.d.list.reset();
+        const by: f32 = @floatFromInt(i);
+        try a.d.list.image(.{ .rect = .{ .x = by * 0.8, .y = 100 - by, .w = 1680, .h = 880 }, .image = photo, .radius = 12 });
+        try testing.expectEqual(.yes, try a.frame(scale, .{ 2200, 1300 }));
+        if (i == 0) try testing.expect(a.new == 6 and a.parts >= 3 and a.parts <= 6) else try testing.expectEqual(0, a.new);
+        // Each tile says where it lies in the whole.
+        var far: [2]u32 = .{ 0, 0 };
+        for (a.d.checked[0..a.d.maker.shapes.items.len]) |*s| {
+            try testing.expectEqual(shape_mod.pairBytes(2100, 1100), s.low);
+            for (&far, [2]u32{ @intFromFloat(s.rect[2]), @intFromFloat(s.rect[3]) }, 0..) |*to, side, k| to.* = @max(to.*, std.mem.readInt(u16, s.edge[2 * k ..][0..2], .little) + side);
+        }
+        try testing.expectEqual([2]u32{ 2100, 1100 }, far);
+    }
+}
+
+test "pictures that were scrolled away make room, and only what shows is sent" {
+    const a = try Album.open();
+    defer a.close();
+    const photo = try blank(900, 900, 0);
+    defer testing.allocator.free(photo.pixels);
+    var sent: usize = 0;
+    for (0..60) |i| {
+        a.d.list.reset();
+        for (0..3) |k| {
+            var one = photo;
+            one.id = i + k;
+            // The third is below the window.
+            try a.d.list.image(.{ .rect = .{ .y = @floatFromInt(k * 950), .w = 900, .h = 900 }, .image = one });
+        }
+        try testing.expectEqual(.yes, try a.frame(.one, .{ 1000, 1800 }));
+        sent += a.new;
+        try testing.expect(a.d.maker.pages.count <= Limits.pages);
+    }
+    try testing.expectEqual(61, sent);
+    // As many numbers as there are pages, used again and again.
+    try testing.expect(a.d.maker.next < 20);
+}
+
+test "a picture that is another one at every frame goes to the processor" {
+    const a = try Album.open();
+    defer a.close();
+    var photo = try blank(1200, 1000, 0);
+    defer testing.allocator.free(photo.pixels);
+    for (1..5) |i| {
+        photo.id = i;
+        a.d.list.reset();
+        try a.d.list.image(.{ .rect = .{ .w = 1200, .h = 1000 }, .image = photo });
+        try testing.expectEqual(@as(Maker.Made, if (i < 4) .yes else .cannot), try a.frame(.one, .{ 1300, 1100 }));
+    }
+    // Standing still, it goes to the card again.
+    for (0..8) |_| try testing.expectEqual(.yes, try a.frame(.one, .{ 1300, 1100 }));
+}
+
+test "a page with many photos comes in small parts where that is asked for, each with one at least" {
+    const a = try Album.open();
+    defer a.close();
+    a.most = 1 << 20;
+    const photo = try blank(400, 300, 0);
+    defer testing.allocator.free(photo.pixels);
+    for (0..40) |i| {
+        var one = photo;
+        one.id = 1 + i;
+        try a.d.list.image(.{ .rect = .{ .x = @floatFromInt(i % 8 * 410), .y = @floatFromInt(i / 8 * 310), .w = 400, .h = 300 }, .image = one });
+    }
+    const size = [2]u32{ 3300, 1600 };
+    try testing.expectEqual(.yes, try a.frame(.one, size));
+    // 480 KB each, so two in a part.
+    try testing.expect(a.new == 40 and a.parts == 20);
+    try testing.expectEqual(.yes, try a.frame(.one, size));
+    try testing.expect(a.new == 0 and a.parts == 1);
 }
