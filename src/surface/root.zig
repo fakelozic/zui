@@ -28,6 +28,8 @@ pub const shm = @import("shm.zig");
 pub const display = @import("display.zig");
 /// What every role shares: `Surface`, `Frame`, `Event`, `Options`.
 pub const surface = @import("surface.zig");
+/// For which time a picture of something that moves is made.
+pub const pace = @import("pace.zig");
 /// Toplevel windows.
 pub const toplevel = @import("toplevel.zig");
 /// Small windows that belong to another one: menus and tips.

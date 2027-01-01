@@ -362,6 +362,13 @@ The deadline stays in the past until `surface.check(now)` has run, so call `chec
 `deadline()` on, on every pass. A loop that wakes for it and never checks spins a core as soon as
 a callback is a second late.
 
+### When a picture is for
+
+Give what moves the time `surface.pictureTime(now)`, and not the clock's, once for each picture. An app wakes for each picture a little sooner or later: on a KWin at work by 0.5 ms
+for one in twenty and by several for the worst. For a list that rolls 1000 pixels a second that is half a pixel, and 5 for the worst. `pictureTime` goes on by whole steps of
+the screen instead, as long as the surface is animated, and only slowly follows the clock. Where the steps don't fit, as on a screen that shows each picture when it
+comes, it is the clock. `zui.run` does this by itself. [Measured](motion.md#results) with a real KWin at 60 Hz only.
+
 ### Interactive resizing (experimental)
 
 While the person drags an edge, KWin sends a new size for every pointer event: 1,994 new sizes

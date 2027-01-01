@@ -366,8 +366,9 @@ pub const Popups = struct {
         const scale = f.wanted();
         const now_for: [3]u32 = .{ size[0], size[1], scale.per120 };
         if (!f.waiting() and (!std.meta.eql(now_for, s.built) or s.ui.needsFrameAt(now))) {
+            const made = f.pictureTime(now);
             for (0..s.ui.buildLimit()) |_| {
-                s.ui.beginFrame(.{ .size = size, .scale = scale, .now = now });
+                s.ui.beginFrame(.{ .size = size, .scale = scale, .now = made });
                 const r = s.popup.windowRect();
                 const box: draw.Rect = .{ .x = px(r[0]), .y = px(r[1]), .w = px(r[2]), .h = px(r[3]) };
                 switch (what) {

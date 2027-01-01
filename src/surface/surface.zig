@@ -43,6 +43,7 @@ const wl = @import("wl");
 const draw = @import("draw");
 const shm = @import("shm.zig");
 const display_mod = @import("display.zig");
+const pace_mod = @import("pace.zig");
 
 const p = wl.protocol;
 const Display = display_mod.Display;
@@ -234,6 +235,8 @@ pub const Surface = struct {
     frame_asked: u64 = 0,
     /// Frames keep coming even when nothing is damaged (an animation).
     animating: bool = false,
+    /// For which times its pictures are made (`pictureTime`).
+    pace: pace_mod.Pace = .{},
     /// Frame callbacks arrive (see `unseen_ns`).
     seen: bool = true,
     /// The role says nobody can see it (`setSuspended`).
@@ -380,6 +383,12 @@ pub const Surface = struct {
             most = @max(most, o.refresh);
         };
         return if (most > 0) 1000 * std.time.ns_per_s / @as(u64, @intCast(most)) else null;
+    }
+
+    /// The time a picture begun at `now` (monotonic ns) is made for: what moves in it is where it is then. While the surface is animated
+    /// the times are as even as the screen's, which the app's own waking isn't (pace.zig). Ask once for each picture that is built.
+    pub fn pictureTime(s: *Surface, now: u64) u64 {
+        return s.pace.time(now, s.beat(), s.animating);
     }
 
     /// Whether the compositor says a preferred whole scale per surface (`wl_compositor` v6).

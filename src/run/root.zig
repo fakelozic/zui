@@ -556,7 +556,8 @@ pub fn Runner(comptime State: type) type {
             }, now);
         }
 
-        fn build(r: *Self, size: [2]u32, scale: draw.Scale, now: u64) !void {
+        fn build(r: *Self, size: [2]u32, scale: draw.Scale, woke: u64) !void {
+            const now = r.window.surface.pictureTime(woke);
             for (0..r.ui.buildLimit()) |_| {
                 r.ui.beginFrame(.{ .size = size, .scale = scale, .now = now });
                 const view_timer = meter.start();
