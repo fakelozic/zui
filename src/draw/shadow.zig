@@ -543,6 +543,7 @@ pub const ShadowTiles = struct {
         return .{ .key = key, .columns = columns, .rows = rows };
     }
 
+    /// The room for `tile`'s mask: as many bytes as its kind may have, of which it uses the first.
     pub fn maskOf(cache: *ShadowTiles, tile: *const Tile) []u8 {
         const i = tile - &cache.tiles[0];
         return if (i < few) &cache.masks[i] else &cache.wide[i - few];
