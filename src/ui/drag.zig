@@ -121,9 +121,14 @@ pub const Drags = struct {
     /// True if the position changed during a drag. An adapter may repeat the position
     /// with a button event. That isn't a new sample of the pointer's speed.
     pub fn move(d: *Drags, x: f32, y: f32, at: ?u64) bool {
-        if (!d.held or (x == d.last[0] and y == d.last[1])) return false;
+        if (!d.held or !isPlace(x, y) or (x == d.last[0] and y == d.last[1])) return false;
         d.push(.move, x, y, at, .{ 0, 0 });
         return true;
+    }
+
+    /// An app's own loop can send anything; a view that places things by it would lose them.
+    fn isPlace(x: f32, y: f32) bool {
+        return std.math.isFinite(x) and std.math.isFinite(y);
     }
 
     /// The press was let go; true if it was a drag's.
@@ -133,7 +138,7 @@ pub const Drags = struct {
         // Let the view move there before it starts a fling.
         _ = d.move(x, y, at);
         d.held = false;
-        d.push(.release, x, y, at, if (at) |t| .{ d.across.velocity(t), d.down.velocity(t) } else .{ 0, 0 });
+        d.push(.release, d.last[0], d.last[1], at, if (at) |t| .{ d.across.velocity(t), d.down.velocity(t) } else .{ 0, 0 });
         return true;
     }
 
@@ -319,6 +324,22 @@ test "a drag held still flings nothing; one without times has no speed; a handle
     }
     try t.expectEqual(Drags.capacity, d.len);
     try t.expectEqual(Drag.Phase.cancel, d.queue[d.len - 1].drag.phase);
+}
+
+test "a place that is no number moves nothing, and a release there is where the last move was" {
+    const t = std.testing;
+    for ([_]f32{ std.math.nan(f32), std.math.inf(f32) }) |odd| {
+        var d: Drags = .{};
+        d.grab(7, 10, 10, 0);
+        _ = d.next(7);
+        try t.expect(!d.move(odd, 20, 1) and !d.move(20, odd, 2));
+        try t.expect(d.move(20, 10, 3));
+        try t.expect(d.release(odd, odd, 4));
+        try t.expectEqual(10, d.next(7).?.dx);
+        const gone = d.next(7).?;
+        try t.expectEqual(Drag.Phase.release, gone.phase);
+        try t.expectEqual([2]f32{ 10, 0 }, .{ gone.dx, gone.dy });
+    }
 }
 
 test "a drag the view stops asking about ends with a cancel, once it asks again" {
