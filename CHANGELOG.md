@@ -32,6 +32,11 @@ After the preview v0.0.1 comes 0.5.0.
   (a 4K window full of usual shadow: 0.42 ms, now 0.45), and the painter now counts what a large round one really costs it, so an app can't hold up the card with those.
 - **What a large solid box hides isn't painted any more**, also when the box covers only a part of the window. A window with a side bar, a head and a page takes about half the time (0.47 ms at
   1920 × 1080, now 0.26), twenty cards with shadows a sixth less (0.72, now 0.60). The pixels are the same.
+- **Two widgets with one name don't end an app any more.** It happened with what people have, such as two files called `notes.txt` in one list, and what wasn't saved was lost.
+  In an app that is handed out (safe, fast, small) none of them can be used until only one is left, they are drawn as disabled, and the log hears of it once. In debug builds and tests it stays an
+  error ([why none](docs/concepts/ui.md#ids-and-state)). The same goes for `Ui.animate` toward what isn't a number. In fast and small builds the second widget used to work by half: a second handle was held with
+  the first, a second field showed a caret, and a click on a second button went to what lay behind it. **Migration** — an app with a loop of its own writes `Ui.takeMistake` to its log
+  after each `endFrame`. A widget of your own goes on with the `id` of the state `Ui.claim` gives, and draws itself disabled when it is `shared`.
 - **Dragging a window's edge costs an eighth of the work on KDE.** KWin sends a size for every report of the mouse, and zui painted each: 629 to 766 pictures a second on a
   screen of 60, a third to half of a processor core. Now it paints one for each picture of the screen (`pace_resize` is on). The edge may be one picture of the screen behind the hand.
   On GNOME nothing changes. **Migration** — `.pace_resize = false` paints each size at once, as before.

@@ -54,7 +54,7 @@ drawing commands) and the device rectangles that changed since the last frame. `
 pixels or a window. The runner (or the test harness) replays the list into the changed rectangles
 only.
 
-A widget call can't fail. The first error of a frame (out of memory, a duplicate id, a container
+A widget call can't fail. The first error of a frame (out of memory, a container
 left open) is kept and returned by `endFrame`. The frame after an error is drawn whole.
 
 **Frames only when needed.** `Ui.input` takes each event as it comes and says whether a frame is
@@ -92,10 +92,7 @@ fn playerView(ui: *Ui, s: *Player) void {
 }
 ```
 
-**Rows that share a label need a scope.** Two widgets with one id in one scope is a bug: in debug
-and safe builds `endFrame` returns `error.DuplicateId` and `Ui.duplicate()` names the label
-(`zui.run` logs it and returns the error). In fast and small ones the second one is drawn
-but never activates. `scope` takes a string or a plain value; use the item's own id, not its
+**Rows that share a label need a scope.** `scope` takes a string or a plain value; use the item's own id, not its
 index, so state follows the item when the list changes:
 
 <!-- snippet: src/ui/docs_test.zig#scope -->
@@ -112,6 +109,18 @@ fn inboxView(ui: *Ui, s: *Inbox) void {
     }
 }
 ```
+
+**Without one, two widgets have one id, and zui can't know which of them a click was for.** The list may change between the
+press and the next picture, and then the click would delete the wrong file. What happens depends on who runs it:
+
+- **Debug builds and tests** (`Ui.Options.strict`): `endFrame` returns `error.DuplicateId`, `Ui.duplicate()` names the label, and `zui.run`
+  ends with the reason in the log.
+- **An app that is handed out** (safe, fast and small builds) goes on, and nobody loses their work. *None* of the widgets with that
+  id can be used, and zui draws them as disabled, until only one is left. The log hears of each id once (`Ui.takeMistake`).
+
+It depends on what people have: two files called `notes.txt` may never turn up in your tests. So test each list with two equal names.
+A gap of one picture stays: a second equal name that comes *before* the first in the very build that takes a click for it gets that click.
+No library can close it without a key from the app.
 
 ## The button
 

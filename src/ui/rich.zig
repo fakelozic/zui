@@ -243,11 +243,12 @@ fn useLinks(ui: *Ui, first: usize) ?u32 {
     var used: ?u32 = null;
     for (ui.region.links.items[first..]) |*l| {
         const st = ui.claim(l.id, .link, ui.region.bytesOf(l.words)) orelse continue;
+        l.id = st.id;
         l.state = ui.indexOf(st);
-        st.enabled = true;
-        st.focusable = true;
+        st.enabled = !st.shared;
+        st.focusable = st.enabled;
         if (ui.clicked(l.id)) used = l.number;
-        st.feel.update(ui.holds().on(l.id, true), .of(ui.theme, ui.motion), now);
+        st.feel.update(ui.holds().on(l.id, st.enabled), .of(ui.theme, ui.motion), now);
         l.shown = st.feel.shown(now);
         l.ring = ui.focus == l.id and ui.focus_visible and ui.window_focused;
     }

@@ -108,8 +108,7 @@ pub const Frame = enum {
     desktop,
 };
 
-/// What `run` can fail with: the window, the loop, or a frame (a duplicate id is reported in
-/// safe builds; `Ui.duplicate` names it in the log).
+/// What `run` can fail with: the window, the loop, or a frame. (Two widgets with one id fail it in debug builds only; the log says which.)
 pub const Error = surface.loop.Error || surface.toplevel.Error || input.seat.Error || ui.Error;
 
 /// Opens a window on the Wayland display from the environment, and runs until it is closed.
@@ -566,10 +565,9 @@ pub fn Runner(comptime State: type) type {
                 if (r.bar) |bar| bar(&r.ui);
                 r.view(&r.ui, r.state);
                 meter.finish(.view, view_timer);
-                const out = r.ui.endFrame() catch |err| {
-                    if (err == error.DuplicateId) std.log.err("zui: two widgets have the id of \"{s}\"; give one a .key, or put each in a ui.scope", .{r.ui.duplicate()});
-                    return err;
-                };
+                const ended = r.ui.endFrame();
+                if (r.ui.takeMistake()) |words| std.log.err("zui: {s}", .{words});
+                const out = try ended;
                 if (meter.enabled) meter.count(.damage_pixels, out.damage.area());
                 r.window.surface.damageChange(&out.change, if (r.framing()) r.chrome.edges(&r.window) else .{});
                 r.builds += 1;

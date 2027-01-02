@@ -10,6 +10,7 @@ const menu_mod = @import("menu.zig");
 const hands_mod = @import("hands.zig");
 const focus_mod = @import("focus.zig");
 const modal_mod = @import("modal.zig");
+const state_mod = @import("state.zig");
 
 const Next = motion_mod.Next;
 const Error = types.Error;
@@ -40,6 +41,7 @@ pub fn beginFrame(ui: *Ui, info: FrameInfo) void {
     ui.holding.ask = null;
     ui.overflow = 0;
     ui.hint = 0;
+    ui.shared = false;
     ui.places.reset();
     ui.list.reset();
     ui.marks.clearRetainingCapacity();
@@ -136,6 +138,8 @@ pub fn endFrame(ui: *Ui) Error!Output {
 
     // An area that was built has taken its own.
     ui.turn_len = 0;
+
+    state_mod.stopShared(ui);
 
     // Each widget's clip, from the clip commands drawn before it, as replay meets them.
     clipMarks(ui, .whole(buffer[0], buffer[1]));

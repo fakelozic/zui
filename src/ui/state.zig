@@ -1,6 +1,5 @@
 //! What `Ui` keeps of each widget between frames, by its id, and how the frame on screen shows it.
 
-const builtin = @import("builtin");
 const std = @import("std");
 const draw = @import("draw");
 const Ui = @import("ui.zig").Ui;
@@ -8,6 +7,8 @@ const types = @import("types.zig");
 const id_mod = @import("id.zig");
 const feel_mod = @import("feel.zig");
 const anim_mod = @import("anim.zig");
+const hands_mod = @import("hands.zig");
+const mistakes = @import("mistakes.zig");
 
 const Id = id_mod.Id;
 const Role = types.Role;
@@ -74,9 +75,17 @@ pub const WidgetState = struct {
     pick: ?u32 = null,
     /// This build made it, or it wasn't built in the one before: nothing slides into place.
     fresh: bool = true,
+    /// Another widget has the same id, in this build or the last one. Nobody can say which of them an event was meant for, so none of
+    /// them takes any: `endFrame` sees to that, and the widget draws itself as one that can't be used.
+    shared: bool = false,
+    /// How many more were claimed with this id in this build. One of those others has 1.
+    twins: u32 = 0,
     /// Where the frame on screen shows it, or null when that frame doesn't.
     hit: ?Hit = null,
 };
+
+/// The others with an id get one of their own, from it, this and their number.
+const twin_domain: u64 = 0x7477_696e_0000_0001;
 
 /// A widget given its place this build, and the command it was drawn from: its clip is the one in
 /// force there.
@@ -165,6 +174,12 @@ pub fn shown(ui: *const Ui, id: Id) ?Hit {
     return null;
 }
 
+/// Whether another widget has this id as well.
+pub fn isShared(ui: *const Ui, id: Id) bool {
+    for (ui.states.items) |*st| if (st.id == id) return st.shared;
+    return false;
+}
+
 /// See `Ui.claim`.
 pub fn claim(ui: *Ui, id: Id, role: Role, visible_label: []const u8) ?*WidgetState {
     const items = ui.states.items;
@@ -182,12 +197,24 @@ pub fn claim(ui: *Ui, id: Id, role: Role, visible_label: []const u8) ?*WidgetSta
     };
     const st = &ui.states.items[index];
     if (st.seen == ui.frame_no) {
-        const n = @min(visible_label.len, ui.duplicate_buf.len);
-        @memcpy(ui.duplicate_buf[0..n], visible_label[0..n]);
-        ui.duplicate_len = n;
-        if (builtin.mode.runtimeSafety()) ui.fail(error.DuplicateId);
-        return null;
+        ui.shared = true;
+        mistakes.sameId(ui, id, visible_label, st.shared);
+        if (!st.shared) {
+            st.shared = true;
+            // It was claimed as if it were alone: once more, with what is known now.
+            ui.needs = true;
+        }
+        st.twins += 1;
+        const own = id_mod.ofValue(id ^ twin_domain, st.twins);
+        const twin = claim(ui, own, role, visible_label) orelse return null;
+        twin.shared = true;
+        twin.twins = 1;
+        return twin;
     }
+    // Whether it has a twin is known once that one is claimed. Until then it is as it was in the last build.
+    st.shared = st.twins > 0 and st.seen + 1 == ui.frame_no;
+    if (st.shared) ui.shared = true;
+    st.twins = 0;
     // A widget not built last frame starts afresh: no fade from an old life.
     st.fresh = found == null or st.seen + 1 != ui.frame_no;
     if (st.fresh) {
@@ -195,6 +222,8 @@ pub fn claim(ui: *Ui, id: Id, role: Role, visible_label: []const u8) ?*WidgetSta
         st.slide = .{};
         st.pick = null;
     }
+    // A widget that doesn't say can be used, also when it couldn't in the last build (`stopShared`).
+    st.enabled = true;
     st.checked = false;
     st.group = null;
     st.tab_stop = true;
@@ -210,6 +239,26 @@ pub fn claim(ui: *Ui, id: Id, role: Role, visible_label: []const u8) ?*WidgetSta
     ui.hint = index + 1;
     if (role != .segment) ui.menus.last = id;
     return st;
+}
+
+/// Ends what waits for widgets that share their id, and lets nothing new come to them. Before this build's focus is settled.
+pub fn stopShared(ui: *Ui) void {
+    if (!ui.shared) return;
+    for (ui.states.items) |*st| if (st.shared and st.seen == ui.frame_no) {
+        st.enabled = false;
+        st.focusable = false;
+        // The others are gone. The next build gives it back to the person.
+        if (st.twins == 0) ui.needs = true;
+        hands_mod.dropClicks(ui, st.id);
+        ui.letGo(st.id);
+        if (ui.clip.field == st.id) ui.clip.field = 0;
+        if (ui.clip.press) |p| if (p.of == st.id) {
+            ui.clip.press = null;
+        };
+        if (ui.menus.picked) |p| if (p.of == st.id) {
+            ui.menus.picked = null;
+        };
+    };
 }
 
 /// See `Ui.drawn`.

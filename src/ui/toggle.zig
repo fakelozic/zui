@@ -50,47 +50,42 @@ const paint_domain: u64 = 0x746f_6767_6c65_0001;
 /// What `Ui.toggle` and `Ui.toggleWith` do.
 pub fn toggle(ui: *Ui, name: []const u8, value: *bool, options: Options) bool {
     const t = ui.theme;
-    const id = id_mod.of(ui.scopeId(), options.key orelse name);
     const label: []const u8 = if (options.show_label) name else "";
     const style = labelStyle(ui);
     const label_w = text.measure(ui.fonts, style, label);
     const flexible = ui.flexible();
-    const place_key = ui.placeKey();
     const rect: draw.Rect = if (flexible) .{} else ui.place(@min(widthFor(t, label_w), ui.available()), t.control_height);
     const now = ui.info.now;
 
-    var changed = false;
-    var shown: feel_mod.Shown = .{};
-    var ring = false;
-    var key = place_key;
-    var state: ?u32 = null;
-    var knob: f32 = if (value.*) 1 else 0;
-    if (ui.claim(id, .toggle, name)) |st| {
-        key = id ^ paint_domain;
-        state = ui.indexOf(st);
-        if (!flexible) {
-            st.rect = rect;
-            ui.drawn(st);
-        }
-        st.enabled = options.enabled;
-        st.focusable = options.enabled;
-        // Taken even when disabled, so a click made before it was disabled doesn't wait forever.
-        if (ui.clicked(id) and options.enabled) {
-            value.* = !value.*;
-            changed = true;
-        }
-        st.checked = value.*;
-        const target: f32 = if (value.*) 1 else 0;
-        if (st.fresh) st.slide.jump(target) else st.slide.set(target, ui.eventTime(), if (ui.motion) t.slide_ns else 0);
-        knob = st.slide.value(now);
-        if (options.enabled) {
-            st.feel.update(ui.holds().on(id, true), .of(t, ui.motion), now);
-            ring = ui.focus == id and ui.focus_visible and ui.window_focused;
-        } else {
-            st.feel = .{};
-        }
-        shown = st.feel.shown(now);
+    const st = ui.claim(id_mod.of(ui.scopeId(), options.key orelse name), .toggle, name) orelse return false;
+    const id = st.id;
+    const enabled = options.enabled and !st.shared;
+    const key = id ^ paint_domain;
+    const state = ui.indexOf(st);
+    if (!flexible) {
+        st.rect = rect;
+        ui.drawn(st);
     }
+    st.enabled = enabled;
+    st.focusable = enabled;
+    var changed = false;
+    // Taken even when disabled, so a click made before it was disabled doesn't wait forever.
+    if (ui.clicked(id) and enabled) {
+        value.* = !value.*;
+        changed = true;
+    }
+    st.checked = value.*;
+    const target: f32 = if (value.*) 1 else 0;
+    if (st.fresh) st.slide.jump(target) else st.slide.set(target, ui.eventTime(), if (ui.motion) t.slide_ns else 0);
+    const knob = st.slide.value(now);
+    var ring = false;
+    if (enabled) {
+        st.feel.update(ui.holds().on(id, true), .of(t, ui.motion), now);
+        ring = ui.focus == id and ui.focus_visible and ui.window_focused;
+    } else {
+        st.feel = .{};
+    }
+    const shown = st.feel.shown(now);
 
     if (flexible) {
         const span = ui.region.copy(ui.gpa, label) orelse {
@@ -111,7 +106,7 @@ pub fn toggle(ui: *Ui, name: []const u8, value: *bool, options: Options) bool {
             .label = span,
             .label_w = label_w,
             .knob = knob,
-            .enabled = options.enabled,
+            .enabled = enabled,
             .shown = shown,
             .ring = ring,
             .state = state,
@@ -123,7 +118,7 @@ pub fn toggle(ui: *Ui, name: []const u8, value: *bool, options: Options) bool {
         ui.fail(error.OutOfMemory);
         return changed;
     };
-    paint(ui, rect, label, label_w, knob, options.enabled, shown, ring) catch ui.fail(error.OutOfMemory);
+    paint(ui, rect, label, label_w, knob, enabled, shown, ring) catch ui.fail(error.OutOfMemory);
     return changed;
 }
 

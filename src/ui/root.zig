@@ -192,6 +192,7 @@ test {
     std.testing.refAllDecls(Ui);
     std.testing.refAllDecls(testing.Harness);
     _ = @import("tests.zig");
+    _ = @import("twins_test.zig");
     _ = @import("docs_test.zig");
     _ = @import("motion_test.zig");
     _ = @import("typing_test.zig");

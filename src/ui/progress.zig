@@ -52,25 +52,22 @@ const rail_ink = 0.4;
 pub fn progressBar(ui: *Ui, name: []const u8, done: ?f32, options: Options) void {
     const t = ui.theme;
     const now = ui.info.now;
-    const id = id_mod.of(ui.scopeId(), options.key orelse name);
     const known: ?f32 = if (done) |d| (if (std.math.isNan(d)) null else std.math.clamp(d, 0, 1)) else null;
-    var p: flex_mod.Progress = .{ .paint = paintPlaced, .key = ui.placeKey(), .from = 0, .to = known orelse 0, .enabled = options.enabled, .state = null };
-    if (ui.claim(id, .progress, name)) |st| {
-        p.key = id ^ paint_domain;
-        p.state = ui.indexOf(st);
-        st.enabled = options.enabled;
-        st.focusable = false;
-        st.value = known orelse -1;
-        if (known) |to| {
-            // It comes where it is, and begins again where it begins: only what was done slides.
-            const back = to < st.slide.to;
-            if (st.fresh or st.pick == null or back) st.slide.jump(to) else st.slide.set(to, now, if (ui.motion) t.slide_ns else 0);
-            st.pick = 0;
-            p.to = st.slide.value(now);
-        } else {
-            st.slide.jump(0);
-            st.pick = null;
-        }
+    const st = ui.claim(id_mod.of(ui.scopeId(), options.key orelse name), .progress, name) orelse return;
+    // Nobody presses it, so two with one id both go on.
+    var p: flex_mod.Progress = .{ .paint = paintPlaced, .key = st.id ^ paint_domain, .from = 0, .to = known orelse 0, .enabled = options.enabled, .state = ui.indexOf(st) };
+    st.enabled = options.enabled;
+    st.focusable = false;
+    st.value = known orelse -1;
+    if (known) |to| {
+        // It comes where it is, and begins again where it begins: only what was done slides.
+        const back = to < st.slide.to;
+        if (st.fresh or st.pick == null or back) st.slide.jump(to) else st.slide.set(to, now, if (ui.motion) t.slide_ns else 0);
+        st.pick = 0;
+        p.to = st.slide.value(now);
+    } else {
+        st.slide.jump(0);
+        st.pick = null;
     }
     if (known == null) {
         if (ui.motion and options.enabled) {

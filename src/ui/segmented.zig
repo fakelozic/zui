@@ -104,14 +104,12 @@ const between_ink = 0.6;
 pub fn segmented(ui: *Ui, label: []const u8, index: *usize, choices: []const Choice, options: Options) bool {
     const t = ui.theme;
     const r = &ui.region;
-    const gid = id_mod.of(ui.scopeId(), options.key orelse label);
     const as_tabs = options.look == .tabs;
     const shown_label: []const u8 = if (options.show_label and !as_tabs) label else "";
     const lstyle = labelStyle(ui);
     const label_w = text.measure(ui.fonts, lstyle, shown_label);
     const label_min = if (shown_label.len == 0) 0 else @min(label_w, text.measure(ui.fonts, lstyle, text.ellipsis));
     const flexible = ui.flexible();
-    const place_key = ui.placeKey();
 
     // The choices are kept in the region's storage, in either layout: placed at once they are
     // drawn below and given back.
@@ -138,30 +136,29 @@ pub fn segmented(ui: *Ui, label: []const u8, index: *usize, choices: []const Cho
             ui.fail(error.OutOfMemory);
             return false;
         };
-        r.segments.appendAssumeCapacity(.{ .label = span, .label_w = w, .enabled = options.enabled and c.enabled, .picked = false, .shown = .{}, .ring = false, .state = null });
+        r.segments.appendAssumeCapacity(.{ .label = span, .label_w = w, .enabled = false, .picked = false, .shown = .{}, .ring = false, .state = null });
     }
     const n = choices.len;
     const high = if (as_tabs) t.control_height + tab_foot else t.control_height;
     const rect: draw.Rect = if (flexible) .{} else ui.place(if (as_tabs) ui.available() else @min(natural(t, label_w, widest, n), ui.available()), high);
 
     // The control first, then its choices: they are on top of it for input.
-    var key = place_key;
-    var group: ?u32 = null;
-    if (ui.claim(gid, .segmented, label)) |st| {
-        key = gid ^ paint_domain;
-        group = ui.indexOf(st);
-        st.enabled = options.enabled;
-        st.focusable = false;
-        st.tab_stop = false;
-    }
+    const control = ui.claim(id_mod.of(ui.scopeId(), options.key orelse label), .segmented, label) orelse return false;
+    const gid = control.id;
+    const enabled = options.enabled and !control.shared;
+    const key = gid ^ paint_domain;
+    const group = ui.indexOf(control);
+    control.enabled = enabled;
+    control.focusable = false;
+    control.tab_stop = false;
     var changed = false;
     for (choices, 0..) |c, i| {
         const seg = &r.segments.items[seg_start + i];
-        const sid = id_mod.of(gid, c.key orelse c.label);
-        const st = ui.claim(sid, .segment, c.label) orelse continue;
+        const st = ui.claim(id_mod.of(gid, c.key orelse c.label), .segment, c.label) orelse return false;
         seg.state = ui.indexOf(st);
+        seg.enabled = enabled and c.enabled and !st.shared;
         // Taken even when disabled, so a click made before it was disabled doesn't wait forever.
-        if (ui.clicked(sid) and seg.enabled and index.* != i) {
+        if (ui.clicked(st.id) and seg.enabled and index.* != i) {
             index.* = i;
             changed = true;
         }
@@ -176,11 +173,11 @@ pub fn segmented(ui: *Ui, label: []const u8, index: *usize, choices: []const Cho
     };
     const now = ui.info.now;
     const timing: feel_mod.Timing = .of(t, ui.motion);
-    for (r.segments.items[seg_start..][0..n], choices, 0..) |*seg, c, i| {
+    for (r.segments.items[seg_start..][0..n], 0..) |*seg, i| {
         seg.picked = picked == i;
         const si = seg.state orelse continue;
         const st = &ui.states.items[si];
-        const sid = id_mod.of(gid, c.key orelse c.label);
+        const sid = st.id;
         st.enabled = seg.enabled;
         st.focusable = seg.enabled;
         st.tab_stop = stop == i;
@@ -197,8 +194,8 @@ pub fn segmented(ui: *Ui, label: []const u8, index: *usize, choices: []const Cho
 
     // Where the selection is in this frame: it slides from the last pick, and appears at once.
     var pill: ?f32 = if (picked) |p| @floatFromInt(p) else null;
-    if (group) |gi| {
-        const st = &ui.states.items[gi];
+    {
+        const st = &ui.states.items[group];
         if (picked) |p| {
             const to: f32 = @floatFromInt(p);
             if (st.fresh or st.pick == null) st.slide.jump(to) else st.slide.set(to, ui.eventTime(), if (ui.motion) t.slide_ns else 0);
@@ -220,7 +217,7 @@ pub fn segmented(ui: *Ui, label: []const u8, index: *usize, choices: []const Cho
         .choices = .{ .start = @intCast(seg_start), .len = @intCast(n) },
         .widest = widest,
         .pill = pill,
-        .enabled = options.enabled,
+        .enabled = enabled,
         .state = group,
     };
     if (flexible) {

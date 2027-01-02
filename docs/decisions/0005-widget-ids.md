@@ -51,8 +51,12 @@ different rows share hover and press state, silently in a release build.
   suffix inside the label, so a label can contain any text.
 - Widgets without state (labels, headings, dividers) get no id. The damage fingerprint knows them
   by their place in the parent (PLAN.md §4.5).
-- Debug builds and tests fail on a duplicate id in one frame, naming the label and the scope, as
+- Debug builds and tests fail on a duplicate id in one frame, naming the label, as
   Clay and dvui report theirs. Release builds keep going.
+  *(2 January 2027: until then the safe build, which apps are handed out in, ended too. Now it goes on, and none of the widgets with
+  that id can be used: the first of them would otherwise take a click that was meant for another once the list changes. Three
+  models were asked, each by itself, and all said so. They also proposed that the compiler ask for a key when a name isn't fixed in the code.
+  That isn't done: it changes many calls, and has to be tried in an app first.)*
 - State for an id not seen for a few frames is dropped (PLAN.md §4.3).
 
 ## Consequences

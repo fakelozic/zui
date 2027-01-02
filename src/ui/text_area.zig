@@ -472,19 +472,22 @@ pub fn textAreaAt(ui: *Ui, name: []const u8, rect: draw.Rect, f: *TextArea, opti
         ui.fail(error.OutOfMemory);
         break :blk Said{};
     };
-    paint(f, ui, .{ .rect = rect, .key = id_mod.of(ui.scopeId(), options.key orelse name) ^ rows_domain << 1 });
+    paint(f, ui, .{ .rect = rect, .key = f.plan.id ^ rows_domain << 1 });
     return said;
 }
 
 /// Takes what the person did since the last build, and notes what to paint. Places are as the frame on screen shows them.
 fn act(ui: *Ui, name: []const u8, f: *TextArea, options: *const Options) error{OutOfMemory}!Said {
-    const id = id_mod.of(ui.scopeId(), options.key orelse name);
+    const st = ui.claim(id_mod.of(ui.scopeId(), options.key orelse name), .text, name) orelse return .{};
+    const id = st.id;
+    const enabled = options.enabled and !st.shared;
     const style: text.Style = options.style orelse .{ .face = ui.faces.body, .size = ui.theme.body.size };
     const high = ui.fonts.get(style.face).lineHeight(style.size);
     f.field.lines = true;
     f.plan = .{
         .id = id,
-        .enabled = options.enabled,
+        .state = ui.indexOf(st),
+        .enabled = enabled,
         .style = style,
         .pad = options.pad orelse ui.theme.field_pad,
         .look = options.look orelse .of(ui.theme),
@@ -495,18 +498,16 @@ fn act(ui: *Ui, name: []const u8, f: *TextArea, options: *const Options) error{O
         .hint = .{ .now = options.hint },
     };
     f.plan.given = f.plan.rows[0];
-    const st = ui.claim(id, .text, name) orelse return .{};
-    f.plan.state = ui.indexOf(st);
-    st.enabled = options.enabled;
-    st.focusable = options.enabled;
-    st.drags = options.enabled;
-    if (st.fresh or !options.enabled) {
+    st.enabled = enabled;
+    st.focusable = enabled;
+    st.drags = enabled;
+    if (st.fresh or !enabled) {
         f.on = false;
         f.press = .{};
     }
     var said: Said = .{};
     const before = f.field.changes;
-    if (options.enabled) {
+    if (enabled) {
         if (st.fresh and options.autofocus and ui.focus != id) {
             ui.focus = id;
             ui.refresh();

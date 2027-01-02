@@ -102,34 +102,27 @@ const least_thumbs = 3;
 /// What `Ui.slider` does.
 pub fn slider(ui: *Ui, label: []const u8, value: *f32, options: Options) bool {
     const t = ui.theme;
-    const id = id_mod.of(ui.scopeId(), options.key orelse label);
-    const m: model.Model = .{ .min = options.min, .max = options.max, .step = options.step, .enabled = options.enabled };
     const flexible = ui.flexible();
-    const place_key = ui.placeKey();
-
-    var changed = false;
-    var look: Look = .{ .fraction = 0, .enabled = options.enabled, .shown = .{}, .ring = false };
-    var key = place_key;
-    var state: ?u32 = null;
-    if (ui.claim(id, .slider, label)) |st| {
-        key = id ^ paint_domain;
-        state = ui.indexOf(st);
-        st.enabled = options.enabled;
-        st.focusable = options.enabled;
-        changed = act(ui, id, st, m, value);
-        st.value = value.*;
-        st.fraction = m.fraction(value.*);
-        if (options.enabled) {
-            // Held, it stays lit wherever the pointer is.
-            const held = ui.active == id;
-            st.feel.update(.{ .hovered = held or ui.holds().on(id, true).hovered, .held = held }, .of(t, ui.motion), ui.info.now);
-            look.ring = ui.focus == id and ui.focus_visible and ui.window_focused;
-        } else {
-            st.feel = .{};
-        }
-        look.shown = st.feel.shown(ui.info.now);
+    const st = ui.claim(id_mod.of(ui.scopeId(), options.key orelse label), .slider, label) orelse return false;
+    const id = st.id;
+    const key = id ^ paint_domain;
+    const state = ui.indexOf(st);
+    st.enabled = options.enabled and !st.shared;
+    st.focusable = st.enabled;
+    const m: model.Model = .{ .min = options.min, .max = options.max, .step = options.step, .enabled = st.enabled };
+    const changed = act(ui, id, st, m, value);
+    st.value = value.*;
+    st.fraction = m.fraction(value.*);
+    var look: Look = .{ .fraction = st.fraction, .enabled = st.enabled, .shown = .{}, .ring = false };
+    if (look.enabled) {
+        // Held, it stays lit wherever the pointer is.
+        const held = ui.active == id;
+        st.feel.update(.{ .hovered = held or ui.holds().on(id, true).hovered, .held = held }, .of(t, ui.motion), ui.info.now);
+        look.ring = ui.focus == id and ui.focus_visible and ui.window_focused;
+    } else {
+        st.feel = .{};
     }
-    look.fraction = m.fraction(value.*);
+    look.shown = st.feel.shown(ui.info.now);
 
     const style = labelStyle(ui);
     var parts: Parts = .{ .label = if (options.show_label) label else "" };

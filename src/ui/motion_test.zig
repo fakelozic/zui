@@ -3,7 +3,6 @@
 //! with the event; a frame only ever looks. Every partial frame is checked byte for byte against a
 //! whole redraw.
 
-const builtin = @import("builtin");
 const std = @import("std");
 const draw = @import("draw");
 const motion = @import("motion");
@@ -653,7 +652,7 @@ test "a target that is no number is reported, and the track keeps its place" {
     try h.init(testing.allocator, .{});
     defer h.deinit();
     var s: Bad = .{};
-    if (builtin.mode.runtimeSafety()) try testing.expectError(error.BadMotion, h.frame(Bad.view, &s));
+    try testing.expectError(error.BadMotion, h.frame(Bad.view, &s));
     s.to = 7;
     _ = try h.settle(Bad.view, &s);
     try testing.expectEqual(@as(f32, 7), s.x.value(h.now));

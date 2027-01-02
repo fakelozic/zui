@@ -1,6 +1,7 @@
 //! What an app says to a `Ui` and hears from it: how things are sized and placed, what a widget is, what a frame gives. Only data:
 //! nothing here knows `Ui`, so a widget can take its types from here.
 
+const builtin = @import("builtin");
 const draw = @import("draw");
 const text = @import("text");
 const motion_mod = @import("motion");
@@ -16,8 +17,7 @@ const Next = motion_mod.Next;
 pub const Error = error{
     OutOfMemory,
     /// Two widgets in one frame have the same id: give one a `.key`, or put a loop's rows in
-    /// `scope`s. `Ui.duplicate` names the label. Only debug and safe builds report it;
-    /// others draw the second widget without state and go on.
+    /// `scope`s. `Ui.duplicate` names the label. Only with `Options.strict`; else none of them can be used, and the frame goes on.
     DuplicateId,
     /// Containers and scopes nest deeper than `max_depth`.
     TooDeep,
@@ -26,8 +26,7 @@ pub const Error = error{
     /// `endFrame` without `beginFrame`.
     NoFrame,
     /// `animate` got a target that isn't a finite number, or a track whose spring or tolerance
-    /// can't be used. The track is left as it was. Only safe builds report it; others go on with
-    /// the old target.
+    /// can't be used. The track is left as it was. Only with `Options.strict`; else the frame goes on with the old target.
     BadMotion,
     /// A flexible region can't be laid out: a size that is not finite or out of order, a negative margin,
     /// a percentage outside 0 to 1, more than 16,384 boxes, an immediate placement or hit
@@ -102,6 +101,10 @@ pub const Options = struct {
     motion: bool = true,
     /// Draw what moves between pixels (`draw.Glide`). False keeps everything on whole pixels.
     glide: bool = true,
+    /// A mistake of the view fails the frame: two widgets with one id, or something that is to move to what isn't a number. So it is
+    /// seen while an app is written and tested. False, in every build that is handed out: the frame goes on, and `Ui.takeMistake` has it
+    /// for the log. Nobody loses their work for it.
+    strict: bool = builtin.mode == .debug or builtin.is_test,
 };
 
 /// The frame being built: its size, scale and time.

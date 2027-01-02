@@ -42,7 +42,6 @@
 //! the first error of a frame (out of memory, a duplicate id, an unclosed container) is kept and
 //! returned by `endFrame`.
 
-const builtin = @import("builtin");
 const std = @import("std");
 const draw = @import("draw");
 const text = @import("text");
@@ -69,6 +68,7 @@ const window_buttons_mod = @import("window_buttons.zig");
 const window_mod = @import("window.zig");
 const drag_mod = @import("drag.zig");
 const menu_mod = @import("menu.zig");
+const mistakes_mod = @import("mistakes.zig");
 const files_mod = @import("files.zig");
 const typing_mod = @import("typing.zig");
 const flex_mod = @import("flex.zig");
@@ -205,9 +205,12 @@ pub const Ui = struct {
     wake: ?u64 = null,
     /// The frame's first error.
     err: ?Error = null,
-    /// The label of the last duplicate id (cut to fit).
-    duplicate_buf: [64]u8 = undefined,
-    duplicate_len: usize = 0,
+    /// Widgets in this build share an id (state.zig).
+    shared: bool = false,
+    /// A mistake of the view fails the frame (`Options.strict`).
+    strict: bool,
+    /// What is to be told of such mistakes (mistakes.zig).
+    mistakes: mistakes_mod.Mistakes = .{},
     /// Each widget given its place this build, in draw order: `endFrame` finds their clips.
     marks: std.ArrayList(state_mod.Mark) = .empty,
     /// The scale of the frame on screen: what the clips of its hits are in.
@@ -226,6 +229,7 @@ pub const Ui = struct {
             .damage = .init(gpa),
             .glide = .init(gpa),
             .glides = options.glide,
+            .strict = options.strict,
         };
     }
 
@@ -301,7 +305,14 @@ pub const Ui = struct {
 
     /// The label of the widget whose id was taken twice in the last frame (`error.DuplicateId`).
     pub fn duplicate(ui: *const Ui) []const u8 {
-        return ui.duplicate_buf[0..ui.duplicate_len];
+        return ui.mistakes.label[0..ui.mistakes.label_len];
+    }
+
+    /// A mistake of the view that the app's author has to know of, in words for the log: two widgets with one id, or something that was
+    /// to move to what isn't a number. Each comes out once. `zui.run` writes them to the log; an app with a loop of its own asks
+    /// after each `endFrame`, also one that failed.
+    pub fn takeMistake(ui: *Ui) ?[]const u8 {
+        return mistakes_mod.take(ui);
     }
 
     // ── input ────────────────────────────────────────────────────────────────────────────────
@@ -527,7 +538,7 @@ pub const Ui = struct {
     }
 
     fn badMotion(ui: *Ui) void {
-        if (builtin.mode.runtimeSafety()) ui.fail(error.BadMotion);
+        mistakes_mod.badMotion(ui);
     }
 
     /// Makes `rect` something that can be dragged, known by `key` in the current scope: a press on
@@ -537,15 +548,13 @@ pub const Ui = struct {
     /// outside them. In a flexible region call this from `custom` once the box has a place.
     /// Take what happened to it with `dragged`.
     pub fn handle(ui: *Ui, key: []const u8, rect: draw.Rect) drag_mod.Handle {
-        const id = id_mod.of(ui.scopeId(), key);
-        if (ui.claim(id, .handle, key)) |st| {
-            st.rect = rect;
-            st.enabled = true;
-            st.focusable = false;
-            ui.drawn(st);
-        }
-        const r = ui.holds().on(id, true);
-        return .{ .id = id, .held = ui.active == id, .hovered = r.hovered };
+        const st = ui.claim(id_mod.of(ui.scopeId(), key), .handle, key) orelse return .{ .id = 0, .held = false, .hovered = false };
+        st.rect = rect;
+        st.enabled = !st.shared;
+        st.focusable = false;
+        ui.drawn(st);
+        const on = ui.holds().on(st.id, st.enabled);
+        return .{ .id = st.id, .held = ui.active == st.id, .hovered = on.hovered };
     }
 
     /// The next thing that happened to the drag of `h`, oldest first, or null: grabbed, moved, let
@@ -570,20 +579,7 @@ pub const Ui = struct {
     /// its visible part takes a press. In a flexible region call this from `custom` once the
     /// box has a place. Take what was typed with `typed`.
     pub fn textTarget(ui: *Ui, key: []const u8, rect: draw.Rect) typing_mod.Target {
-        const id = id_mod.of(ui.scopeId(), key);
-        if (ui.claim(id, .text, key)) |st| {
-            st.rect = rect;
-            st.enabled = true;
-            st.focusable = true;
-            ui.drawn(st);
-        }
-        const focused_now = ui.focus == id;
-        return .{
-            .id = id,
-            .focused = focused_now,
-            .ring = focused_now and ui.focus_visible and ui.window_focused,
-            .hovered = ui.holds().on(id, true).hovered,
-        };
+        return areas_mod.target(ui, .text, key, rect);
     }
 
     /// The next thing typed into `t`, oldest first, or null: text to insert, or an editing key.
@@ -992,8 +988,10 @@ pub const Ui = struct {
         words_mod.line(ui, style, face, color, words);
     }
 
-    /// The state of the stateful widget `id` for this frame, made if new. Null when it can't be
-    /// had (out of memory, or a duplicate id): the widget is then drawn without state.
+    /// The state of the stateful widget `id` for this frame, made if new. Null without memory for it, and then the frame fails.
+    ///
+    /// Go on with the state's `id`: when another widget of this build has the same one, it isn't `id`. Then `shared` is true, no event
+    /// comes, and the widget should look as if it can't be used.
     pub fn claim(ui: *Ui, id: Id, role: Role, visible_label: []const u8) ?*WidgetState {
         return state_mod.claim(ui, id, role, visible_label);
     }

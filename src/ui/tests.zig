@@ -594,7 +594,7 @@ const Crowd = struct {
         s.fresh = 0;
         for (s.ids[0..s.len]) |id| {
             const st = ui.claim(id, .button, "x") orelse return;
-            std.debug.assert(st.id == id);
+            std.debug.assert(st.id == id or st.shared);
             s.fresh += @intFromBool(st.fresh);
             // What it is remembered by, to see that each finds its own.
             if (st.fresh) st.rect = .{ .x = @floatFromInt(id % 1000), .y = 0, .w = 1, .h = 1 };

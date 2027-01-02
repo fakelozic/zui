@@ -51,6 +51,8 @@ pub const Options = struct {
     format: draw.Format = .xrgb8888,
     /// Check every frame against a whole redraw (`expectFullRedraw`).
     check_every_frame: bool = true,
+    /// A mistake of the view fails the frame, in every build. False: as in an app that is handed out.
+    strict: bool = true,
 };
 
 /// What went wrong in a harness call.
@@ -124,7 +126,7 @@ pub const Harness = struct {
         };
         const fonts = options.fonts orelse &h.fonts;
         h.renderer = .{ .fonts = fonts, .cache = &h.cache };
-        h.ui = .init(gpa, .{ .fonts = fonts, .theme = &h.theme, .motion = options.motion, .glide = options.glide });
+        h.ui = .init(gpa, .{ .fonts = fonts, .theme = &h.theme, .motion = options.motion, .glide = options.glide, .strict = options.strict });
     }
 
     /// Frees everything.

@@ -963,6 +963,7 @@ pub fn menuArea(ui: *Ui, key: []const u8, rect: draw.Rect) ?[2]f32 {
     defer ui.menus.last = last;
     const id = menuId(ui, key);
     const st = ui.claim(id, .menu_area, key) orelse return null;
+    if (st.shared) return null;
     st.rect = rect;
     ui.drawn(st);
     const s = ui.menus.second orelse return null;
@@ -981,6 +982,8 @@ pub fn menuId(ui: *const Ui, key: []const u8) Id {
 pub fn takePicked(ui: *Ui, id: Id) ?u32 {
     const p = ui.menus.picked orelse return null;
     if (p.of != id or ui.took != .none or ui.click_len > 0) return null;
+    // Two menus have this name now: `endFrame` throws it away.
+    if (state_mod.isShared(ui, id)) return null;
     ui.menus.picked = null;
     hands_mod.caused(ui, .click, p.at);
     return p.id;

@@ -129,8 +129,8 @@ fn highlight(ui: *zui.Ui, row: draw.Rect, inside: draw.Rect, width: f32, x: f32)
 /// Use the button's input and fades. Only the icon and type change on hover so there is
 /// never a second selection behind the pointer.
 fn presetButton(ui: *zui.Ui, p: Preset, slot: draw.Rect, selected: bool) bool {
-    const id = zui.ui.id.of(ui.scopeId(), p.label);
-    const st = ui.claim(id, .button, p.label) orelse return false;
+    const st = ui.claim(zui.ui.id.of(ui.scopeId(), p.label), .button, p.label) orelse return false;
+    const id = st.id;
     st.rect = slot;
     st.focusable = true;
     st.feel.update(ui.holds().on(id, true), .of(ui.theme, ui.motion), ui.time());

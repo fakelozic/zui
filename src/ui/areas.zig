@@ -7,6 +7,7 @@ const draw = @import("draw");
 const Ui = @import("ui.zig").Ui;
 const id_mod = @import("id.zig");
 const typing = @import("typing.zig");
+const types = @import("types.zig");
 const feel_mod = @import("feel.zig");
 
 /// How an area that is pressed is made.
@@ -33,14 +34,14 @@ pub const Pressed = struct {
 
 /// What `Ui.pressArea` does.
 pub fn pressArea(ui: *Ui, key: []const u8, rect: draw.Rect, options: PressOptions) Pressed {
-    const id = id_mod.of(ui.scopeId(), key);
-    const st = ui.claim(id, .button, key) orelse return .{};
+    const st = ui.claim(id_mod.of(ui.scopeId(), key), .button, key) orelse return .{};
+    const id = st.id;
     st.rect = rect;
-    st.enabled = options.enabled;
-    st.focusable = options.enabled and options.focusable;
+    st.enabled = options.enabled and !st.shared;
+    st.focusable = st.enabled and options.focusable;
     ui.drawn(st);
     const took = ui.clicked(id);
-    if (!options.enabled) {
+    if (!st.enabled) {
         st.feel = .{};
         return .{};
     }
@@ -57,18 +58,21 @@ pub fn pressArea(ui: *Ui, key: []const u8, rect: draw.Rect, options: PressOption
 
 /// What `Ui.keyArea` does.
 pub fn keyArea(ui: *Ui, key: []const u8, rect: draw.Rect) typing.Target {
-    const id = id_mod.of(ui.scopeId(), key);
-    if (ui.claim(id, .keys, key)) |st| {
-        st.rect = rect;
-        st.enabled = true;
-        st.focusable = true;
-        ui.drawn(st);
-    }
-    const on = ui.focus == id;
+    return target(ui, .keys, key, rect);
+}
+
+/// Something that takes the keyboard, and that the app draws.
+pub fn target(ui: *Ui, role: types.Role, key: []const u8, rect: draw.Rect) typing.Target {
+    const st = ui.claim(id_mod.of(ui.scopeId(), key), role, key) orelse return .{ .id = 0, .focused = false, .ring = false, .hovered = false };
+    st.rect = rect;
+    st.enabled = !st.shared;
+    st.focusable = st.enabled;
+    ui.drawn(st);
+    const on = st.enabled and ui.focus == st.id;
     return .{
-        .id = id,
+        .id = st.id,
         .focused = on,
         .ring = on and ui.focus_visible and ui.window_focused,
-        .hovered = ui.holds().on(id, true).hovered,
+        .hovered = ui.holds().on(st.id, st.enabled).hovered,
     };
 }

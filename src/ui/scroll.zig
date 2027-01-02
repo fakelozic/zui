@@ -243,10 +243,10 @@ pub fn area(ui: *Ui, key: []const u8, rect: draw.Rect, axes: Axes) void {
     const widget = ui.claim(id, .scroll, key);
     if (widget) |st| {
         st.rect = rect;
-        st.enabled = axes.enabled;
+        st.enabled = axes.enabled and !st.shared;
         st.focusable = false;
         ui.drawn(st);
-        while (ui.nextTurn(id)) |turn| {
+        while (ui.nextTurn(st.id)) |turn| {
             const at = turn.at orelse ui.info.now;
             const w = turn.what orelse {
                 for ([_]?*Scroll{ axes.across, axes.down }) |one| if (one) |s| if (s.track.segment == .decay) s.stop(at);

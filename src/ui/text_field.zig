@@ -102,6 +102,7 @@ pub const TextField = struct {
 
 /// What it is painted from, once it has its place.
 const Plan = struct {
+    id: Id = 0,
     state: ?u32 = null,
     enabled: bool = true,
     style: text.Style = .{},
@@ -201,7 +202,7 @@ pub fn textField(ui: *Ui, name: []const u8, f: *TextField, options: Options) Sai
 /// What `Ui.textFieldAt` does.
 pub fn textFieldAt(ui: *Ui, name: []const u8, rect: draw.Rect, f: *TextField, options: Options) Said {
     const said = act(ui, name, f, &options);
-    paint(f, ui, .{ .rect = rect, .key = id_mod.of(ui.scopeId(), options.key orelse name) ^ words_domain << 1 });
+    paint(f, ui, .{ .rect = rect, .key = f.plan.id ^ words_domain << 1 });
     return said;
 }
 
@@ -209,9 +210,13 @@ pub fn textFieldAt(ui: *Ui, name: []const u8, rect: draw.Rect, f: *TextField, op
 ///
 /// Places are mapped as the frame on screen shows them: that is what the pointer was aimed at.
 fn act(ui: *Ui, name: []const u8, f: *TextField, options: *const Options) Said {
-    const id = id_mod.of(ui.scopeId(), options.key orelse name);
+    const st = ui.claim(id_mod.of(ui.scopeId(), options.key orelse name), .text, name) orelse return .{};
+    const id = st.id;
+    const enabled = options.enabled and !st.shared;
     f.plan = .{
-        .enabled = options.enabled,
+        .id = id,
+        .state = ui.indexOf(st),
+        .enabled = enabled,
         .style = options.style orelse .{ .face = ui.faces.body, .size = ui.theme.body.size },
         .pad = options.pad orelse ui.theme.field_pad,
         .look = options.look orelse .of(ui.theme),
@@ -222,17 +227,15 @@ fn act(ui: *Ui, name: []const u8, f: *TextField, options: *const Options) Said {
         ui.fail(error.OutOfMemory);
         return .{};
     };
-    const st = ui.claim(id, .text, name) orelse return .{};
-    f.plan.state = ui.indexOf(st);
-    st.enabled = options.enabled;
-    st.focusable = options.enabled;
-    st.drags = options.enabled;
+    st.enabled = enabled;
+    st.focusable = enabled;
+    st.drags = enabled;
     if (st.fresh) {
         f.on = false;
         f.shown = false;
         f.press = .{};
     }
-    if (!options.enabled) {
+    if (!enabled) {
         f.on = false;
         f.shown = false;
         f.press = .{};

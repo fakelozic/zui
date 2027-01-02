@@ -5,7 +5,6 @@
 //! interrupted or cut short, damage, idle, memory and pictures. Every frame is also checked byte
 //! for byte against a whole redraw (`Harness.check_every_frame`).
 
-const builtin = @import("builtin");
 const std = @import("std");
 const draw = @import("draw");
 const text = @import("text");
@@ -673,7 +672,6 @@ test "segmented: two choices with one label and no key are a duplicate id" {
     try h.init(testing.allocator, .{ .size = .{ 300, 60 }, .motion = false });
     defer h.deinit();
     var s: Twice = .{};
-    if (!builtin.mode.runtimeSafety()) return error.SkipZigTest;
     try testing.expectError(error.DuplicateId, h.frame(Twice.view, &s));
     try testing.expectEqualStrings("Auto", h.ui.duplicate());
 }

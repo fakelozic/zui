@@ -84,52 +84,48 @@ const arrow_pad = 0.75;
 const arrow_quiet = 0.25;
 
 /// What `Ui.button` does.
-pub fn button(ui: *Ui, name: []const u8, options: Options) bool {
+pub fn button(ui: *Ui, name: []const u8, given: Options) bool {
     const t = ui.theme;
-    const id = id_mod.of(ui.scopeId(), options.key orelse name);
     const style: text.Style = .{ .face = ui.faces.button, .size = t.button.size };
-    const label = options.shows orelse name;
+    const label = given.shows orelse name;
     const label_w = text.measure(ui.fonts, style, label);
-    const wide = symbolRoom(ui, options.symbol, label);
-    const alone = options.symbol != null and label.len == 0 and !options.arrow;
-    const natural = if (alone) @max(t.control_height, wide) else widthFor(t, (options.room orelse label_w) + wide, options.arrow);
+    const wide = symbolRoom(ui, given.symbol, label);
+    const alone = given.symbol != null and label.len == 0 and !given.arrow;
+    const natural = if (alone) @max(t.control_height, wide) else widthFor(t, (given.room orelse label_w) + wide, given.arrow);
     // In a flexible region it has no place yet: it takes its click now and is drawn where the
     // region puts it.
     const flexible = ui.flexible();
-    const w = if (flexible) 0 else @min(if (options.width.rule == .fit) natural else types.immediateSize(options.width, natural, ui.available()), ui.available());
-    // Drawn without state (a duplicate id), it is known by its place, as text is.
-    const place_key = ui.placeKey();
+    const w = if (flexible) 0 else @min(if (given.width.rule == .fit) natural else types.immediateSize(given.width, natural, ui.available()), ui.available());
     const rect: draw.Rect = if (flexible) .{} else ui.place(w, t.control_height);
     const now = ui.info.now;
 
-    var shown: feel_mod.Shown = .{};
+    const st = ui.claim(id_mod.of(ui.scopeId(), given.key orelse name), given.role, name) orelse return false;
+    const id = st.id;
+    var options = given;
+    options.enabled = given.enabled and !st.shared;
+    const key = id ^ paint_domain;
+    const state = ui.indexOf(st);
+    if (!flexible) {
+        st.rect = rect;
+        ui.drawn(st);
+    }
+    st.enabled = options.enabled;
+    st.focusable = options.enabled;
+    st.value = options.value;
     var clicked = false;
     var ring = false;
-    var key = place_key;
-    var state: ?u32 = null;
-    if (ui.claim(id, options.role, name)) |st| {
-        key = id ^ paint_domain;
-        state = ui.indexOf(st);
-        if (!flexible) {
-            st.rect = rect;
-            ui.drawn(st);
-        }
-        st.enabled = options.enabled;
-        st.focusable = options.enabled;
-        st.value = options.value;
-        const took = ui.clicked(id);
-        if (options.enabled) {
-            clicked = took;
-            var on = ui.holds().on(id, true);
-            on.held = on.held or options.held;
-            st.at_press = options.at_press;
-            st.feel.update(on, .of(t, ui.motion), now);
-            ring = ui.focus == id and ui.focus_visible and ui.window_focused;
-        } else {
-            st.feel = .{};
-        }
-        shown = st.feel.shown(now);
+    const took = ui.clicked(id);
+    if (options.enabled) {
+        clicked = took;
+        var on = ui.holds().on(id, true);
+        on.held = on.held or options.held;
+        st.at_press = options.at_press;
+        st.feel.update(on, .of(t, ui.motion), now);
+        ring = ui.focus == id and ui.focus_visible and ui.window_focused;
+    } else {
+        st.feel = .{};
     }
+    const shown = st.feel.shown(now);
 
     if (flexible) {
         const span = ui.region.copy(ui.gpa, label) orelse {
