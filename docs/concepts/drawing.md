@@ -407,6 +407,13 @@ Small redraws reuse shadow masks that are already available. A small clip alone 
 the renderer to build a mask. A first opaque, square-cornered box with no border or shadow
 can replace the clear when it covers the dirty rectangle.
 
+**What a later box hides isn't painted.** In a large repaint, a side bar and a page lie on the window's
+ground, and the ground was filled under both, to be filled over again. Now the clear, and the boxes and straight
+gradients under something solid, are painted only around it. What hides has to be a box with a solid
+fill, and only its middle counts, between its border and its corners. It looks for that in repaints from 65,536
+pixels on, keeps the 24 largest, and leaves out no hole smaller than 16,384 pixels or a 64th of what is
+painted: cutting around small ones costs more than painting under them. The pixels are the same with and without.
+
 For dirty areas of at least 4,194,304 pixels, replay can finish a strip at a time so the
 background stays in the CPU cache while painting over it. Each strip keeps the same command
 order and clip stack. This is limited to short lists of boxes, gradients and clips with warm

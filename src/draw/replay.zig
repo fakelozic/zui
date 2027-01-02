@@ -87,20 +87,8 @@ const strip_area = 128 * 1024;
 pub fn covers(cmd: *const list_mod.Command, area: DeviceRect, scale: geom.Scale) bool {
     switch (cmd.*) {
         .box => |*b| {
-            if (b.style.fill.a != 1) return false;
-            const outer = b.rect.snap(scale);
-            if (!outer.holds(area)) return false;
-            const width = scale.line(b.style.border.width);
-            const radius = scale.px(b.style.radius);
-            // Most often the window's own ground.
-            if (width == 0 and radius == 0 and !b.moving) return true;
-            if (!(width < 1 << 20 and radius < 1 << 20)) return false;
-            // One that moves lies up to a pixel further in than its whole pixels.
-            const inner = outer.grow(-(@as(i32, @trunc(@ceil(@max(width, 0)))) + @as(i32, if (b.moving) 2 else 0)));
-            if (!inner.holds(area)) return false;
-            // The corners are squares as large as the radius: `area` keeps clear of them by its rows or by its columns.
-            const corner = @as(i32, @trunc(@ceil(@max(radius, 0)))) + 1;
-            return (area.y0 >= inner.y0 +| corner and area.y1 <= inner.y1 -| corner) or (area.x0 >= inner.x0 +| corner and area.x1 <= inner.x1 -| corner);
+            const solid = Solid.of(b, scale) orelse return false;
+            return solid.rows().holds(area) or solid.columns().holds(area);
         },
         .gradient => |g| {
             if (g.radius != 0 or g.stop_count == 0 or !std.math.isFinite(g.angle * std.math.pi)) return false;
@@ -114,6 +102,111 @@ pub fn covers(cmd: *const list_mod.Command, area: DeviceRect, scale: geom.Scale)
         else => return false,
     }
 }
+
+/// What of a box lets nothing through: all between its borders but for the corners, which are squares as large as the radius.
+const Solid = struct {
+    inner: DeviceRect,
+    corner: i32,
+
+    fn of(b: *const list_mod.Box, scale: geom.Scale) ?Solid {
+        if (b.style.fill.a != 1) return null;
+        const outer = b.rect.snap(scale);
+        const width = scale.line(b.style.border.width);
+        const radius = scale.px(b.style.radius);
+        // Most often the window's own ground.
+        if (width == 0 and radius == 0 and !b.moving) return .{ .inner = outer, .corner = 0 };
+        if (!(width < 1 << 20 and radius < 1 << 20)) return null;
+        // One that moves lies up to a pixel further in than its whole pixels.
+        const in = @as(i32, @trunc(@ceil(@max(width, 0)))) + @as(i32, if (b.moving) 2 else 0);
+        return .{ .inner = outer.grow(-in), .corner = @as(i32, @trunc(@ceil(@max(radius, 0)))) + 1 };
+    }
+
+    /// The rows between the corners.
+    fn rows(s: Solid) DeviceRect {
+        return .{ .x0 = s.inner.x0, .y0 = s.inner.y0 +| s.corner, .x1 = s.inner.x1, .y1 = s.inner.y1 -| s.corner };
+    }
+
+    fn columns(s: Solid) DeviceRect {
+        return .{ .x0 = s.inner.x0 +| s.corner, .y0 = s.inner.y0, .x1 = s.inner.x1 -| s.corner, .y1 = s.inner.y1 };
+    }
+};
+
+/// What later boxes hide of an area: what lies under them needn't be painted. A page of cards was filled twice before, and filling
+/// memory is most of the work in a large window.
+const Hides = struct {
+    /// The largest ones, in no order.
+    spots: [most]Spot = undefined,
+    len: usize = 0,
+
+    const Spot = struct { at: DeviceRect, by: usize };
+    const most = 24;
+    /// Smaller areas are painted before this is worked out.
+    const worth = 64 * 1024;
+    /// A box with round corners or a border takes longer for each row of each piece. So it is only cut up in a picture of so many
+    /// pixels: those of a smaller one stay near the processor, where they are filled fast.
+    const worth_round = 1536 * 1024;
+    /// A hole that is smaller, or less than this part of what is painted, costs more to paint around than to paint.
+    const hole = 16 * 1024;
+    const part = 64;
+
+    fn least(area: DeviceRect) u64 {
+        return @max(hole, area.area() / part);
+    }
+
+    fn find(h: *Hides, l: *const List, from: usize, area: DeviceRect, scale: geom.Scale, whole: DeviceRect, lands: ?[]const DeviceRect) void {
+        var clips: list_mod.ClipStack = .init(whole);
+        const enough = least(area);
+        const roughly: f32 = @floatFromInt(enough);
+        const per_point = scale.factor() * scale.factor();
+        for (l.commands.items, 0..) |*cmd, i| switch (cmd.*) {
+            .clip_push, .clip_pop => if (lands == null) clips.apply(cmd, scale),
+            .box => |*b| if (i > from) {
+                // Most boxes of a page are small, and not looked at further. Snapping makes none of these larger by more than this.
+                if (!(b.rect.w * b.rect.h * per_point * 1.1 >= roughly)) continue;
+                const solid = Solid.of(b, scale) orelse continue;
+                const at = solid.rows().meet(if (lands) |all| all[i] else clips.top).meet(area);
+                if (at.isEmpty() or at.area() < enough) continue;
+                h.keep(.{ .at = at, .by = i });
+            },
+            else => {},
+        };
+    }
+
+    fn keep(h: *Hides, s: Spot) void {
+        if (h.len < most) {
+            h.spots[h.len] = s;
+            h.len += 1;
+            return;
+        }
+        var smallest: usize = 0;
+        for (h.spots[1..], 1..) |*o, i| if (o.at.area() < h.spots[smallest].at.area()) {
+            smallest = i;
+        };
+        if (h.spots[smallest].at.area() < s.at.area()) h.spots[smallest] = s;
+    }
+
+    /// Calls `to.part` with each piece of `area` that nothing after command `i` hides.
+    fn around(h: *const Hides, i: usize, area: DeviceRect, to: anytype) void {
+        aroundFrom(h.spots[0..h.len], i, area, least(area), to);
+    }
+
+    fn aroundFrom(spots: []const Spot, i: usize, area: DeviceRect, enough: u64, to: anytype) void {
+        for (spots, 1..) |*s, next| {
+            if (s.by <= i) continue;
+            const in = s.at.meet(area);
+            if (in.isEmpty() or in.area() < enough) continue;
+            const others = spots[next..];
+            for ([_]DeviceRect{
+                .{ .x0 = area.x0, .y0 = area.y0, .x1 = area.x1, .y1 = in.y0 },
+                .{ .x0 = area.x0, .y0 = in.y0, .x1 = in.x0, .y1 = in.y1 },
+                .{ .x0 = in.x1, .y0 = in.y0, .x1 = area.x1, .y1 = in.y1 },
+                .{ .x0 = area.x0, .y0 = in.y1, .x1 = area.x1, .y1 = area.y1 },
+            }) |piece| if (!piece.isEmpty()) aroundFrom(others, i, piece, enough, to);
+            return;
+        }
+        to.part(area);
+    }
+};
 
 /// Redraws `dirty` (device rectangles) from `l`. The canvas's own clip still applies and is left as
 /// it was.
@@ -289,15 +382,37 @@ fn lastCoverAt(l: *const List, area: DeviceRect, scale: geom.Scale, lands: []con
     return null;
 }
 
+const Clears = struct {
+    c: *Canvas,
+    ground: Color,
+    fn part(to: Clears, area: DeviceRect) void {
+        to.c.clear(area, to.ground);
+    }
+};
+
+const Draws = struct {
+    c: *Canvas,
+    l: *const List,
+    cmd: *const list_mod.Command,
+    opts: *const Options,
+    fn part(to: Draws, area: DeviceRect) void {
+        to.c.clip = area;
+        draw(to.c, to.l, to.cmd, to.opts.*);
+    }
+};
+
 /// `lands` is `placesOf` the list, when it is known.
 fn paintArea(c: *Canvas, l: *const List, area: DeviceRect, opts: Options, lands: ?[]const DeviceRect) void {
     c.clip = area;
     // For a strip, the area it is part of.
     const split_whole = if (c.split) |split| split.clip else area;
     const cover = if (lands) |all| lastCoverAt(l, area, c.scale, all) else lastCover(l, area, c.scale, c.whole());
+    var hides: Hides = .{};
+    if (area.area() >= Hides.worth) hides.find(l, cover orelse 0, area, c.scale, c.whole(), lands);
     if (cover == null) {
         const clear_timer = meter.start();
-        c.clear(area, opts.background);
+        // The ground lies under the first command too.
+        hides.around(0, area, Clears{ .c = c, .ground = opts.background });
         meter.painted();
         meter.finish(.clear, clear_timer);
     }
@@ -320,7 +435,17 @@ fn paintArea(c: *Canvas, l: *const List, area: DeviceRect, opts: Options, lands:
             split.clip = seen.meet(split_whole);
         }
         const command_timer = meter.start();
-        draw(c, l, cmd, opts);
+        const worth: u64 = if (hides.len == 0) std.math.maxInt(u64) else switch (cmd.*) {
+            .box => |*b| blk: {
+                const round = b.style.radius != 0 or b.style.border.width != 0;
+                break :blk if (b.shadow != null or (round and c.whole().area() < Hides.worth_round)) std.math.maxInt(u64) else Hides.worth;
+            },
+            .gradient => Hides.worth,
+            else => std.math.maxInt(u64),
+        };
+        if (reach.area() >= worth) {
+            hides.around(i, reach, Draws{ .c = c, .l = l, .cmd = cmd, .opts = &opts });
+        } else draw(c, l, cmd, opts);
         meter.painted();
         meter.command(std.meta.activeTag(cmd.*), command_timer);
     }
@@ -609,4 +734,58 @@ test "dithered light replays the same in dirty pieces as whole, and a new t is n
     g2.dither.effect.glow.light.t = 0.2;
     try t.expect(list_mod.hashCommand(&list, &list.commands.items[2], 0) != list_mod.hashCommand(&list, &g2, 0));
     try t.expect(!list_mod.paintBounds(&list.commands.items[2], scale).isEmpty());
+}
+
+test "leaving out what later boxes hide changes no pixel, whatever lies on what" {
+    const t = std.testing;
+    const w = 900;
+    const h = 600;
+    const a = try t.allocator.alloc(u32, w * h);
+    defer t.allocator.free(a);
+    const b = try t.allocator.alloc(u32, w * h);
+    defer t.allocator.free(b);
+    var l: List = .init(t.allocator);
+    defer l.deinit();
+    var found: usize = 0;
+    for (0..60) |seed| {
+        var prng: std.Random.DefaultPrng = .init(seed);
+        const rng = prng.random();
+        l.reset();
+        const format: canvas_mod.Format = if (seed % 2 == 0) .argb8888 else .xrgb8888;
+        if (seed % 3 > 0) try l.box(.{ .w = w, .h = h }, .{ .fill = .hexAlpha(0x203040, if (seed % 3 == 1) 1 else 0.5) }, null);
+        for (0..1 + rng.uintLessThan(usize, 40)) |i| {
+            const r: geom.Rect = .{ .x = rng.float(f32) * 700 - 60, .y = rng.float(f32) * 500 - 60, .w = 20 + rng.float(f32) * 420, .h = 20 + rng.float(f32) * 300 };
+            const fill: Color = .{ .r = rng.float(f32), .g = rng.float(f32), .b = rng.float(f32), .a = if (rng.uintLessThan(u8, 3) > 0) 1 else rng.float(f32) };
+            if (i % 5 == 1) try l.pushClip(r);
+            if (i % 7 == 2) {
+                var g: canvas_mod.Gradient = .{ .rect = r, .angle = 50, .stop_count = 2, .radius = if (i % 2 == 0) 12 else 0 };
+                g.stops[0] = .{ .at = 0, .color = fill };
+                g.stops[1] = .{ .at = 1, .color = .white };
+                try l.gradient(g);
+            } else try l.box(r, .{ .fill = fill, .radius = rng.float(f32) * 40, .exponent = 2 + rng.float(f32) * 4, .border = .{ .width = @floatFromInt(rng.uintLessThan(u8, 4)), .color = .hexAlpha(0xffffff, 0.4) } }, if (i % 4 == 0) .{ .dy = 4, .blur = 12, .color = .hexAlpha(0, 0.4) } else null);
+            if (rng.boolean()) switch (l.commands.items[l.commands.items.len - 1]) {
+                .box => |*x| x.moving = true,
+                else => {},
+            };
+            if (i % 5 == 3 and i > 1) try l.popClip();
+        }
+        @memset(a, 0x80123456);
+        @memset(b, 0x80123456);
+        var ca: Canvas = .init(a, w, h, format, .{ .per120 = 150 });
+        var cb: Canvas = .init(b, w, h, format, .{ .per120 = 150 });
+        const opts: Options = .{ .background = .hexAlpha(0x0c2238, 0.6) };
+        replayAll(&ca, &l, opts);
+        // Areas too small to look for anything hidden.
+        var y: i32 = 0;
+        while (y < h) : (y += 100) {
+            var x: i32 = 0;
+            while (x < w) : (x += 100) replay(&cb, &l, &.{.sized(x, y, 100, 100)}, opts);
+        }
+        try t.expectEqualSlices(u32, b, a);
+        var hides: Hides = .{};
+        hides.find(&l, 0, ca.whole(), ca.scale, ca.whole(), null);
+        found += hides.len;
+    }
+    // Or the test would say nothing.
+    try t.expect(found > 200);
 }
