@@ -251,10 +251,17 @@ pub const Renderer = struct {
 /// Draws a glyph `part` / 256 of a pixel lower than `y`: each row takes that much from the row
 /// above it. A few rows at a time, so it needs no memory of its own.
 fn drawBetween(canvas: *draw.Canvas, x: i32, y: i32, g: *const cache_mod.Glyph, part: u8, ink: *const draw.canvas.Ink) void {
+    @setRuntimeSafety(false); // or `buf` is filled for every letter
+    var buf: [4096]u8 = undefined;
+    drawBetweenIn(&buf, canvas, x, y, g, part, ink);
+}
+
+/// A row above or below a glyph.
+const none: [2048]u8 = @splat(0);
+
+fn drawBetweenIn(buf: *[4096]u8, canvas: *draw.Canvas, x: i32, y: i32, g: *const cache_mod.Glyph, part: u8, ink: *const draw.canvas.Ink) void {
     const V = @Vector(16, u16);
     const w: usize = g.w;
-    const none: [2048]u8 = @splat(0);
-    var buf: [4096]u8 = undefined;
     // Wider than any letter on a screen.
     if (w > none.len) return canvas.letter(x, y, g.w, g.h, g.coverage, g.w, ink);
     const up: u16 = part;

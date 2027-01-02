@@ -88,6 +88,7 @@ pub const Pen = struct {
 
     /// A pen at the start of `words`.
     pub fn init(fonts: *const Fonts, style: Style, words: []const u8) Pen {
+        @setRuntimeSafety(false); // or what it has room for is filled for every text
         const face = fonts.get(style.face);
         return .{ .face = face, .style = style, .per_unit = face.perUnit(style.size), .chars = .{ .bytes = words }, .emoji = fonts.emoji, .others = fonts.others };
     }

@@ -147,6 +147,32 @@ test "scroll: both ends stop it at once, also while it rolls or the content gets
     try testing.expectEqual(@as(f32, 0), s.offset);
 }
 
+test "scroll: a list that gets shorter on the way goes on to where it was going, if that is still there" {
+    for ([_]f64{ 900, 300 }, [_]f32{ 400, 300 }) |most, want| {
+        var s: Scroll = .{ .most = 1000 };
+        s.jump(1000);
+        s.to(400, 0);
+        _ = s.frame(8 * ms, .one);
+        s.limit(@floatCast(most));
+        const next = s.frame(12 * ms, .one);
+        try testing.expectEqual(most, s.exact);
+        try testing.expectEqual(want == 400, next != .rest);
+        _ = try rest(&s, 12 * ms, 60);
+        try testing.expectEqual(want, s.offset);
+    }
+    // What rolls up from the end rolls on.
+    var s: Scroll = .{ .most = 1000 };
+    s.jump(1000);
+    const up = fingers(&s, 0, -4, 10);
+    s.lift(up);
+    const going = s.track.target;
+    s.limit(900);
+    try testing.expect(s.frame(up + 8 * ms, .one) != .rest);
+    try testing.expectApproxEqAbs(going, s.track.target, 1e-6);
+    _ = try rest(&s, up + 8 * ms, 60);
+    try testing.expectApproxEqAbs(going, s.exact, 0.5);
+}
+
 test "scroll: the wheel stops a roll and goes on from there" {
     var s: Scroll = .{ .most = 100_000, .notch = 50 };
     const up = fingers(&s, 0, 20, 10);

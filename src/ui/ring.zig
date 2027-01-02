@@ -17,16 +17,20 @@ pub fn paint(ui: *Ui, rect: draw.Rect, radius: f32, exponent: f32) error{OutOfMe
     const whole = rect.inset(-out);
     const round = draw.corner.around(radius, out, exponent);
     const wanted = whole.snap(ui.info.scale);
-    if (!std.meta.eql(wanted.meet(ui.clipNow()), wanted)) return within(ui, whole, round, exponent, t.focus_gap, t.background);
+    const seen = wanted.meet(ui.clipNow());
+    if (!std.meta.eql(seen, wanted)) return withinSeen(ui, whole, seen, round, exponent, t.focus_gap, t.background);
     try ui.list.box(whole, .{ .radius = round, .exponent = exponent, .border = .{ .width = t.focus_width, .color = t.focus } }, null);
 }
 
 /// Draws a ring along the inside of `whole`, or of what the window and the clips let show of it, and a line of
 /// `between` along its own inside, `gap` wide (a pixel at least): what the ring is told from.
 pub fn within(ui: *Ui, whole: draw.Rect, radius: f32, exponent: f32, gap: f32, between: draw.Color) error{OutOfMemory}!void {
+    try withinSeen(ui, whole, whole.snap(ui.info.scale).meet(ui.clipNow()), radius, exponent, gap, between);
+}
+
+fn withinSeen(ui: *Ui, whole: draw.Rect, seen: draw.DeviceRect, radius: f32, exponent: f32, gap: f32, between: draw.Color) error{OutOfMemory}!void {
     const t = ui.theme;
     const scale = ui.info.scale;
-    const seen = whole.snap(scale).meet(ui.clipNow());
     if (seen.isEmpty()) return;
     // On whole pixels, so that the two lines touch at every scale.
     const at: draw.Rect = .fromCorners(scale.fromDevice(seen.x0), scale.fromDevice(seen.y0), scale.fromDevice(seen.x1), scale.fromDevice(seen.y1));

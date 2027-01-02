@@ -422,7 +422,7 @@ pub fn Runner(comptime State: type) type {
             if (r.clipboard) |*c| try c.handle(m);
             try r.popups.handle(m);
             if (try r.seat.handle(m)) |ev| r.feed(ev);
-            r.feedText(os.sys.monoNs());
+            r.feedText(null);
         }
 
         /// Takes an event of the seat: for an open menu, else for the window.
@@ -436,10 +436,11 @@ pub fn Runner(comptime State: type) type {
             for (events) |e| _ = r.ui.inputAt(e, at);
         }
 
-        /// What the seat committed as typed, for the window (taken even when it isn't, so it
+        /// What the seat committed as typed, for the window, at `woke` or now (taken even when it isn't, so it
         /// can't wait for another surface's next key).
-        fn feedText(r: *Self, now: u64) void {
+        fn feedText(r: *Self, woke: ?u64) void {
             const c = r.seat.takeCommit() orelse return;
+            const now = woke orelse os.sys.monoNs();
             if (r.popups.typed(c.text(), now)) return;
             if (c.surface != r.window.surface.id) return;
             _ = r.ui.inputText(c.text(), stampMs(c.time, now));
@@ -535,6 +536,7 @@ pub fn Runner(comptime State: type) type {
         /// Gives back what painting on the processor keeps between pictures.
         fn letGo(r: *Self) void {
             r.smaller.clear();
+            r.cache.rest();
             draw.rest();
             os.crew.releaseStack();
         }

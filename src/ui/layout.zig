@@ -659,8 +659,8 @@ pub const Layout = struct {
             k += 1;
         }
         if (k == 0) return;
-        std.mem.sort(f32, starts[0..k], {}, std.sort.asc(f32));
-        std.mem.sort(f32, caps[0..k], {}, std.sort.asc(f32));
+        std.sort.pdq(f32, starts[0..k], {}, std.sort.asc(f32));
+        std.sort.pdq(f32, caps[0..k], {}, std.sort.asc(f32));
         // The children moving at `level` number (starts <= level) - (caps <= level), because each
         // start is below its cap.
         var level = starts[0];

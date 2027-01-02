@@ -53,18 +53,27 @@ pub const Buffers = struct {
 
     /// Allocates all three from `gpa`, once. Free them with `free` and the same allocator.
     pub fn alloc(gpa: std.mem.Allocator, sizes: Sizes) error{OutOfMemory}!Buffers {
-        const in = try gpa.alloc(u8, sizes.in);
-        errdefer gpa.free(in);
-        const out = try gpa.alloc(u8, sizes.out);
-        errdefer gpa.free(out);
-        return .{ .in = in, .out = out, .scratch = try gpa.alloc(u8, sizes.scratch) };
+        const in = try untouched(gpa, sizes.in);
+        errdefer give(gpa, in);
+        const out = try untouched(gpa, sizes.out);
+        errdefer give(gpa, out);
+        return .{ .in = in, .out = out, .scratch = try untouched(gpa, sizes.scratch) };
+    }
+
+    /// A safe build fills what `gpa.alloc` gives, and then all of it is in memory. Most of a buffer is never used: the tray's
+    /// has room for a message of 17 MB.
+    fn untouched(gpa: std.mem.Allocator, size: usize) error{OutOfMemory}![]u8 {
+        if (size == 0) return &.{};
+        return (gpa.rawAlloc(size, .of(u8), @returnAddress()) orelse return error.OutOfMemory)[0..size];
+    }
+
+    fn give(gpa: std.mem.Allocator, buffer: []u8) void {
+        if (buffer.len > 0) gpa.rawFree(buffer, .of(u8), @returnAddress());
     }
 
     /// Frees what `alloc` allocated.
     pub fn free(b: Buffers, gpa: std.mem.Allocator) void {
-        gpa.free(b.in);
-        gpa.free(b.out);
-        gpa.free(b.scratch);
+        for ([_][]u8{ b.in, b.out, b.scratch }) |one| give(gpa, one);
     }
 };
 
@@ -689,6 +698,20 @@ test "bus addresses: escapes, abstract names, the first usable entry, the enviro
     const relative = [_:null]?[*:0]const u8{"XDG_RUNTIME_DIR=r"};
     try std.testing.expectError(error.NoBus, Address.session(.{ .block = &relative }));
     try std.testing.expectError(error.NoBus, Address.session(.empty));
+}
+
+test "the buffers of a connection cost nothing before they are used" {
+    var memory: [4096]u8 = @splat(7);
+    var fixed: std.heap.FixedBufferAllocator = .init(&memory);
+    const b = try Buffers.alloc(fixed.allocator(), .{ .in = 2048, .out = 1024, .scratch = 0 });
+    for ([_][]u8{ b.in, b.out }) |one| for (one) |byte| try std.testing.expectEqual(7, byte);
+    b.free(fixed.allocator());
+    for (memory) |byte| try std.testing.expectEqual(7, byte);
+    // None is left behind when there isn't room for all three.
+    for (0..3) |n| {
+        var failing: std.testing.FailingAllocator = .init(std.testing.allocator, .{ .fail_index = n });
+        try std.testing.expectError(error.OutOfMemory, Buffers.alloc(failing.allocator(), .{}));
+    }
 }
 
 test "fuzz: no byte stream can confuse the framing" {

@@ -68,6 +68,13 @@ pub const Pictures = struct {
         p.* = undefined;
     }
 
+    /// Forgets every picture, and gives the memory back.
+    pub fn rest(p: *Pictures, gpa: std.mem.Allocator) void {
+        const painted = p.painted;
+        p.deinit(gpa);
+        p.* = .{ .painted = painted };
+    }
+
     /// Forgets every picture, and keeps the memory.
     pub fn clear(p: *Pictures) void {
         @memset(p.entries, .{});

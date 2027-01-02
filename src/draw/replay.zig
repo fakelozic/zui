@@ -213,12 +213,24 @@ const Hides = struct {
 pub fn replay(c: *Canvas, l: *const List, dirty: []const DeviceRect, opts: Options) void {
     const timer = meter.start();
     defer meter.finish(.replay, timer);
+    if (dirty.len == 0) return;
+    if (opts.smaller) |s| s.prepare(l, c.clip.meet(c.whole()), c.scale, dirty);
+    if (dirty.len > 1 and l.commands.items.len <= most_places) replaySeveral(c, l, dirty, opts) else replayIn(c, l, dirty, opts, null);
+}
+
+/// The longest list for which it is worked out once where each command lands.
+const most_places = 2048;
+
+/// Several rectangles walk the list several times: where each command lands is worked out once. On its own, as a safe build fills
+/// these 32 KB each time they are made, and most pictures have one rectangle.
+noinline fn replaySeveral(c: *Canvas, l: *const List, dirty: []const DeviceRect, opts: Options) void {
+    var buf: [most_places]DeviceRect = undefined;
+    replayIn(c, l, dirty, opts, placesOf(l, c, &buf));
+}
+
+fn replayIn(c: *Canvas, l: *const List, dirty: []const DeviceRect, opts: Options, lands: ?[]const DeviceRect) void {
     const saved = c.clip;
     defer c.clip = saved;
-    if (dirty.len > 0) if (opts.smaller) |s| s.prepare(l, saved.meet(c.whole()), c.scale, dirty);
-    // Several rectangles walk the list several times: where each command lands is worked out once.
-    var buf: [2048]DeviceRect = undefined;
-    const lands: ?[]const DeviceRect = if (dirty.len > 1 and l.commands.items.len <= buf.len) placesOf(l, c, &buf) else null;
     for (dirty) |raw| {
         const area = raw.meet(saved).meet(c.whole());
         if (area.isEmpty()) continue;

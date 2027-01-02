@@ -158,10 +158,11 @@ pub fn build(b: *std.Build) void {
     ui.addAnonymousImport("inter_variable", .{ .root_source_file = b.path("assets/fonts/InterVariable.ttf") });
 
     // ── parts: ready parts ───────────────────────────────────────────────────────────────────────
-    // Made from the bricks, and given no more than an app has of them: `ui`, `text` and `draw`. Nothing below
+    // Made from the bricks, and given no more than an app has of them: `ui`, `text`, `motion` and `draw`. Nothing below
     // may import it (docs/what-zui-is.md).
     const parts = ctx.layer("parts", &.{
         .{ .name = "draw", .module = draw },
+        .{ .name = "motion", .module = motion },
         .{ .name = "text", .module = text },
         .{ .name = "ui", .module = ui },
     });

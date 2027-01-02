@@ -477,13 +477,14 @@ test "a fling from an end goes in, and one from outside comes back at once" {
     try testing.expect(try t.keepWithin(0, 300, ms(90)));
     try testing.expectEqual(ms(3), t.start);
     try testing.expectEqual(@as(f64, 0), t.target);
-    // Too slow to reach an end, or not a fling: left alone.
+    // Too slow to reach an end: left alone. Sent outside on purpose: it turns round.
     t = try .init(100, .{ .tolerance = .pixels });
     try t.fling(50, .{}, 0);
     try testing.expectEqual(@as(?u64, null), t.crossing(300));
     try testing.expect(!try t.keepWithin(0, 300, max_time));
     try t.to(500, ms(1));
-    try testing.expect(!try t.keepWithin(0, 300, max_time));
+    try testing.expect(try t.keepWithin(0, 300, ms(20)));
+    try testing.expectEqual(@as(f64, 300), t.target);
 }
 
 test "a fling that would stop just past an end still ends on it" {
@@ -980,5 +981,41 @@ test "a whole sequence goes back the way it came, from wherever it is, when a tr
         const s: u64 = @trunc(@as(f64, at.value(ms(1240 + back))) * std.time.ns_per_ms);
         const same: u64 = @trunc((there - @as(f64, @floatFromInt(back))) * std.time.ns_per_ms);
         for (0..2) |i| try testing.expectApproxEqAbs(whole.sample(i, 0, same).value, whole.sample(i, 0, s).value, 1e-4);
+    }
+}
+
+test "what rests or springs outside comes back when the ends move in, and a hand may hold it out there" {
+    const shorter = 200;
+    for ([_]enum { rests, springs, eased, finished }{ .rests, .springs, .eased, .finished }) |how| {
+        var t = try m.Track.init(0, .{ .tolerance = .pixels });
+        if (how == .eased) try t.tween(300, ms(200), .ease_out, 0) else try t.to(300, 0);
+        if (how == .finished) t.finish();
+        const now = if (how == .springs) ms(60) else ms(5000);
+        const before = t.state(now);
+        try testing.expect(!try t.keepWithin(0, 300, now));
+        try testing.expect(try t.keepWithin(0, shorter, now));
+        // From where it was, as fast as it was.
+        try testing.expectEqual(before, t.state(now));
+        try testing.expect(!try t.keepWithin(0, shorter, now + ms(10)));
+        try testing.expectEqual(shorter, t.value(now + ms(5000)));
+    }
+    var held: m.Track = .{};
+    try held.jump(300);
+    try testing.expect(!try held.keepWithin(0, shorter, ms(10)));
+    try held.fling(-900, .{}, ms(10));
+    held.stop(ms(11));
+    try testing.expect(held.target > shorter);
+    try testing.expect(!try held.keepWithin(0, shorter, ms(20)));
+}
+
+test "a jump and a finish wait for nothing that was to start later" {
+    for ([_]bool{ false, true }) |ends| {
+        var t: m.Track = .{};
+        try t.to(50, ms(1000));
+        if (ends) t.finish() else try t.jump(50);
+        try t.to(100, ms(10));
+        var plain = try m.Track.init(50, .{});
+        try plain.to(100, ms(10));
+        for ([_]u64{ 10, 60, 200, 900 }) |at| try testing.expectEqual(plain.value(ms(at)), t.value(ms(at)));
     }
 }

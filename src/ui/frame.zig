@@ -87,7 +87,7 @@ pub fn endFrame(ui: *Ui) Error!Output {
     }
     var change: draw.Change = .{ .region = .{}, .todo = .{} };
     // A frame that failed is never shown, so nothing glides from it.
-    if (ui.glides and ui.err == null) ui.glide.mark(&ui.list, ui.info.scale, fading or ui.asked == .frame);
+    if (ui.glides and ui.err == null) ui.glide.mark(&ui.list, ui.info.scale, fading or ui.asked == .frame, now);
     const damage_timer = meter.start();
     if (ui.err == null) change = ui.damage.changes(&ui.list, ui.info.scale, buffer[0], buffer[1]) catch |e| blk: {
         ui.fail(e);

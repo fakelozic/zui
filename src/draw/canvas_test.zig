@@ -419,7 +419,7 @@ test "the vector blends give what over gives, pixel for pixel" {
         // A row of pixels: each lane its own alpha, so each must take its own pixel's alpha.
         // Channels above alpha (not validly premultiplied) are in here too: both saturate.
         var seed: u32 = 1;
-        for (0..4096) |_| {
+        for (0..4096) |round| {
             var src: [n]u32 = undefined;
             var want: [n]u32 = undefined;
             var got: [n]u32 = undefined;
@@ -433,6 +433,15 @@ test "the vector blends give what over gives, pixel for pixel" {
             // Some opaque and some clear pixels among them.
             src[1] |= 0xff000000;
             src[lanes] &= 0x00ffffff;
+            // And a whole step of one kind, which is copied or left out: solid, clear, and clear but for the last pixel.
+            switch (round % 4) {
+                0 => for (src[0..lanes]) |*s| {
+                    s.* |= 0xff000000;
+                },
+                1 => @memset(src[0..lanes], 0),
+                2 => @memset(src[0 .. lanes - 1], 0),
+                else => {},
+            }
             for (&want, src) |*w, s| w.* = over(format, w.*, .fromPixel(s));
             overRow(format, &got, &src);
             try testing.expectEqualSlices(u32, &want, &got);

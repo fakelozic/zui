@@ -325,7 +325,12 @@ test "damage: after a frame that ran out of memory, the next one is whole" {
         _ = try d.compute(&l, .one, 96, 64);
     }
     failing.fail_index = failing.alloc_index;
+    // The same once more, the first and the third the other way round: the check of the paint order needs memory now.
     try manyBoxes(&l, 100);
+    for (&[_]u64{ 102, 101, 100, 103 }, 0..) |key, i| {
+        l.elements.items[i].key = key;
+        l.commands.items[i].box.rect.x = @floatFromInt((key - 100) * 20);
+    }
     try testing.expectError(error.OutOfMemory, d.compute(&l, .one, 96, 64));
     failing.fail_index = std.math.maxInt(usize);
     try testing.expectEqual(@as(u64, 96 * 64), (try d.compute(&l, .one, 96, 64)).area());
@@ -1043,7 +1048,7 @@ test "numbers that make no sense never stop a picture, in any command" {
             }
         }
         const scale: Scale = .{ .per120 = ([_]u32{ 120, 150, 180, 360 })[p.rnd.uintLessThan(usize, 4)] };
-        glide.mark(&l, scale, true);
+        glide.mark(&l, scale, true, p.rnd.uintLessThan(u64, 3));
         const region = try damage.compute(&l, scale, 160, 120);
         var c: Canvas = .init(pixels, 160, 120, .argb8888, scale);
         if (p.rnd.boolean()) c.cache = cache;

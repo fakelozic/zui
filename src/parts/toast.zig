@@ -18,6 +18,7 @@
 //! its own box takes presses. Tab gets to its button last.
 
 const draw = @import("draw");
+const motion = @import("motion");
 const text = @import("text");
 const ui_layer = @import("ui");
 
@@ -40,7 +41,9 @@ pub const Toast = struct {
     button_len: usize = 0,
     /// What it is doing.
     now: enum { nothing, stays, goes } = .nothing,
-    /// When it came, and when it goes or went.
+    /// How much of it is out of the window: 1 is all of it.
+    out: motion.Track = .{ .target = 1 },
+    /// When its message was said, and when it goes or went.
     came: u64 = 0,
     goes_at: u64 = 0,
     /// It waits, as the pointer or the keyboard is on it.
@@ -62,7 +65,7 @@ pub const Toast = struct {
         @memcpy(t.button[0..b.len], b);
         t.words_len = w.len;
         t.button_len = b.len;
-        // One that is there stays where it is, and only says something else.
+        // One that is there stays where it is, and only says something else. One that is on its way out comes back from there.
         if (t.now != .stays) t.came = at;
         t.now = .stays;
         t.waits = false;
@@ -131,15 +134,13 @@ pub fn toastWith(ui: *Ui, t: *Toast, look: Look) bool {
     const inks = ui.theme.menu.colors;
     const high = look.height orelse ui.theme.control_height + higher;
     // It comes up from behind the window's bottom edge, and goes back there.
-    var out = 1 - ui.progress(.{ .length = look.come_ns }, t.came);
-    if (t.now == .goes) {
-        const gone = ui.progress(.{ .length = look.go_ns, .curve = .ease_in }, t.goes_at);
-        if (gone >= 1) {
-            t.now = .nothing;
-            t.rect = .{};
-            return false;
-        }
-        out = @max(out, gone);
+    const turned = if (t.now == .goes) t.out.tween(1, look.go_ns, .ease_in, t.goes_at) else t.out.tween(0, look.come_ns, .ease_out, t.came);
+    turned catch unreachable; // 0 and 1 are numbers
+    const out = ui.follow(&t.out).value;
+    if (t.now == .goes and out >= 1) {
+        t.now = .nothing;
+        t.rect = .{};
+        return false;
     }
     _ = ui.place(0, out * (high + 2 * look.margin));
 

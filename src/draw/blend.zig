@@ -262,7 +262,15 @@ pub fn overSpan(format: Format, line: []u32, src: Premul) void {
 pub fn overRow(format: Format, dst: []u32, src: []const u32) void {
     std.debug.assert(dst.len == src.len);
     var i: usize = 0;
-    while (i + lanes <= dst.len) : (i += lanes) dst[i..][0..lanes].* = overWords(format, load(dst, i), @bitCast(load(src, i)));
+    while (i + lanes <= dst.len) : (i += lanes) {
+        const from = load(src, i);
+        // A photo lets nothing through, and much of an icon is nothing at all.
+        if (@reduce(.And, from) >= 0xff000000) {
+            dst[i..][0..lanes].* = from;
+        } else if (@reduce(.Or, from) != 0) {
+            dst[i..][0..lanes].* = overWords(format, load(dst, i), @bitCast(from));
+        } else if (format == .xrgb8888) dst[i..][0..lanes].* = load(dst, i) | @as(Words, @splat(0xff000000)); // as `over` leaves it
+    }
     for (dst[i..], src[i..]) |*d, px| d.* = over(format, d.*, .fromPixel(px));
 }
 

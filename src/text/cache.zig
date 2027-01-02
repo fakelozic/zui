@@ -198,6 +198,17 @@ pub const GlyphCache = struct {
         c.pictures.clear();
     }
 
+    /// `clear`, and gives the memory back: for a window nobody sees. Each letter is made again when it is drawn, as at the start.
+    pub fn rest(c: *GlyphCache) void {
+        c.clear();
+        inline for (.{ &c.arena, &c.mask, &c.acc }) |memory| {
+            c.gpa.free(memory.*);
+            memory.* = &.{};
+        }
+        c.outline.steps.clearAndFree(c.gpa);
+        c.pictures.rest(c.gpa);
+    }
+
     fn forget(c: *GlyphCache) void {
         @memset(c.entries, .{});
         c.arena_len = 0;

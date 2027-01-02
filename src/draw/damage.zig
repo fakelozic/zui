@@ -45,19 +45,17 @@ pub const Summary = struct {
     key: u64,
     hash: u64,
     bounds: DeviceRect,
-    /// Its place in paint order: 0 is painted first.
-    order: u32 = 0,
-
-    fn lessThan(_: void, a: Summary, b: Summary) bool {
-        return a.key < b.key;
-    }
 };
 
 /// Finds what changed between frames by comparing elements' fingerprints.
 pub const Damage = struct {
     gpa: std.mem.Allocator,
+    /// Both frames' elements, in paint order.
     prev: std.ArrayList(Summary) = .empty,
     cur: std.ArrayList(Summary) = .empty,
+    /// Scratch for a frame with other elements than the last, or in another order: where in `prev` a key is, and which were met.
+    places: std.ArrayList(u32) = .empty,
+    met: std.ArrayList(bool) = .empty,
     /// Scratch for the paint-order check: the unchanged elements of both frames.
     kept: std.ArrayList(Kept) = .empty,
     /// Scratch for the paint-order check: the longest run already in order.
@@ -81,6 +79,8 @@ pub const Damage = struct {
     pub fn deinit(d: *Damage) void {
         d.prev.deinit(d.gpa);
         d.cur.deinit(d.gpa);
+        d.places.deinit(d.gpa);
+        d.met.deinit(d.gpa);
         d.kept.deinit(d.gpa);
         d.tails.deinit(d.gpa);
         d.shift.deinit();
@@ -93,7 +93,8 @@ pub const Damage = struct {
     }
 
     /// The device rectangles that changed since the last call, for a `width` × `height` buffer at
-    /// `scale`. Allocates only while the number of elements grows past its high-water mark.
+    /// `scale`. Allocates only while the number of elements grows past its high-water mark,
+    /// and the first time one is not where it was in the order.
     pub fn compute(d: *Damage, l: *const List, scale: Scale, width: usize, height: usize) error{OutOfMemory}!Region {
         const c = try d.compare(l, scale, width, height, false);
         return c.region;
@@ -124,7 +125,6 @@ pub const Damage = struct {
         }
         try fingerprints(l, scale, whole, d.gpa, &d.cur, &d.shift);
         defer d.shift.keep();
-        std.mem.sort(Summary, d.cur.items, {}, Summary.lessThan);
         if (!d.have_prev or d.everything or d.scale.per120 != scale.per120 or d.width != width or d.height != height) {
             return .of(.of(whole));
         }
@@ -143,32 +143,62 @@ pub const Damage = struct {
         return out;
     }
 
+    /// Writes down where each key of the last frame is.
+    fn placeAll(d: *Damage) error{OutOfMemory}!void {
+        const old = d.prev.items;
+        try d.places.resize(d.gpa, std.math.ceilPowerOfTwoAssert(usize, @max(16, 2 * old.len)));
+        @memset(d.places.items, none);
+        for (old, 0..) |*s, i| {
+            var slot = d.slotOf(s.key);
+            while (d.places.items[slot] != none) slot = (slot + 1) & (d.places.items.len - 1);
+            d.places.items[slot] = @intCast(i);
+        }
+    }
+
+    fn slotOf(d: *const Damage, key: u64) usize {
+        const bits = @ctz(d.places.items.len);
+        return @intCast((key *% 0x9E3779B97F4A7C15) >> @intCast(64 - @as(u7, bits)));
+    }
+
+    /// Where the last frame has `key`: the first that wasn't met yet.
+    fn placeOf(d: *const Damage, key: u64) ?usize {
+        var slot = d.slotOf(key);
+        while (true) : (slot = (slot + 1) & (d.places.items.len - 1)) {
+            const at = d.places.items[slot];
+            if (at == none) return null;
+            if (d.prev.items[at].key == key and !d.met.items[at]) return at;
+        }
+    }
+
     /// Where the elements differ from the last frame's, but for what lies in `hole`.
     fn differs(d: *Damage, whole: DeviceRect, hole: DeviceRect) error{OutOfMemory}!Region {
         var out: Region = .{};
         const old = d.prev.items;
-        const new = d.cur.items;
         d.kept.clearRetainingCapacity();
-        var i: usize = 0;
-        var j: usize = 0;
-        while (i < old.len or j < new.len) {
-            if (j == new.len or (i < old.len and old[i].key < new[j].key)) {
-                out.addOutside(old[i].bounds.meet(whole), hole); // removed
-                i += 1;
-            } else if (i == old.len or new[j].key < old[i].key) {
-                out.addOutside(new[j].bounds.meet(whole), hole); // added
-                j += 1;
-            } else {
-                if (old[i].hash != new[j].hash or !old[i].bounds.eql(new[j].bounds)) {
-                    out.addOutside(old[i].bounds.meet(whole), hole);
-                    out.addOutside(new[j].bounds.meet(whole), hole);
-                } else {
-                    try d.kept.append(d.gpa, .{ .old = old[i].order, .new = new[j].order, .bounds = new[j].bounds.meet(whole) });
-                }
-                i += 1;
-                j += 1;
-            }
+        try d.kept.ensureTotalCapacity(d.gpa, d.cur.items.len);
+        try d.met.resize(d.gpa, old.len);
+        @memset(d.met.items, false);
+        // Most elements come right after the one before them, as they did. The others are looked up.
+        var next: usize = 0;
+        var placed = false;
+        for (d.cur.items, 0..) |*is, j| {
+            const i = if (next < old.len and old[next].key == is.key and !d.met.items[next]) next else far: {
+                if (!placed) try d.placeAll();
+                placed = true;
+                break :far d.placeOf(is.key) orelse {
+                    out.addOutside(is.bounds.meet(whole), hole); // added
+                    continue;
+                };
+            };
+            d.met.items[i] = true;
+            next = i + 1;
+            const was = &old[i];
+            if (was.hash != is.hash or !was.bounds.eql(is.bounds)) {
+                out.addOutside(was.bounds.meet(whole), hole);
+                out.addOutside(is.bounds.meet(whole), hole);
+            } else d.kept.appendAssumeCapacity(.{ .old = @intCast(i), .new = @intCast(j), .bounds = is.bounds.meet(whole) });
         }
+        for (old, d.met.items) |*was, met| if (!met) out.addOutside(was.bounds.meet(whole), hole); // removed
         try d.reordered(&out, hole);
         return out;
     }
@@ -182,7 +212,6 @@ pub const Damage = struct {
     /// so only those are checked against the rest.
     fn reordered(d: *Damage, out: *Region, hole: DeviceRect) error{OutOfMemory}!void {
         const kept = d.kept.items;
-        std.mem.sort(Kept, kept, {}, Kept.byNew);
         var in_order = true;
         for (kept[0..kept.len -| 1], kept[@min(1, kept.len)..]) |a, b| in_order = in_order and a.old < b.old;
         if (in_order) return;
@@ -197,11 +226,11 @@ pub const Damage = struct {
                 const mid = (lo + hi) / 2;
                 if (kept[d.tails.items[mid]].old < k.old) lo = mid + 1 else hi = mid;
             }
-            k.before = if (lo == 0) Kept.none else d.tails.items[lo - 1];
+            k.before = if (lo == 0) none else d.tails.items[lo - 1];
             if (lo == d.tails.items.len) try d.tails.append(d.gpa, @intCast(n)) else d.tails.items[lo] = @intCast(n);
         }
         var at: u32 = d.tails.items[d.tails.items.len - 1];
-        while (at != Kept.none) : (at = kept[at].before) kept[at].still = true;
+        while (at != none) : (at = kept[at].before) kept[at].still = true;
 
         // Nearby rows tend to be painted together. Skip a whole run when its bounds
         // miss, without changing the order of the intersections added to the region.
@@ -234,6 +263,9 @@ pub const Damage = struct {
     }
 };
 
+/// No element.
+const none = std.math.maxInt(u32);
+
 /// An element unchanged between two frames: its old and new paint places.
 const Kept = struct {
     old: u32,
@@ -243,12 +275,6 @@ const Kept = struct {
     before: u32 = none,
     /// Whether it is in that run.
     still: bool = false,
-
-    const none = std.math.maxInt(u32);
-
-    fn byNew(_: void, a: Kept, b: Kept) bool {
-        return a.new < b.new;
-    }
 };
 
 /// Every element's fingerprint, in list order, into `out` (cleared first), and every command's
@@ -277,7 +303,7 @@ fn fingerprints(l: *const List, scale: Scale, whole: DeviceRect, gpa: std.mem.Al
             h = std.hash.Wyhash.hash(h, std.mem.asBytes(&[4]u64{ m.shape, @bitCast(place[0..2].*), @bitCast(place[2..4].*), @bitCast(place[4..6].*) }));
             bounds = bounds.join(m.seen);
         }
-        try out.append(gpa, .{ .key = g.key, .hash = h, .bounds = bounds, .order = @intCast(out.items.len) });
+        try out.append(gpa, .{ .key = g.key, .hash = h, .bounds = bounds });
     }
 }
 

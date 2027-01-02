@@ -47,6 +47,8 @@ pub const Track = struct {
     start: u64 = 0,
     /// How long until it rests, ns.
     length: u64 = 0,
+    /// It was put where it is, or stopped there (`init`, `jump`, `stop`): a hand may hold it, so `keepWithin` leaves it there.
+    held: bool = true,
 
     /// How a track moves in its current segment.
     pub const Segment = union(enum) {
@@ -182,7 +184,8 @@ pub const Track = struct {
     /// Puts it at `place` at once, at rest: a drag, a reset.
     pub fn jump(t: *Track, place: f64) Error!void {
         if (!time.usable(place)) return error.BadValue;
-        t.begin(.still, .{ .value = place }, place, t.start, 0);
+        t.begin(.still, .{ .value = place }, place, 0, 0);
+        t.held = true;
     }
 
     /// Moves where it is and where it is heading by `distance`, and goes on as it was: what its values are counted from
@@ -198,19 +201,27 @@ pub const Track = struct {
         const start = t.notBefore(at);
         const here = t.state(start).value;
         t.begin(.still, .{ .value = here }, here, start, 0);
+        t.held = true;
     }
 
-    /// Puts it where it was heading, at once: reduced motion, or skipping to the end.
+    /// Puts it where it was heading, at once: reduced motion, or skipping to the end. What an edit timed ahead
+    /// was waited for is over, as with `jump`.
     pub fn finish(t: *Track) void {
-        t.begin(.still, .{ .value = t.target }, t.target, t.start, 0);
+        t.begin(.still, .{ .value = t.target }, t.target, 0, 0);
     }
 
     /// Keeps a fling between `min` and `max`: once it passes an end, it springs back to that end from
     /// the exact moment and speed it passed it, however late the frame that asks. Call it every frame
-    /// before `sample`; it does nothing unless a fling has left, or was let go out there. True when it turned one round.
+    /// before `sample`. What rests outside, or is on its way there, comes back too: the ends moved. Only what was put out there
+    /// stays (`init`, `jump`, `stop`): a hand may hold it. True when it turned one round.
     pub fn keepWithin(t: *Track, min: f64, max: f64, now: u64) Error!bool {
         if (!(time.usable(min) and time.usable(max) and min <= max)) return error.BadValue;
-        if (t.segment != .decay) return false;
+        if (t.segment != .decay) {
+            const end = std.math.clamp(t.target, min, max);
+            if (end == t.target or t.held) return false;
+            try t.aim(end, null, now);
+            return true;
+        }
         if (t.length == 0) {
             const end = std.math.clamp(t.target, min, max);
             if (end == t.target or now < t.start) return false;
@@ -260,5 +271,6 @@ pub const Track = struct {
         t.target = target;
         t.start = start;
         t.length = length;
+        t.held = false;
     }
 };

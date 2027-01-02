@@ -1002,3 +1002,58 @@ test "what comes round again is drawn while it moves, sleeps until the next roun
     try testing.expectEqual(1, s.at);
     try testing.expectEqual(null, h.ui.deadline());
 }
+
+/// A card that moves, and a knob that is dragged meanwhile.
+const Dragging = struct {
+    y: motion.Track = .{ .spring = .smooth, .tolerance = .pixels },
+    target: f32 = 0,
+    hand: f32 = 0,
+    const card_key = 77;
+
+    fn view(ui: *Ui, s: *Dragging) void {
+        const y = 20 + ui.animate(&s.y, s.target);
+        ui.list.element(card_key) catch |e| return ui.fail(e);
+        ui.list.box(.{ .x = 20, .y = y, .w = 120, .h = 30 }, .{ .radius = 8, .fill = .white }, null) catch |e| ui.fail(e);
+        while (ui.dragged(ui.handle("knob", .{ .x = 200, .y = 10, .w = 100, .h = 150 }))) |d| s.hand = d.dy;
+    }
+
+    fn painted(h: *const Harness) f32 {
+        var groups = h.ui.list.groups();
+        while (groups.next()) |g| if (g.key == card_key) for (h.ui.list.commands.items[g.first..g.end]) |*c| switch (c.*) {
+            .box => |b| return if (b.moving) b.rect.y else @round(b.rect.y),
+            else => {},
+        };
+        unreachable;
+    }
+};
+
+test "what moves goes as evenly while something else is dragged" {
+    for ([_]u64{ 60, 144, 240 }) |hz| for ([_]bool{ false, true }) |drag| {
+        var h: Harness = undefined;
+        try h.init(testing.allocator, .{ .size = .{ 320, 200 }, .check_every_frame = false });
+        defer h.deinit();
+        var s: Dragging = .{};
+        h.move(250, 50);
+        if (drag) h.press(250, 50);
+        _ = try h.settle(Dragging.view, &s);
+        s.target = 60;
+        h.ui.refresh();
+        var was: ?f32 = null;
+        var meant: f32 = 0;
+        for (0..hz) |i| {
+            h.advance(std.time.ns_per_s / hz);
+            if (drag) h.move(250, 50 + @as(f32, @floatFromInt(i % 90)));
+            for (0..h.ui.buildLimit()) |_| {
+                _ = try h.frame(Dragging.view, &s);
+                if (!h.ui.needs) break;
+            }
+            const at = Dragging.painted(&h);
+            const right = 20 + s.y.value(h.now);
+            // The first and the last picture are on whole pixels: between them each step is as long as it should be.
+            if (s.y.sample(h.now).next == .rest) break;
+            if (i > 1) if (was) |w| try testing.expectApproxEqAbs(right - meant, at - w, 0.25);
+            was = at;
+            meant = right;
+        }
+    };
+}

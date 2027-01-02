@@ -158,8 +158,8 @@ fn hidden(owner: *const Shape, py: f32) [2]i32 {
 
 /// What a shadow is worked out in: a number for each column and each row of each slice, and one row of pixels.
 pub const Room = struct {
-    columns: [8 * 1024]i16,
-    rows: [8 * 1024]i16,
+    columns: [@max(8 * 1024, Slices.least_columns)]i16,
+    rows: [@max(8 * 1024, Slices.least_rows)]i16,
     cover: [8 * 1024]u8,
 };
 
@@ -184,6 +184,9 @@ pub const Slices = struct {
     const most = 128;
     /// So many numbers are added at a time.
     const step = lanes * 2;
+    /// What a picture one step wide and high needs of a `Room` (`paint`): with less, one could be halved for ever and not fit.
+    const least_columns = 2 * (2 * step) * most;
+    const least_rows = step * most;
     const Many = @Vector(step, i16);
     /// 1 as a number of 16 bits. They are exact to a hundredth of a step of 255.
     const whole = 32767;

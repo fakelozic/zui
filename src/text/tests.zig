@@ -418,3 +418,27 @@ test "drawKnown draws only what the cache has, and leaves it as it was" {
     try testing.expect(!r.drawKnown(&b, &run, "Hafenx"));
     try testing.expectEqual(n, cache.rasterised);
 }
+
+test "a glyph cache at rest holds no letters, and the next picture is the same" {
+    var fonts: fonts_mod.Fonts = .{};
+    _ = try fonts.add(@embedFile("inter_medium"));
+    var counting: std.testing.FailingAllocator = .init(testing.allocator, .{});
+    var cache: cache_mod.GlyphCache = try .init(counting.allocator(), .{});
+    defer cache.deinit();
+    const held = counting.allocated_bytes - counting.freed_bytes;
+    var r: render.Renderer = .{ .fonts = &fonts, .cache = &cache };
+    var px: [2][400 * 120]u32 = @splat(@splat(0));
+    const run: draw.list.Text = .{ .bounds = .{ .w = 400, .h = 120 }, .x = 4.3, .baseline = 90, .face = 0, .size = 90, .color = .white };
+    cache.pictures.painted = 7; // A count that goes on.
+    for (&px) |*p| {
+        var canvas: draw.Canvas = .init(p, 400, 120, .argb8888, .one);
+        r.drawRun(&canvas, &run, "Hafen");
+        try testing.expect(counting.allocated_bytes - counting.freed_bytes > held);
+        cache.rest();
+        try testing.expectEqual(held, counting.allocated_bytes - counting.freed_bytes);
+        cache.rest(); // Twice is as good as once.
+        try testing.expectEqual(7, cache.pictures.painted);
+    }
+    try testing.expect(std.mem.findNone(u32, &px[0], &.{0}) != null);
+    try testing.expectEqualSlices(u32, &px[0], &px[1]);
+}

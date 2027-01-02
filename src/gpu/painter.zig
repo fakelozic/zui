@@ -23,6 +23,9 @@ const shape_mod = @import("shape.zig");
 const sys = os.sys;
 const linux = sys.linux;
 const Shape = shape_mod.Shape;
+
+/// The room for one mark that is kept from frame to frame.
+const mark_kept = 64 * 1024;
 const Limits = shape_mod.Limits;
 const Ask = talk.Ask;
 const Answer = talk.Answer;
@@ -440,6 +443,8 @@ pub fn Painter(comptime Hand: type) type {
                 if (place.picture) try p.grow(r, @as(u32, place.page) + 1);
                 try p.hand.putMark(&r.paints, place, p.mark.items);
             }
+            // A large picture comes once. Letters are smaller than this.
+            if (p.mark.capacity > mark_kept) p.mark.clearAndFree(p.gpa);
             _ = r.gate.pass(r.desk.shapes()[0..a.shapes], p.checked, w.width, w.height) catch |err| switch (err) {
                 error.TooMuchWork => |e| return e,
                 else => return error.Nonsense,

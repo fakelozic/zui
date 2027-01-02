@@ -138,15 +138,17 @@ pub const Scroll = struct {
     /// Works out `offset` for a frame at `now`, and says when the next one is due. `Ui.scrollArea` does it;
     /// for an app without a `Ui`.
     pub fn frame(s: *Scroll, now: u64, scale: draw.Scale) motion.Next {
-        var next = s.track.sample(now).next;
-        const place = s.track.state(now).value;
+        const was = s.track.state(now);
+        const place = was.value;
         const at = s.within(place);
-        // At an end, or the content got shorter: it is there, and rests.
-        if (at != place) s.jump(at);
+        // At an end, or the content got shorter: it is there, and rests, unless it was on its way to a place that is still there.
+        const on = at != place and s.turned(at, was.velocity, now);
+        if (at != place and !on) s.jump(at);
+        var next = s.track.sample(now).next;
         const pixels = @as(f64, @floatFromInt(scale.per120)) / 120;
         s.exact = @round(at * pixels) / pixels;
         s.offset = @floatCast(s.exact);
-        if (at != place) return .rest;
+        if (at != place and !on) return .rest;
         // The slow end of a roll takes a second for a few pixels: nothing to build until the next one is due.
         if (s.track.segment == .decay and next == .frame) {
             const half = std.math.copysign(0.5 / pixels, s.track.velocity);
@@ -154,6 +156,24 @@ pub const Scroll = struct {
             if (due > now +| seldom) next = .{ .at = due };
         }
         return next;
+    }
+
+    /// Goes on from `at`, the end it was put to, to where it was going. False when that is no place inside.
+    fn turned(s: *Scroll, at: f64, speed: f64, now: u64) bool {
+        const target = s.track.target;
+        if (s.track.held or target == at or s.within(target) != target) return false;
+        const rolls = s.track.segment == .decay;
+        s.jump(at);
+        if (rolls) {
+            // The speed a roll to there has when it comes past here. With the one it has now it would end further on.
+            const seconds = @as(f64, @floatFromInt(roll.tau)) / std.time.ns_per_s;
+            s.track.fling((target - at) / seconds, roll, now) catch return false;
+        } else {
+            // The speed it has, if that is the way in.
+            const in = if ((target > at) == (speed > 0)) speed else 0;
+            s.track.throwTo(target, in, now) catch return false;
+        }
+        return true;
     }
 
     /// Which of `count` rows, `high` each, are in sight in a window `room` high.

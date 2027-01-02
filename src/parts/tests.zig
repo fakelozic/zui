@@ -420,6 +420,33 @@ test "a new message takes the old one's place, and long ones are cut in whole le
     try testing.expect(s.said.rect.x >= 16 and s.said.rect.right() <= 320 - 16);
 }
 
+test "a toast that gets new words while it goes comes back from where it is" {
+    var s: Saying = .{};
+    var h: Harness = undefined;
+    try saying(&h, &s);
+    defer h.deinit();
+    h.move(0, 0);
+    s.said.hide(&h.ui);
+    h.ui.refresh();
+    _ = try h.frame(Saying.view, &s);
+    h.advance(80 * ms);
+    _ = try h.frame(Saying.view, &s);
+    const going = s.said.rect.y;
+    try testing.expect(s.said.now == .goes and going > 200 - 16 - s.said.rect.h + 2);
+    s.said.say(&h.ui, "Another", .{});
+    h.ui.refresh();
+    _ = try h.frame(Saying.view, &s);
+    try testing.expectApproxEqAbs(going, s.said.rect.y, 0.01);
+    var was = going;
+    for (0..30) |_| {
+        h.advance(8 * ms);
+        _ = try h.frame(Saying.view, &s);
+        try testing.expect(s.said.rect.y <= was);
+        was = s.said.rect.y;
+    }
+    try testing.expectEqual(200 - 16, s.said.rect.bottom());
+}
+
 test "with less motion a dialog and a toast are there at once" {
     var s: Saying = .{};
     var h: Harness = undefined;

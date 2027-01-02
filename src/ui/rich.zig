@@ -282,6 +282,7 @@ fn wrap(r: *Region, gpa: std.mem.Allocator, fonts: *const text.Fonts, t: *Text, 
     var all: f32 = 0;
     // One look: every line is as high, and they are counted and not added up.
     const same: ?Height = if (m.runs.len == 1) .of(m, m.words) else null;
+    const turns = text.bidi.any(m.words);
     for (r.wrapped[0..n]) |line| {
         const wide = widthOf(m, line);
         const high = same orelse Height.of(m, line);
@@ -292,7 +293,7 @@ fn wrap(r: *Region, gpa: std.mem.Allocator, fonts: *const text.Fonts, t: *Text, 
             .width = wide,
             .high = high.line,
             .ascent = high.ascent,
-            .rtl = runsLeft(m.words, line),
+            .rtl = turns and runsLeft(m.words, line),
         });
     }
     return .{ widest, if (same) |high| @as(f32, @floatFromInt(@max(n, 1))) * high.line else all };

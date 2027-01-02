@@ -3,7 +3,7 @@
 //! moves less than a pixel a frame: on whole pixels it stands still for some frames, jumps, and its
 //! text moves at other times than its box.
 //!
-//! `Glide.mark` compares a frame's list with the last one's and marks what moved by a part of a
+//! `Glide.mark` compares a frame's list with that of the picture before and marks what moved by a part of a
 //! pixel (`Text.moving`, `Box.moving`). `zui.ui` calls it while something animates; the frame that
 //! ends the movement isn't one of those, so it is drawn sharp.
 //!
@@ -21,12 +21,18 @@ const Scale = geom.Scale;
 /// list that jumps a row stays sharp.
 pub const max_step = 24;
 
-/// Remembers where the last frame's text and boxes were.
+/// Less than this, in device pixels, isn't a movement: what the sums of a place may be off by on a screen 8192 wide, twice over. It is
+/// the step of one picture, so it has to be small: 1/64 was 2 px a second at 144 Hz, and what came to rest slowly went in whole pixels.
+const least_step = 1.0 / 512.0;
+
+/// Remembers where text and boxes were in the picture before, and where they are in this one.
 pub const Glide = struct {
     gpa: std.mem.Allocator,
     last: Frame = .{},
     now: Frame = .{},
     scale: Scale = .one,
+    /// The time `now` is for.
+    at: u64 = 0,
 
     const Element = struct { key: u64, first: u32 };
     /// A box's four edges, or a text's baseline twice and nothing else.
@@ -61,11 +67,17 @@ pub const Glide = struct {
     /// Forgets the last frame.
     pub fn forget(g: *Glide) void {
         g.last.clear();
+        g.now.clear();
     }
 
-    /// Marks what glides in `l` when something is `animating`, and remembers the frame. Out of
+    /// Marks what glides in `l`, the picture of the time `at`, when something is `animating`, and remembers it. Out of
     /// memory only means that nothing glides.
-    pub fn mark(g: *Glide, l: *List, scale: Scale, animating: bool) void {
+    ///
+    /// A picture is often built twice, the second time with what a click or a drag changed. Both are for one time, and both are
+    /// compared with the picture before: compared with each other nothing would have moved.
+    pub fn mark(g: *Glide, l: *List, scale: Scale, animating: bool, at: u64) void {
+        if (at != g.at) std.mem.swap(Frame, &g.last, &g.now);
+        g.at = at;
         // Nothing moves and nothing was remembered: most frames.
         if (!animating) return g.forget();
         if (g.scale.per120 != scale.per120) g.forget();
@@ -79,9 +91,9 @@ pub const Glide = struct {
         for (g.now.elements.items, 0..) |e, i| {
             const j = find(old, e.key, next) orelse far: {
                 const from = @min(old.len, next + near);
-                for (old[from..][0..@min(left, old.len - from)], from..) |o, at| {
+                for (old[from..][0..@min(left, old.len - from)], from..) |o, place_| {
                     left -= 1;
-                    if (o.key == e.key) break :far at;
+                    if (o.key == e.key) break :far place_;
                 }
                 continue;
             };
@@ -111,7 +123,6 @@ pub const Glide = struct {
                 }
             }
         }
-        std.mem.swap(Frame, &g.last, &g.now);
     }
 
     fn remember(g: *Glide, l: *const List, scale: Scale) error{OutOfMemory}!void {
@@ -147,7 +158,7 @@ pub const Glide = struct {
 
     /// Both edges of a box are where they were: the left and the right one (0), or the upper and the lower one (1).
     fn stands(a: Place, b: Place, way: usize) bool {
-        return @max(@abs(a.edges[way] - b.edges[way]), @abs(a.edges[way + 2] - b.edges[way + 2])) <= 1.0 / 64.0;
+        return @max(@abs(a.edges[way] - b.edges[way]), @abs(a.edges[way + 2] - b.edges[way + 2])) <= least_step;
     }
 
     /// An edge moved by a part of a pixel, and none jumped.
@@ -157,7 +168,7 @@ pub const Glide = struct {
         // NaN is never within reach.
         if (!@reduce(.And, d <= @as(V, @splat(max_step)))) return false;
         const part = @abs(d - @round(d));
-        return @reduce(.Or, part > @as(V, @splat(1.0 / 64.0)));
+        return @reduce(.Or, part > @as(V, @splat(least_step)));
     }
 };
 
@@ -191,7 +202,7 @@ test "what moves by a part of a pixel glides; whole steps, jumps, and rest are s
         // Another element comes and goes in front of it.
         if (i % 2 == 0) try card(&l, 5, 300);
         try card(&l, 9, s.y);
-        g.mark(&l, .one, s.animating);
+        g.mark(&l, .one, s.animating, i);
         const mine = l.commands.items[l.commands.items.len - 3 ..];
         try testing.expectEqual(s.glides, mine[0].box.moving);
         try testing.expectEqual(s.glides, mine[1].text.moving);
@@ -201,8 +212,38 @@ test "what moves by a part of a pixel glides; whole steps, jumps, and rest are s
     // Another scale is another grid.
     l.reset();
     try card(&l, 9, 144.2);
-    g.mark(&l, .{ .per120 = 150 }, true);
+    g.mark(&l, .{ .per120 = 150 }, true, 100);
     try testing.expect(!l.commands.items[0].box.moving);
+}
+
+test "a picture that is built twice glides as if it was built once" {
+    for ([_]usize{ 1, 2, 3 }) |builds| {
+        var l: List = .init(testing.allocator);
+        defer l.deinit();
+        var g: Glide = .init(testing.allocator);
+        defer g.deinit();
+        for (0..20) |i| for (0..builds) |_| {
+            l.reset();
+            try card(&l, 9, 100 + 0.3 * @as(f32, @floatFromInt(i)));
+            g.mark(&l, .one, true, i);
+            try testing.expectEqual(i > 0, l.commands.items[0].box.moving);
+            try testing.expectEqual(i > 0, l.commands.items[1].text.moving);
+        };
+    }
+}
+
+test "what moves very slowly glides too, at 240 pictures a second" {
+    var l: List = .init(testing.allocator);
+    defer l.deinit();
+    var g: Glide = .init(testing.allocator);
+    defer g.deinit();
+    for (0..240) |i| {
+        l.reset();
+        // 1 px a second, at the far end of a wide screen.
+        try card(&l, 9, 4000 + @as(f32, @floatFromInt(i)) / 240.0);
+        g.mark(&l, .one, true, i);
+        try testing.expectEqual(i > 0, l.commands.items[0].box.moving);
+    }
 }
 
 test "what is left of a list glides on, however many went at once" {
@@ -212,10 +253,10 @@ test "what is left of a list glides on, however many went at once" {
         var g: Glide = .init(testing.allocator);
         defer g.deinit();
         for (0..gone + 128) |i| try card(&l, i + 1, @as(f32, @floatFromInt(i)) * 50);
-        g.mark(&l, .one, true);
+        g.mark(&l, .one, true, 0);
         l.reset();
         for (gone..gone + 128) |i| try card(&l, i + 1, @as(f32, @floatFromInt(i)) * 50 + 0.4);
-        g.mark(&l, .one, true);
+        g.mark(&l, .one, true, 1);
         for (0..128) |i| try testing.expect(l.commands.items[3 * i].box.moving and l.commands.items[3 * i + 1].text.moving);
     }
 }
@@ -225,12 +266,12 @@ test "a dot stays where it is, moving or not" {
     defer l.deinit();
     var g: Glide = .init(testing.allocator);
     defer g.deinit();
-    for ([_]f32{ 10.3, 10.3, 10.7, 13.7 }) |x| {
+    for ([_]f32{ 10.3, 10.3, 10.7, 13.7 }, 0..) |x, i| {
         l.reset();
         try l.element(1);
         try l.circle(x, 20.4, 5, .white);
         const as_drawn = l.commands.items[0].box;
-        g.mark(&l, .one, true);
+        g.mark(&l, .one, true, i);
         try testing.expectEqual(as_drawn, l.commands.items[0].box);
         try testing.expect(as_drawn.moving);
     }
@@ -251,7 +292,7 @@ test "a box that slides one way stays on whole pixels the other way" {
             l.reset();
             try l.element(1);
             try l.box(rect, .{ .fill = .white, .radius = 8 }, .{ .dy = 1, .blur = 3, .color = .black });
-            g.mark(&l, scale, true);
+            g.mark(&l, scale, true, i);
             const got = l.commands.items[0].box;
             try testing.expectEqual(i > 0, got.moving);
             if (i == 0) continue;

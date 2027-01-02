@@ -232,19 +232,22 @@ pub const Font = struct {
         const starts = ends + segments * 2 + 2;
         const deltas = starts + segments * 2;
         const ranges = deltas + segments * 2;
-        for (0..segments) |i| {
-            const end = try u16At(d, ends + i * 2);
-            if (char > end) continue;
-            const start = try u16At(d, starts + i * 2);
-            if (char < start) return 0;
-            const delta = try u16At(d, deltas + i * 2);
-            const range = try u16At(d, ranges + i * 2);
-            if (range == 0) return @truncate(@as(u32, char) +% delta);
-            const glyph_at = ranges + i * 2 + range + (char - start) * 2;
-            const glyph = try u16At(d, glyph_at);
-            return if (glyph == 0) 0 else @truncate(@as(u32, glyph) +% delta);
+        // Sorted by where they end: the first that doesn't end before the character.
+        var i: usize = 0;
+        var hi: usize = segments;
+        while (i < hi) {
+            const mid = i + (hi - i) / 2;
+            if (try u16At(d, ends + mid * 2) < char) i = mid + 1 else hi = mid;
         }
-        return 0;
+        if (i == segments) return 0;
+        const start = try u16At(d, starts + i * 2);
+        if (char < start) return 0;
+        const delta = try u16At(d, deltas + i * 2);
+        const range = try u16At(d, ranges + i * 2);
+        if (range == 0) return @truncate(@as(u32, char) +% delta);
+        const glyph_at = ranges + i * 2 + range + (char - start) * 2;
+        const glyph = try u16At(d, glyph_at);
+        return if (glyph == 0) 0 else @truncate(@as(u32, glyph) +% delta);
     }
 
     /// Which blocks of 256 characters the font has any of, a bit for each: never too few, now and then one too many.
