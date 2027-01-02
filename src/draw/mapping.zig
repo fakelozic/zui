@@ -27,8 +27,8 @@ pub const Mapping = struct {
     pub fn sharpened(from: Mapping, points: []const [2]f32, ends: []const u32, closed: bool, width: f32, sharp: f32) Mapping {
         var m = from;
         // First all of it, so that a symbol looks the same wherever it is.
-        m.ox += (@floor(m.ox + 0.5) - m.ox) * sharp;
-        m.oy += (@floor(m.oy + 0.5) - m.oy) * sharp;
+        m.ox += (geom.nearest(m.ox) - m.ox) * sharp;
+        m.oy += (geom.nearest(m.oy) - m.oy) * sharp;
         var x: Grid = .{};
         var y: Grid = .{};
         var start: usize = 0;
@@ -137,7 +137,7 @@ pub const Grid = struct {
         const middle: f32 = if (@mod(whole, 2) == 1) 0.5 else 0;
         var before: f32 = undefined;
         for (g.from[0..g.n], g.to[0..g.n], 0..) |at, *to, i| {
-            var put = @floor(at - middle + 0.5) + middle;
+            var put = geom.nearest(at - middle) + middle;
             if (i > 0) {
                 // Two lines with a gap between them keep one.
                 const gap = at - g.from[i - 1];
@@ -168,7 +168,35 @@ pub fn mapping(scale: Scale, rect: Rect, view: [2]f32, origin: DeviceRect) Mappi
     return .{
         .sx = rect.w * s / view[0],
         .sy = rect.h * s / view[1],
-        .ox = rect.x * s - @as(f32, @floatFromInt(origin.x0)),
-        .oy = rect.y * s - @as(f32, @floatFromInt(origin.y0)),
+        // A place, which may be rounded: not with the factor, which is a little off at some scales.
+        .ox = @floatCast(scale.device(rect.x) - @as(f64, @floatFromInt(origin.x0))),
+        .oy = @floatCast(scale.device(rect.y) - @as(f64, @floatFromInt(origin.y0))),
     };
+}
+
+test "a sharp symbol in a list that scrolls keeps its lines where they are on the page" {
+    const std = @import("std");
+    // A plus, a box and a line between the two: some of them lie half way between two pixels at each scale.
+    const points = [_][2]f32{ .{ 4, 12 }, .{ 20, 12 }, .{ 12, 4 }, .{ 12, 20 }, .{ 3, 3 }, .{ 21, 3 }, .{ 21, 21 }, .{ 3, 21 }, .{ 6, 7.5 }, .{ 18, 7.5 } };
+    const ends = [_]u32{ 2, 4, 8, 10 };
+    for ([_]u32{ 90, 120, 126, 140, 150, 160, 168, 180, 200, 210, 216, 240, 270, 300, 360 }) |per120| {
+        const scale: Scale = .{ .per120 = per120 };
+        for ([_]f32{ 24, 25, 26, 30, 33 }) |high| for ([_]f32{ 0, 1.5 }) |stroke| for (0..12) |row| {
+            var first: ?[points.len]f32 = null;
+            for (0..200) |px| {
+                // As a list has it: the page's place, then row by row down to this one, and the middle of it.
+                var y: f32 = @floatCast(130 - @as(f64, @floatFromInt(px * 7)) * 120 / @as(f64, @floatFromInt(per120)));
+                for (0..row) |_| y += high;
+                const rect: Rect = .{ .x = 8, .y = y + (high - 16) / 2, .w = 16, .h = 16 };
+                const m = mapping(scale, rect, .{ 24, 24 }, .{}).sharpened(&points, &ends, false, stroke * scale.factor(), 1);
+                var on_page: [points.len]f32 = undefined;
+                for (points, &on_page) |p, *to| to.* = m.apply(p)[1] + @as(f32, @floatFromInt(px * 7));
+                const before = first orelse {
+                    first = on_page;
+                    continue;
+                };
+                for (before, on_page) |a, b| try std.testing.expectApproxEqAbs(a, b, 0.01);
+            }
+        };
+    }
 }

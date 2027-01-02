@@ -52,7 +52,7 @@ pub const Scale = struct {
     /// right or down, also when a float holds it a little too low: at 125% every other row of a list lies there, and while it
     /// scrolled, a text went up and the box under it down, a pixel apart for a picture or for good.
     pub fn snap(s: Scale, at: f32) f32 {
-        return @floatCast(@floor(s.device(at) + 0.5 + leeway));
+        return @floatCast(nearest(s.device(at)));
     }
 
     /// A logical coordinate moved onto the nearest device pixel edge: what is drawn there has a sharp side.
@@ -167,6 +167,12 @@ pub const Rect = struct {
 /// How far below the edge between two whole numbers still counts as it: more than an f32 is off in the largest window, and less than the
 /// 1/120 by which whole lengths come next to it at any scale.
 const leeway = 1.0 / 128.0;
+
+/// The whole number nearest to `device_px`, a half up, also one that a float holds a little too low. The one rule for everything that
+/// goes onto whole device pixels by itself, so that it stays together with what it lies on.
+pub fn nearest(device_px: anytype) @TypeOf(device_px) {
+    return @floor(device_px + 0.5 + leeway);
+}
 
 /// Where a letter begins, in quarters of a device pixel. As `Scale.snap`, what lies on the edge of two always goes to the same one.
 pub fn quarters(device_px: f32) i32 {
@@ -317,6 +323,19 @@ test "cover errs outward and buffer sizes round as the protocol says" {
     const c = (Rect{ .x = 0.4, .y = 0.4, .w = 1, .h = 1 }).cover(.{ .per120 = 180 }, 0);
     try std.testing.expectEqual(DeviceRect{ .x0 = 0, .y0 = 0, .x1 = 3, .y1 = 3 }, c);
     try std.testing.expectEqual([2]u32{ 135, 53 }, (Scale{ .per120 = 150 }).bufferSize(108, 42));
+}
+
+test "a letter that begins on a whole device pixel stays there, wherever its text is" {
+    for ([_]u32{ 90, 120, 126, 140, 150, 160, 168, 180, 200, 210, 216, 240, 270, 300, 360 }) |per120| {
+        const s: Scale = .{ .per120 = per120 };
+        for (0..8000) |px| for ([_]f32{ 1, -1 }) |side| {
+            // Where it is comes from two parts, the text's place and the letter's in it.
+            const at: f32 = @floatCast(s.fromDevice(@as(i32, @intCast(px))) * side);
+            const in_text: f32 = 0.1 * @as(f32, @floatFromInt(px % 97));
+            const back = (at - in_text) + in_text;
+            try std.testing.expectEqual(@as(i32, @intCast(px * 4)) * @as(i32, @trunc(side)), quarters(back * s.factor()));
+        };
+    }
 }
 
 test "a window's snapped box is its buffer at every scale the protocol can send" {
