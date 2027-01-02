@@ -43,6 +43,7 @@ const onlyLifts = blend_mod.onlyLifts;
 const fadedRow = blend_mod.fadedRow;
 const inOneInk = blend_mod.inOneInk;
 const fillWords = blend_mod.fillWords;
+const fillPast = blend_mod.fillPast;
 const Quad = blend_mod.Quad;
 const overQuad = blend_mod.overQuad;
 const half_lanes = blend_mod.half_lanes;
@@ -252,6 +253,12 @@ pub const Canvas = struct {
     /// Set by `draw.replay` on a canvas that paints one strip of a picture while other threads
     /// paint the rest. Leave it null.
     split: ?Split = null,
+    /// Set by `draw.replay` while it paints so much that nothing of it stays in the processor's caches: wide fills then go past them.
+    past: bool = false,
+
+    /// A narrower fill goes through the caches also then, in pixels: what is beside it on the row comes through them too, and the
+    /// two ways wait for each other where they meet. Cards 480 wide take 9 % longer past them, 736 wide 9 % less (i5-12400F, 2027-01-02).
+    const past_width = 512;
 
     /// How a canvas shares its caches with other strips of the same picture: nobody changes them
     /// meanwhile. Whoever splits holds the paint cache's lock, and paints it all again on its own
@@ -311,12 +318,9 @@ pub const Canvas = struct {
         const area = c.bounds(r);
         if (area.isEmpty()) return;
         const value = (if (c.format == .xrgb8888) background.withAlpha(1) else background).pixel();
-        // Streaming a whole 4K buffer with explicit vector stores regressed on
-        // Alder Lake. Keep the original memset for large clears (bench-canvas).
-        const large = area.area() >= 4 * 1024 * 1024;
         for (@intCast(area.y0)..@intCast(area.y1)) |y| {
             const line = c.row(y)[@intCast(area.x0)..@intCast(area.x1)];
-            if (large) @memset(line, value) else fillWords(line, value);
+            c.fillRow(line, value);
             if (comptime meter.enabled) if (y == area.y0) meter.firstRow();
         }
     }
@@ -346,11 +350,15 @@ pub const Canvas = struct {
         }
     }
 
+    fn fillRow(c: *const Canvas, line: []u32, pixel: u32) void {
+        if (c.past and line.len >= past_width) fillPast(line, pixel) else fillWords(line, pixel);
+    }
+
     fn blendSpan(c: *Canvas, y: usize, x0: usize, x1: usize, src: Premul) void {
         if (x1 <= x0 or src.a == 0) return;
         const line = c.row(y)[x0..x1];
         if (src.a == 255) {
-            fillWords(line, src.pixel());
+            c.fillRow(line, src.pixel());
             return;
         }
         overSpan(c.format, line, src);

@@ -417,11 +417,12 @@ fill, and only its middle counts, between its border and its corners. It looks f
 pixels on, keeps the 24 largest, and leaves out no hole smaller than 16,384 pixels or a 64th of what is
 painted: cutting around small ones costs more than painting under them. The pixels are the same with and without.
 
-For dirty areas of at least 4,194,304 pixels, replay can finish a strip at a time so the
-background stays in the CPU cache while painting over it. Each strip keeps the same command
-order and clip stack. This is limited to short lists of boxes, gradients and clips with warm
-shadow masks. A list with text, images or paths always takes the usual single pass, so a custom
-text renderer sees the same calls. The strips need no extra buffer.
+#### Pictures of the whole window
+
+**A large picture is filled past the processor's caches.** A processor fetches the old pixels before it writes new ones, which is wasted
+when all of them are written over. From 1,310,720 pixels on (1600 × 900 is more), the ground and every fill at least 512 pixels wide go straight to
+the memory; when threads share the picture, from 3,145,728 on. A list that fills a 4K window is painted in half of the time. Smaller pictures stay in the
+caches, where the usual way is quicker. The pixels are the same.
 
 ### Letters and pictures
 
@@ -482,14 +483,16 @@ One i5-12400F core, safe build, 120 pictures after 12 to warm up, 2 January 2027
 
 | Scene | Usual | 95 of 100 under | Longer than 6.94 ms |
 |---|---:|---:|---:|
-| 1920×1080 cards | 0.61 ms | 0.67 ms | 0 of 120 |
+| 1920×1080 cards | 0.66 ms | 0.74 ms | 0 of 120 |
 | 1920×1080 small change | 0.006 | 0.006 | 0 |
 | 1920×1080 a card grows | 0.07 | 0.09 | 0 |
 | 1920×1080 clear alone | 0.21 | 0.22 | 0 |
-| 3840×2160 cards | 3.93 | 4.77 | 0 |
+| 3840×2160 cards | 2.85 | 3.41 | 0 |
 | 3840×2160 small change | 0.012 | 0.012 | 0 |
 | 3840×2160 a card grows | 0.27 | 0.31 | 0 |
-| 3840×2160 clear alone | 2.18 | 4.92 | 0 |
+| 3840×2160 clear alone | 2.51 | 3.38 | 0 |
 
+It paints into the same pixels again and again, so at 1080p they still lie in the processor's large cache. In a window three buffers take turns, and the
+picture is read by the desktop: there 1080p gains from [going past the caches](#pictures-of-the-whole-window), here it loses a twentieth.
 `zui.run` shares a large picture between threads when pictures come late; these numbers are for one. The first picture costs more, while the caches fill.
 See the [counter benchmark](ui.md#measuring-frame-pacing) for a window paced by a real compositor.

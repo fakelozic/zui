@@ -15,6 +15,9 @@ After the preview v0.0.1 comes 0.5.0.
 - **Fixed: while a list scrolled, single texts, boxes, pictures and sharp symbols in it hopped by a pixel against the page** and caught up a moment later, at most scales but 100% and 200%
   ([#4](https://github.com/fakelozic/zui/issues/4)). What lies exactly half way between two pixels now always goes the same way: to the right or down. At rest, things that lay there
   may be a pixel lower than before, so pictures an app keeps for its tests may differ.
+- **Painting a whole large window takes less time**, from 1600 × 900 device pixels on: a list at 4K 1.3 ms instead of 2.9, at 1080p 0.42 instead of 0.73; a page of cards with shadows at least 5 %
+  less. In a window on KWin the app needs 37 % less processor time at 4K and 21 % less at 1080p, and the desktop no more. Smaller windows, small changes and the pixels are as before
+  ([how](docs/concepts/drawing.md#pictures-of-the-whole-window)). Measured on Intel's 12th generation only. Simple pages were painted in strips for this; that is gone, as the new way is quicker.
 - **Fixed: a list that came under the pointer while a page was scrolled took over the swipe**, and the page stopped halfway
   ([#6](https://github.com/fakelozic/zui/issues/6)). A swipe, or clicks of the wheel that follow each other, now stay with the area they began in. Half a second after
   all is at rest and the fingers are lifted, after a press, or when the pointer goes elsewhere, what lies under the pointer is next.

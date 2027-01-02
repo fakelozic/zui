@@ -150,6 +150,52 @@ pub fn fillWords(line: []u32, pixel: u32) void {
     if (i < line.len) line[line.len - lanes ..][0..lanes].* = batch;
 }
 
+/// As `fillWords`, but straight to the memory, past the processor's caches. Writing through them fetches the old pixels first, only to
+/// write over them: in a picture that is larger than the caches that is more than half of the time. Where the pixels are still
+/// in a cache it is slower. Call `settle` before anybody else may read them. Zig's own compiler, which makes the debug builds, doesn't
+/// know these instructions (0.17.1): there it writes the same pixels the usual way.
+pub fn fillPast(line: []u32, pixel: u32) void {
+    if (!goes_past) return @memset(line, pixel);
+    const wide = comptime builtin.cpu.has(.x86, .avx);
+    const step = if (wide) 8 else 4;
+    const bytes = step * @sizeOf(u32);
+    const batch: @Vector(step, u32) = @splat(pixel);
+    // These stores take whole steps of memory only.
+    const before = @min((bytes - @intFromPtr(line.ptr) % bytes) % bytes / @sizeOf(u32), line.len);
+    @memset(line[0..before], pixel);
+    var i = before;
+    while (i + step <= line.len) : (i += step) {
+        const to = line[i..][0..step];
+        if (wide) asm volatile ("vmovntdq %[batch], (%[to])"
+            :
+            : [batch] "x" (batch),
+              [to] "r" (to),
+            : .{ .memory = true }) else asm volatile ("movntdq %[batch], (%[to])"
+            :
+            : [batch] "x" (batch),
+              [to] "r" (to),
+            : .{ .memory = true });
+    }
+    @memset(line[i..], pixel);
+}
+
+const goes_past = builtin.cpu.arch == .x86_64 and builtin.zig_backend == .stage2_llvm;
+
+/// Waits until all that `fillPast` wrote on this thread is where others see it.
+pub fn settle() void {
+    if (goes_past) asm volatile ("sfence" ::: .{ .memory = true });
+}
+
+test "past the caches every pixel of the line is written, and none beside it, wherever it begins and ends" {
+    var room: [80]u32 align(64) = undefined;
+    for (0..17) |from| for (0..50) |len| {
+        @memset(&room, 1);
+        fillPast(room[from..][0..len], 0xff112233);
+        settle();
+        for (room, 0..) |got, i| try std.testing.expectEqual(@as(u32, if (i >= from and i < from + len) 0xff112233 else 1), got);
+    };
+}
+
 /// Shuffle masks: each pixel's alpha (byte 3 of its little-endian word) to all four of its bytes,
 /// and one byte per pixel (a `PerPixel`) to all four bytes of that pixel.
 const alpha_places: [lanes * 4]i32 = blk: {

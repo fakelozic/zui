@@ -11,6 +11,7 @@ const std = @import("std");
 const color_mod = @import("color.zig");
 const geom = @import("geom.zig");
 const canvas_mod = @import("canvas.zig");
+const blend_mod = @import("blend.zig");
 const list_mod = @import("list.zig");
 const dither = @import("dither.zig");
 
@@ -81,6 +82,15 @@ pub const split_area = 512 * 1024;
 /// The most pixels in a strip: half a megabyte of them stays in a core's own cache until the strip
 /// is done.
 const strip_area = 128 * 1024;
+
+/// From this many pixels on, one thread fills past the processor's caches (`Canvas.past`): 5 MB, and a core's own cache holds 1 to 2.
+/// It saves 6 to 26 % at 1600 × 900, 8 to 42 at 1920 × 1080 and 8 to 54 at 3840 × 2160, the more the less lies on the ground. At 1280 × 800
+/// it is even, below that it costs. Measured with three buffers in turns and another core that reads each picture, as a window
+/// program does (i5-12400F, 2027-01-02).
+const past_area = 1280 * 1024;
+
+/// The same when threads share it: each has a cache of its own, so more of it stays there.
+const past_area_shared = 3 * 1024 * 1024;
 
 /// Whether a command paints every pixel of `area` in a colour that lets nothing through: then nothing before it shows
 /// there. Of a box it is the middle that does, between its border and its corners.
@@ -235,11 +245,10 @@ fn replayIn(c: *Canvas, l: *const List, dirty: []const DeviceRect, opts: Options
         const area = raw.meet(saved).meet(c.whole());
         if (area.isEmpty()) continue;
         if (opts.helpers) |h| if (area.area() >= split_area and paintSplit(c, l, area, opts, h)) continue;
-        // On a large redraw, finish each strip while its background is hot in cache.
-        // Keep the normal single pass for small damage and cold or complex scenes.
-        if (area.area() >= 4 * 1024 * 1024 and canBand(c, l)) {
-            paintBands(c, l, area, opts);
-        } else paintArea(c, l, area, opts, lands);
+        c.past = area.area() >= past_area;
+        paintArea(c, l, area, opts, lands);
+        if (c.past) blend_mod.settle();
+        c.past = false;
     }
 }
 
@@ -301,7 +310,9 @@ const Strips = struct {
         var strip = s.area;
         strip.y0 += @intCast(part * s.rows);
         strip.y1 = @min(strip.y1, strip.y0 + @as(i32, @intCast(s.rows)));
+        c.past = s.area.area() >= past_area_shared;
         paintArea(&c, s.l, strip, s.opts, s.lands);
+        if (c.past) blend_mod.settle();
     }
 };
 
@@ -338,31 +349,6 @@ fn paintSplit(c: *Canvas, l: *const List, area: DeviceRect, opts: Options, helpe
         cache.missed = if (whole) 0 else cache.missed + 1;
     }
     return whole;
-}
-
-fn canBand(c: *const Canvas, l: *const List) bool {
-    // Bound the cost of walking the list again. Never split application callbacks
-    // or repeat the setup of a path, image or uncached shadow on every strip.
-    if (l.commands.items.len < 2 or l.commands.items.len > 256) return false;
-    for (l.commands.items) |*cmd| switch (cmd.*) {
-        .box => |b| if (b.shadow) |sh| {
-            // The shadow of one that moves is never kept.
-            if (b.moving or !c.shadowCached(b.rect, b.style, sh)) return false;
-        },
-        .gradient, .dither, .clip_push, .clip_pop, .blur_region => {},
-        .text, .path, .image => return false,
-    };
-    return true;
-}
-
-fn paintBands(c: *Canvas, l: *const List, area: DeviceRect, opts: Options) void {
-    // Aim for at most 1 MiB of pixels per strip, with at least 32 rows of useful work.
-    const rows: i32 = @intCast(@max(32, (256 * 1024) / area.width()));
-    var strip = area;
-    while (strip.y0 < area.y1) : (strip.y0 = strip.y1) {
-        strip.y1 = @min(area.y1, strip.y0 +| rows);
-        paintArea(c, l, strip, opts, null);
-    }
 }
 
 /// The last command that paints all of `area` by itself, whatever was there. While a caret blinks in a field on a card on
@@ -521,7 +507,7 @@ pub fn blurRegion(l: *const List, out: []DeviceRect) error{NoSpaceLeft}![]Device
     return out[0..n];
 }
 
-test "strips match a single uncached pass across clips, shadows and the last short strip" {
+test "past the caches the pixels are the same, across clips, shadows and both formats" {
     const t = std.testing;
     const w = 1029;
     const h = 541;
@@ -555,21 +541,16 @@ test "strips match a single uncached pass across clips, shadows and the last sho
         ref.cache = null;
         @memset(want, 0xff345678);
         @memcpy(pixels, want);
-        try t.expect(!canBand(&c, &list));
         paintArea(&ref, &list, area, .{}, null);
-        paintArea(&c, &list, area, .{}, null);
-        try t.expectEqualSlices(u32, want, pixels);
-        try t.expect(canBand(&c, &list));
-        @memset(pixels, 0xff345678);
-        paintBands(&c, &list, area, .{});
-        try t.expectEqualSlices(u32, want, pixels);
-        try t.expect(!canBand(&ref, &list));
+        c.past = true;
+        // The second time with the shadow's mask from the cache.
+        for (0..2) |_| {
+            @memset(pixels, 0xff345678);
+            paintArea(&c, &list, area, .{}, null);
+            blend_mod.settle();
+            try t.expectEqualSlices(u32, want, pixels);
+        }
     }
-    // A custom text renderer must still be called once for the whole run.
-    try list.text(.{ .bounds = rect, .x = 0, .baseline = 100, .face = 0, .size = 18, .color = .white }, "abc");
-    var mixed = Canvas.init(pixels, w, h, .xrgb8888, .{ .per120 = 150 });
-    mixed.cache = cache;
-    try t.expect(!canBand(&mixed, &list));
 }
 
 test "only a covering opaque rectangle skips the clear, even at fractional scale" {
