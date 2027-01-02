@@ -25,3 +25,6 @@ The black bird on its light tile, and the word beside it. The bird alone, `zui`,
 
 Every gap is as wide as the one in the U: a twentieth of the height of the letters. On a light page the word keeps its
 dark ground, as orange and yellow alone are weak on white.
+
+The corners of the tile and of the dark ground are no circles: they bend early and run into the straight side without a step (G2, a
+superellipse with the exponent 3.3, close to Apple's). The ground's corner runs beside the tile's at the same distance all the way.
