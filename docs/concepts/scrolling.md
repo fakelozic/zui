@@ -131,8 +131,8 @@ fn rows(ui: *zui.Ui, s: *State, box: zui.draw.Rect) !void {
 `.across` scrolls left and right, with or without `.down`. A wheel over an area that only goes sideways scrolls it too.
 
 The topmost area under the pointer takes the wheel. It keeps the whole swipe, or all clicks that follow each other, also when a list
-comes under the pointer on the way: a page that moves isn't stopped by what is on it. After half a second of rest, or when the
-pointer goes elsewhere, what is under it then is next. An area inside another one stops at its own ends: the rest isn't
+comes under the pointer on the way: a page that moves isn't stopped by what is on it. Half a second after the page came to rest and the
+fingers were lifted or the wheel clicked last, what is under the pointer then is next; at once after a press, or when the pointer goes elsewhere. An area inside another one stops at its own ends: the rest isn't
 handed on. While one of zui's [menus](menus.md) is open the wheel is the menu's. A menu the app draws itself over an area
 doesn't hide it from the wheel: give the area `.enabled = false` meanwhile.
 

@@ -264,7 +264,7 @@ pub const Harness = struct {
 
     /// Fingers on the touchpad scroll by `distance` logical pixels where the pointer is; down is positive.
     pub fn swipe(h: *Harness, distance: f32) void {
-        _ = h.send(.{ .scroll = .{ .dy = distance } });
+        _ = h.send(.{ .scroll = .{ .dy = distance, .fingers = true } });
     }
 
     /// The fingers are lifted.

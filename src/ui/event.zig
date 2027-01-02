@@ -116,6 +116,8 @@ pub const Scroll = struct {
     notches: [2]f32 = .{ 0, 0 },
     /// The fingers were lifted.
     lifted: [2]bool = .{ false, false },
+    /// Fingers on a touchpad did it, and `lifted` will come. Nothing else promises that.
+    fingers: bool = false,
 };
 
 /// One thing that happened to the window.

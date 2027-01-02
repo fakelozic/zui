@@ -31,10 +31,10 @@ pub const Scrolling = struct {
     id: Id,
     /// Where the pointer was when it began.
     from: event_mod.Point,
-    /// When it last went on.
+    /// When it last went on, or when what it set going last moved.
     last: u64,
-    /// Fingers lie on the touchpad: however long they rest, it goes on until they are lifted.
-    held: bool,
+    /// Fingers lie on the touchpad, across and down: however long they rest, it goes on until they are lifted.
+    held: [2]bool = .{ false, false },
 
     /// After this the next click or swipe is a new movement, and goes to what is under the pointer then. Longer than the pause
     /// between two swipes down one page, shorter than it takes to look at what came and decide.
@@ -42,8 +42,13 @@ pub const Scrolling = struct {
     /// How far the pointer may go meanwhile, logical pixels. The hand that turns a wheel pushes the mouse a little.
     const slack = 10;
 
+    /// Only fingers hold, each way by itself, until they are lifted.
+    fn hold(s: *Scrolling, w: event_mod.Scroll) void {
+        for (&s.held, [2]f32{ w.dx, w.dy }, w.lifted) |*h, d, up| h.* = !up and (h.* or (w.fingers and d != 0));
+    }
+
     fn goesOn(s: Scrolling, x: f32, y: f32, at: u64) bool {
-        return @max(@abs(x - s.from.x), @abs(y - s.from.y)) <= slack and (s.held or at -| s.last <= pause);
+        return @max(@abs(x - s.from.x), @abs(y - s.from.y)) <= slack and (s.held[0] or s.held[1] or at -| s.last <= pause);
     }
 };
 
@@ -61,6 +66,7 @@ pub fn take(ui: *Ui, ev: Event, at: ?u64) bool {
             if (ui.drags.move(pt.x, pt.y, at)) ui.needs = true;
         },
         .pointer_press => |pr| {
+            ui.scrolling = null;
             movePointer(ui, .{ .x = pr.x, .y = pr.y });
             menu_mod.stirTip(ui, .acted, at);
             if (pr.button == .left) press(ui, pr.x, pr.y, at);
@@ -94,6 +100,7 @@ pub fn take(ui: *Ui, ev: Event, at: ?u64) bool {
         },
         .pointer_cancel => {
             ui.pointer = null;
+            ui.scrolling = null;
             if (ui.active != null) letPressGo(ui, at);
             rehover(ui);
         },
@@ -163,7 +170,6 @@ fn letPressGo(ui: *Ui, at: ?u64) void {
 
 fn press(ui: *Ui, x: f32, y: f32, at: ?u64) void {
     if (modal_mod.early(ui, at)) return;
-    ui.scrolling = null;
     if (topmost(ui, x, y, .scroll)) |id| addTurn(ui, id, null, at);
     // One is held still: its release got lost, or there are two mice. What was held hears that it is over, or it would go on by itself.
     if (ui.active != null) letPressGo(ui, at);
@@ -357,14 +363,17 @@ fn isAt(ui: *const Ui, h: state_mod.Hit, x: f32, y: f32, areas: ?Role, low: u32)
 
 /// The area `w` is for: the one this movement of the hand began in, as long as it is still there, or else the topmost under the pointer.
 fn scrolledBy(ui: *Ui, pt: event_mod.Point, w: event_mod.Scroll, at: u64) ?Id {
-    const held = w.notches[0] == 0 and w.notches[1] == 0 and !w.lifted[0] and !w.lifted[1];
     if (ui.scrolling) |*s| if (s.goesOn(pt.x, pt.y, at)) if (state_mod.shown(ui, s.id)) |h| if (h.enabled and isAt(ui, h, pt.x, pt.y, .scroll, modal_mod.floor(ui))) {
         s.last = at;
-        s.held = held;
+        s.hold(w);
         return s.id;
     };
-    const id = topmost(ui, pt.x, pt.y, .scroll);
-    ui.scrolling = if (id) |i| .{ .id = i, .from = pt, .last = at, .held = held } else null;
+    ui.scrolling = null;
+    const id = topmost(ui, pt.x, pt.y, .scroll) orelse return null;
+    // One that is off takes the turn and does nothing.
+    if (!state_mod.shown(ui, id).?.enabled) return null;
+    ui.scrolling = .{ .id = id, .from = pt, .last = at };
+    ui.scrolling.?.hold(w);
     return id;
 }
 

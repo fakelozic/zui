@@ -16,8 +16,9 @@ After the preview v0.0.1 comes 0.5.0.
   ([#4](https://github.com/fakelozic/zui/issues/4)). What lies exactly half way between two pixels now always goes the same way: to the right or down. At rest, things that lay there
   may be a pixel lower than before, so pictures an app keeps for its tests may differ.
 - **Fixed: a list that came under the pointer while a page was scrolled took over the swipe**, and the page stopped halfway
-  ([#6](https://github.com/fakelozic/zui/issues/6)). A swipe, or clicks of the wheel that follow each other, now stay with the area they began in, until the hand
-  rests for half a second or the pointer goes elsewhere.
+  ([#6](https://github.com/fakelozic/zui/issues/6)). A swipe, or clicks of the wheel that follow each other, now stay with the area they began in. Half a second after
+  all is at rest and the fingers are lifted, after a press, or when the pointer goes elsewhere, what lies under the pointer is next.
+  For an app with a loop of its own: say `.fingers = true` in `ui.event.Scroll` when a touchpad did it (`wl_pointer.axis_source`).
 - **New: text in several looks, with links, and lines in the middle or at the right.** `Ui.richText` takes pieces of a text, each with its own weight, size, colour or
   face, and breaks them into lines as one. A piece can be a link: it has hover, a hand for a pointer and the keyboard, also where it goes on in the next line
   ([how](docs/concepts/text.md#several-looks-and-links), [example](examples/about/main.zig)). `Ui.overLink` is for an app with a loop of its own. For what an app draws itself: `text.runs`.

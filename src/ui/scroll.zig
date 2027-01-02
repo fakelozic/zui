@@ -28,8 +28,8 @@
 //! `offset` is on whole device pixels, so every row moves by the same and what was drawn can be moved
 //! instead of drawn again. Once it rests, it asks for no frame.
 //!
-//! One area takes each turn of the wheel: the topmost under the pointer when the hand began. It keeps what follows, until the hand
-//! pauses or the pointer goes elsewhere. An area in another one stops at its own ends; the rest isn't handed on.
+//! One area takes each turn of the wheel: the topmost under the pointer when the hand began. It keeps what follows, until the
+//! hand pauses, presses or moves the pointer elsewhere. An area in another one stops at its own ends; the rest isn't handed on.
 
 const std = @import("std");
 const draw = @import("draw");
@@ -268,6 +268,10 @@ pub fn area(ui: *Ui, key: []const u8, rect: draw.Rect, axes: Axes) void {
     for ([_]?*Scroll{ axes.across, axes.down }) |one| if (one) |s| {
         if (!ui.motion and s.track.segment != .still) if (s.track.segment == .decay) s.stop(ui.info.now) else s.track.finish();
         ui.request(s.frame(ui.info.now, ui.info.scale));
+        // What still moves is still what the person scrolls: the next swipe is for it, whatever lies under the pointer by now.
+        if (s.track.segment != .still) if (ui.scrolling) |*g| if (g.id == id) {
+            g.last = @max(g.last, ui.info.now);
+        };
         if (widget) |st| if (one == main) {
             st.value = s.offset;
             st.fraction = if (s.most > 0) @min(s.offset / s.most, 1) else 0;

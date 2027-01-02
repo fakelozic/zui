@@ -35,6 +35,7 @@ pub fn translate(ev: input.Event, window: u32, out: *[max_events]ui.Event) []ui.
                 .dy = s.dy,
                 .notches = .{ @as(f32, @floatFromInt(s.steps120[0])) / 120, @as(f32, @floatFromInt(s.steps120[1])) / 120 },
                 .lifted = s.stopped,
+                .fingers = s.source == .finger,
             } });
         },
         .key => |k| {
