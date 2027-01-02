@@ -61,6 +61,7 @@ After the preview v0.0.1 comes 0.5.0.
   without sorting. A list whose order changed costs less too.
 - **Less memory:** the buffers of a bus connection take only what is used (a tray's: 20 KB, were 18 MB, in a build with checks). A window that rests gives back its letters as well
   (`GlyphCache.rest`).
+- Turning a spring round costs a fifth less: 0.14 µs, was 0.18. `Track.sample`, `value`, `state` and `crossing` take the track's address; a call is written as before.
 - **Blur in icons is nearer to the real one** (at most 4 of 255 off, was up to 9) and takes a fifth to two fifths less time. It comes from the same place as the glow's.
 - New: `os.utf8.first`, the first character of bytes that may not be UTF-8, such as a file's name.
 - **What moves is smoother.** A picture is made for an even time now and not for the moment the app woke. On a real KWin at 60 Hz the steps were off by 1.4 ms for

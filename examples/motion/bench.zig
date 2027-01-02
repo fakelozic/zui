@@ -73,7 +73,7 @@ fn sampling(gpa: std.mem.Allocator, out: *std.Io.Writer, comptime kind: []const 
         var sum: f32 = 0;
         var moving: usize = 0;
         const before = ns();
-        for (0..rounds) |round| for (tracks) |t| {
+        for (0..rounds) |round| for (tracks) |*t| {
             const s = t.sample(at + round);
             sum += s.value + s.velocity;
             moving += @intFromBool(s.moving());

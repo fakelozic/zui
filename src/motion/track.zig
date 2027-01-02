@@ -79,11 +79,12 @@ pub const Track = struct {
     }
 
     // ── reading ──────────────────────────────────────────────────────────────────────────────────
+    // By its address: a copy of it that is read at once makes the processor wait, and doubled the time of a reading.
 
     /// Where it is at `now`, how fast it moves, and when to look again. Before the segment's start it
     /// waits at the start with no velocity. From the end on it is exactly on its target, with no
     /// velocity, at every later time until an edit.
-    pub fn sample(t: Track, now: u64) Sample {
+    pub fn sample(t: *const Track, now: u64) Sample {
         if (t.segment == .still) return .{ .value = time.narrow(t.target) };
         if (now < t.start) return .{ .value = time.narrow(t.from), .next = .{ .at = t.start } };
         if (now - t.start >= t.length) return .{ .value = time.narrow(t.target) };
@@ -94,12 +95,12 @@ pub const Track = struct {
     }
 
     /// Just the value at `now`.
-    pub fn value(t: Track, now: u64) f32 {
+    pub fn value(t: *const Track, now: u64) f32 {
         return t.sample(now).value;
     }
 
     /// The value and velocity at `now` in full precision: what an edit at `now` starts from.
-    pub fn state(t: Track, now: u64) State {
+    pub fn state(t: *const Track, now: u64) State {
         if (t.segment == .still) return .{ .value = t.target };
         if (now < t.start) return .{ .value = t.from };
         if (now - t.start >= t.length) return .{ .value = t.target };
@@ -128,7 +129,7 @@ pub const Track = struct {
 
     /// When a fling passes `at`, or null if it stops before, is already past, or isn't a fling.
     /// Rounded up, so the fling has passed it by then; never after it rests.
-    pub fn crossing(t: Track, at: f64) ?u64 {
+    pub fn crossing(t: *const Track, at: f64) ?u64 {
         if (t.segment != .decay) return null;
         const part = (at - t.from) / (t.velocity * t.segment.decay);
         if (!(part > 0 and part < 1)) return null;

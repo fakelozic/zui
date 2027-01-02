@@ -197,7 +197,7 @@ scrolling: the offset is the clock.
 
 ## The maths alone
 
-No `Ui` is needed. `Track` is 112 bytes of plain data; keep it, copy it, compare it:
+No `Ui` is needed. `Track` is 120 bytes of plain data; keep it, copy it, compare it:
 
 <!-- snippet: src/motion/docs_test.zig#reversal -->
 ```zig
@@ -612,7 +612,7 @@ Replay it to just after the trouble, at 144 Hz and at 60 Hz, with traces. Then:
 
 ## Results
 
-Measured on 2026-12-12 on an i5-12400F, safe build, Zig 0.17.1. Every number below is from a command you can
+Measured on an i5-12400F, safe build, Zig 0.17.1. Every number below is from a command you can
 run; yours will differ.
 
 **The same at any rate.** `zig build test-motion test-ui` plays the same events at 60, 90, 120, 144 and
@@ -625,25 +625,26 @@ one track:
 
 | | median | p95 | p99 |
 |---|---|---|---|
-| moving on a spring | 17–24 | 18–24 | 18–27 |
-| flung | 13–19 | 13–20 | 14–21 |
-| on a curve | 16–21 | 16–21 | 17–22 |
-| at rest | 0.8–0.9 | 0.8–0.9 | 0.8–0.9 |
-| a spring turned round (an edit) | 163–164 | 164–165 | 174–175 |
-| `to` with the target it already has | 1.6–1.7 | 1.7 | 1.8 |
+| moving on a spring | 18–19 | 18–20 | 21–25 |
+| flung | 11–12 | 12 | 13–19 |
+| on a curve | 9 | 9 | 11–16 |
+| at rest | 0.7–1.0 | 0.7–1.5 | 0.7–2.0 |
+| a spring turned round (an edit) | 140 | 140–168 | 155–184 |
+| `to` with the target it already has | 1.0 | 1.0 | 1.0 |
 
 The ranges cover three runs with 1, 100 and 1,000 tracks: the cost per track doesn't depend on how many
-there are. A thousand springs take about 0.02 ms, 0.3% of a frame at 144 Hz. A `Track` is 112 bytes and a
+there are. A thousand springs take about 0.02 ms, 0.3% of a frame at 144 Hz. A `Track` is 120 bytes and a
 `Sample` 24. `animate` with an unchanged target costs a comparison.
 
 **A whole frame** of `examples/motion` with the spring selector, puck and card moving.
-The headless test builds the view, finds the damage and paints the changed areas. Measured again on 2026-12-24.
+The headless test builds the view, finds the damage and paints the changed areas. Both tables were measured on
+2 January 2027, lower is better.
 
 | Window | median | p95 | p99 | over 6.94 ms |
 |---|---|---|---|---|
-| 560×420 (1×) | 0.18 ms | 0.34 ms | 0.58 ms | 0 of 3,000 |
-| 840×630 (1.5×) | 0.33 ms | 0.66 ms | 1.14 ms | 0 of 3,000 |
-| 1120×840 (2×) | 0.52 ms | 1.09 ms | 1.91 ms | 0 of 3,000 |
+| 560×420 (1×) | 0.09 ms | 0.15 ms | 0.18 ms | 0 of 3,000 |
+| 840×630 (1.5×) | 0.13 ms | 0.27 ms | 0.32 ms | 0 of 3,000 |
+| 1120×840 (2×) | 0.19 ms | 0.39 ms | 0.47 ms | 0 of 3,000 |
 
 6.94 ms is a frame at 144 Hz. After the warm-up these frames allocate nothing, which is also a test.
 

@@ -53,6 +53,7 @@ pub fn main(init: std.process.Init) !void {
         .app_id = "io.github.fakelozic.login",
         .title = "Log in",
         .size = .{ 320, 220 },
+        .min_size = .{ 200, 160 },
         .view = view,
         .text = true, // typing and the clipboard
     });

@@ -58,6 +58,7 @@ pub fn main(init: std.process.Init) !void {
         .app_id = "io.github.fakelozic.form",
         .title = "Form",
         .size = .{ 360, 380 },
+        .min_size = .{ 200, 240 },
         .view = view,
         .text = true, // typing and the clipboard
     });

@@ -29,11 +29,14 @@ step() {
 # A fresh id makes every test run again, so the summary has counts instead of "cached".
 run_id="$(date +%s%N)"
 
+# A test that hangs is stopped and named, and the others still run. All of them together take less with ThreadSanitizer, the slowest way.
+limit=(--test-timeout 5m)
+
 tests() {
     local log min passed total
     log=".zig-cache/check-tests.log"
     mkdir -p .zig-cache
-    zig build "${jobs[@]}" test eval-motion --summary all -Dcheck-run="$run_id" >"$log" 2>&1
+    zig build "${jobs[@]}" "${limit[@]}" test eval-motion --summary all -Dcheck-run="$run_id" >"$log" 2>&1
     local status=$?
     grep -E '^Build Summary|run test .* (pass|fail)' "$log" | sed 's/^/   /'
     if [ $status -ne 0 ]; then
@@ -60,13 +63,13 @@ tests() {
 }
 
 release() {
-    zig build "${jobs[@]}" test -Doptimize=safe -Dcheck-run="$run_id-safe" --summary line
+    zig build "${jobs[@]}" "${limit[@]}" test -Doptimize=safe -Dcheck-run="$run_id-safe" --summary line
 }
 
 # The fake compositor's thread and the test's share state, ordered by sockets; `wl/sys.zig`'s
 # `order` tells ThreadSanitizer about that order (2026-12-11).
 races() {
-    zig build "${jobs[@]}" test -Dsanitize-thread=true -Dcheck-run="$run_id-tsan" --summary line
+    zig build "${jobs[@]}" "${limit[@]}" test -Dsanitize-thread=true -Dcheck-run="$run_id-tsan" --summary line
 }
 
 # The motion guide's own command, in two processes: the picture and the trace must be the same bytes.

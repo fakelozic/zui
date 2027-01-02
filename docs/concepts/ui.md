@@ -25,6 +25,7 @@ pub fn main(init: std.process.Init) !void {
         .app_id = "io.github.fakelozic.counter",
         .title = "Counter",
         .size = .{ 320, 220 },
+        .min_size = .{ 160, 130 },
         .view = view,
     });
 }

@@ -40,6 +40,8 @@ count, `main` passes it to `zui.run`, and `view` reads the count and updates it 
 the button returns `true`. The [widget guide](concepts/ui.md) walks through the code
 and shows how to test a click without a display.
 
+`.size` is how large the window opens, and `.min_size` how small it can be pulled. Without the second it can be pulled until nothing but its bar is left.
+
 Try `./zig-out/bin/layout` and `./zig-out/bin/controls` for the new widgets, or
 `./zig-out/bin/motion` to drag and throw a puck. To inspect a specific frame of the
 [motion example](concepts/motion.md) without a display, run this from the checkout.
