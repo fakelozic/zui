@@ -132,8 +132,11 @@ fn rows(ui: *zui.Ui, s: *State, box: zui.draw.Rect) !void {
 
 The topmost area under the pointer takes the wheel. It keeps the whole swipe, or all clicks that follow each other, also when a list
 comes under the pointer on the way: a page that moves isn't stopped by what is on it. Half a second after the page came to rest and the
-fingers were lifted or the wheel clicked last, what is under the pointer then is next; at once after a press, or when the pointer goes elsewhere. An area inside another one stops at its own ends: the rest isn't
-handed on. While one of zui's [menus](menus.md) is open the wheel is the menu's. A menu the app draws itself over an area
+fingers were lifted or the wheel clicked last, what is under the pointer then is next; at once after a press, or when the pointer goes elsewhere.
+
+**At the end of a list the page around it moves**, with the next swipe or, for the wheel, after half a second of rest. Never in the middle of a swipe, so nothing
+jumps under the eyes of somebody who only wanted to reach the end. The same goes for a list that fits and has nothing to scroll, and for a text field with several lines. `.hands_on = false`
+keeps it all in the area: use it for what you draw over a page and what doesn't belong to it. While one of zui's [menus](menus.md) is open the wheel is the menu's. A menu the app draws itself over an area
 doesn't hide it from the wheel: give the area `.enabled = false` meanwhile.
 
 ## Testing

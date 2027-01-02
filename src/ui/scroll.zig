@@ -29,7 +29,8 @@
 //! instead of drawn again. Once it rests, it asks for no frame.
 //!
 //! One area takes each turn of the wheel: the topmost under the pointer when the hand began. It keeps what follows, until the
-//! hand pauses, presses or moves the pointer elsewhere. An area in another one stops at its own ends; the rest isn't handed on.
+//! hand pauses, presses or moves the pointer elsewhere. A new one goes to the
+//! topmost that can still go that way: at the end of a list the page around it moves (`Axes.hands_on`), but never in the middle of a swipe.
 
 const std = @import("std");
 const draw = @import("draw");
@@ -104,6 +105,15 @@ pub const Scroll = struct {
     /// Where it will come to rest: the end of a glide, or where it is.
     pub fn heading(s: *const Scroll) f64 {
         return if (s.track.segment == .decay) s.exact else s.within(s.track.target);
+    }
+
+    /// Whether it can go back and on from here. While it moves it can both ways: nobody saw it stop yet.
+    fn ways(s: *const Scroll) [2]bool {
+        if (s.track.segment != .still) return .{ true, true };
+        // Less than this nobody sees, and an end may lie between two pixels.
+        const least = 0.5;
+        const at = s.heading();
+        return .{ at > least, at < s.most - least };
     }
 
     /// The fingers moved the content by `distance`.
@@ -211,6 +221,8 @@ pub const Axes = struct {
     across: ?*Scroll = null,
     /// False while a menu lies over it: the wheel and a press do nothing here, nor to an area below.
     enabled: bool = true,
+    /// At its end a new swipe, or the wheel after a pause, moves the area around it. False: it keeps them, as what lies over a page should.
+    hands_on: bool = true,
 };
 
 /// How a bar looks and where it lies in its area.
@@ -245,6 +257,7 @@ pub fn area(ui: *Ui, key: []const u8, rect: draw.Rect, axes: Axes) void {
         st.rect = rect;
         st.enabled = axes.enabled and !st.shared;
         st.focusable = false;
+        st.ways = .{ .hands_on = axes.hands_on };
         ui.drawn(st);
         while (ui.nextTurn(st.id)) |turn| {
             const at = turn.at orelse ui.info.now;
@@ -272,6 +285,11 @@ pub fn area(ui: *Ui, key: []const u8, rect: draw.Rect, axes: Axes) void {
         if (s.track.segment != .still) if (ui.scrolling) |*g| if (g.id == id) {
             g.last = @max(g.last, ui.info.now);
         };
+        if (widget) |st| if (one == axes.down) {
+            st.ways.down = s.ways();
+        } else {
+            st.ways.across = s.ways();
+        };
         if (widget) |st| if (one == main) {
             st.value = s.offset;
             st.fraction = if (s.most > 0) @min(s.offset / s.most, 1) else 0;
@@ -290,9 +308,10 @@ fn move(ui: *const Ui, s: *Scroll, distance: f32, notches: f32, lifted: bool, at
 pub fn bar(ui: *Ui, key: []const u8, rect: draw.Rect, s: *Scroll, content: f32, look: Bar) void {
     const room = if (look.across) rect.w else rect.h;
     const before = s.most;
+    const could = s.ways();
     s.limit(content - room);
-    // The content just got shorter, and it was drawn too far up.
-    if (s.most != before and s.offset > s.most) ui.refresh();
+    // The content just got shorter, and it was drawn too far up. Or its area, built before, doesn't know yet where it can go.
+    if (s.most != before and (s.offset > s.most or !std.meta.eql(could, s.ways()))) ui.refresh();
     const long = room - look.ends[0] - look.ends[1];
     if (s.most <= 0 or long <= 0) return;
     const start = (if (look.across) rect.x else rect.y) + look.ends[0];

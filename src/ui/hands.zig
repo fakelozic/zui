@@ -35,6 +35,8 @@ pub const Scrolling = struct {
     last: u64,
     /// Fingers lie on the touchpad, across and down: however long they rest, it goes on until they are lifted.
     held: [2]bool = .{ false, false },
+    /// The fingers were lifted since: the next swipe is a new one, however soon it comes.
+    lifted: bool = false,
 
     /// After this the next click or swipe is a new movement, and goes to what is under the pointer then. Longer than the pause
     /// between two swipes down one page, shorter than it takes to look at what came and decide.
@@ -45,6 +47,7 @@ pub const Scrolling = struct {
     /// Only fingers hold, each way by itself, until they are lifted.
     fn hold(s: *Scrolling, w: event_mod.Scroll) void {
         for (&s.held, [2]f32{ w.dx, w.dy }, w.lifted) |*h, d, up| h.* = !up and (h.* or (w.fingers and d != 0));
+        s.lifted = (w.lifted[0] or w.lifted[1]) and !s.held[0] and !s.held[1];
     }
 
     fn goesOn(s: Scrolling, x: f32, y: f32, at: u64) bool {
@@ -340,12 +343,17 @@ fn hitTest(ui: *const Ui, x: f32, y: f32) ?Id {
 
 /// The topmost of the areas of one role (`.scroll`, `.menu_area`), or of everything else.
 fn topmost(ui: *const Ui, x: f32, y: f32, areas: ?Role) ?Id {
+    return topmostBelow(ui, x, y, areas, std.math.maxInt(u32));
+}
+
+/// The topmost of those that were built before `order`.
+fn topmostBelow(ui: *const Ui, x: f32, y: f32, areas: ?Role, order: u32) ?Id {
     var best: ?Id = null;
     var top: u32 = 0;
     const low = modal_mod.floor(ui);
     for (ui.states.items) |*st| {
         const h = st.hit orelse continue;
-        if (!isAt(ui, h, x, y, areas, low)) continue;
+        if (h.order >= order or !isAt(ui, h, x, y, areas, low)) continue;
         if (best == null or h.order > top) {
             best = h.of orelse st.id;
             top = h.order;
@@ -361,17 +369,26 @@ fn isAt(ui: *const Ui, h: state_mod.Hit, x: f32, y: f32, areas: ?Role, low: u32)
     return h.rect.contains(x, y) and state_mod.visible(h.clip, ui.shown_scale, x, y);
 }
 
-/// The area `w` is for: the one this movement of the hand began in, as long as it is still there, or else the topmost under the pointer.
+/// The area `w` is for: the one this movement of the hand began in, as long as it is still there. Otherwise a new one begins, in the topmost
+/// under the pointer that can go that way. Where none can it is the topmost. So a page goes on when a list on it is at its end, but never in
+/// the middle of a movement.
 fn scrolledBy(ui: *Ui, pt: event_mod.Point, w: event_mod.Scroll, at: u64) ?Id {
-    if (ui.scrolling) |*s| if (s.goesOn(pt.x, pt.y, at)) if (state_mod.shown(ui, s.id)) |h| if (h.enabled and isAt(ui, h, pt.x, pt.y, .scroll, modal_mod.floor(ui))) {
+    if (ui.scrolling) |*s| if (s.goesOn(pt.x, pt.y, at)) if (state_mod.shown(ui, s.id)) |h| if (h.enabled and isAt(ui, h, pt.x, pt.y, .scroll, modal_mod.floor(ui)) and (!s.lifted or h.ways.take(w))) {
         s.last = at;
         s.hold(w);
         return s.id;
     };
     ui.scrolling = null;
-    const id = topmost(ui, pt.x, pt.y, .scroll) orelse return null;
-    // One that is off takes the turn and does nothing.
-    if (!state_mod.shown(ui, id).?.enabled) return null;
+    var id = topmost(ui, pt.x, pt.y, .scroll) orelse return null;
+    var under: ?Id = id;
+    while (under) |it| {
+        const h = state_mod.shown(ui, it).?;
+        // One that is off takes the turn and does nothing.
+        if (!h.enabled) return null;
+        if (h.ways.take(w)) id = it;
+        if (h.ways.take(w) or !h.ways.hands_on) break;
+        under = topmostBelow(ui, pt.x, pt.y, .scroll, h.order);
+    }
     ui.scrolling = .{ .id = id, .from = pt, .last = at };
     ui.scrolling.?.hold(w);
     return id;

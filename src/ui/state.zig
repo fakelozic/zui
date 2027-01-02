@@ -4,6 +4,7 @@ const std = @import("std");
 const draw = @import("draw");
 const Ui = @import("ui.zig").Ui;
 const types = @import("types.zig");
+const event_mod = @import("event.zig");
 const id_mod = @import("id.zig");
 const feel_mod = @import("feel.zig");
 const anim_mod = @import("anim.zig");
@@ -12,6 +13,28 @@ const mistakes = @import("mistakes.zig");
 
 const Id = id_mod.Id;
 const Role = types.Role;
+
+/// Which ways a scroll area can still go: back, then on. Null for a way it doesn't scroll at all.
+pub const Ways = struct {
+    across: ?[2]bool = null,
+    down: ?[2]bool = null,
+    /// What it can't use may go to the area around it.
+    hands_on: bool = true,
+
+    /// Whether `w` moves it.
+    pub fn take(ways: Ways, w: event_mod.Scroll) bool {
+        const far = [2]f32{ if (w.notches[0] != 0) w.notches[0] else w.dx, if (w.notches[1] != 0) w.notches[1] else w.dy };
+        // A hand that goes down goes a little across as well: the longer way counts.
+        const main: usize = @intFromBool(@abs(far[1]) >= @abs(far[0]));
+        if (far[main] == 0) return true;
+        const on: usize = @intFromBool(far[main] > 0);
+        const way = (if (main == 1) ways.down else ways.across) orelse {
+            // A wheel that only turns down scrolls an area that only goes across.
+            return main == 1 and far[0] == 0 and (ways.across orelse return false)[on];
+        };
+        return way[on];
+    }
+};
 
 /// A widget as the frame on screen shows it: what input finds. Only a frame that succeeds replaces it.
 pub const Hit = struct {
@@ -29,6 +52,7 @@ pub const Hit = struct {
     drags: bool = false,
     at_press: bool = false,
     of: ?Id = null,
+    ways: Ways = .{},
     value: f32 = 0,
     fraction: f32 = 0,
 };
@@ -66,6 +90,8 @@ pub const WidgetState = struct {
     at_press: bool = false,
     /// One more place of this widget, which has more than one: the pointer on it is on that. Set each build.
     of: ?Id = null,
+    /// Where a scroll area can go from where it is. Set each build.
+    ways: Ways = .{},
     /// A slider's value, and where its thumb is, 0 to 1. Set each build.
     value: f32 = 0,
     fraction: f32 = 0,

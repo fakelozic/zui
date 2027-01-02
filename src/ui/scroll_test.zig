@@ -688,6 +688,143 @@ test "scroll area: another swipe while the page still rolls is for the page, how
     try testing.expectEqual(10, s.list.offset);
 }
 
+/// A list of 100 pixels more than it shows, on a page, under (150, 150). `Nested` with the list in sight at the start.
+const Ends = struct {
+    page: Scroll = .{},
+    list: Scroll = .{},
+    most: f32 = 100,
+    hands_on: bool = true,
+    off: bool = false,
+    across: bool = false,
+    bar: bool = false,
+
+    fn view(ui: *Ui, s: *Ends) void {
+        const list: draw.Rect = .{ .x = 50, .y = 50, .w = 200, .h = 200 };
+        s.page.limit(1000);
+        if (!s.bar) s.list.limit(s.most);
+        ui.scrollArea("page", .{ .w = 300, .h = 300 }, .{ .down = &s.page });
+        ui.scrollArea("list", list, .{ .down = if (s.across) null else &s.list, .across = if (s.across) &s.list else null, .enabled = !s.off, .hands_on = s.hands_on });
+        if (s.bar) ui.scrollBar("list", list, &s.list, list.h + s.most, .{});
+    }
+
+    fn start(h: *Harness, s: *Ends) !void {
+        try h.init(testing.allocator, .{ .size = .{ 300, 300 }, .motion = false });
+        errdefer h.deinit();
+        h.move(150, 150);
+        _ = try h.settle(view, s);
+    }
+
+    /// The fingers go `steps` times `far`, are lifted, and 50 ms pass.
+    fn swipe(s: *Ends, h: *Harness, far: f32, steps: usize) !void {
+        for (0..steps) |_| {
+            h.swipe(far);
+            h.advance(8 * ms);
+            _ = try h.frame(view, s);
+        }
+        h.lift();
+        h.advance(50 * ms);
+        _ = try h.frame(view, s);
+    }
+
+    fn expect(s: *const Ends, page: f32, list: f32) !void {
+        try testing.expectEqual([2]f32{ page, list }, [2]f32{ s.page.offset, s.list.offset });
+    }
+};
+
+test "scroll area: a swipe ends at the end of the list, and the next one moves the page, both ways" {
+    var h: Harness = undefined;
+    var s: Ends = .{};
+    try Ends.start(&h, &s);
+    defer h.deinit();
+    try s.swipe(&h, 20, 10);
+    try s.expect(0, 100);
+    try s.swipe(&h, 20, 5);
+    try s.expect(100, 100);
+    // Back up soon after is still for the page. After a rest the list can move again and comes first.
+    try s.swipe(&h, -20, 1);
+    try s.expect(80, 100);
+    h.advance(501 * ms);
+    try s.swipe(&h, -20, 10);
+    try s.expect(80, 0);
+    try s.swipe(&h, -20, 10);
+    try s.expect(0, 0);
+    // Nothing can go further up: it stays with the list, and down again is for the list.
+    try s.swipe(&h, -20, 2);
+    try s.expect(0, 0);
+    try s.swipe(&h, 20, 2);
+    try s.expect(0, 40);
+}
+
+test "scroll area: clicks of the wheel at the end of a list move the page only after a pause" {
+    var h: Harness = undefined;
+    var s: Ends = .{};
+    try Ends.start(&h, &s);
+    defer h.deinit();
+    for (0..6) |_| {
+        h.wheel(1);
+        h.advance(100 * ms);
+        _ = try h.frame(Ends.view, &s);
+    }
+    try s.expect(0, 100);
+    h.advance(501 * ms);
+    for (0..2) |_| h.wheel(1);
+    _ = try h.settle(Ends.view, &s);
+    try s.expect(120, 100);
+}
+
+test "scroll area: a list that fits lets the page move, one that keeps to itself or is off doesn't" {
+    const Case = struct { s: Ends, page: f32, list: f32 };
+    for ([_]Case{
+        .{ .s = .{ .most = 0 }, .page = 200, .list = 0 },
+        .{ .s = .{ .most = 0, .bar = true }, .page = 200, .list = 0 },
+        .{ .s = .{ .most = 0, .hands_on = false }, .page = 0, .list = 0 },
+        .{ .s = .{ .most = 0, .off = true }, .page = 0, .list = 0 },
+        // The bar says how long the list is, after the area.
+        .{ .s = .{ .bar = true }, .page = 0, .list = 100 },
+    }) |case| {
+        var h: Harness = undefined;
+        var s = case.s;
+        try Ends.start(&h, &s);
+        defer h.deinit();
+        try s.swipe(&h, 20, 10);
+        try s.expect(case.page, case.list);
+    }
+}
+
+test "scroll area: fingers that go down over a list that goes across move the page, a wheel the list until its end" {
+    var h: Harness = undefined;
+    var s: Ends = .{ .across = true };
+    try Ends.start(&h, &s);
+    defer h.deinit();
+    _ = h.send(.{ .scroll = .{ .dx = 2, .dy = 20, .fingers = true } });
+    _ = h.send(.{ .scroll = .{ .lifted = .{ true, true } } });
+    _ = try h.settle(Ends.view, &s);
+    try s.expect(20, 0);
+    _ = h.send(.{ .scroll = .{ .dx = 20, .dy = 2, .fingers = true } });
+    _ = h.send(.{ .scroll = .{ .lifted = .{ true, true } } });
+    _ = try h.settle(Ends.view, &s);
+    try s.expect(20, 20);
+    for (0..2) |_| {
+        h.advance(501 * ms);
+        h.wheel(2);
+        _ = try h.settle(Ends.view, &s);
+    }
+    try s.expect(140, 100);
+}
+
+test "scroll area: a hand that goes on after one way was lifted stays at the end of its list" {
+    var h: Harness = undefined;
+    var s: Ends = .{};
+    try Ends.start(&h, &s);
+    defer h.deinit();
+    _ = h.send(.{ .scroll = .{ .dx = 1, .dy = 150, .fingers = true } });
+    _ = h.send(.{ .scroll = .{ .lifted = .{ true, false } } });
+    _ = try h.settle(Ends.view, &s);
+    h.swipe(50);
+    _ = try h.settle(Ends.view, &s);
+    try s.expect(0, 100);
+}
+
 test "scroll area: both ways at once, each with its own" {
     var h: Harness = undefined;
     var s: Page = .{ .both = true };

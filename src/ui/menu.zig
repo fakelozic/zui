@@ -630,7 +630,7 @@ pub const Open = struct {
         const m = &t.menu;
         const list = &ui.list;
         l.scroll.limit(l.size[1] - box.h);
-        if (l.scroll.most > 0) ui.scrollArea("rows", box, .{ .down = &l.scroll }) else l.scroll.offset = 0;
+        if (l.scroll.most > 0) ui.scrollArea("rows", box, .{ .down = &l.scroll, .hands_on = false }) else l.scroll.offset = 0;
         const symbols = for (l.items) |*i| {
             if (i.symbol != null) break true;
         } else false;

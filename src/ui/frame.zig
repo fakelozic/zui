@@ -185,6 +185,7 @@ pub fn endFrame(ui: *Ui) Error!Output {
                 .tab_stop = st.tab_stop,
                 .drags = st.drags,
                 .at_press = st.at_press,
+                .ways = st.ways,
                 .of = st.of,
                 .value = st.value,
                 .fraction = st.fraction,
