@@ -52,10 +52,7 @@ test "names: RequestName and its answer, only from the bus; ReleaseName; GetName
     var or_ = owner.body();
     try testing.expectEqualStrings(":1.7", try or_.string());
 
-    _ = bus.releaseName(&c, "org.example.App").?;
-    try testing.expect(try fake.serveAll() == 1);
-    try testing.expect(fake.ownerOf("org.example.App") == null);
-    const nobody = bus.getNameOwner(&c, "org.example.App").?;
+    const nobody = bus.getNameOwner(&c, "org.example.Nobody").?;
     _ = try fake.serveAll();
     const none = try c.waitReply(nobody, fake_bus.timeout_ns);
     try testing.expectEqualStrings(bus.errors.name_has_no_owner, none.error_name);

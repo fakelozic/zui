@@ -19,9 +19,9 @@
 
 const std = @import("std");
 
-/// The rate without `repeat_info` (a keyboard older than v4): 25 a second, as lull and ryos.
+/// The rate until the compositor says one (`repeat_info`): 25 a second, as lull and ryos.
 pub const default_rate: u32 = 25;
-/// The delay without `repeat_info`: 600 ms, as lull and ryos.
+/// The delay until then: 600 ms, as lull and ryos.
 pub const default_delay_ms: u32 = 600;
 /// The fastest rate taken, in repeats a second; faster ones are clamped (a broken compositor
 /// can't flood the app). The top of KDE's keyboard settings (plasma-desktop

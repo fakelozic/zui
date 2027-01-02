@@ -102,13 +102,6 @@ pub const Drawing = struct {
         if (v.len < 2 or v[0] != '#') return null;
         return d.ids.get(v[1..]);
     }
-
-    /// Whether the thing `i` is in the class `name`.
-    pub fn inClass(d: *const Drawing, i: u32, name: []const u8) bool {
-        var all = std.mem.tokenizeAny(u8, d.get(i, .class) orelse return false, space);
-        while (all.next()) |c| if (std.mem.eql(u8, c, name)) return true;
-        return false;
-    }
 };
 
 const space = " \t\r\n";
@@ -524,7 +517,6 @@ test "a file's tree, its rules, and the last word" {
     try testing.expectEqualStrings("red", d.get(g, .fill).?);
     try testing.expectEqualStrings("#fff", d.get(g, .color).?);
     try testing.expectEqualStrings("#010203", d.get(p, .fill).?);
-    try testing.expect(d.inClass(g, "c") and !d.inClass(g, "A"));
     try testing.expectApproxEqAbs(@as(f32, 22.0 * 4.0 / 3.0), d.size[1], 1e-4);
     try testing.expectEqual(d.size[1], d.view[3]);
     try testing.expect(!d.lacks);

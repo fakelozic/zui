@@ -122,12 +122,12 @@ pub fn run(init: std.process.Init, comptime State: type, state: *State, options:
     var desk: Follow = if (wish.whole() and !own) .{} else .init(init.gpa, environ, .{ .buttons = own });
     defer desk.deinit();
     var display: surface.Display = undefined;
-    try display.init(environ);
+    display.init(environ) catch |err| return why(&display, err);
     defer display.deinit();
     var with_locale = options;
     if (options.text and options.compose == null) with_locale.compose = .of(environ);
     var r: Runner(State) = undefined;
-    try r.init(init.gpa, &display, state, with_locale, themeFrom(environ));
+    r.init(init.gpa, &display, state, with_locale, themeFrom(environ)) catch |err| return why(&display, err);
     defer r.deinit();
     r.files.env = environ;
     desk.settle(@import("dbus").look.limit_ns);
@@ -135,6 +135,14 @@ pub fn run(init: std.process.Init, comptime State: type, state: *State, options:
     if (options.card) |way| if (card_mod.doorOf(environ)) |door| try r.paintWith(way, door.slice());
     var loop = surface.Loop.init(&display.conn);
     try loop.run(&r);
+}
+
+/// Says what was too old on a desktop that zui can't start on (the display keeps the list of what it offers), and hands `err` on.
+fn why(display: *const surface.Display, err: anytype) @TypeOf(err) {
+    if (err == error.TooOld) if (display.globals.tooOld()) |old| {
+        std.log.err("zui: this desktop is too old: it offers {s} {d}, and {d} is the least", .{ old[0].interface(), old[0].version, old[1] });
+    };
+    return err;
 }
 
 /// What of the look is settled, whatever the desktop says. What is null follows the desktop.

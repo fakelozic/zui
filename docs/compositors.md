@@ -33,6 +33,22 @@ with `--no-lockscreen` as lull's sandbox does, or with its lock screen kept
 and tape gets blur there; lull found that Mutter draws no title bar ("GNOME has no title bar for
 lull"). "Not checked" means nobody has looked yet.
 
+## Desktops that are too old
+
+zui starts on KDE 6, GNOME 46, wlroots 0.18 (sway and others), Weston 13, COSMIC, Hyprland 0.57 and what came after them. From a desktop that
+offers less than this, `Display.init` or `Seat.init` fails with `error.TooOld`, and `zui.run` writes what was too old on stderr:
+
+| Protocol | Oldest version | What zui needs from it |
+|---|---|---|
+| `wl_compositor` | 4 | telling in device pixels what changed (`damage_buffer`) |
+| `xdg_wm_base` | 3 | a menu that moves, and stays on the screen when its window does |
+| `wl_seat` | 5 | which events of the pointer belong together (`frame`) |
+| `wl_output` | 3 | giving a screen back that was pulled out (`release`) |
+| `wl_data_device_manager` | 3 | how a drag ended |
+
+A layer shell older than version 4 counts as none. The versions of these desktops were read in their code, except KWin 6.8, Mutter 51 and ryo-cage, which
+were run. The one known to be too old is WSLg, the Linux windows on Windows: it is built on Weston 9 of 2020, with `xdg_wm_base` 1.
+
 ## Differences zui handles
 
 ### KWin reads the blur region from the window geometry

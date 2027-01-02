@@ -39,9 +39,10 @@ outlive the display: it borrows the activation token from it.
 Then it waits for the compositor twice, a few milliseconds in all:
 
 1. The first roundtrip collects the globals. Each one is bound at the newest version zui knows,
-   within a range. Only `wl_compositor` (version 4 or later, for `damage_buffer`) and `wl_shm`
+   within a range. Only `wl_compositor` and `wl_shm`
    are required; without them `init` fails with `error.Missing`. Every other global is 0 when
-   the compositor lacks it, and the code that needs it checks.
+   the compositor lacks it, and the code that needs it checks. A desktop from before zui's time fails with
+   `error.TooOld` ([which ones](../compositors.md#desktops-that-are-too-old)); `display.globals.tooOld()` says what was too old.
 2. The second roundtrip brings each output's description, the blur capability and the first
    ping. Outputs described here count as there from the start.
 
@@ -665,7 +666,7 @@ const Panel = struct {
 - **Exclusive zone.** A positive zone keeps that much of the anchored edge clear of windows (a
   panel). -1 stays put over other zones (an overlay, a wallpaper).
 - **Keyboard.** `.none`, `.exclusive` (takes every key, for a pop-up or a launcher), or
-  `.on_demand` (focused like a window; needs layer shell version 4, or `error.Unsupported`).
+  `.on_demand` (focused like a window).
 - **Namespace.** Compositors match rules on it. KWin keeps "dock" surfaces up during Show
   Desktop and hides the rest (see [Compositors](../compositors.md)).
 - **`closed`.** The compositor can take a layer surface away, for example when its output goes.

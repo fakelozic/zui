@@ -42,7 +42,7 @@ fn board(names: root.testing.RuleNames, source: ?root.compose.Source) !Keyboard 
     const api = try root.testing.xkbOrSkip();
     const text = try root.testing.keymapNamesOrSkip(gpa, names);
     defer gpa.free(text);
-    var k: Keyboard = .{ .id = 4, .version = 9 };
+    var k: Keyboard = .{ .id = 4 };
     k.useXkb(api, "no keymap yet");
     k.useCompose(source);
     errdefer k.deinit();
@@ -309,7 +309,7 @@ test "off by default: text stays in the key events, nothing is committed or load
 }
 
 test "without a keymap there are no commits: positional keys type nothing" {
-    var k: Keyboard = .{ .id = 4, .version = 9 };
+    var k: Keyboard = .{ .id = 4 };
     defer k.deinit();
     k.useXkb(null, "xkb is off");
     k.useCompose(.text(table));

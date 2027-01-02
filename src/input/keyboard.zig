@@ -43,8 +43,6 @@ pub const max_held = 16;
 pub const Keyboard = struct {
     /// The `wl_keyboard`, or 0 when the seat has none.
     id: u32 = 0,
-    /// Its version (repeat_info from 4, "repeated" keys from 10).
-    version: u32 = 0,
     /// The surface with keyboard focus (0: none).
     focus: u32 = 0,
     /// The serial of the focus's enter.
@@ -163,7 +161,6 @@ pub const Keyboard = struct {
             k.say("no keymap yet (the keyboard went)", .{});
         }
         k.id = 0;
-        k.version = 0;
         k.repeat = .{};
         return had;
     }
@@ -357,7 +354,7 @@ fn keyArray(codes: []const u32, buf: []u8) wl.Array {
 }
 
 test "positional: keys, modifiers by mask, focus with keys held, all reset on leave" {
-    var k: Keyboard = .{ .id = 4, .version = 9 };
+    var k: Keyboard = .{ .id = 4 };
     k.useXkb(null, "xkb is off");
     try testing.expectEqual(event.Mode.positional, k.mode());
     try testing.expectEqualStrings("xkb is off", k.why());
@@ -387,7 +384,7 @@ test "positional: keys, modifiers by mask, focus with keys held, all reset on le
 }
 
 test "a held key repeats at the rate given, and stops on release or another key" {
-    var k: Keyboard = .{ .id = 4, .version = 9 };
+    var k: Keyboard = .{ .id = 4 };
     _ = k.take(.{ .repeat_info = .{ .rate = 10, .delay = 300 } }, 0);
     const ms = std.time.ns_per_ms;
     _ = k.take(.{ .key = .{ .serial = 1, .time = 0, .key = keys.Key.left.code(), .state = 1 } }, 0);
@@ -414,7 +411,7 @@ test "a held key repeats at the rate given, and stops on release or another key"
 }
 
 test "a compositor that repeats itself (v10) is passed on, never doubled" {
-    var k: Keyboard = .{ .id = 4, .version = 10 };
+    var k: Keyboard = .{ .id = 4 };
     _ = k.take(.{ .repeat_info = .{ .rate = 0, .delay = 0 } }, 0);
     _ = k.take(.{ .key = .{ .serial = 1, .time = 0, .key = 30, .state = 1 } }, 0);
     try testing.expectEqual(@as(?u64, null), k.deadline());
@@ -431,7 +428,7 @@ test "a compositor that repeats itself (v10) is passed on, never doubled" {
 }
 
 test "a keymap in positional-only mode is not read, and its descriptor is closed" {
-    var k: Keyboard = .{ .id = 4, .version = 9 };
+    var k: Keyboard = .{ .id = 4 };
     k.useXkb(null, "xkb is off");
     const fd = try keymap.memfdWith("anything\x00");
     const mode = k.take(.{ .keymap = .{ .format = 0, .fd = @fromBackingInt(fd), .size = 9 } }, 0).?.keymap;
@@ -448,7 +445,7 @@ test "a keymap in positional-only mode is not read, and its descriptor is closed
 }
 
 test "losing the keyboard forgets focus, keys and repeat" {
-    var k: Keyboard = .{ .id = 4, .version = 9 };
+    var k: Keyboard = .{ .id = 4 };
     var buf: [4]u8 = undefined;
     _ = k.take(.{ .enter = .{ .serial = 2, .surface = 10, .keys = keyArray(&.{30}, &buf) } }, 0);
     _ = k.take(.{ .key = .{ .serial = 3, .time = 0, .key = 31, .state = 1 } }, 0);

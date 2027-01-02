@@ -52,6 +52,8 @@ pub const Error = sys.Error || error{
     Protocol,
     /// Every object id is in use.
     TooManyObjects,
+    /// The desktop offers something every app uses in a version from before zui's time: `Globals.tooOld` says what.
+    TooOld,
     /// A message that doesn't fit its signature, or one too long to send.
     BadMessage,
     /// The compositor didn't answer in time.

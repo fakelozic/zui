@@ -626,11 +626,7 @@ test "dragging out: dropped on ourselves, refused, given up, and replaced" {
     try says(&b, null, Compositor.dragOver, .{ s, &[_][]const u8{"text/uri-list"}, true });
 }
 
-test "dragging out needs version 3, and leaves nothing behind without memory" {
-    var old: Bench = undefined;
-    try old.init(.{ .data_version = 2 });
-    try testing.expectError(error.Unsupported, old.clip.drag(.{ .text = "a" }, .{ .origin = 1, .serial = 1 }));
-    old.deinit();
+test "dragging out leaves nothing behind without memory" {
     var b: Bench = undefined;
     try b.init(.{});
     defer b.deinit();
@@ -864,13 +860,7 @@ test "a take that neither copies nor moves is a refusal" {
     try testing.expect(!b.h.comp.incoming.accepted);
 }
 
-test "dragging in: not before version 3, and never mixed up with a drag of ours" {
-    var old: Bench = undefined;
-    try old.init(.{ .data_version = 2 });
-    const s = try old.h.surface();
-    try hears(&old, &.{}, Compositor.dragOver, .{ s, list, true });
-    try testing.expectEqual(1, old.h.comp.offers_destroyed);
-    old.deinit();
+test "dragging in is never mixed up with a drag of ours" {
     var b: Bench = undefined;
     try b.init(.{});
     defer b.deinit();
@@ -886,7 +876,7 @@ test "dragging in: not before version 3, and never mixed up with a drag of ours"
 }
 
 test "without a clipboard, or a seat, it is empty and copying says so" {
-    for ([_]Compositor{ .{ .data_version = 0 }, .{ .no_seat = true } }) |comp| {
+    for ([_]Compositor{ .{ .no_clipboard = true }, .{ .no_seat = true } }) |comp| {
         var b: Bench = undefined;
         try b.init(comp);
         defer b.deinit();
@@ -896,12 +886,6 @@ test "without a clipboard, or a seat, it is empty and copying says so" {
         try b.clip.clear(1);
         b.clip.step(0);
     }
-    // Version 1 has no release.
-    var b: Bench = undefined;
-    try b.init(.{ .data_version = 1 });
-    try b.clip.copy(.{ .text = "a" }, 1);
-    try b.pump();
-    b.deinit();
 }
 
 test "out of memory: a copy that fails leaves the clipboard as it was" {

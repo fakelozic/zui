@@ -30,9 +30,7 @@
 //!   setter runs first); re-placing a surface that is already up (size and margins, then a commit);
 //!   the catcher anchored to every edge with no size of its own; `exclusive` keyboard focus for
 //!   pop-ups on Hyprland (an `on_demand` one loses focus at once there).
-//! - New here: `on_demand` refused with `error.Unsupported` on a layer shell older than version 4
-//!   (it would be a protocol error); `set_layer` likewise before version 2 (the generated request
-//!   checks); the catcher without a viewporter falls back to a full-size buffer it never writes
+//! - New here: the catcher without a viewporter falls back to a full-size buffer it never writes
 //!   (memfd pages it never touches stay zero, so transparent; they take memory only once the
 //!   compositor reads them); a `Set` keeps its own copies of the namespace, the input region and the output name, since it makes surfaces
 //!   long after `init` (hot-plug, coming back).
@@ -210,7 +208,6 @@ pub const LayerSurface = struct {
         if (d.layer_shell == 0) return error.NoLayerShell;
         try checkSize(options.size, options.anchor);
         const c = &d.conn;
-        if (options.keyboard == .on_demand and c.version(d.layer_shell) < 4) return error.Unsupported;
         l.* = .{
             .surface = undefined,
             .output = options.output,
@@ -377,17 +374,13 @@ pub const LayerSurface = struct {
         l.exclusive_zone = zone;
     }
 
-    /// Sets keyboard focus. `on_demand` needs layer shell version 4 (`error.Unsupported`).
-    /// Applies at the next commit.
+    /// Sets keyboard focus. Applies at the next commit.
     pub fn setKeyboard(l: *LayerSurface, keyboard: Keyboard) Error!void {
-        const d = l.surface.display;
-        if (keyboard == .on_demand and d.conn.version(d.layer_shell) < 4) return error.Unsupported;
-        try p.zwlr_layer_surface_v1.set_keyboard_interactivity(&d.conn, l.role, @backingInt(keyboard));
+        try p.zwlr_layer_surface_v1.set_keyboard_interactivity(&l.surface.display.conn, l.role, @backingInt(keyboard));
         l.keyboard = keyboard;
     }
 
-    /// Moves it to another layer (layer shell version 2, else `error.Unsupported`). Applies at
-    /// the next commit.
+    /// Moves it to another layer. Applies at the next commit.
     pub fn setLayer(l: *LayerSurface, layer: Layer) Error!void {
         try p.zwlr_layer_surface_v1.set_layer(&l.surface.display.conn, l.role, @backingInt(layer));
         l.layer = layer;

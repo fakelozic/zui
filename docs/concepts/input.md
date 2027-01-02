@@ -36,15 +36,11 @@ The seat follows the compositor as devices come and go. When a device goes, the 
 about it once: a drag in progress is cancelled and keyboard focus is lost. That includes a
 leave or a release still waiting for its `wl_pointer.frame` when the pointer goes: that frame
 never comes out, so `.devices` reports its leave (`pointer_left`) and its ended drag
-(`cancelled`) instead. `Options` sets the
-highest `wl_seat` version to bind (11, the newest, by default), whether to load xkb, and the
+(`cancelled`) instead. `Options` sets whether to load xkb, and the
 cursor shown on entry.
 
-A device older than `wl_seat` v3 can't be released, so its object id is gone for good each
-time it is unplugged. The seat still gets a new one when it comes back (the protocol says an
-old one must not be relied on), until only `input.seat.reserve_ids` ids are left; then it
-reports the device absent and sets `seat.out_of_ids`, so the rest of the app keeps its ids.
-No compositor of today offers a seat that old.
+The oldest `wl_seat` zui takes is version 5: below it `init` fails with `error.TooOld`
+([which desktops](../compositors.md#desktops-that-are-too-old)).
 
 `seat.lastSerial()` is the serial of the latest key or button press: what a clipboard
 `set_selection`, a popup's grab and a window move want.
@@ -119,7 +115,7 @@ its repeat delay and presses Ctrl+Q.
 ## Pointer frames
 
 The compositor sends pointer input as small events: an enter, a motion, a button, a scroll on
-each axis. From `wl_pointer` version 5 it ends each group with a `frame` event, and the events
+each axis. It ends each group with a `frame` event, and the events
 before it happened together. zui collects them and hands out one `input.Frame` per group, so a
 diagonal scroll arrives as one scroll and a click with a move is one event.
 
@@ -134,8 +130,6 @@ A frame says:
   frame's;
 - **scrolling**: `scroll`, below;
 - **a cancelled drag**: `cancelled`, when the pointer left or vanished with a button still held.
-
-Before version 5 there is no `frame` event, and each event is its own frame.
 
 **One owner per frame.** A compositor may put a leave and an enter in one group: a press that
 opens a popup under the pointer gives "leave the window, enter the popup", and a release can
@@ -166,7 +160,7 @@ have the horizontal axis at index 0 and the vertical at 1.
 | `stopped` | the fingers lifted: a kinetic scroll can start now |
 | `inverted` | "natural scrolling" is on; most apps ignore it |
 
-Before version 8 a wheel click comes as `axis_discrete` (whole clicks) together with an `axis`
+Before version 8 (Weston offers 7) a wheel click comes as `axis_discrete` (whole clicks) together with an `axis`
 value in pixels; from version 8 the compositor sends 120ths (`axis_value120`) instead, and zui
 reads those. At any version, a frame with wheel steps but no `axis` value (some compositors
 send that) scrolls 15 pixels a click.
@@ -567,7 +561,6 @@ const Guest = struct {
 - **After `dropped`, always `finishIncoming`**: true when you took it, false when nothing came of
   it. The other app waits for one or the other. If your `Reading` isn't through, finish after it.
 - **Your own drags never come this way**: they are `takeDrag`'s, over your own windows too.
-- It needs `wl_data_device_manager` 3, as `drag` does; below that everything is turned down.
 
 ## Testing
 

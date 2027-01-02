@@ -156,26 +156,6 @@ test "pointer events are grouped by frame, and the cursor is set on every enter"
     try testing.expectEqual(@as(u32, 51), h.comp.hidden_serial);
 }
 
-test "a v4 seat hands out each pointer event alone" {
-    var h: Harness = .{ .comp = .{ .seat_version = 4 } };
-    defer h.finish() catch {};
-    try h.start(.{ .xkb = false });
-    try testing.expectEqual(@as(u32, 4), h.seat.pointer.version);
-    const s = try h.surface();
-    try h.send(Compositor.pointerEvents, .{&[_]p.wl_pointer.Event{
-        .{ .enter = .{ .serial = 1, .surface = s, .surface_x = at(1), .surface_y = at(2) } },
-        .{ .motion = .{ .time = 1, .surface_x = at(3), .surface_y = at(4) } },
-        .{ .button = .{ .serial = 2, .time = 2, .button = root.pointer.button.left, .state = 1 } },
-        .{ .axis = .{ .time = 3, .axis = 0, .value = at(12) } },
-    }});
-    const events = try h.pump(0);
-    try testing.expectEqual(@as(usize, 4), events.len);
-    try testing.expect(events[0].pointer.entered);
-    try testing.expect(events[1].pointer.moved);
-    try testing.expect(events[2].pointer.pressed(root.pointer.button.left));
-    try testing.expectEqual(@as(f32, 12), events[3].pointer.scroll.dy);
-}
-
 test "wheel steps: discrete before v8, value120 from v8, and a diagonal scroll in one frame" {
     inline for (.{ 7, 8 }) |version| {
         var h: Harness = .{ .comp = .{ .seat_version = version } };
@@ -354,26 +334,6 @@ test "a pointer that goes before its frame ends still reports the leave and the 
     gone = events[events.len - 1].devices;
     try testing.expectEqual(s, gone.pointer_left);
     try testing.expect(!gone.cancelled);
-}
-
-test "a seat older than v3 can't release its devices: they are dropped on this side" {
-    var h: Harness = .{ .comp = .{ .seat_version = 2 } };
-    defer h.finish() catch {};
-    try h.start(.{ .xkb = false });
-    try testing.expectEqual(@as(u32, 2), h.seat.keyboard.version);
-    try h.send(Compositor.setCapabilities, .{0});
-    _ = try h.pump(0);
-    try testing.expectEqual(@as(u32, 0), h.comp.pointers_released);
-    try testing.expectEqual(@as(u32, 0), h.comp.keyboards_released);
-    // Events still sent to the dropped pointer are ignored.
-    try h.comp.send(&h.conn, struct {
-        fn go(comp: *Compositor, id: u32) anyerror!void {
-            try comp.fake.post(p.wl_pointer, id, .{ .motion = .{ .time = 1, .surface_x = at(1), .surface_y = at(1) } });
-        }
-    }.go, .{h.comp.pointer});
-    try testing.expectEqual(@as(usize, 0), (try h.pump(0)).len);
-    // A keyboard older than v4 gets no repeat_info: the defaults hold.
-    try testing.expectEqual(root.repeat.default_rate, h.seat.keyboard.repeat.rate);
 }
 
 test "without the cursor-shape protocol nothing is sent, not even a hide that couldn't be undone (review D)" {
@@ -756,47 +716,9 @@ test "the compositor flags a cursor request whose serial no enter had, and count
     try testing.expect(std.mem.startsWith(u8, h.comp.problem(1), "wl_pointer.set_cursor with serial 778"));
 }
 
-test "a seat older than v3 gets new devices on every replug, and stops before the ids run out" {
-    var h: Harness = .{ .comp = .{ .seat_version = 2 } };
-    defer h.finish() catch {};
-    try h.start(.{ .xkb = false });
-    var cycles: usize = 0;
-    var last: root.Devices = .{};
-    while (cycles < 300) : (cycles += 1) {
-        try h.send(Compositor.setCapabilities, .{0});
-        _ = try h.pump(0);
-        try h.send(Compositor.setCapabilities, .{caps.pointer | caps.keyboard});
-        const back = try h.pump(0);
-        last = back[0].devices;
-    }
-    // New objects, never the old ones (the protocol says not to rely on them), until only the
-    // reserve of ids is left: then the devices are reported absent, and nothing failed.
-    try testing.expect(h.seat.out_of_ids);
-    try testing.expect(!last.pointer and !last.keyboard);
-    try testing.expectEqual(@as(u32, 0), h.seat.pointer.id);
-    try testing.expect(h.comp.pointers_made > 150 and h.comp.pointers_made < 300);
-    try testing.expectEqual(@as(u32, 0), h.comp.pointers_released); // v2 has no release
-    // The app still has ids for everything else.
-    _ = try h.surface();
-    _ = try h.pump(0);
-
-    // From v3 the devices are released, their ids come back, and replugs go on for ever.
-    var v3: Harness = .{ .comp = .{ .seat_version = 3 } };
-    defer v3.finish() catch {};
-    try v3.start(.{ .xkb = false });
-    for (0..300) |_| {
-        try v3.send(Compositor.setCapabilities, .{0});
-        _ = try v3.pump(0);
-        try v3.send(Compositor.setCapabilities, .{caps.pointer | caps.keyboard});
-        _ = try v3.pump(0);
-    }
-    try testing.expect(!v3.seat.out_of_ids and v3.seat.pointer.id != 0 and v3.seat.keyboard.id != 0);
-    try testing.expectEqual(@as(u32, 301), v3.comp.pointers_made);
-}
-
 /// A keyboard reading keys through libxkbcommon with `keymap_text` (no compositor).
 fn xkbKeyboard(api: *const root.xkb.Api, keymap_text: []const u8, old_library: bool) !root.keyboard.Keyboard {
-    var k: root.keyboard.Keyboard = .{ .id = 4, .version = 9 };
+    var k: root.keyboard.Keyboard = .{ .id = 4 };
     k.useXkb(api, "no keymap yet");
     // An old library: no xkb_keysym_to_lower (Extra isn't looked for).
     if (old_library) k.xkb.?.extra_tried = true;
@@ -824,7 +746,7 @@ test "positional and xkb agree on locked modifiers; Caps Lock and Num Lock don't
     const api = try root.testing.xkbOrSkip();
     var x = try xkbKeyboard(api, us, false);
     defer x.deinit();
-    var pos: root.keyboard.Keyboard = .{ .id = 4, .version = 9 };
+    var pos: root.keyboard.Keyboard = .{ .id = 4 };
     pos.useXkb(null, "xkb is off");
     const m = root.keys.mask;
     for ([_]*root.keyboard.Keyboard{ &x, &pos }) |k| {
@@ -1060,7 +982,7 @@ test "xkb: a key that types a C1 control types no text (review G)" {
 
 test "a lost keyboard says so in why(), not an old keymap's error" {
     const api = try root.testing.xkbOrSkip();
-    var k: root.keyboard.Keyboard = .{ .id = 4, .version = 9 };
+    var k: root.keyboard.Keyboard = .{ .id = 4 };
     defer k.deinit();
     k.useXkb(api, "no keymap yet");
     const empty = try root.keymap.memfdWith("\x00");
@@ -1077,7 +999,7 @@ test "a lost keyboard says so in why(), not an old keymap's error" {
 test "a keymap that waits for focus is read just before it, and one with focus at once" {
     const api = try root.testing.xkbOrSkip();
     const before = try openFds();
-    var k: root.keyboard.Keyboard = .{ .id = 4, .version = 9, .on_focus = true };
+    var k: root.keyboard.Keyboard = .{ .id = 4, .on_focus = true };
     k.useXkb(api, "no keymap yet");
     const give = struct {
         fn f(kb: *root.keyboard.Keyboard) !?root.Event {

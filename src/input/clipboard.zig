@@ -258,7 +258,7 @@ pub const Clipboard = struct {
         c.forgetOwn();
         c.forget(&c.out.own);
         for (&c.offers) |o| if (o.id != 0) p.wl_data_offer.destroy(c.conn, o.id) catch {};
-        if (c.device != 0 and c.conn.version(c.device) >= 2) p.wl_data_device.release(c.conn, c.device) catch {};
+        if (c.device != 0) p.wl_data_device.release(c.conn, c.device) catch {};
         c.* = .{ .gpa = c.gpa, .conn = c.conn, .reads = .{ .gpa = c.gpa } };
     }
 
@@ -341,9 +341,8 @@ pub const Clipboard = struct {
                 c.dragged = e.id;
                 c.in = .{};
                 if (!c.out.held) {
-                    // Without an offer it is a drag inside the app it comes from. Before version 3
-                    // nobody says what became of it.
-                    if (e.id == 0 or c.conn.version(c.device) < 3) return;
+                    // Without an offer it is a drag inside the app it comes from.
+                    if (e.id == 0) return;
                     c.in = .{ .over = e.surface, .serial = e.serial };
                     c.in_event = .{ .over = .{ .surface = e.surface, .x = e.x.toFloat(), .y = e.y.toFloat() } };
                     return;
@@ -478,10 +477,9 @@ pub const Clipboard = struct {
     ///
     /// The compositor says nothing if it ignores the drag, as when the button came up meanwhile:
     /// until the pointer leaves or the first `takeDrag`, the pointer's events may still come, and a
-    /// release among them means it was ignored (`endDrag`). `Unsupported`: there is no clipboard, or
-    /// one older than version 3, which can't say how a drag ends.
+    /// release among them means it was ignored (`endDrag`). `Unsupported`: there is no clipboard.
     pub fn drag(c: *Clipboard, content: Content, o: DragOptions) CopyError!void {
-        if (c.device == 0 or c.conn.version(c.manager) < 3) return error.Unsupported;
+        if (c.device == 0) return error.Unsupported;
         var data = content.all();
         data[@backingInt(Kind.files)] = null;
         data[@backingInt(Kind.kde_cut)] = null;

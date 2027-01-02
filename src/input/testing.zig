@@ -113,7 +113,7 @@ pub const Compositor = struct {
 
     /// The fake underneath.
     fake: Fake = .{},
-    /// The `wl_seat` version offered.
+    /// The `wl_seat` version offered: 5 is the oldest zui takes.
     seat_version: u32 = seat_mod.max_version,
     /// The capabilities sent when the seat is bound (`wl_seat.Capability` bits).
     capabilities: u32 = p.wl_seat.Capability.pointer | p.wl_seat.Capability.keyboard,
@@ -121,8 +121,8 @@ pub const Compositor = struct {
     seat_name: []const u8 = "seat0",
     /// The cursor-shape manager's version offered; 0 offers none.
     shape_version: u32 = 2,
-    /// The `wl_data_device_manager` version offered (the clipboard); 0 offers none.
-    data_version: u32 = 3,
+    /// Offer no `wl_data_device_manager` (the clipboard).
+    no_clipboard: bool = false,
     /// The primary selection's manager is offered (the words picked last); false is a desktop that has it switched off.
     picks: bool = true,
     /// The last drag the client started.
@@ -133,7 +133,7 @@ pub const Compositor = struct {
     no_seat: bool = false,
     /// The keymap sent with each new keyboard; null sends `no_keymap` with an empty file.
     keymap: ?KeymapSpec = null,
-    /// The `repeat_info` sent with each new keyboard (v4+); null sends none.
+    /// The `repeat_info` sent with each new keyboard; null sends none.
     repeat_info: ?[2]i32 = .{ 25, 600 },
     /// The `modifiers` sent right after every keyboard `enter`: depressed, latched, locked, group.
     enter_mods: [4]u32 = .{ 0, 0, 0, 0 },
@@ -235,8 +235,8 @@ pub const Compositor = struct {
             comp.offers[n] = .{ .interface = &p.wp_cursor_shape_manager_v1.interface, .version = comp.shape_version };
             n += 1;
         }
-        if (comp.data_version > 0) {
-            comp.offers[n] = .{ .interface = &p.wl_data_device_manager.interface, .version = comp.data_version };
+        if (!comp.no_clipboard) {
+            comp.offers[n] = .{ .interface = &p.wl_data_device_manager.interface, .version = 3 };
             n += 1;
         }
         if (comp.picks) {
@@ -566,7 +566,7 @@ pub const Compositor = struct {
         if (b.interface != &p.wl_seat.interface) return;
         comp.seat = b.id;
         try f.post(p.wl_seat, b.id, .{ .capabilities = .{ .capabilities = comp.capabilities } });
-        if (b.version >= 2) try f.post(p.wl_seat, b.id, .{ .name = .{ .name = comp.seat_name } });
+        try f.post(p.wl_seat, b.id, .{ .name = .{ .name = comp.seat_name } });
     }
 
     fn onRequest(f: *Fake, m: wl.Message) anyerror!bool {
@@ -584,9 +584,9 @@ pub const Compositor = struct {
                 comp.keyboard = id;
                 comp.keyboards_made += 1;
                 try comp.postKeymap(id, comp.keymap);
-                if (comp.repeat_info) |r| if (f.conn.version(id) >= 4) {
+                if (comp.repeat_info) |r| {
                     try f.post(p.wl_keyboard, id, .{ .repeat_info = .{ .rate = r[0], .delay = r[1] } });
-                };
+                }
             } else if (eq(name, "release")) comp.seat_released = true;
         } else if (m.is(p.wl_pointer)) {
             const args = try m.args(&buf);

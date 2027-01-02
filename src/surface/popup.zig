@@ -232,7 +232,7 @@ pub const Popup = struct {
         try p.xdg_positioner.set_constraint_adjustment(c, rules, place.fit.bits());
         if (place.offset[0] != 0 or place.offset[1] != 0) try p.xdg_positioner.set_offset(c, rules, place.offset[0], place.offset[1]);
         // It stays on the screen when the window it belongs to moves.
-        if (c.version(rules) >= 3) try p.xdg_positioner.set_reactive(c, rules);
+        try p.xdg_positioner.set_reactive(c, rules);
         return rules;
     }
 
@@ -286,11 +286,11 @@ pub const Popup = struct {
     }
 
     /// Gives it another place or size while it is open; `configure` comes when it has them. `parent` is what it
-    /// was made with. False when the compositor can't (xdg-shell older than 3): then close it and make a new one.
+    /// was made with. False when it is closed already: then make a new one.
     pub fn move(o: *Popup, parent: Parent, place: Place) Error!bool {
         const d = o.surface.display;
         const c = &d.conn;
-        if (o.closed or o.popup == 0 or c.version(o.popup) < 3) return false;
+        if (o.closed or o.popup == 0) return false;
         const rules = try positioner(d, parent.window(), place);
         defer p.xdg_positioner.destroy(c, rules) catch {};
         o.asked = sizeOf(place);

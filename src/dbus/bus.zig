@@ -100,11 +100,6 @@ pub fn requestName(c: *Conn, name: []const u8, flags: u32) ?u32 {
     return c.call(bus_name, bus_path, bus_name, "RequestName", "su", .{ name, flags });
 }
 
-/// Gives a well-known name back. Returns the call's serial, or null.
-pub fn releaseName(c: *Conn, name: []const u8) ?u32 {
-    return c.call(bus_name, bus_path, bus_name, "ReleaseName", "s", .{name});
-}
-
 /// The answer to `RequestName`, if `m` is it: a reply from the bus itself, of type `u`. A
 /// failure (or a reply from anyone else) is null.
 pub fn requestNameReply(m: *const wire.Message) ?RequestNameReply {

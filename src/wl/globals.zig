@@ -20,6 +20,22 @@ pub const Global = struct {
     }
 };
 
+/// The oldest versions zui works with, of what every app uses. Each is the first that has what zui can't do without, and no desktop of
+/// 2024 or later offers less (KDE 6, GNOME 46, wlroots 0.18, Weston 13 and COSMIC were looked up). What isn't here works from version 1.
+const oldest = .{
+    .{ protocol.wl_compositor, 4 }, // `damage_buffer`
+    .{ protocol.xdg_wm_base, 3 }, // a popup that moves, and stays on the screen when its window does
+    .{ protocol.wl_seat, 5 }, // `frame`: which events of the pointer belong together
+    .{ protocol.wl_output, 3 }, // `release`: a screen that was pulled out gives its id back
+    .{ protocol.wl_data_device_manager, 3 }, // how a drag ended
+};
+
+/// The oldest version of interface `I` (a generated struct) that zui works with.
+pub fn oldestOf(comptime I: type) u32 {
+    inline for (oldest) |one| if (one[0] == I) return one[1];
+    return 1;
+}
+
 /// The globals announced so far, up to 96 (KWin offers about 60). Fixed size: no allocations.
 pub const Globals = struct {
     /// The registry object, once `listen` has asked for it.
@@ -68,9 +84,24 @@ pub const Globals = struct {
     /// at `max_version`. Null when the compositor doesn't offer it, or when that version would
     /// be 0 (`max_version` 0, or a global announced at 0), which a compositor answers with an error.
     pub fn bind(g: *const Globals, c: *wire.Conn, comptime I: type, max_version: u32) wire.Error!?u32 {
-        const one = g.find(I) orelse return null;
+        return g.bindOne(c, I, g.find(I) orelse return null, max_version);
+    }
+
+    /// `bind` for a global of which there are several, such as one of the screens. `error.TooOld`: what is
+    /// offered is older than zui works with (`tooOld` says what).
+    pub fn bindOne(g: *const Globals, c: *wire.Conn, comptime I: type, one: Global, max_version: u32) wire.Error!?u32 {
         const version = @min(one.version, I.version, max_version);
         if (version == 0) return null;
+        if (one.version < oldestOf(I)) return error.TooOld;
         return try protocol.wl_registry.bind(c, g.registry, I, version, one.name);
+    }
+
+    /// What this desktop offers in a version older than zui works with, and the one it needs: for the words after
+    /// `error.TooOld`. Null when there is nothing of that kind.
+    pub fn tooOld(g: *const Globals) ?struct { Global, u32 } {
+        for (g.list[0..g.count]) |one| {
+            inline for (oldest) |known| if (one.version < known[1] and std.mem.eql(u8, one.interface(), known[0].name)) return .{ one, known[1] };
+        }
+        return null;
     }
 };

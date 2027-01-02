@@ -19,7 +19,7 @@ pub const max_outputs = 16;
 
 /// What setting up the display can fail with.
 pub const Error = wl.Error || os.sys.Error || error{
-    /// The compositor lacks a global every surface needs (`wl_compositor` v4, `wl_shm`).
+    /// The compositor lacks a global every surface needs (`wl_compositor`, `wl_shm`).
     Missing,
 };
 
@@ -80,15 +80,11 @@ pub const Event = union(enum) {
     /// now (ryos), so it never shows a frame unlocked; most apps wait for `output_added`.
     output_bound: u32,
     /// An output came (hot-plug), fully described. Its `wl_output` id: look it up with `output`.
-    /// A `wl_output` version 1 has no `done` and says no more: it comes as this at once, without
-    /// `output_bound`.
     output_added: u32,
     /// An output's description changed (mode, scale, name, position). Its `wl_output` id.
     output_changed: u32,
     /// An output went. Its last description; its objects are already released. Surfaces on it
-    /// should go too (a layer surface gets `closed`; a lock surface must be destroyed). A
-    /// `wl_output` older than version 3 has no `release`, so its id stays taken for the rest of
-    /// the connection: one id per unplug of such an output (of 512). It also
+    /// should go too (a layer surface gets `closed`; a lock surface must be destroyed). It also
     /// comes for an output that went before it was described (only `output_bound` came): its
     /// `ready` is false and its name may be empty. An app that waits for `output_added` checks
     /// `announced` and ignores the removal of an output it was never told about.
@@ -169,24 +165,24 @@ pub const Display = struct {
             const n = g.interface();
             if (std.mem.eql(u8, n, "org_kde_kwin_blur_manager") or std.mem.eql(u8, n, "org_kde_plasma_shell")) d.kwin = true;
         }
-        // v4 at least: `damage_buffer`. v6 says the preferred whole scale per surface.
-        d.compositor = try d.bindRange(p.wl_compositor, 4, 6) orelse return error.Missing;
-        d.shm = try d.bindRange(p.wl_shm, 1, 1) orelse return error.Missing;
+        // v6 says the preferred whole scale per surface.
+        d.compositor = try d.globals.bind(c, p.wl_compositor, 6) orelse return error.Missing;
+        d.shm = try d.globals.bind(c, p.wl_shm, 1) orelse return error.Missing;
         // v6 for the "suspended" state (lull). Later versions only add states we read as unknown.
-        d.wm_base = try d.bindRange(p.xdg_wm_base, 1, 6) orelse 0;
+        d.wm_base = try d.globals.bind(c, p.xdg_wm_base, 6) orelse 0;
         d.decorations = try d.bindRange(p.zxdg_decoration_manager_v1, 1, 1) orelse 0;
         d.activation = try d.bindRange(p.xdg_activation_v1, 1, 1) orelse 0;
         d.exporter = try d.bindRange(p.zxdg_exporter_v2, 1, 1) orelse 0;
         d.viewporter = try d.bindRange(p.wp_viewporter, 1, 1) orelse 0;
         d.fractional = try d.bindRange(p.wp_fractional_scale_manager_v1, 1, 1) orelse 0;
-        // v2 for `set_layer`, which ryos and lull's glass don't need; any version will do.
-        d.layer_shell = try d.bindRange(p.zwlr_layer_shell_v1, 1, 4) orelse 0;
+        // v4 for the keyboard focus `on_demand`; an older one counts as none.
+        d.layer_shell = try d.bindRange(p.zwlr_layer_shell_v1, 4, 4) orelse 0;
         d.lock_manager = try d.bindRange(p.ext_session_lock_manager_v1, 1, 1) orelse 0;
         // v2 sends names, v3 leaves `done` to wl_output.
         d.output_manager = try d.bindRange(p.zxdg_output_manager_v1, 1, 3) orelse 0;
         d.effects = try d.bindRange(p.ext_background_effect_manager_v1, 1, 1) orelse 0;
         for (d.globals.list[0..d.globals.count]) |g| {
-            if (std.mem.eql(u8, g.interface(), p.wl_output.name)) _ = try d.addOutput(g.name, g.version);
+            if (std.mem.eql(u8, g.interface(), p.wl_output.name)) _ = try d.addOutput(g);
         }
         // The outputs' descriptions, the blur capability and the first ping. Outputs described
         // here were there at start: no `output_added` for them.
@@ -270,19 +266,13 @@ pub const Display = struct {
             _ = try d.globals.handle(m);
             switch (event) {
                 .global => |g| if (std.mem.eql(u8, g.interface, p.wl_output.name)) {
-                    const o = try d.addOutput(g.name, g.version) orelse return null;
-                    // Version 1 never says `done`: it is as described as it will get.
-                    if (o.ready) {
-                        o.settle();
-                        o.announced = true;
-                        return .{ .output_added = o.id };
-                    }
+                    const o = try d.addOutput(.{ .name = g.name, .version = g.version }) orelse return null;
                     return .{ .output_bound = o.id };
                 },
                 .global_remove => |g| for (d.outputs(), 0..) |o, i| {
                     if (o.global != g.name) continue;
                     if (o.info != 0) p.zxdg_output_v1.destroy(c, o.info) catch {};
-                    if (c.version(o.id) >= 3) p.wl_output.release(c, o.id) catch {};
+                    p.wl_output.release(c, o.id) catch {};
                     d.outputs_buf[i] = d.outputs_buf[d.output_count - 1];
                     d.output_count -= 1;
                     // An output left out while every slot was taken gets the one just freed. It
@@ -346,7 +336,7 @@ pub const Display = struct {
                 },
                 .name => |e| if (o.name_len == 0) o.setName(e.name),
                 .description => {},
-                // From v3 the description ends with wl_output.done instead.
+                // From v3 the description ends with wl_output.done instead. Weston offers v2.
                 .done => if (c.version(m.id) < 3) return d.outputDone(o),
             }
             return null;
@@ -363,27 +353,24 @@ pub const Display = struct {
         return .{ .output_added = o.id };
     }
 
-    /// Binds the first `wl_output` global not tracked, if any (a slot was freed). Version 1
-    /// outputs are skipped: they never say `done`, so they could never be reported.
+    /// Binds the first `wl_output` global not tracked, if any (a slot was freed).
     fn bindWaiting(d: *Display) Error!void {
         for (d.globals.list[0..d.globals.count]) |g| {
-            if (!std.mem.eql(u8, g.interface(), p.wl_output.name) or g.version < 2) continue;
-            if (try d.addOutput(g.name, g.version) != null) return;
+            if (!std.mem.eql(u8, g.interface(), p.wl_output.name)) continue;
+            if (try d.addOutput(g) != null) return;
         }
     }
 
     /// Binds a `wl_output` global and starts keeping its description. Null when it is known
     /// already or there is no room.
-    fn addOutput(d: *Display, global: u32, version: u32) Error!?*Output {
-        for (d.outputs()) |o| if (o.global == global) return null;
+    fn addOutput(d: *Display, global: wl.Global) Error!?*Output {
+        for (d.outputs()) |o| if (o.global == global.name) return null;
         if (d.output_count == max_outputs) return null;
         const c = &d.conn;
-        const id = try p.wl_registry.bind(c, d.globals.registry, p.wl_output, @min(version, 4), global);
-        errdefer if (version >= 3) p.wl_output.release(c, id) catch {};
+        const id = try d.globals.bindOne(c, p.wl_output, global, 4) orelse return null;
+        errdefer p.wl_output.release(c, id) catch {};
         const info = if (d.output_manager != 0) try p.zxdg_output_manager_v1.get_xdg_output(c, d.output_manager, id) else 0;
-        // Version 1 never says `done`: take it as described at once.
-        const ready = version < 2;
-        d.outputs_buf[d.output_count] = .{ .global = global, .id = id, .info = info, .ready = ready };
+        d.outputs_buf[d.output_count] = .{ .global = global.name, .id = id, .info = info };
         d.output_count += 1;
         return &d.outputs_buf[d.output_count - 1];
     }

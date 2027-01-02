@@ -1,9 +1,8 @@
 //! The pointer: `wl_pointer` events grouped by `wl_pointer.frame` into one `Frame` each.
 //!
-//! **Frames.** From `wl_pointer` v5 the compositor ends each group of events that belong together
+//! **Frames.** The compositor ends each group of events that belong together
 //! (a diagonal scroll's two axes, a click with a move) with `frame`, and a client must take them
-//! as one. So events gather in a pending `Frame` and come out at `frame`. An older pointer has
-//! no frames: each event comes out at once. If something can't join the pending frame without
+//! as one. So events gather in a pending `Frame` and come out at `frame`. If something can't join the pending frame without
 //! losing what is there (a fifth button), the pending frame comes out first and the event starts
 //! the next.
 //!
@@ -194,7 +193,7 @@ pub const Outcome = struct {
 pub const Pointer = struct {
     /// The `wl_pointer`, or 0 when the seat has none.
     id: u32 = 0,
-    /// Its version (frames from 5, value120 from 8).
+    /// Its version: from 8 a wheel says 120ths of a click.
     version: u32 = 0,
     /// Its cursor-shape device, or 0.
     shape_device: u32 = 0,
@@ -270,11 +269,10 @@ pub const Pointer = struct {
         cancelled: bool = false,
     };
 
-    /// Takes one `wl_pointer` event. Returns a frame when one is complete: at `frame` (v5+),
-    /// at once for an older pointer, or early when this event can't join the pending one.
+    /// Takes one `wl_pointer` event. Returns a frame when one is complete: at `frame`,
+    /// or early when this event can't join the pending one.
     pub fn take(ptr: *Pointer, event: p.wl_pointer.Event) Outcome {
         var out: Outcome = .{};
-        const grouped = ptr.version >= 5;
         // Anything after a leave in the same frame isn't the left surface's: a new frame.
         switch (event) {
             .enter, .leave, .frame => {},
@@ -370,8 +368,8 @@ pub const Pointer = struct {
                 ptr.pending.scroll.stopped[i] = true;
                 ptr.pending.time = e.time;
             },
-            // Never sent from v8, which has value120 instead; ignore one that comes anyway, so a
-            // step isn't counted twice.
+            // Whole clicks, from a seat below version 8 (Weston's is 7). From 8 on `axis_value120` comes instead; one that
+            // comes anyway is ignored, so a step isn't counted twice.
             .axis_discrete => |e| if (ptr.version < 8) if (axisIndex(e.axis)) |i| {
                 ptr.pending.scroll.steps120[i] +|= e.discrete *| 120;
             },
@@ -386,10 +384,6 @@ pub const Pointer = struct {
                 return out;
             },
         }
-        // Without frames, every event stands alone. (Nothing was flushed early: the pending
-        // frame is always empty before an event here, and every early flush needs something
-        // pending.)
-        if (!grouped and out.frame == null) out.frame = ptr.flush();
         return out;
     }
 
@@ -457,17 +451,6 @@ test "a press then a move in one frame keeps where the press was" {
     try testing.expectEqual(@as(f32, 10), f.buttons()[0].x);
     try testing.expectEqual(@as(f32, 4), f.buttons()[0].y);
     try testing.expectEqual(@as(f32, 80), f.buttons()[1].x);
-}
-
-test "a pointer older than v5 hands out each event alone" {
-    var ptr: Pointer = .{ .id = 3, .version = 4 };
-    const enter = ptr.take(.{ .enter = .{ .serial = 5, .surface = 10, .surface_x = at(1), .surface_y = at(1) } });
-    try testing.expect(enter.entered and enter.frame.?.entered);
-    const moved = ptr.take(.{ .motion = .{ .time = 2, .surface_x = at(3), .surface_y = at(4) } }).frame.?;
-    try testing.expect(moved.moved and !moved.entered);
-    try testing.expectEqual(@as(f32, 4), moved.y);
-    const scrolled = ptr.take(.{ .axis = .{ .time = 3, .axis = 0, .value = at(10) } }).frame.?;
-    try testing.expectEqual(@as(f32, 10), scrolled.scroll.dy);
 }
 
 test "a drag stays with the surface it began on until release, and a leave mid-drag cancels it" {
@@ -674,7 +657,7 @@ test "scrolling: axes sum, steps come from value120 (v8) or discrete (v5-v7), ne
 }
 
 test "steps without an axis value scroll 15 px each; a finger's stop is kept" {
-    var ptr: Pointer = .{ .id = 3, .version = 8 };
+    var ptr: Pointer = .{ .id = 3, .version = 9 };
     _ = ptr.take(.{ .axis_value120 = .{ .axis = 0, .value120 = -240 } });
     _ = ptr.take(.{ .axis_value120 = .{ .axis = 1, .value120 = 120 } });
     const f = ptr.take(.{ .frame = .{} }).frame.?;

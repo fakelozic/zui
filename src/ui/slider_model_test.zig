@@ -394,12 +394,7 @@ test "a rail inside a track" {
     try expectEqual(@as(f32, 15), r.centre(0));
     try expectEqual(@as(f32, 115), r.centre(1));
     try expectEqual(@as(f32, 65), r.centre(0.5));
-    try expectEqual(@as(f32, 0.5), r.fractionAt(65));
-    try expectEqual(@as(f32, 0), r.fractionAt(-1000));
-    try expectEqual(@as(f32, 1), r.fractionAt(1000));
-    try expectEqual(@as(f32, 0), r.fractionAt(nan));
     try expectEqual(@as(f32, 0), Rail.inside(0, 100, nan).thumb);
-    try expectEqual(@as(f32, 0.25), (Rail{ .start = 0.5, .travel = 2 }).fractionAt(1));
 }
 
 test "a rail with an overflowing end cannot return an infinite centre or start a drag" {
@@ -423,7 +418,6 @@ test "an unusable rail takes no drag" {
         var v: f32 = 0.5;
         try expectEqual(@as(?Gesture.Pressed, null), Gesture.press(m, r, &v, 10));
         try expect(std.math.isFinite(r.centre(0.5)));
-        try expectEqual(@as(f32, 0), r.fractionAt(10));
         // A drag that started on a good rail stops changing when the rail goes bad.
         const good: Rail = .{ .start = 0, .travel = 100, .thumb = 10 };
         var g = Gesture.press(m, good, &v, 50).?.gesture;

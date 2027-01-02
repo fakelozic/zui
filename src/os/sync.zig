@@ -3,7 +3,7 @@
 //! so this is a small futex lock instead (Drepper's three-state mutex, "Futexes Are Tricky").
 //! Identical in lull and tape. zui adds `openWake`, `closeWake` and `drainWake` to the queue: the
 //! worker-to-loop pattern tape uses (a worker pushes, the push wakes the UI thread's `poll`).
-//! From still (the Android camera): `Queue.popNewest`, `Bell` (one thread rings, another polls or
+//! From still (the Android camera): `Bell` (one thread rings, another polls or
 //! waits) and `Counter` (wait until a number reaches a value), which its main-thread handoff uses.
 
 const std = @import("std");
@@ -95,16 +95,6 @@ pub fn Queue(comptime T: type, comptime capacity: usize) type {
             self.head = (self.head + 1) % capacity;
             self.len -= 1;
             return item;
-        }
-
-        /// Takes the back item (the one pushed last), or null when the queue is empty. For a
-        /// queue where the newest is the one to undo, such as a shutter press that was refused.
-        pub fn popNewest(self: *Self) ?T {
-            self.mutex.lock();
-            defer self.mutex.unlock();
-            if (self.len == 0) return null;
-            self.len -= 1;
-            return self.items[(self.head + self.len) % capacity];
         }
 
         /// How many items are waiting.
@@ -207,20 +197,6 @@ pub const Counter = struct {
         return @atomicLoad(u32, &c.value, .acquire);
     }
 };
-
-test "popNewest takes the back item and leaves the order of the rest" {
-    var q: Queue(u32, 4) = .{};
-    // Wrapped round the end of the ring, so the back isn't at the array's end.
-    for (0..3) |i| try std.testing.expect(q.push(@intCast(i)));
-    _ = q.pop();
-    _ = q.pop();
-    for (3..6) |i| try std.testing.expect(q.push(@intCast(i)));
-    try std.testing.expectEqual(@as(?u32, 5), q.popNewest());
-    try std.testing.expectEqual(@as(?u32, 2), q.pop());
-    try std.testing.expectEqual(@as(?u32, 4), q.popNewest());
-    try std.testing.expectEqual(@as(?u32, 3), q.pop());
-    try std.testing.expectEqual(@as(?u32, null), q.popNewest());
-}
 
 test "waiting for a count ends when the thread that keeps it does" {
     const Keeper = struct {

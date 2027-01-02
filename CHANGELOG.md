@@ -6,6 +6,13 @@ After the preview v0.0.1 comes 0.5.0.
 
 ## 0.5.0-dev (unreleased)
 
+- **Removed: help for desktops from before 2024.** KDE 6, GNOME 46, wlroots 0.18, Weston 13 and COSMIC offer more than zui asks for, and so does what is newer; on an older desktop a
+  window doesn't open, and the app says why ([the list](docs/compositors.md#desktops-that-are-too-old)). WSLg on Windows is such a one. What went: a pointer without `frame`, devices and screens that can't be given back, the
+  first version of `wl_output`, clipboards that can't say how a drag ended, popups that can't move, and a layer shell below 4.
+  **Migration:** a `switch` over `wl.Error` has to know `error.TooOld`. `input.seat.Options.max_version`, `input.seat.reserve_ids`, `Seat.out_of_ids`, `Keyboard.version`, and in the tests' compositors
+  `data_version` (now `no_clipboard`) and `layer_shell_version` are gone.
+- **Removed: four functions no desktop app called.** `Rail.fractionAt` in the slider's model, `inClass` of a drawing that was read from SVG, `dbus.bus.releaseName` (a name on the bus goes with the app that
+  had it), and `os.sync.Queue.popNewest`. An Android camera app used the last one: taking back what was pushed last is six lines under the queue's lock.
 - **The graphics card can paint a window:** `.card = &zui.runner.card.way` in `zui.run`, for a large window that scrolls or moves much. Experimental; an app that doesn't ask
   for it carries none of it. It needs `zui-painter` running ([how](docs/concepts/gpu.md)); without it, with another card, or when something goes wrong, the processor paints
   the next picture as before. Tested on KWin, Mutter and ryo-cage with an NVIDIA card, not yet on AMD's or Intel's.

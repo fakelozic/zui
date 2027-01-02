@@ -162,6 +162,23 @@ test "the display binds what the compositor offers and learns the outputs" {
     try h.finish();
 }
 
+test "a desktop from before zui's time is refused, and the display still says what was too old" {
+    for ([_]usize{ 0, 2 }) |which| {
+        var h: Harness = .{};
+        const conn = try h.comp.start();
+        h.comp.offers[which].version = 2;
+        try testing.expectError(error.TooOld, h.display.initConn(conn));
+        const old, _ = h.display.globals.tooOld().?;
+        try testing.expectEqualStrings(if (which == 0) "wl_compositor" else "xdg_wm_base", old.interface());
+        try h.comp.join();
+    }
+    // A screen too: that is bound one by one.
+    var h: Harness = .{};
+    h.comp.outputs[0].version = 2;
+    try testing.expectError(error.TooOld, h.display.initConn(try h.comp.start()));
+    try h.comp.join();
+}
+
 test "a compositor without wl_shm is refused, and one without the extras still works" {
     {
         var h: Harness = .{};
@@ -2791,7 +2808,7 @@ test "a closed layer surface draws no more, ignores later configures, and says s
     try h.finish();
 }
 
-test "a layer surface is refused without layer shell, with a bad size, or with focus the shell is too old for" {
+test "a layer surface is refused without layer shell, or with a bad size" {
     var h: Harness = .{};
     try h.start();
     defer h.finish() catch {};
@@ -2803,10 +2820,6 @@ test "a layer surface is refused without layer shell, with a bad size, or with f
     h.display.layer_shell = 0;
     try testing.expectError(error.NoLayerShell, l.init(&h.display, .{ .size = .{ 10, 10 } }));
     h.display.layer_shell = shell;
-    // `on_demand` came in layer shell version 4.
-    h.display.conn.objects[shell].version = 3;
-    try testing.expectError(error.Unsupported, l.init(&h.display, .{ .size = .{ 10, 10 }, .keyboard = .on_demand }));
-    h.display.conn.objects[shell].version = 4;
     try h.sync();
     // Nothing reached the compositor.
     try testing.expectEqual(surfaces, h.comp.surface_count);
@@ -2815,14 +2828,6 @@ test "a layer surface is refused without layer shell, with a bad size, or with f
     defer l.deinit();
     try h.sync();
     try testing.expectEqual(@as(u32, 2), h.comp.surface(l.surface.id).?.keyboard);
-    h.display.conn.objects[shell].version = 3;
-    try testing.expectError(error.Unsupported, l.setKeyboard(.on_demand));
-    h.display.conn.objects[shell].version = 4;
-    // `set_layer` came in version 2.
-    const version = h.display.conn.objects[l.role].version;
-    h.display.conn.objects[l.role].version = 1;
-    try testing.expectError(error.Unsupported, l.setLayer(.overlay));
-    h.display.conn.objects[l.role].version = version;
     try testing.expectEqual(layer.Layer.top, l.layer);
     try h.finish();
 }

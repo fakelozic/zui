@@ -224,12 +224,6 @@ pub const Rail = struct {
         return @floatCast(@as(f64, r.start) + ff * r.travel);
     }
 
-    /// The fraction of the rail at a thumb centre `pos`, clamped to 0–1. 0 for an unusable rail
-    /// or a position that isn't finite.
-    pub fn fractionAt(r: Rail, pos: f32) f32 {
-        return @floatCast(r.fractionOf(pos));
-    }
-
     fn usable(r: Rail) bool {
         return std.math.isFinite(r.start) and r.travel > 0 and std.math.isFinite(r.start + r.travel);
     }
@@ -238,6 +232,8 @@ pub const Rail = struct {
         return if (std.math.isFinite(r.thumb) and r.thumb > 0) @as(f64, r.thumb) / 2 else 0;
     }
 
+    /// The fraction of the rail at a thumb centre `pos`, clamped to 0–1. 0 for an unusable rail
+    /// or a position that isn't finite.
     fn fractionOf(r: Rail, pos: f64) f64 {
         if (!r.usable() or !std.math.isFinite(pos)) return 0;
         return std.math.clamp((pos - r.start) / r.travel, 0, 1);

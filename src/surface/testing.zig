@@ -8,8 +8,7 @@
 //! activation tokens and blur. It also
 //! checks the client: a busy buffer attached again, a buffer committed before the first configure
 //! was acked, a lock surface of the wrong size, an ack of a serial never sent, a layer surface
-//! with a size of 0 on an axis it isn't anchored across (at every commit), requests the bound
-//! version doesn't have (`set_layer` before version 2, `on_demand` focus before 4). Each is
+//! with a size of 0 on an axis it isn't anchored across (at every commit). Each is
 //! recorded in `problems`; a test asserts there are none.
 //!
 //! **Subsurfaces** (`offer_subsurfaces`): with `screens`, it puts a window and the surfaces under it together at each of
@@ -70,7 +69,7 @@ pub const OutputSpec = struct {
     scale: i32 = 1,
     /// Gone (global_remove sent).
     removed: bool = false,
-    /// The `wl_output` version offered. Version 1 sends no `done`, `scale` or `name`.
+    /// The `wl_output` version offered. Version 3 sends no `name`.
     version: u32 = 4,
 };
 
@@ -384,8 +383,6 @@ pub const Compositor = struct {
     /// Count `watchdog_ns` from the client's first frame (its first commit with a buffer)
     /// instead of from `start`, so a slow setup under load doesn't eat a short limit.
     watchdog_from_first_frame: bool = false,
-    /// The `zwlr_layer_shell_v1` version offered (1 to 4).
-    layer_shell_version: u32 = 4,
 
     /// The outputs; the first `output_count` are offered at start.
     outputs: [display_mod.max_outputs + 4]OutputSpec = @splat(.{}),
@@ -449,7 +446,7 @@ pub const Compositor = struct {
             add(comp, &n, &P.wp_fractional_scale_manager_v1.interface, 1);
         }
         if (comp.offer_subsurfaces) add(comp, &n, &P.wl_subcompositor.interface, 1);
-        add(comp, &n, &P.zwlr_layer_shell_v1.interface, comp.layer_shell_version);
+        add(comp, &n, &P.zwlr_layer_shell_v1.interface, 4);
         add(comp, &n, &P.ext_session_lock_manager_v1.interface, 1);
         add(comp, &n, &P.zxdg_output_manager_v1.interface, 3);
         add(comp, &n, &P.ext_background_effect_manager_v1.interface, 1);
@@ -857,8 +854,7 @@ pub const Compositor = struct {
         }
     }
 
-    /// Describes output `id` as `wl_output` version `version` would: `scale` and `done` from
-    /// version 2, `name` from 4.
+    /// Describes output `id` as `wl_output` version `version` would: `name` from 4.
     fn describeOutput(comp: *Compositor, id: u32, global: u32, version: u32) !void {
         const f = &comp.fake;
         const o = for (comp.outputs[0..comp.output_count]) |*o| {
@@ -868,9 +864,9 @@ pub const Compositor = struct {
         if (o.removed) return;
         try f.post(p.wl_output, id, .{ .geometry = .{ .x = 0, .y = 0, .physical_width = 600, .physical_height = 340, .subpixel = 0, .make = "zui", .model = "fake", .transform = 0 } });
         try f.post(p.wl_output, id, .{ .mode = .{ .flags = p.wl_output.Mode.current, .width = o.size[0] * o.scale, .height = o.size[1] * o.scale, .refresh = 60000 } });
-        if (version >= 2) try f.post(p.wl_output, id, .{ .scale = .{ .factor = o.scale } });
+        try f.post(p.wl_output, id, .{ .scale = .{ .factor = o.scale } });
         if (version >= 4) try f.post(p.wl_output, id, .{ .name = .{ .name = o.name } });
-        if (version >= 2) try f.post(p.wl_output, id, .{ .done = .{} });
+        try f.post(p.wl_output, id, .{ .done = .{} });
     }
 
     fn onRequest(f: *Fake, m: wl.Message) anyerror!bool {
@@ -1164,8 +1160,6 @@ pub const Compositor = struct {
         }
         if (m.is(p.zwlr_layer_surface_v1)) {
             const s = comp.surfaceBy("role_id", m.id) orelse return false;
-            // The version the client's object has: requests newer than it are protocol errors.
-            const version = f.conn.version(m.id);
             if (eq(name, "get_popup")) {
                 const o = comp.surfaceBy("role_id", args[0].object) orelse return false;
                 if (s.buffer == 0) comp.note("popup {d} belongs to a panel that isn't up", .{o.id});
@@ -1178,11 +1172,9 @@ pub const Compositor = struct {
             if (eq(name, "set_exclusive_zone")) s.pending.exclusive = args[0].int;
             if (eq(name, "set_keyboard_interactivity")) {
                 if (args[0].uint > 2) comp.note("layer surface {d}: keyboard mode {d} doesn't exist", .{ s.id, args[0].uint });
-                if (args[0].uint == 2 and version < 4) comp.note("layer surface {d}: on_demand focus on version {d}", .{ s.id, version });
                 s.pending.keyboard = args[0].uint;
             }
             if (eq(name, "set_layer")) {
-                if (version < 2) comp.note("layer surface {d}: set_layer on version {d}", .{ s.id, version });
                 if (args[0].uint > 3) comp.note("surface {d}: layer {d} doesn't exist", .{ s.id, args[0].uint });
                 s.pending.layer = args[0].uint;
             }

@@ -2,14 +2,13 @@
 //!
 //! `init` binds the first `wl_seat` (and `wp_cursor_shape_manager_v1`, if offered). The seat's
 //! `capabilities` then arrive as ordinary messages: `handle` gets the pointer and the keyboard
-//! when they appear, and lets them go (`release` from v3) when they vanish, telling the app what
+//! when they appear, and lets them go (`release`) when they vanish, telling the app what
 //! was lost. Like a surface, `handle(m)` takes every Wayland message, ignores what isn't its own
 //! and returns at most one `Event`.
 //!
 //! **Versions.** zui binds `wl_seat` up to 11 by default: frames from 5, `axis_value120` from 8,
-//! `axis_relative_direction` from 9, compositor-side repeat from 10, `warp` from 11. Older seats
-//! work too; their pointers hand out each event alone, and a keyboard older than 4 repeats at
-//! 25 a second after 600 ms.
+//! `axis_relative_direction` from 9, compositor-side repeat from 10, `warp` from 11. The oldest is 5
+//! (`error.TooOld`); below 8 a wheel says whole clicks.
 //!
 //! **One seat.** Desktops have one. More would be one `Seat` each, bound from their own
 //! globals; each `handle` already ignores the others' objects (their ids differ). Only the
@@ -22,18 +21,8 @@
 //! needs a cursor surface with an image, so a hidden cursor would stay hidden for good. Drawing
 //! cursors from an xcursor theme for such compositors is later work.
 //!
-//! **Devices below v3.** A `wl_pointer` or `wl_keyboard` older than v3 has no `release`, so the
-//! object stays on the compositor's side and its id can never be used again (no `delete_id`
-//! comes). When the device comes back the seat still asks for a new one: the protocol says an old
-//! object must not be relied on to send events again (`wl_seat.capabilities`), and wlroots makes
-//! it inert (`wlr_seat_set_capabilities`). So each unplug of such a device costs an id for good,
-//! and an app whose connection runs out of ids can't even ask for a frame callback. Once only
-//! `reserve_ids` are left, a device below v3 isn't got again: the seat reports it absent and sets
-//! `out_of_ids`. (No compositor of today offers a seat below v3; an app can still ask for one
-//! with `Options.max_version`.)
-//!
 //! From lull's window `seatChanged` (pointer, cursor device and keyboard made and released with
-//! the capabilities), tape's `onSeat` (`release` only from v3, a leave and a focus loss told when
+//! the capabilities), tape's `onSeat` (a leave and a focus loss told when
 //! a device goes, one seat bound) and ryos (shape set on every enter).
 
 const std = @import("std");
@@ -50,10 +39,6 @@ const p = wl.protocol;
 
 /// The newest `wl_seat` version zui knows all of.
 pub const max_version: u32 = 11;
-
-/// Free object ids the seat leaves for the rest of the app: a pointer or keyboard below v3 (whose
-/// id is never freed) isn't got again once only this many are free.
-pub const reserve_ids: usize = 64;
 
 /// What the seat can fail with: only the wire's errors (a request that can't be sent, an event
 /// that doesn't fit its signature). A missing library or a bad keymap is not an error.
@@ -79,8 +64,6 @@ pub const Options = struct {
         /// for one that waited: the `focus` event that ends the wait comes after it is read.
         on_focus,
     } = .now,
-    /// The newest `wl_seat` version to bind, 1 to `max_version`.
-    max_version: u32 = max_version,
     /// The cursor shape set when the pointer enters a surface, until `setCursor` changes it.
     cursor: cursor.Shape = .default,
     /// Loads libxkbcommon, or says why it can't. Tests replace it; apps leave it.
@@ -112,9 +95,6 @@ pub const Seat = struct {
     shown: ?cursor.Shape = null,
     /// The latest key or button press's serial (0: none yet), for `lastSerial`.
     last_press_serial: u32 = 0,
-    /// A device below v3 came back but wasn't got again: only `reserve_ids` object ids were left
-    /// (see "Devices below v3" above).
-    out_of_ids: bool = false,
     options: Options = .{},
 
     /// Binds the first `wl_seat` in `globals` (from `Display.globals`, or your own registry
@@ -122,8 +102,7 @@ pub const Seat = struct {
     /// devices come with the `capabilities` event: pass every message to `handle`.
     pub fn init(s: *Seat, conn: *wl.Conn, globals: *const wl.Globals, options: Options) Error!void {
         s.* = .{ .conn = conn, .options = options, .cursor = options.cursor };
-        const most = std.math.clamp(options.max_version, 1, max_version);
-        s.id = try globals.bind(conn, p.wl_seat, most) orelse 0;
+        s.id = try globals.bind(conn, p.wl_seat, max_version) orelse 0;
         if (s.id != 0) s.version = conn.version(s.id);
         s.shape_manager = try globals.bind(conn, p.wp_cursor_shape_manager_v1, 2) orelse 0;
         if (options.xkb) {
@@ -147,7 +126,7 @@ pub const Seat = struct {
         s.dropKeyboard();
         s.keyboard.deinit();
         if (s.shape_manager != 0) p.wp_cursor_shape_manager_v1.destroy(c, s.shape_manager) catch {};
-        if (s.id != 0 and s.version >= 5) p.wl_seat.release(c, s.id) catch {};
+        if (s.id != 0) p.wl_seat.release(c, s.id) catch {};
         s.shape_manager = 0;
         s.id = 0;
     }
@@ -282,45 +261,23 @@ pub const Seat = struct {
             s.dropKeyboard();
         }
         const c = s.conn;
-        s.out_of_ids = false;
-        if (out.pointer and s.pointer.id == 0 and !s.affords()) out.pointer = false;
         if (out.pointer and s.pointer.id == 0) {
             const id = try p.wl_seat.get_pointer(c, s.id);
             s.pointer = .{ .id = id, .version = c.version(id) };
             if (s.shape_manager != 0) s.pointer.shape_device = try p.wp_cursor_shape_manager_v1.get_pointer(c, s.shape_manager, id);
             s.shown = null;
         }
-        if (out.keyboard and s.keyboard.id == 0 and !s.affords()) out.keyboard = false;
         if (out.keyboard and s.keyboard.id == 0) {
-            const id = try p.wl_seat.get_keyboard(c, s.id);
-            s.keyboard.id = id;
-            s.keyboard.version = c.version(id);
+            s.keyboard.id = try p.wl_seat.get_keyboard(c, s.id);
         }
         return .{ .devices = out };
-    }
-
-    /// Whether a new device may be got: always from v3 (its id comes back on release); below
-    /// v3 only while more than `reserve_ids` ids are free. Sets `out_of_ids` when not.
-    fn affords(s: *Seat) bool {
-        if (s.version >= 3) return true;
-        var free: usize = 0;
-        for (2..s.conn.objects.len) |id| {
-            if (s.conn.interfaceOf(@intCast(id)) == null) free += 1;
-        }
-        if (free > reserve_ids) return true;
-        s.out_of_ids = true;
-        return false;
     }
 
     fn dropPointer(s: *Seat) void {
         const c = s.conn;
         const ptr = &s.pointer;
         if (ptr.shape_device != 0) p.wp_cursor_shape_device_v1.destroy(c, ptr.shape_device) catch {};
-        // Before v3 there is no release: the object stays on the compositor's side, its id is
-        // never free again, and its events are dropped here (see "Devices below v3").
-        if (ptr.id != 0) {
-            if (ptr.version >= 3) p.wl_pointer.release(c, ptr.id) catch {} else c.forget(ptr.id);
-        }
+        if (ptr.id != 0) p.wl_pointer.release(c, ptr.id) catch {};
         s.pointer = .{};
         s.shown = null;
     }
@@ -328,9 +285,7 @@ pub const Seat = struct {
     fn dropKeyboard(s: *Seat) void {
         const c = s.conn;
         const k = &s.keyboard;
-        if (k.id != 0) {
-            if (k.version >= 3) p.wl_keyboard.release(c, k.id) catch {} else c.forget(k.id);
-        }
+        if (k.id != 0) p.wl_keyboard.release(c, k.id) catch {};
         _ = k.lose();
     }
 };

@@ -322,6 +322,32 @@ test "bind refuses version 0 instead of asking for a protocol error" {
     try expectEqual(@as(?u32, null), try g.bind(&c, p.wl_output, 0));
 }
 
+test "what every app uses and is older than zui works with is named, and never bound" {
+    inline for (.{ p.wl_compositor, p.xdg_wm_base, p.wl_seat, p.wl_output, p.wl_data_device_manager }) |I| {
+        const least = globals.oldestOf(I);
+        try expect(least > 1);
+        var c = bare();
+        var g: globals.Globals = .{ .registry = try c.create(&p.wl_registry.interface, 1), .count = 2 };
+        for (g.list[0..2], [_][]const u8{ p.wl_shm.name, I.name }) |*one, name| {
+            one.* = .{ .name = 7, .version = 1, .interface_len = @intCast(name.len) };
+            @memcpy(one.interface_buf[0..name.len], name);
+        }
+        g.list[1].version = least - 1;
+        const sent = c.out_len;
+        try std.testing.expectError(error.TooOld, g.bind(&c, I, I.version));
+        try expectEqual(sent, c.out_len);
+        const old, const needs = g.tooOld().?;
+        try expectEqualStrings(I.name, old.interface());
+        try expectEqual(least - 1, old.version);
+        try expectEqual(least, needs);
+        g.list[1].version = least;
+        try expectEqual(null, g.tooOld());
+        try expectEqual(least, c.version((try g.bind(&c, I, I.version)).?));
+        // What isn't on the list is bound at any version.
+        try expectEqual(1, c.version((try g.bind(&c, p.wl_shm, 1)).?));
+    }
+}
+
 test "fixed-point numbers clamp instead of overflowing" {
     try expectEqual(@as(f64, @floatFromInt(types.Fixed.max_int)), types.Fixed.fromInt(std.math.maxInt(i32)).toFloat());
     try expectEqual(-@as(f64, @floatFromInt(types.Fixed.max_int)), types.Fixed.fromInt(std.math.minInt(i32)).toFloat());
