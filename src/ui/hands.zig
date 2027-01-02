@@ -25,6 +25,28 @@ pub const Taken = enum { none, click, drag, typing };
 /// The wheel turned over the area `id`, or (null) it was pressed there.
 pub const Turn = struct { id: Id, at: ?u64, what: ?event_mod.Scroll };
 
+/// One movement of the hand that scrolls: a swipe, or clicks of the wheel that follow each other. All of it is for the area it
+/// began in, also when its content brings another area under the pointer.
+pub const Scrolling = struct {
+    id: Id,
+    /// Where the pointer was when it began.
+    from: event_mod.Point,
+    /// When it last went on.
+    last: u64,
+    /// Fingers lie on the touchpad: however long they rest, it goes on until they are lifted.
+    held: bool,
+
+    /// After this the next click or swipe is a new movement, and goes to what is under the pointer then. Longer than the pause
+    /// between two swipes down one page, shorter than it takes to look at what came and decide.
+    const pause = 500 * std.time.ns_per_ms;
+    /// How far the pointer may go meanwhile, logical pixels. The hand that turns a wheel pushes the mouse a little.
+    const slack = 10;
+
+    fn goesOn(s: Scrolling, x: f32, y: f32, at: u64) bool {
+        return @max(@abs(x - s.from.x), @abs(y - s.from.y)) <= slack and (s.held or at -| s.last <= pause);
+    }
+};
+
 /// Takes one event of the pointer, the keys or the window (`Ui.inputAt`). Returns whether it changed anything a frame would show.
 pub fn take(ui: *Ui, ev: Event, at: ?u64) bool {
     const timer = meter.start();
@@ -67,6 +89,7 @@ pub fn take(ui: *Ui, ev: Event, at: ?u64) bool {
         .pointer_leave => {
             // A held press stays: its release (or a cancel) still comes.
             ui.pointer = null;
+            ui.scrolling = null;
             rehover(ui);
         },
         .pointer_cancel => {
@@ -76,7 +99,7 @@ pub fn take(ui: *Ui, ev: Event, at: ?u64) bool {
         },
         .scroll => |w| if (ui.pointer) |pt| {
             menu_mod.stirTip(ui, .acted, at);
-            addTurn(ui, pt.x, pt.y, w, at);
+            if (scrolledBy(ui, pt, w, at orelse ui.info.now)) |id| addTurn(ui, id, w, at);
         },
         .key => |k| {
             if (k.down) menu_mod.stirTip(ui, .acted, at);
@@ -140,7 +163,8 @@ fn letPressGo(ui: *Ui, at: ?u64) void {
 
 fn press(ui: *Ui, x: f32, y: f32, at: ?u64) void {
     if (modal_mod.early(ui, at)) return;
-    addTurn(ui, x, y, null, at);
+    ui.scrolling = null;
+    if (topmost(ui, x, y, .scroll)) |id| addTurn(ui, id, null, at);
     // One is held still: its release got lost, or there are two mice. What was held hears that it is over, or it would go on by itself.
     if (ui.active != null) letPressGo(ui, at);
     const hit = hitTest(ui, x, y) orelse return;
@@ -315,9 +339,7 @@ fn topmost(ui: *const Ui, x: f32, y: f32, areas: ?Role) ?Id {
     const low = modal_mod.floor(ui);
     for (ui.states.items) |*st| {
         const h = st.hit orelse continue;
-        if (h.role == .progress or (h.order < low and (h.order >= ui.kept or h.focusable))) continue;
-        if ((if (h.role == .scroll or h.role == .menu_area) h.role else null) != areas) continue;
-        if (!h.rect.contains(x, y) or !state_mod.visible(h.clip, ui.shown_scale, x, y)) continue;
+        if (!isAt(ui, h, x, y, areas, low)) continue;
         if (best == null or h.order > top) {
             best = h.of orelse st.id;
             top = h.order;
@@ -326,9 +348,28 @@ fn topmost(ui: *const Ui, x: f32, y: f32, areas: ?Role) ?Id {
     return best;
 }
 
-/// Keeps a turn of the wheel (or a press) for the scroll area at (x, y).
-fn addTurn(ui: *Ui, x: f32, y: f32, what: ?event_mod.Scroll, at: ?u64) void {
-    const id = topmost(ui, x, y, .scroll) orelse return;
+/// Whether `h` can be had at (x, y): there, in sight, of the role asked for, and not behind something modal.
+fn isAt(ui: *const Ui, h: state_mod.Hit, x: f32, y: f32, areas: ?Role, low: u32) bool {
+    if (h.role == .progress or (h.order < low and (h.order >= ui.kept or h.focusable))) return false;
+    if ((if (h.role == .scroll or h.role == .menu_area) h.role else null) != areas) return false;
+    return h.rect.contains(x, y) and state_mod.visible(h.clip, ui.shown_scale, x, y);
+}
+
+/// The area `w` is for: the one this movement of the hand began in, as long as it is still there, or else the topmost under the pointer.
+fn scrolledBy(ui: *Ui, pt: event_mod.Point, w: event_mod.Scroll, at: u64) ?Id {
+    const held = w.notches[0] == 0 and w.notches[1] == 0 and !w.lifted[0] and !w.lifted[1];
+    if (ui.scrolling) |*s| if (s.goesOn(pt.x, pt.y, at)) if (state_mod.shown(ui, s.id)) |h| if (h.enabled and isAt(ui, h, pt.x, pt.y, .scroll, modal_mod.floor(ui))) {
+        s.last = at;
+        s.held = held;
+        return s.id;
+    };
+    const id = topmost(ui, pt.x, pt.y, .scroll);
+    ui.scrolling = if (id) |i| .{ .id = i, .from = pt, .last = at, .held = held } else null;
+    return id;
+}
+
+/// Keeps a turn of the wheel (or a press) for the scroll area `id`.
+fn addTurn(ui: *Ui, id: Id, what: ?event_mod.Scroll, at: ?u64) void {
     if (!(state_mod.shown(ui, id) orelse return).enabled) return;
     ui.needs = true;
     if (ui.turn_len == ui.turns.len) {

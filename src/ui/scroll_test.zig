@@ -484,6 +484,140 @@ test "scroll area: only where it is visible, the topmost one, and not while some
     try testing.expectEqual(@as(f32, 0), s.list.offset);
 }
 
+/// A page with a list on it, 250 down: 100 pixels of scrolling bring the list under (150, 150).
+const Nested = struct {
+    page: Scroll = .{},
+    list: Scroll = .{},
+    off: bool = false,
+    gone: bool = false,
+
+    fn view(ui: *Ui, s: *Nested) void {
+        s.page.limit(1000);
+        s.list.limit(500);
+        if (!s.gone) ui.scrollArea("page", .{ .w = 300, .h = 300 }, .{ .down = &s.page, .enabled = !s.off });
+        ui.scrollArea("list", .{ .x = 50, .y = 250 - s.page.offset, .w = 200, .h = 1000 }, .{ .down = &s.list });
+    }
+
+    fn start(h: *Harness, s: *Nested) !void {
+        try h.init(testing.allocator, .{ .size = .{ 300, 300 }, .motion = false });
+        errdefer h.deinit();
+        h.move(150, 150);
+        _ = try h.settle(view, s);
+    }
+
+    fn step(s: *Nested, h: *Harness, wait: u64) !void {
+        h.advance(wait);
+        _ = try h.frame(view, s);
+    }
+
+    fn expect(s: *const Nested, page: f32, list: f32) !void {
+        try testing.expectEqual([2]f32{ page, list }, [2]f32{ s.page.offset, s.list.offset });
+    }
+};
+
+test "scroll area: a swipe stays with the page it began on, also when a list comes under the pointer and the fingers rest" {
+    var h: Harness = undefined;
+    var s: Nested = .{};
+    try Nested.start(&h, &s);
+    defer h.deinit();
+    for (0..20) |_| {
+        h.swipe(10);
+        try s.step(&h, 8 * ms);
+    }
+    try s.expect(200, 0);
+    try s.step(&h, 3000 * ms);
+    h.swipe(10);
+    try s.step(&h, 8 * ms);
+    try s.expect(210, 0);
+    // The next one soon after is still for the page; after a rest it is for what lies there.
+    h.lift();
+    try s.step(&h, 300 * ms);
+    h.swipe(10);
+    try s.step(&h, 8 * ms);
+    try s.expect(220, 0);
+    h.lift();
+    try s.step(&h, 501 * ms);
+    h.swipe(10);
+    try s.step(&h, 8 * ms);
+    try s.expect(220, 10);
+}
+
+test "scroll area: the page whose swipe it was rolls on, not the list that lies there when the fingers are lifted" {
+    var h: Harness = undefined;
+    var s: Nested = .{};
+    try Nested.start(&h, &s);
+    defer h.deinit();
+    h.ui.setMotion(true);
+    for (0..15) |_| {
+        h.swipe(10);
+        try s.step(&h, 8 * ms);
+    }
+    h.lift();
+    _ = try h.settle(Nested.view, &s);
+    try testing.expect(s.page.offset > 160);
+    try testing.expectEqual(0, s.list.offset);
+}
+
+test "scroll area: clicks of the wheel that follow each other stay with the page, until a pause or until the pointer goes elsewhere" {
+    var h: Harness = undefined;
+    var s: Nested = .{};
+    try Nested.start(&h, &s);
+    defer h.deinit();
+    for (0..4) |i| {
+        h.wheel(1);
+        // The hand pushes the mouse a little.
+        h.move(150 + @as(f32, @floatFromInt(i)), 150);
+        try s.step(&h, 400 * ms);
+    }
+    try s.expect(240, 0);
+    try s.step(&h, 101 * ms);
+    h.wheel(1);
+    try s.step(&h, 8 * ms);
+    try s.expect(240, 60);
+    // Out of the list, onto the page beside it, without a pause.
+    h.move(20, 150);
+    h.wheel(1);
+    try s.step(&h, 8 * ms);
+    try s.expect(300, 60);
+}
+
+test "scroll area: a page that is off, gone or left in the middle of a swipe keeps nothing, and a press starts anew" {
+    var h: Harness = undefined;
+    var s: Nested = .{};
+    try Nested.start(&h, &s);
+    defer h.deinit();
+    for ([_]enum { off, gone, left, pressed }{ .off, .gone, .left, .pressed }) |what| {
+        s.page.jump(0);
+        s.list.jump(0);
+        s.off = false;
+        s.gone = false;
+        h.ui.refresh();
+        try s.step(&h, 1000 * ms);
+        _ = h.send(.pointer_leave);
+        h.move(150, 150);
+        h.swipe(150);
+        try s.step(&h, 8 * ms);
+        try s.expect(150, 0);
+        switch (what) {
+            .off => s.off = true,
+            .gone => s.gone = true,
+            .left => {
+                _ = h.send(.pointer_leave);
+                h.move(150, 150);
+            },
+            .pressed => {
+                h.press(150, 150);
+                h.release(150, 150);
+            },
+        }
+        h.ui.refresh();
+        try s.step(&h, 8 * ms);
+        h.swipe(10);
+        try s.step(&h, 8 * ms);
+        try s.expect(150, 10);
+    }
+}
+
 test "scroll area: both ways at once, each with its own" {
     var h: Harness = undefined;
     var s: Page = .{ .both = true };
