@@ -86,6 +86,7 @@ One short page per big decision: the context, what was decided, and what follows
 - [Contributing](../CONTRIBUTING.md): the check script, the rules, snippet markers, commit identity.
 - [Measuring](measuring.md): how a number about zui is taken, so that two of them can be compared.
 - [What is missing](missing.md): what zui doesn't do yet.
+- [The logo](brand/README.md): its files, its colours, and where each belongs.
 
 ## Background
 

@@ -1,0 +1,19 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="578" height="228" viewBox="0 0 578 228" role="img" aria-label="zui">
+<rect width="578" height="228" rx="40" fill="#14101c"/>
+<rect x="18" y="18" width="192" height="192" rx="22" fill="#f4efe6"/>
+<g transform="translate(34.4 46.8) scale(0.84)">
+<path d="M0 160V73A73 73 0 0 1 73 0V160Z" fill="#16131c"/>
+<path d="M82.52 0H109.52A80 80 0 0 1 189.52 80H82.52Z" fill="#ff521e"/>
+<path d="M82.52 89.52H168.52A62 62 0 0 1 106.52 151.52H82.52Z" fill="#ffb21a"/>
+<circle cx="46" cy="52" r="18.5" fill="#fff"/>
+<circle cx="52.5" cy="52" r="8.7" fill="#16131c"/>
+</g>
+<g transform="translate(234 34)">
+<path d="M0 0H120V52L48 118H120V160H0V108L72 42H0Z" fill="#ff521e"/>
+<path d="M0 50H51.43L0 97.15Z" fill="#ffb21a"/>
+<path d="M0 50H51.43L0 97.15Z" fill="#ffb21a" transform="rotate(180 60 80)"/>
+<path d="M128 0H184V102A4 4 0 0 0 192 102V0H248V100A60 60 0 0 1 128 100Z" fill="#ff521e"/>
+<path d="M256 62H310V160H256Z" fill="#ff521e"/>
+<circle cx="283" cy="27" r="27" fill="#ff521e"/>
+</g>
+</svg>

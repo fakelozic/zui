@@ -1,8 +1,5 @@
 <h1>
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="docs/brand/wordmark-dark.svg">
-    <img src="docs/brand/wordmark.svg" width="178" height="68" alt="zui">
-  </picture>
+  <img src="docs/brand/logo.svg" width="640" alt="zui">
 </h1>
 
 Build native Linux apps in Zig, straight on Wayland. Describe your window in a `view`
