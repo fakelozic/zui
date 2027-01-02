@@ -429,16 +429,18 @@ pub fn unixAddressIn(dir: ?[]const u8, name: []const u8) error{NameTooLong}!linu
 pub const memfd_noexec_seal = 0x0008;
 
 /// A shared-memory file (memfd) of `size` bytes, close-on-exec, to hand to another process (a
-/// `wl_shm` pool). `name` only shows in `/proc/<pid>/fd`. Its pages cost nothing until touched.
+/// `wl_shm` pool). `name` only shows in `/proc/<pid>/fd`. Its pages cost nothing until touched. It keeps this size for good: whoever
+/// maps it is never ended by touching a page that has gone.
 pub fn sharedMemory(name: [*:0]const u8, size: usize) Error!fd_t {
     // ftruncate takes an i64: a bigger size is one the kernel would refuse anyway.
     if (size > std.math.maxInt(i64)) {
         last = .FBIG;
         return error.Failed;
     }
-    const fd: fd_t = @intCast(try check(linux.memfd_create(name, linux.MFD.CLOEXEC | memfd_noexec_seal)));
+    const fd: fd_t = @intCast(try check(linux.memfd_create(name, linux.MFD.CLOEXEC | linux.MFD.ALLOW_SEALING | memfd_noexec_seal)));
     errdefer close(fd);
     _ = try check(linux.ftruncate(fd, @intCast(size)));
+    _ = try check(linux.fcntl(fd, linux.F.ADD_SEALS, linux.F.SEAL_SHRINK | linux.F.SEAL_GROW | linux.F.SEAL_SEAL));
     return fd;
 }
 
@@ -580,6 +582,7 @@ test "shared memory is sized, mapped by two, and seen by both" {
     a[5000] = 42;
     try std.testing.expectEqual(@as(u8, 42), b[5000]);
     unmap(&.{});
+    for ([_]i64{ 0, 4096, 4 * 4096 }) |other| try std.testing.expectError(error.Failed, check(linux.ftruncate(fd, other)));
     // A size the kernel refuses: the error comes back and nothing leaks.
     try std.testing.expectError(error.Failed, sharedMemory("zui-test", std.math.maxInt(usize)));
     try std.testing.expectEqual(linux.E.FBIG, last);

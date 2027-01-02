@@ -326,7 +326,8 @@ holds up nothing else, and the drag is over. A view that had taken its beginning
 again.
 
 Past an end, the fling becomes a spring from the exact moment and speed it passed it, even if no frame
-was there to see it. The same without a `Ui`:
+was there to see it. When an end moves (a list gets shorter), what rests outside or is on its way there is brought back too. What the hand holds
+stays where it is: a track that was put to its place with `jump` or `stop`, until it is given somewhere to go. The same without a `Ui`:
 
 <!-- snippet: src/motion/docs_test.zig#fling -->
 ```zig
@@ -656,7 +657,7 @@ The headless test builds the view, finds the damage and paints the changed areas
   at most 1.3 ms old on arrival. Let go at 912 px/s, the box flew on and stopped 410 px further, as
   912 × 0.45 s says. This was a one-off program, not kept in the repo.
 - **At rest** for 5 s the example had no wake-ups or builds and used 0.01 ms of CPU.
-- **KWin 6.8.4, virtual**: it answers no frame callback, so there is no pace to measure. With motion
+- **KWin 6.8.4, virtual and without a graphics card**: it answers no frame callback, so there is no pace to measure. With motion
   waiting for 5 s and no callback, the window had no builds or wake-ups and used 0.03 ms of CPU.
 
 The 2026-12-13 rerun on private Mutter delivered 143.93 callbacks per second. All 1,000

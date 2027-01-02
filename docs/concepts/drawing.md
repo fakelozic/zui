@@ -350,6 +350,9 @@ letter is shared between two rows. They are a little softer while they move and 
 that ends the movement. `Ui` does this by itself; `Ui.Options.glide = false` turns it off.
 
 - A list that scrolls by whole device pixels stays sharp, and so does a jump of more than 24.
+- `Glide.mark` is told which moment a picture is for. A picture that is built twice, as while something is dragged, is compared with the one
+  shown before it and not with itself; otherwise everything else that moves would stop for that picture.
+- Movement counts from 1/512 of a pixel between two pictures: 2 pixels a second at 1000 pictures a second.
 - Square plain boxes never glide: panes that touch would let a line through between them. Nor do
   pictures and gradients. Paths always were drawn where they are.
 - Its shadow glides with it, and rests when it does.
@@ -472,41 +475,21 @@ comes at the lowest clock. All threads together take about a tenth more clock st
 
 ### Frame times
 
-At 144 Hz a frame lasts 6.94 ms. Run `zig build bench-canvas -Doptimize=safe` to
-measure the CPU cost of drawing a solid background with 20 shadowed cards and translucent
-buttons. The benchmark also measures a clear alone and a small update to the same scene.
-It times drawing into memory. Layout, the compositor and the display are outside the timer.
+At 144 Hz a frame lasts 6.94 ms. `zig build bench-canvas -Doptimize=safe` measures what drawing into memory costs, without layout, the desktop and the
+display: a solid background with 20 cards with shadows and see-through buttons, a clear alone, a small change, and one card that grows.
 
-On 2026-12-13, both builds ran on the same i5-12400F core with Zig 0.17.1. Each build ran
-four times in alternating order, with 12 warm-up frames and 120 timed frames per run.
-Times below are the median of the four run medians. The counts include all timed frames.
-The output hashes matched across both builds and both CPU targets.
+One i5-12400F core, safe build, 120 pictures after 12 to warm up, 2 January 2027. Lower is better:
 
-| Scene | Before | After | Before over 6.94 ms | After over 6.94 ms |
-|---|---:|---:|---:|---:|
-| 1920×1080 cards | 1.739 ms | 1.085 ms | 0/480 | 0/480 |
-| 3840×2160 cards | 9.038 ms | 5.475 ms | 480/480 | 21/480 |
-| 3840×2160 small update | 0.042 ms | 0.028 ms | 0/480 | 0/480 |
-| 3840×2160 clear alone | 1.994 ms | 2.097 ms | 0/480 | 0/480 |
-| 3840×2160 cards, `-Dcpu=baseline` | 10.672 ms | 6.356 ms | 480/480 | 12/480 |
+| Scene | Usual | 95 of 100 under | Longer than 6.94 ms |
+|---|---:|---:|---:|
+| 1920×1080 cards | 0.61 ms | 0.67 ms | 0 of 120 |
+| 1920×1080 small change | 0.006 | 0.006 | 0 |
+| 1920×1080 a card grows | 0.07 | 0.09 | 0 |
+| 1920×1080 clear alone | 0.21 | 0.22 | 0 |
+| 3840×2160 cards | 3.93 | 4.77 | 0 |
+| 3840×2160 small change | 0.012 | 0.012 | 0 |
+| 3840×2160 a card grows | 0.27 | 0.31 | 0 |
+| 3840×2160 clear alone | 2.18 | 4.92 | 0 |
 
-The clear alone varied across runs. Explicit vector stores helped at 1080p but slowed the
-4K clear in repeated trials. Large clears retain the original `@memset` loop. A lower
-median for the cards does not guarantee 144 frames per second.
-
-### Earlier settings and glass measurements
-
-These are CPU times for replaying a different set of draw lists on one
-i5-12400F core in a safe build, in device pixels. Each run warmed up for 10 frames and timed
-120 more. The before and after builds produced identical final pixel buffers for these scenes.
-
-| Scene | Previous median | New median | New 95th percentile | Frames over 6.94 ms |
-|---|---:|---:|---:|---:|
-| Glass, gradient and 20 shadowed cards, 1920×1200 at 1.5× | 16.74 ms | 2.44 ms | 2.60 ms | 0/120 |
-| Settings, 1920×1200 at 1× | 10.72 ms | 2.66 ms | 2.84 ms | 0/120 |
-| Settings, 2880×1800 at 1.5× | 24.38 ms | 5.54 ms | 6.18 ms | 1/120 |
-| Settings, 3840×2160 at 2× | 40.33 ms | 9.13 ms | 10.43 ms | 120/120 |
-
-These timings exclude layout and the compositor. The first frame can also cost more while
-the caches fill. At 4K in particular, use damage to redraw just what changed. See the
-[counter benchmark](ui.md#measuring-frame-pacing) for a window paced by a real compositor.
+`zui.run` shares a large picture between threads when pictures come late; these numbers are for one. The first picture costs more, while the caches fill.
+See the [counter benchmark](ui.md#measuring-frame-pacing) for a window paced by a real compositor.

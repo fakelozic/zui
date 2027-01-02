@@ -1441,10 +1441,10 @@ fn startResize(h: *Harness, t: *Toplevel, pace: bool) !void {
     try h.send(setStates, .{resizing});
 }
 
-test "by default every size of an interactive resize is answered at once" {
+test "without pacing every size of an interactive resize is answered at once" {
     var h: Harness = .{};
     var t: Toplevel = undefined;
-    try startResize(&h, &t, (root.Options{}).pace_resize);
+    try startResize(&h, &t, false);
     defer h.finish() catch {};
     defer t.deinit();
     for ([_]i32{ 700, 710, 720 }) |w| {
@@ -1458,10 +1458,10 @@ test "by default every size of an interactive resize is answered at once" {
     try h.expectNoProblems();
 }
 
-test "a paced resize gives one frame per callback, at the last size, and the end is answered at once" {
+test "a resize gives one frame per callback, at the last size, and the end is answered at once" {
     var h: Harness = .{};
     var t: Toplevel = undefined;
-    try startResize(&h, &t, true);
+    try startResize(&h, &t, (root.Options{}).pace_resize);
     defer h.finish() catch {};
     defer t.deinit();
     const id = t.surface.id;

@@ -369,17 +369,12 @@ for one in twenty and by several for the worst. For a list that rolls 1000 pixel
 the screen instead, as long as the surface is animated, and only slowly follows the clock. Where the steps don't fit, as on a screen that shows each picture when it
 comes, it is the clock. `zui.run` does this by itself. [Measured](motion.md#results) with a real KWin at 60 Hz only.
 
-### Interactive resizing (experimental)
+### Interactive resizing
 
-While the person drags an edge, KWin sends a new size for every pointer event: 1,994 new sizes
-from 2,000 moves at 1,000 a second on virtual KWin 6.8.4, whether the window answers or not. That
-is about 17 sizes per refresh at 60 Hz and 7 at 144 Hz. By default zui answers each one with a
-whole frame in new buffers, as it answers any configure. On virtual KWin that was 2,000 frames in
-2 s, 757 ms of drawing for a 700×400 window.
-
-`Options.pace_resize = true` (`.pace_resize` in `zui.run`) makes such a frame wait for the
-callback while the compositor says `resizing`: the sizes that arrive between two refreshes give
-one frame, at the last of them. The rest is unchanged:
+While the person drags an edge, KWin sends a new size for every report of the mouse: 650 to 800 a second with a mouse of 1,000 Hz, on a screen
+of 60. Mutter sends one for each picture of the screen. So zui paints one frame for each picture of the screen: while the compositor says `resizing`, a size waits
+for the frame callback, and those that arrive meanwhile give one frame, at the last of them. `Options.pace_resize = false` (`.pace_resize` in
+`zui.run`) paints each at once instead. The rest doesn't wait:
 
 - Every other configure is answered at once: the end of the resize (a size still held back is
   shown then, even when the last configure repeats it), maximize, tiling, and one still waiting
@@ -388,13 +383,16 @@ one frame, at the last of them. The rest is unchanged:
 - If callbacks stop, a size waits no longer than the unseen rule (one second), and then each is
   answered at once again.
 
-It is off by default because the evidence is half in. Mutter already sends one size per callback
-(283 of 286 callbacks during a 1,000 Hz drag at 144 Hz, and 118 of 119 at 60 Hz), so there the
-option changes nothing: the same frames, the last size shown within a millisecond of its
-configure. KWin's rate above comes from virtual KWin, which can't composite without a GPU, so it
-answers no callbacks at all: how many sizes a compositing KWin sends per callback, and whether it
-holds a callback back until the resize's commit (which would make each size wait the full second),
-is not measured. Try it on a real KWin desktop before turning it on.
+Measured with a real mouse's pace (1,000 reports a second), safe build, in private desktops with the graphics card, 2027-01-02. Lower is better for the last two:
+
+| | Pictures a second | Processor, ms a second | A size waits, usual |
+|---|---:|---:|---:|
+| KWin 6.8.4 at 60 Hz, off | 629 to 766 | 340 to 490 | 0.5 ms |
+| KWin 6.8.4 at 60 Hz, on | 61 to 63 | 39 to 59 | 16.4 ms |
+| Mutter 51 at 120 Hz, off or on | 116 to 120 | 33 to 71 | 0.3 ms |
+
+On KWin it saves seven eighths of the work, and the edge is up to one picture of the screen behind the hand. Mutter sends one size for each
+picture by itself, so there the option changes nothing. The last size was shown every time.
 
 ### A hidden window gives memory back
 
@@ -407,7 +405,8 @@ calls `check` and passes `deadline()` to its loop needs nothing more.
   inside it go, as two buffers can share one.
 - `check` then says `Event.resting`, once for each time it is hidden. It is the moment to let go of what is quickly made again. `zui.run`
   drops the pictures it keeps small (`draw.Smaller`, up to 8 MB), and calls `draw.rest`: shadows that are worked out (up to
-  4 MB) and the room drawing works in (up to 2 MB for each thread). Both come back by themselves with the next picture.
+  4 MB) and the room drawing works in (up to 2 MB for each thread). It gives back the letters too (`GlyphCache.rest`): little for small text,
+  3.5 MB with a clock of 300 pixels. All of it comes back by itself with the next picture, in 2 to 3 ms for a page of text, 20 with that clock.
 - Coming back sooner cancels it. A frame drawn while hidden starts the time again. Once it rests, a hidden window sleeps without a
   timeout.
 - Coming back later, the picture on the screen is copied into the spare one before anything is drawn. The first change is then

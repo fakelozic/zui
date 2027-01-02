@@ -113,6 +113,10 @@ Run `zig build`, then `./zig-out/bin/counter` in a Wayland session. The executab
 comes from `.name` in the build file above. To check which library your app linked,
 read `zui.version`.
 
+To give the program to others, say which processors it is for: `zig build -Doptimize=safe -Dcpu=x86_64_v3`. That is every PC from
+Intel since 2013 and from AMD since 2015, but for a few small ones. Plain `zig build` makes it for the processor of your own computer, and it
+may not start on another. With `-Dtarget` and no `-Dcpu` it runs on all, and draws slower.
+
 ### Troubleshooting
 
 | Symptom | What to check |

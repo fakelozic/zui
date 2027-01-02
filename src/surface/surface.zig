@@ -21,9 +21,8 @@
 //! a window nobody can see) and says so once; the callback's arrival makes it seen again.
 //!
 //! Two options change what happens at the edges of that (docs/concepts/surfaces.md): `Options.reclaim_hidden_ns`
-//! gives back the spare buffers' memory once the surface has been hidden some seconds, and `Options.pace_resize`, off
-//! until a real KWin has shown that it pays, lets the sizes of an interactive resize wait for the callback too. Both
-//! run on `deadline` and `check`, which an app calls anyway.
+//! gives back the spare buffers' memory once the surface has been hidden some seconds, and `Options.pace_resize`
+//! lets the sizes of an interactive resize wait for the callback too. Both run on `deadline` and `check`, which an app calls anyway.
 //!
 //! **Painted elsewhere.** A frame can also be painted by somebody else, into a picture of their own (`lend`, and `show` when it
 //! is done): the graphics card does that. Until then the surface asks for no other frame, so nothing overtakes it.
@@ -119,14 +118,12 @@ pub const Options = struct {
     /// nothing paces the frames (each `begin` waits only for a free buffer), the surface is never
     /// unseen, and `animate` keeps nothing coming.
     frame_callbacks: bool = true,
-    /// Experimental, off by default. While the compositor says the window is being resized
-    /// (`xdg_toplevel`'s `resizing` state), a new size waits for the frame callback too: sizes
-    /// that arrive between two refreshes give one frame, at the last of them, instead of one
-    /// frame and one new pool each. Every other configure (the end of the resize included) is
-    /// still answered at once, and so are sizes once callbacks stop (`unseen_ns`). Off costs
-    /// nothing; on, a size can show up to one refresh later. Whether it saves anything depends on
-    /// how many sizes the compositor sends per refresh, which isn't measured on a real KWin.
-    pace_resize: bool = false,
+    /// While the compositor says the window is being resized (`xdg_toplevel`'s `resizing` state), a new size waits for the
+    /// frame callback too: sizes that arrive between two refreshes give one frame, at the last of them, instead of one
+    /// frame each. Every other configure (the end of the resize included) is answered at once, and so are sizes once
+    /// callbacks stop (`unseen_ns`). KWin sends a size for every report of the mouse: this saves seven eighths of the work at 60 Hz,
+    /// and the edge is up to one refresh behind the hand. Mutter paces them itself. False: each size is painted at once.
+    pace_resize: bool = true,
     /// Once the surface has been hidden this long (suspended, or its frame callbacks stopped; a frame
     /// drawn meanwhile starts the time again), `check` gives back the memory of the buffers nobody
     /// needs (`shm.Pool.reclaim`), half of a hidden window's pixels with two buffers, and says

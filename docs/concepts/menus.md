@@ -137,7 +137,7 @@ ryo-cage at 2560 × 1440):
 On KWin a press came once while a picture of the window was still on its way: 12.6 ms and 28.8 ms then.
 
 A menu takes 150 to 260 kB of the app's memory while it is open. An app's program is about 90 kB larger with all of this. While
-a menu grows, each picture takes 0.9 ms of work, or 1.4 where it joins another: 18 pictures at 120 Hz, none of them late.
+a menu grows, each picture takes about 0.3 ms of work at 200 % (2 January 2027): 18 pictures at 120 Hz, none of them late.
 
 ## In an app with its own loop
 

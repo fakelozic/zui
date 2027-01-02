@@ -68,13 +68,8 @@ pub fn socketPair() Error![2]fd_t {
 /// (`os.sys.unixAddressIn`).
 pub const unixAddress = os.sys.unixAddressIn;
 
-/// A shared-memory file of `size` bytes, close-on-exec.
-pub fn sharedMemory(name: [*:0]const u8, size: usize) Error!fd_t {
-    const fd: fd_t = @intCast(try check(linux.memfd_create(name, linux.MFD.CLOEXEC | os.sys.memfd_noexec_seal)));
-    errdefer close(fd);
-    _ = try check(linux.ftruncate(fd, @intCast(size)));
-    return fd;
-}
+/// A shared-memory file (`os.sys.sharedMemory`).
+pub const sharedMemory = os.sys.sharedMemory;
 
 test "a socket address joins its folder and name, and must leave room for the NUL" {
     const addr = try unixAddress("/run/user/1000", "wayland-0");

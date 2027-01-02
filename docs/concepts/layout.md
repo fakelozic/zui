@@ -168,22 +168,20 @@ hold.
 
 ## What it costs
 
-Measured with `.zig-cache/layout-c/bench` on an i5-12400F (420×1200 window, ReleaseSafe, one
-core, 1×; median µs per frame over 7 rounds of 400 frames after 60 warm-up frames):
+Work for one picture, µs, lower is better: the usual one of 7 rounds of 400, after 60 to warm up. i5-12400F, a window of 420 × 1200 at 100 %, safe build, one core,
+2 January 2027:
 
-| Frame | Placed at once | In a region |
-|---|---|---|
-| 32 rows of a label and a button, nothing changed | 114 | 122 |
-| the same, one label changed | 130 | 139 |
-| the same, everything redrawn (`invalidate`) | 544 | 555 |
-| 8 rows of a button and a 3-line paragraph, nothing changed | 336 | 531 |
-| the same, every paragraph changed | | 767 |
-| the same, the region 400 and 260 wide in turn | | 835 |
+| Picture | Placed at once | In a region |
+|---|---:|---:|
+| 32 rows of a label and a button, nothing changed | 13 | 21 |
+| the same, one label changed | 19 | 26 |
+| the same, everything redrawn (`invalidate`) | 128 | 138 |
+| 8 rows of a button and a 3-line paragraph, nothing changed | 6 | 8 |
+| the same, every paragraph changed | 87 | 82 |
+| the same, the region 396 and 260 wide in turn | | 108 |
 
-A region adds a few percent to a view: it records its boxes, solves them and paints in a second
-walk. A paragraph in a region costs more than one placed at once (about 25 µs more for 115
-bytes) because it is measured whole and word by word for its size and floor before it is
-wrapped. Both wrap every frame; nothing is cached between frames yet.
+A region records its boxes, solves them and paints in a second walk. How wide a text is and where its lines end is remembered from picture to picture, so a
+paragraph that stays as it is costs next to nothing in both.
 
 Steady frames allocate nothing in either layout. The region keeps its storage between frames:
 41 KiB for the 32 rows (about 400 bytes a box, 97 boxes), 20 KiB for the paragraphs.

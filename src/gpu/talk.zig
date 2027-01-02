@@ -227,11 +227,8 @@ pub const Desk = struct {
 
     /// Makes one, and the file to hand to the app: of this size for good, and never to be run.
     pub fn make() sys.Error!struct { Desk, sys.fd_t } {
-        const fd: sys.fd_t = @intCast(try sys.check(linux.memfd_create("zui-desk", linux.MFD.CLOEXEC | linux.MFD.ALLOW_SEALING | sys.memfd_noexec_seal)));
+        const fd = try sys.sharedMemory("zui-desk", size);
         errdefer sys.close(fd);
-        _ = try sys.check(linux.ftruncate(fd, size));
-        const seals = linux.F.SEAL_SHRINK | linux.F.SEAL_GROW | linux.F.SEAL_SEAL;
-        _ = try sys.check(linux.fcntl(fd, linux.F.ADD_SEALS, seals));
         return .{ .{ .memory = try sys.mapShared(fd, size) }, fd };
     }
 

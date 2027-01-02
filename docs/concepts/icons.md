@@ -90,13 +90,18 @@ Three squares that don't fit onto whole pixels are not solved by this: one gap b
 
 ## What it costs
 
-On an i5-12400F, in milliseconds (less is better; a screen with 120 pictures a second has 8.3 for each):
+On an i5-12400F, safe build, 2 January 2027, in milliseconds (lower is better; a screen with 120 pictures a second has 8.3 for each picture). "Usual" is the middle of the icons tried:
 
-| What | Time |
-|---|---|
-| Find a name in a theme | 0.02 to 0.09 |
-| Read and paint the file of an app icon, 16 to 128 pixels | 0.1 to 0.7 |
-| The first icon of a theme, which reads the theme | 1 to 5 |
+| What | Ember (RyOS's) | breeze-dark (KDE's) | Adwaita (GNOME's) |
+|---|---:|---:|---:|
+| The first icon, which reads the theme | 1.3 to 3.9 | 0.9 to 1.7 | 0.7 to 0.9 |
+| Find a name in it | 0.02 | 0.2 | 0.2 |
+| Find one that is only in the very last folder (`firefox`) | 0.25 | 3.7 | 3.7 |
+| Read and paint 16 pixels: usual, most | 0.04, 0.19 | 0.10, 0.67 | 0.14, 0.33 |
+| 48 pixels | 0.14, 0.31 | 0.16, 0.45 | 0.21, 0.63 |
+| 128 pixels | 0.45, 0.98 | 0.53, 1.15 | 0.65, 3.4 |
+
+Just after the computer was started the first icon takes longer, as the files aren't in memory yet.
 
 For hundreds at once, such as all installed apps, give a thread of your own its own `Icons`, and show each as it comes.
 

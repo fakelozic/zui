@@ -87,9 +87,9 @@ pub fn Options(comptime State: type) type {
         /// With `text`: whose Compose sequences. Null takes the locale from the environment in
         /// `run`, and "C" in `runOn`.
         compose: ?input.compose.Source = null,
-        /// Experimental: one frame per refresh while the window is being resized
+        /// One frame per refresh while the window is being resized, and not one for each size the desktop sends
         /// (`surface.Options.pace_resize`).
-        pace_resize: bool = false,
+        pace_resize: bool = true,
         /// How long the window is hidden before its spare buffer's memory is given back, and that of the pictures kept
         /// small; null never does (`surface.Options.reclaim_hidden_ns`).
         reclaim_hidden_ns: ?u64 = 5 * std.time.ns_per_s,

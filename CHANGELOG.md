@@ -32,7 +32,21 @@ After the preview v0.0.1 comes 0.5.0.
   (a 4K window full of usual shadow: 0.42 ms, now 0.45), and the painter now counts what a large round one really costs it, so an app can't hold up the card with those.
 - **What a large solid box hides isn't painted any more**, also when the box covers only a part of the window. A window with a side bar, a head and a page takes about half the time (0.47 ms at
   1920 × 1080, now 0.26), twenty cards with shadows a sixth less (0.72, now 0.60). The pixels are the same.
-- **Blur in icons is nearer to the real one**, and comes from the same place as the glow's.
+- **Dragging a window's edge costs an eighth of the work on KDE.** KWin sends a size for every report of the mouse, and zui painted each: 629 to 766 pictures a second on a
+  screen of 60, a third to half of a processor core. Now it paints one for each picture of the screen (`pace_resize` is on). The edge may be one picture of the screen behind the hand.
+  On GNOME nothing changes. **Migration** — `.pace_resize = false` paints each size at once, as before.
+- Memory shared with the desktop keeps its size for good (`os.sys.sharedMemory` seals it), so no mistake of an app can end whoever reads it.
+- **Fixed: while something was dragged, everything else that moved jerked.** At 144 Hz a row that made room stood still in 30 of 107 pictures. Very slow movement, under a 64th of
+  a pixel a picture, hopped from pixel to pixel; it glides too now. **Migration** — `draw.Glide.mark` is told the time of the picture.
+- **Fixed:** some shadows ended the app on a processor with AVX-512, when it was built for that one.
+- **Fixed:** what rested at the end of a rail, or sprang there, stayed outside when the rail got shorter (`Track.keepWithin`). A list that gets shorter while it moves goes on to
+  where it was going, if that is still there. **Migration** — `keepWithin` leaves alone only what `jump` or `stop` put somewhere; a track that is to rest outside needs one of them.
+- **Fixed:** a toast that got new words while it went away began again from nothing. It comes back from where it is.
+- **A page where little changes costs 2 to 6 % less for each picture, text that glides 9 % less, a picture in its own size 29 % less.** What changed between two pictures is found
+  without sorting. A list whose order changed costs less too.
+- **Less memory:** the buffers of a bus connection take only what is used (a tray's: 20 KB, were 18 MB, in a build with checks). A window that rests gives back its letters as well
+  (`GlyphCache.rest`).
+- **Blur in icons is nearer to the real one** (at most 4 of 255 off, was up to 9) and takes a fifth to two fifths less time. It comes from the same place as the glow's.
 - New: `os.utf8.first`, the first character of bytes that may not be UTF-8, such as a file's name.
 - **What moves is smoother.** A picture is made for an even time now and not for the moment the app woke. On a real KWin at 60 Hz the steps were off by 1.4 ms for
   one in a hundred and by 4.9 at worst, now by 0.16 and 0.24; with the processor busy the worst was 14.3 and is 0.14. `zui.run` does it by itself. New for a loop of your own:

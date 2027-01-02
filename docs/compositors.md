@@ -1,7 +1,7 @@
 # Compositors
 
-zui aims at three compositors: **KWin 6** (Plasma; lull and tape run there), **Hyprland 0.57**
-(ryos) and **Mutter** (GNOME; the fallback). They differ in which protocols they offer and in a
+zui is for every Wayland desktop. It is tried on **KWin 6** (Plasma), **Mutter** (GNOME) and **ryo-cage** (RyOS); what is said of
+**Hyprland 0.57** comes from apps of 2026 that ran there. They differ in which protocols they offer and in a
 few readings of the same protocol. This page lists every difference zui knows about and what zui
 does about it.
 
@@ -12,27 +12,26 @@ from a comment or a check in the apps' code, without a test on a real compositor
 
 ## What each one offers
 
-| Protocol | KWin 6 | Hyprland 0.57 | Mutter | zui without it |
-|---|---|---|---|---|
-| `xdg-decoration` (server-side title bar) | v2; zui binds v1 (sandbox) | not checked | **no** (sandbox) | `decorations == .client`: the app draws its own frame |
-| `wlr-layer-shell` (panels, overlays) | v5; zui binds v4 (sandbox) | yes | **no** (sandbox) | no layer surfaces (`display.layer_shell == 0`) |
-| `ext-session-lock` | **not offered in the sandbox**, with or without KWin's lock screen | yes | **not offered in the sandbox** | no lock screen (`display.lock_manager == 0`) |
-| `ext-background-effect` (blur) | v1; headless says it doesn't blur (sandbox) | not checked | v1, and says it blurs (sandbox) | `setBlur` does nothing; glass is just see-through |
-| `wp-fractional-scale` + `wp-viewporter` | v1 + v1 (sandbox) | not checked | v1 + v1 (sandbox) | the whole-number scale |
-| `xdg-output` | v3 (sandbox) | not checked | v3 (sandbox) | names from `wl_output` v4; sizes from the mode |
-| `wp-cursor-shape` | v2 (sandbox) | not checked | v2 (sandbox) | the cursor can only be hidden or left as it is |
-| `primary-selection` (the middle button pastes) | v1 (sandbox); not offered when the person switched it off | not checked | v1 (sandbox); `dbus.look.Look.middle_paste` says whether they want it, and newest GNOME says no from the start | nothing is picked and nothing pasted |
-| `xdg-shell`, `wl_seat` | v6, v11 (sandbox) | not checked | v7, v10 (sandbox) | (required) |
+| Protocol | KWin 6 | Hyprland 0.57 | Mutter | ryo-cage | zui without it |
+|---|---|---|---|---|---|
+| `xdg-decoration` (server-side title bar) | v2; zui binds v1 (sandbox) | not checked | **no** (sandbox) | v1 | `decorations == .client`: the app draws its own frame |
+| `wlr-layer-shell` (panels, overlays) | v5; zui binds v4 (sandbox) | yes | **no** (sandbox) | v4 | no layer surfaces (`display.layer_shell == 0`) |
+| `ext-session-lock` | **not offered in the sandbox**, with or without KWin's lock screen | yes | **not offered in the sandbox** | v1 | no lock screen (`display.lock_manager == 0`) |
+| `ext-background-effect` (blur) | v1; headless says it doesn't blur (sandbox) | not checked | v1, and says it blurs (sandbox) | v1 | `setBlur` does nothing; glass is just see-through |
+| `wp-fractional-scale` + `wp-viewporter` | v1 + v1 (sandbox) | not checked | v1 + v1 (sandbox) | v1 + v1 | the whole-number scale |
+| `xdg-output` | v3 (sandbox) | not checked | v3 (sandbox) | v3 | names from `wl_output` v4; sizes from the mode |
+| `wp-cursor-shape` | v2 (sandbox) | not checked | v2 (sandbox) | v1 | the cursor can only be hidden or left as it is |
+| `primary-selection` (the middle button pastes) | v1 (sandbox); not offered when the person switched it off | not checked | v1 (sandbox); `dbus.look.Look.middle_paste` says whether they want it, and newest GNOME says no from the start | v1 | nothing is picked and nothing pasted |
+| `xdg-shell`, `wl_seat` | v6, v11 (sandbox) | not checked | v7, v10 (sandbox) | v6, v9 | (required) |
 
 Sources: "(sandbox)" means `wayland-info` (the versions offered) and zui's own `examples/probe`
 (the versions zui binds) ran on headless KWin 6.8.4 (`kwin_wayland --virtual`) and headless
 Mutter 51.1 (`mutter --headless`), in `examples/sandbox.sh`, on 2026-12-09. A headless
-compositor may offer less than a real session. KWin offered no session lock either way: run
+compositor may offer less than a real session. ryo-cage's column is from `wayland-info` on 2027-01-02. KWin offered no session lock either way: run
 with `--no-lockscreen` as lull's sandbox does, or with its lock screen kept
 (`ZUI_KWIN_LOCKSCREEN=1`). The rest: lull's glass needs layer shell and a viewporter from KWin,
 and tape gets blur there; lull found that Mutter draws no title bar ("GNOME has no title bar for
-lull"). ryos's panel, launcher and lock screen run on Hyprland 0.57.2. "Not checked" means
-nobody has looked yet.
+lull"). "Not checked" means nobody has looked yet.
 
 ## Differences zui handles
 
@@ -100,13 +99,13 @@ it). Hyprland then shows "the lockscreen app died" until a new lock client takes
 (`allow_session_lock_restore`). Never let a script kill a running lock screen. Seen in ryos
 (2026-12-08).
 
-### Virtual KWin sends no frame callbacks
+### Virtual KWin without a graphics card sends no frame callbacks
 
-`kwin_wayland --virtual` doesn't composite, so it never answers a frame callback. zui's probe
+Without one `kwin_wayland --virtual` doesn't composite, so it never answers a frame callback. zui's probe
 saw its window and layer bar configured and drawn, with no protocol error, but no callback in
 five seconds; `es2gears_wayland` drew no frames there either. zui's unseen rule calls such a
-surface unseen after a second. Test frame pacing, CPU and drawing on headless Mutter, which
-does composite. Seen with zui's probe (2026-12-09); lull's testing notes say the same.
+surface unseen after a second. Give the sandbox the card (`CARD=1 sh examples/sandbox.sh kwin …`) and it composites and answers them; or test
+on headless Mutter, which does so without one. Seen with zui's probe (2026-12-09); lull's testing notes say the same.
 
 Why: without a render device KWin 6.8.4 has no compositor to run. Its log says "Found no render
 device!", `KWIN_COMPOSE=Q` (QPainter) is refused by the virtual backend, and KWin nested in a
@@ -122,9 +121,9 @@ one callback out (see [Surfaces](concepts/surfaces.md#frame-pacing-and-the-unsee
 
 During an interactive resize KWin 6.8.4 sends a configure for every pointer event: 1,994 new
 sizes from 2,000 moves at 1,000 a second, also to a window that acks and never commits. Mutter
-51 waits: one new size per frame callback, at 60 and at 144 Hz. `Options.pace_resize` (off by
-default) makes the extra sizes wait for the callback; whether a compositing KWin also sends
-several per callback is not measured. Seen with zui's probe on virtual KWin and headless Mutter,
+51 waits: one new size per frame callback, at 60 and at 144 Hz. `Options.pace_resize` makes
+the extra sizes wait for the callback. A KWin that composites does the same: 650 to 800 sizes a second at 60 Hz
+([measured](concepts/surfaces.md#interactive-resizing), 2027-01-02). Seen with zui's probe on virtual KWin and headless Mutter,
 pointer driven by `org_kde_kwin_fake_input` and Mutter's remote desktop (2026-12-13).
 
 ### KWin suspends a minimised window and gives back the spare buffer
@@ -166,7 +165,6 @@ without its shadow. What differs:
   manager, picture viewer and calculator), and headless KWin 6.8.4 and Mutter 51.1 in the
   sandbox. In the sandbox, the probe's window (both), layer bar and catcher (KWin) were configured
   and drawn with no protocol error, and the window's frame callback came back on Mutter. It
-  has not run on Hyprland, and the session lock has not run on any real compositor (neither
-  sandboxed one offers it). The other points above come from the apps zui was taken from.
+  has not run on Hyprland. The session lock runs on ryo-cage (RyOS's lock screen); KWin and Mutter don't offer it. The other points above come from the apps zui was taken from.
 - KWin configured the probe's window at 240×150 when it asked for 240×120; Mutter kept
   240×120. Why is not known yet.

@@ -25,7 +25,7 @@ that needs two places is split: zui gets the block, the desktop or the app gets 
 
 **How they are kept apart:**
 
-1. Parts are a module of their own. `build.zig` gives it `ui`, `text` and `draw`, and nothing else. It can't reach into a brick.
+1. Parts are a module of their own. `build.zig` gives it `ui`, `text`, `draw` and `motion`, and nothing else. It can't reach into a brick.
 2. No brick imports a part. That doesn't compile.
 3. If a part needs something that isn't public, the brick is what is missing. Make that first, for everyone, with its own test.
 4. An app that names no part has none in its program.

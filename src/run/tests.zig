@@ -703,9 +703,9 @@ test "a suspended window answers a new size with the view at that size" {
     try testing.expectEqual(builds, l.r.builds);
 }
 
-test "a paced resize builds once per frame callback, at the last size" {
+test "a resize builds once per frame callback, at the last size" {
     var l: Live = undefined;
-    try l.startWith(.{ .frames = .held, .watchdog_ns = 10 * std.time.ns_per_s }, .{ .size = .{ 200, 60 }, .view = Slide.view, .pace_resize = true });
+    try l.startWith(.{ .frames = .held, .watchdog_ns = 10 * std.time.ns_per_s }, .{ .size = .{ 200, 60 }, .view = Slide.view });
     defer l.stop();
     try l.turn(6);
     const id = l.r.window.surface.id;
