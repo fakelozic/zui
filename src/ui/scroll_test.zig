@@ -4,6 +4,7 @@
 const std = @import("std");
 const draw = @import("draw");
 const motion = @import("motion");
+const text = @import("text");
 const root = @import("root.zig");
 const Scroll = @import("scroll.zig").Scroll;
 const testing = std.testing;
@@ -287,6 +288,71 @@ test "scroll area: the wheel glides to its place, frame by frame, and then nothi
         try testing.expectEqual(@as(usize, 0), try h.settle(Page.view, &s));
         try testing.expectEqual(built, s.built);
     }
+}
+
+/// Rows as an app has them: a card, words in its middle, and a mark.
+const Cards = struct {
+    list: Scroll = .{},
+    high: f32,
+
+    const box: draw.Rect = .{ .x = 20, .y = 30, .w = 200, .h = 180 };
+    const count = 200;
+
+    fn view(ui: *Ui, s: *Cards) void {
+        ui.column(.{});
+        defer ui.end();
+        const l = &ui.list;
+        s.list.limit(count * s.high - box.h);
+        ui.scrollArea("list", box, .{ .down = &s.list });
+        l.pushClip(box) catch return ui.fail(error.OutOfMemory);
+        defer l.popClip() catch ui.fail(error.OutOfMemory);
+        const seen = s.list.rows(s.high, count, box.h);
+        var y = box.y + seen.top;
+        for (seen.first..seen.end) |i| {
+            l.element(1000 + i) catch return;
+            l.box(.{ .x = box.x, .y = y, .w = 190, .h = s.high - 4 }, .{ .fill = draw.Color.rgba(@intCast(i % 200), 90, 160, 1), .radius = 5 }, null) catch return;
+            var buf: [16]u8 = undefined;
+            const words = std.fmt.bufPrint(&buf, "Row {d}", .{i}) catch unreachable;
+            const style: text.Style = .{ .face = ui.faces.body, .size = 13 };
+            const face = ui.fonts.get(style.face);
+            _ = text.addText(l, ui.fonts, style, box.x + 30, y + (s.high - 4 - face.lineHeight(13)) / 2, .white, words, null) catch return;
+            l.box(.{ .x = box.x + 9, .y = y + (s.high - 4 - 9) / 2, .w = 9, .h = 9 }, .{ .fill = .white }, null) catch return;
+            y += s.high;
+        }
+    }
+};
+
+test "scroll area: all of a list moves as if painted on the page, whatever lies between two pixels" {
+    for ([_]u16{ 120, 126, 150, 168, 180, 210, 216, 300 }) |per| for ([_]f32{ 24, 26, 30, 33 }) |high| {
+        var h: Harness = undefined;
+        var s: Cards = .{ .high = high };
+        try h.init(testing.allocator, .{ .size = .{ 320, 240 }, .scale = .{ .per120 = per } });
+        defer h.deinit();
+        h.move(150, 100);
+        _ = try h.settle(Cards.view, &s);
+        const wide = h.width;
+        const old = try testing.allocator.dupe(u32, h.pixels);
+        defer testing.allocator.free(old);
+        const area = Cards.box.snap(.{ .per120 = per });
+        var was = s.list.exact;
+        for (0..90) |n| {
+            if (n % 30 == 0) h.wheel(if (n < 60) 3 else -1);
+            h.advance(8 * ms);
+            _ = try h.frame(Cards.view, &s);
+            const by: i32 = @trunc(@round((s.list.exact - was) * @as(f64, @floatFromInt(per)) / 120));
+            was = s.list.exact;
+            var y = area.y0 + 2 + @max(-by, 0);
+            while (y < area.y1 - 2 - @max(by, 0)) : (y += 1) {
+                const now = h.pixels[@as(usize, @intCast(y)) * wide ..][@intCast(area.x0)..@intCast(area.x1)];
+                const before = old[@as(usize, @intCast(y + by)) * wide ..][@intCast(area.x0)..@intCast(area.x1)];
+                if (!std.mem.eql(u32, before, now)) {
+                    std.debug.print("at {d}/120, rows of {d}, picture {d}: what was on row {d} didn't move by {d}\n", .{ per, high, n, y + by, by });
+                    return error.Hopped;
+                }
+            }
+            @memcpy(old, h.pixels);
+        }
+    };
 }
 
 test "scroll area: a step of the fingers costs one frame" {

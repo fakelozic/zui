@@ -479,13 +479,13 @@ pub const Maker = struct {
         const pen = &turned.pen;
         while (turned.next()) |p| {
             // Where it goes, in quarters of a pixel, as `text.Renderer` has it.
-            const quarters = draw.geom.toInt(@floor((t.x + p.x) * k * 4));
+            const quarters = draw.geom.quarters((t.x + p.x) * k);
             var x: f32 = @floatFromInt(quarters >> 2);
             var y: f32 = 0;
             const which = if (p.emoji) blk: {
                 const font = pen.emoji.?.open().?;
                 const place = font.place(face, t.size, p.glyph);
-                x = @round((t.x + p.x + place.left) * k);
+                x = scale.snap(t.x + p.x + place.left);
                 y = @round(place.down * k);
                 break :blk try m.emoji(font, place.size * k, p.glyph, t.color, words) orelse continue;
             } else if (p.other != 0) blk: {

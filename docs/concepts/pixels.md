@@ -46,7 +46,7 @@ A box edge that lands half-way through a pixel looks soft: the pixel gets half t
 
 zui snaps instead:
 
-- **Box edges** round to the nearest device pixel (`Rect.snap`), a half away from zero, as
+- **Box edges** round to the nearest device pixel (`Rect.snap`), a half to the right or down, as
   `bufferSize` rounds. A box is never less than one device pixel wide, so a hairline never
   disappears.
 - **A 1 px border** is `scale.line(1)`: one device pixel at 1× and 1.25×, two at 1.5× and 2×.

@@ -12,6 +12,9 @@ After the preview v0.0.1 comes 0.5.0.
   For an app with a loop of its own: `Surface.lend`, `show` and `takeBack`, `Toplevel.show`, `surface.dmabuf`.
   **Migration** — for users of `zui.gpu`: a large picture crosses in tiles, so `Maker.make` may also say `.more`, and a painter and its apps have to be of the same version.
   For tests: `surface.testing.Compositor.card` is a card of its own now, `.{}` instead of `true`.
+- **Fixed: while a list scrolled, single texts, boxes and pictures in it hopped by a pixel against the page** and caught up a moment later, at most scales but 100% and 200%
+  ([#4](https://github.com/fakelozic/zui/issues/4)). What lies exactly half way between two pixels now always goes the same way: to the right or down. At rest, things that lay there
+  may be a pixel lower than before, so pictures an app keeps for its tests may differ.
 - **The shadow of something that moves costs 3 to 5 times less.** A menu that opens, cards that change places, a card that is dragged or grows to a page: the whole picture
   takes half to a third of the time (a menu at 200%: 0.65 ms, now 0.19; six cards: 1.63, now 0.54). A shadow at rest costs what it did. All soft shadows are
   nearer to the exact blur, at most 2.5 of 255 off in a black one (was up to 5), so pictures an app keeps for its tests may differ

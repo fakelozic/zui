@@ -133,8 +133,8 @@ pub const Dither = struct {
     /// The device pixels of a glow's `near`.
     pub fn glowArea(d: *const Dither, scale: Scale) DeviceRect {
         const g = d.effect.glow;
-        const x0 = geom.toInt(@round(scale.px(d.rect.x)));
-        const y0 = geom.toInt(@round(scale.px(d.rect.y)));
+        const x0 = geom.toInt(scale.snap(d.rect.x));
+        const y0 = geom.toInt(scale.snap(d.rect.y));
         return .{ .x0 = x0, .y0 = y0, .x1 = x0 + @as(i32, @intCast(g.w)), .y1 = y0 + @as(i32, @intCast(g.h)) };
     }
 };
@@ -615,7 +615,7 @@ test "a picture as big as its box is copied pixel for pixel, wherever the box be
         try l.image(.{ .rect = rect, .image = picture });
         const at = paintBounds(&l.commands.items[0], scale);
         try testing.expectEqual([2]u32{ picture.width, picture.height }, .{ at.width(), at.height() });
-        try testing.expect(@abs(@as(f64, @floatFromInt(at.x0)) - scale.device(rect.x)) <= 0.5 and @abs(@as(f64, @floatFromInt(at.y0)) - scale.device(rect.y)) <= 0.5);
+        try testing.expect(@abs(@as(f64, @floatFromInt(at.x0)) - scale.device(rect.x)) <= 0.5 + 1.0 / 128.0 and @abs(@as(f64, @floatFromInt(at.y0)) - scale.device(rect.y)) <= 0.5 + 1.0 / 128.0);
         @memset(&px, 0);
         var c: canvas.Canvas = .init(&px, 80, 60, .argb8888, scale);
         @import("replay.zig").replayAll(&c, &l, .{});

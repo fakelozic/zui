@@ -48,14 +48,16 @@ pub const Scale = struct {
         return logical * s.factor();
     }
 
-    /// A logical coordinate on the nearest device pixel edge (a half rounds away from zero).
+    /// A logical coordinate on the nearest device pixel edge. What lies half way between two always goes to the
+    /// right or down, also when a float holds it a little too low: at 125% every other row of a list lies there, and while it
+    /// scrolled, a text went up and the box under it down, a pixel apart for a picture or for good.
     pub fn snap(s: Scale, at: f32) f32 {
-        return @floatCast(@round(s.device(at)));
+        return @floatCast(@floor(s.device(at) + 0.5 + leeway));
     }
 
     /// A logical coordinate moved onto the nearest device pixel edge: what is drawn there has a sharp side.
     pub fn onPixel(s: Scale, at: f32) f32 {
-        return s.fromDevice(@trunc(@round(s.device(at))));
+        return s.fromDevice(@trunc(s.snap(at)));
     }
 
     /// A line or border width in whole device pixels: 0 stays 0, anything thicker is at least 1, so
@@ -162,6 +164,15 @@ pub const Rect = struct {
     }
 };
 
+/// How far below the edge between two whole numbers still counts as it: more than an f32 is off in the largest window, and less than the
+/// 1/120 by which whole lengths come next to it at any scale.
+const leeway = 1.0 / 128.0;
+
+/// Where a letter begins, in quarters of a device pixel. As `Scale.snap`, what lies on the edge of two always goes to the same one.
+pub fn quarters(device_px: f32) i32 {
+    return toInt(@floor(device_px * 4 + leeway));
+}
+
 /// A float to a whole device coordinate, kept far inside `i32` so sums of a few never overflow
 /// (and NaN becomes 0).
 pub fn toInt(v: f32) i32 {
@@ -256,6 +267,30 @@ test "snapping puts box edges on whole device pixels at fractional scales" {
     try std.testing.expectEqual(@as(u32, 1), hair.height());
 }
 
+test "what lies half way between two pixels goes the same way, above the window's edge too, and however it was added up" {
+    const t = std.testing;
+    for (1..601) |per120| {
+        const s: Scale = .{ .per120 = @intCast(per120) };
+        // Lengths that end on a half at this scale, seen from a page that is scrolled by whole pixels.
+        for (0..120) |n| {
+            if (n * per120 % 120 != 60) continue;
+            const at: f32 = @floatFromInt(n);
+            const want: i64 = @intCast((n * per120 + 60) / 120);
+            try t.expectEqual(@as(f32, @floatFromInt(want)), s.snap(at));
+            var down: i64 = -2000;
+            while (down <= 2000) : (down += 37) {
+                const page: f32 = @floatCast(@as(f64, @floatFromInt(down)) * 120 / @as(f64, @floatFromInt(per120)));
+                // Far off a small scale's numbers are large, and then an f32 is further off.
+                if (@abs(page) > 16384) continue;
+                try t.expectEqual(@as(f32, @floatFromInt(want + down)), s.snap(page + at));
+                var up = page;
+                for (0..n) |_| up += 1;
+                if (@abs(page) < 4096) try t.expectEqual(@as(f32, @floatFromInt(want + down)), s.snap(up));
+            }
+        }
+    }
+}
+
 test "snapped gives where the box shows, so what is centred on it sits in the middle" {
     const r: Rect = .{ .x = 219.5, .y = 158.5, .w = 48, .h = 48 };
     // At 1× the circle shows from 220 to 268: its middle is 244, not 243.5.
@@ -306,11 +341,12 @@ test "a window's snapped box is its buffer at every scale the protocol can send"
             const cover = (Rect{ .w = n, .h = n }).cover(s, 0);
             const exact = size * per120 % 120 == 0;
             try std.testing.expect(cover.x0 == 0 and cover.x1 >= box.x1 and cover.x1 <= box.x1 + @intFromBool(!exact));
-            // And a box placed anywhere inside ends where the buffer does.
+            // And a box placed anywhere inside ends where the buffer does, or one pixel after its
+            // own start where it is thinner than a pixel (2 px at 89/120: 0.99 of one).
             if (size >= 2) {
                 const inner = (Rect{ .x = n / 3, .y = n / 4, .w = n - n / 3, .h = n - n / 4 }).snap(s);
-                try std.testing.expectEqual(@as(i32, @intCast(want)), inner.x1);
-                try std.testing.expectEqual(@as(i32, @intCast(want)), inner.y1);
+                try std.testing.expectEqual(@max(@as(i32, @intCast(want)), inner.x0 + 1), inner.x1);
+                try std.testing.expectEqual(@max(@as(i32, @intCast(want)), inner.y0 + 1), inner.y1);
             }
         }
     }

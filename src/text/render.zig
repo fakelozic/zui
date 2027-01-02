@@ -194,7 +194,7 @@ pub const Renderer = struct {
                 continue;
             }
             // Where it goes, in quarters of a pixel: a whole pixel, and which of its quarters.
-            const at = draw.geom.toInt(@floor((run.x + p.x) * s * 4));
+            const at = draw.geom.quarters((run.x + p.x) * s);
             const whole = at >> 2;
             const quarter: u2 = @truncate(@as(u32, @bitCast(at)));
             const g = if (@TypeOf(cache) == *const cache_mod.GlyphCache)
@@ -218,7 +218,7 @@ pub const Renderer = struct {
         const s = canvas.scale.factor();
         const sized: cache_mod.GlyphCache.Sized = .of(id, face, run.size * s);
         const baseline = line -| draw.geom.toInt(@round(place[1] * s));
-        const at = draw.geom.toInt(@floor((run.x + place[0]) * s * 4));
+        const at = draw.geom.quarters((run.x + place[0]) * s);
         const quarter: u2 = @truncate(@as(u32, @bitCast(at)));
         const g = if (@TypeOf(cache) == *const cache_mod.GlyphCache)
             cache.findIn(&sized, glyph, quarter) orelse return false
@@ -241,7 +241,7 @@ pub const Renderer = struct {
             // One that can't be painted is left out.
             cache.picture(font, place.size * s, glyph, run.color) orelse return true;
         // On whole pixels both ways, so it is the same picture everywhere.
-        const left = draw.geom.toInt(@round((run.x + x + place.left) * s));
+        const left = draw.geom.toInt(canvas.scale.snap(run.x + x + place.left));
         const down = draw.geom.toInt(@round(place.down * s));
         drawPicture(canvas, left + picture.left, baseline + down + picture.top, &picture, part, run.color.premultiplied().a);
         return true;
