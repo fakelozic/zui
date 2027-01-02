@@ -17,6 +17,7 @@ After the preview v0.0.1 comes 0.5.0.
   nearer to the exact blur, at most 2.5 of 255 off in a black one (was up to 5), so pictures an app keeps for its tests may differ
   by a step ([how](docs/concepts/drawing.md#shadows)). On the graphics card they look the same and cost about what they did
   (a 4K window full of usual shadow: 0.42 ms, now 0.45), and the painter now counts what a large round one really costs it, so an app can't hold up the card with those.
+- New: `os.utf8.first`, the first character of bytes that may not be UTF-8, such as a file's name.
 - **What moves is smoother.** A picture is made for an even time now and not for the moment the app woke. On a real KWin at 60 Hz the steps were off by 1.4 ms for
   one in a hundred and by 4.9 at worst, now by 0.16 and 0.24; with the processor busy the worst was 14.3 and is 0.14. `zui.run` does it by itself. New for a loop of your own:
   `Surface.pictureTime` ([when a picture is for](docs/concepts/surfaces.md#when-a-picture-is-for)).

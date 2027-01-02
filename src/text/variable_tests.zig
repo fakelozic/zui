@@ -3,6 +3,7 @@
 //! cache, drawing, damage and allocation, and broken fonts through all of it.
 
 const std = @import("std");
+const os = @import("os");
 const testing = std.testing;
 const draw = @import("draw");
 const font_mod = @import("font.zig");
@@ -26,7 +27,7 @@ fn faceAt(i: usize) !face_mod.Face {
 }
 
 fn glyphOf(face: *const face_mod.Face, char: []const u8) u16 {
-    return face.font.glyphIndex(std.unicode.utf8Decode(char) catch unreachable);
+    return face.font.glyphIndex(os.utf8.first(char).?.code);
 }
 
 /// Takes an outline's signed area, centroid, control-point box and points.

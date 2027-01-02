@@ -31,6 +31,8 @@ pub const crew = @import("crew.zig");
 pub const why = @import("why.zig");
 /// `Library`: load a C library at run time with `dlopen`.
 pub const load = @import("load.zig");
+/// `first`: the first character of bytes that may not be UTF-8.
+pub const utf8 = @import("utf8.zig");
 /// The logger: JSON lines, one file a day, 7 days kept, capped.
 pub const log = @import("log.zig");
 /// Random and damaged inputs for fuzz tests, and the round count from `-Dfuzz-rounds`.
@@ -76,6 +78,7 @@ test {
     std.testing.refAllDecls(why);
     std.testing.refAllDecls(load);
     std.testing.refAllDecls(log);
+    std.testing.refAllDecls(utf8);
     std.testing.refAllDecls(fuzz);
     _ = @import("log/files.zig");
     _ = @import("log/limit.zig");

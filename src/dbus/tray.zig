@@ -716,11 +716,9 @@ fn validPrefix(text: []const u8) []const u8 {
     if (std.unicode.utf8ValidateSlice(text) and std.mem.findScalar(u8, text, 0) == null) return text;
     var end: usize = 0;
     while (end < text.len) {
-        const n = std.unicode.utf8ByteSequenceLength(text[end]) catch break;
-        if (end + n > text.len) break;
-        _ = std.unicode.utf8Decode(text[end..][0..n]) catch break;
-        if (text[end] == 0) break;
-        end += n;
+        const one = os.utf8.first(text[end..]) orelse break;
+        if (one.code == 0) break;
+        end += one.len;
     }
     return text[0..end];
 }

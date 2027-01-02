@@ -9,7 +9,8 @@ const std = @import("std");
 const Breaker = @import("unicode.zig").Breaker;
 const Chars = @import("chars.zig").Chars;
 const Class = @import("find.zig").Class;
-const secret_memory = @import("os").secret.allocator;
+const os = @import("os");
+const secret_memory = os.secret.allocator;
 
 /// Which way from the caret.
 pub const Way = enum {
@@ -190,15 +191,14 @@ pub const Field = struct {
         const t = if (f.lines) s else std.mem.trimEnd(u8, s, "\r\n");
         var i: usize = 0;
         while (i < t.len) {
-            const len = std.unicode.utf8ByteSequenceLength(t[i]) catch 1;
-            const one = t[i..@min(t.len, i + len)];
-            if (!std.unicode.utf8ValidateSlice(one)) {
+            const first = os.utf8.first(t[i..]) orelse {
                 i += 1;
                 continue;
-            }
+            };
+            const one = t[i..][0..first.len];
             i += one.len;
             if (one[0] == '\n' and i > 1 and t[i - 2] == '\r') continue;
-            const code = std.unicode.utf8Decode(one) catch unreachable;
+            const code = first.code;
             const letter = if (f.lines and code == '\t') "    " else if (f.lines and isBreak(code)) "\n" else switch (code) {
                 0...0x1f, 0x7f...0x9f, 0x2028, 0x2029 => " ",
                 else => one,
@@ -211,7 +211,7 @@ pub const Field = struct {
                 while (chars.next()) |c| if (breaker.next(c.code)) {
                     start = c.start;
                 };
-                if (!breaker.next(std.unicode.utf8Decode(letter) catch unreachable)) n = start;
+                if (!breaker.next(os.utf8.first(letter).?.code)) n = start;
                 break;
             }
             @memcpy(buf[n..][0..letter.len], letter);

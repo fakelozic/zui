@@ -1,7 +1,7 @@
 //! Characters of UTF-8, one after the other. Bytes that aren't valid are read as U+FFFD one at a time (tape's lesson), so bad text
 //! still lays out instead of vanishing.
 
-const std = @import("std");
+const os = @import("os");
 const unicode = @import("unicode.zig");
 
 /// One character of a string: its code point and where it sits in the bytes.
@@ -31,16 +31,12 @@ pub const Chars = struct {
 
     /// The code point of one of more than one byte, stepping past it.
     noinline fn wide(it: *Chars, start: usize) u21 {
-        const len = std.unicode.utf8ByteSequenceLength(it.bytes[start]) catch return it.bad(start);
-        if (len > it.bytes.len - start) return it.bad(start);
-        const code = std.unicode.utf8Decode(it.bytes[start..][0..len]) catch return it.bad(start);
-        it.at = start + len;
-        return code;
-    }
-
-    fn bad(it: *Chars, start: usize) u21 {
-        it.at = start + 1;
-        return 0xfffd;
+        const one = os.utf8.first(it.bytes[start..]) orelse {
+            it.at = start + 1;
+            return 0xfffd;
+        };
+        it.at = start + one.len;
+        return one.code;
     }
 };
 

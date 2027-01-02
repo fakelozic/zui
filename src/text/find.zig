@@ -8,6 +8,7 @@
 //! inside a document or for a whole disk's files. docs/concepts/find.md shows how to use it.
 
 const std = @import("std");
+const os = @import("os");
 const tables = @import("unicode_tables.zig");
 
 /// The letters of a squeezed name that are looked at. What comes after them isn't searched.
@@ -141,9 +142,9 @@ const Squeezed = struct {
         var last: Class = .sign;
         var i: usize = 0;
         while (i < text.len and n + 2 <= most) {
-            const len: usize = if (text[i] < 0x80) 1 else std.unicode.utf8ByteSequenceLength(text[i]) catch 1;
-            var u: u21 = if (text[i] < 0x80) text[i] else if (len == 1 or i + len > text.len) 0 else std.unicode.utf8Decode(text[i..][0..len]) catch 0;
-            i += if (u == 0) 1 else len;
+            const one: os.utf8.First = if (text[i] < 0x80) .{ .code = text[i], .len = 1 } else os.utf8.first(text[i..]) orelse .{ .code = 0, .len = 1 };
+            var u = one.code;
+            i += one.len;
             // The wide letters and signs of Chinese and Japanese text are the usual ones.
             if (u >= 0xff01 and u <= 0xff5e) u -= 0xfee0;
             const class: Class = .of(u);

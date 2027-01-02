@@ -19,6 +19,7 @@ const std = @import("std");
 const builtin = @import("builtin");
 const linux = std.os.linux;
 const sys = @import("sys.zig");
+const utf8 = @import("utf8.zig");
 const sync = @import("sync.zig");
 const signals = @import("signals.zig");
 const record = @import("log/record.zig");
@@ -414,11 +415,10 @@ const echo = struct {
         var n = head.len;
         var at: usize = 0;
         while (at < text.len) {
-            const len = std.unicode.utf8ByteSequenceLength(text[at]) catch 0;
-            const one = text[at..@min(text.len, at + len)];
             // 0 for what isn't UTF-8, a byte at a time.
-            const code: u21 = if (len > 0 and one.len == len) std.unicode.utf8Decode(one) catch 0 else 0;
-            const put: []const u8, const step: usize = switch (code) {
+            const first: utf8.First = utf8.first(text[at..]) orelse .{ .code = 0, .len = 1 };
+            const one = text[at..][0..first.len];
+            const put: []const u8, const step: usize = switch (first.code) {
                 // What comes after a line break stands in, so it can't pass for a line of its own.
                 '\n' => .{ if (at + 1 < text.len) "\n  " else "\n", 1 },
                 '\t' => .{ one, 1 },
