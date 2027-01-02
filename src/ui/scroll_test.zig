@@ -772,6 +772,28 @@ test "scroll area: clicks of the wheel at the end of a list move the page only a
     try s.expect(120, 100);
 }
 
+test "scroll area: a wheel that glided to the end of a list moves the page after a pause too, however many pictures came in it" {
+    var h: Harness = undefined;
+    var s: Ends = .{};
+    try h.init(testing.allocator, .{ .size = .{ 300, 300 }, .motion = true });
+    defer h.deinit();
+    h.move(150, 150);
+    _ = try h.settle(Ends.view, &s);
+    for (0..4) |_| h.wheel(1);
+    _ = try h.settle(Ends.view, &s);
+    try s.expect(0, 100);
+    for ([_]f32{ 60, 120, 180 }) |page| {
+        // Something else moves meanwhile, such as a caret.
+        for (0..6) |_| {
+            h.advance(100 * ms);
+            _ = try h.frame(Ends.view, &s);
+        }
+        h.wheel(1);
+        _ = try h.settle(Ends.view, &s);
+        try s.expect(page, 100);
+    }
+}
+
 test "scroll area: a list that fits lets the page move, one that keeps to itself or is off doesn't" {
     const Case = struct { s: Ends, page: f32, list: f32 };
     for ([_]Case{
@@ -810,6 +832,15 @@ test "scroll area: fingers that go down over a list that goes across move the pa
         _ = try h.settle(Ends.view, &s);
     }
     try s.expect(140, 100);
+}
+
+test "scroll area: fingers that go straight down over a list that goes across move the page" {
+    var h: Harness = undefined;
+    var s: Ends = .{ .across = true };
+    try Ends.start(&h, &s);
+    defer h.deinit();
+    try s.swipe(&h, 20, 1);
+    try s.expect(20, 0);
 }
 
 test "scroll area: a hand that goes on after one way was lifted stays at the end of its list" {

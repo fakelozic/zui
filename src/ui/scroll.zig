@@ -159,6 +159,8 @@ pub const Scroll = struct {
         s.exact = @round(at * pixels) / pixels;
         s.offset = @floatCast(s.exact);
         if (at != place and !on) return .rest;
+        // It got there. The track would say for ever that it glides, and the area that it can still go both ways.
+        if (next == .rest and s.track.segment != .still) s.jump(at);
         // The slow end of a roll takes a second for a few pixels: nothing to build until the next one is due.
         if (s.track.segment == .decay and next == .frame) {
             const half = std.math.copysign(0.5 / pixels, s.track.velocity);

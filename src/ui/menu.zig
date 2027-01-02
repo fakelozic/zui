@@ -963,9 +963,9 @@ pub fn menuArea(ui: *Ui, key: []const u8, rect: draw.Rect) ?[2]f32 {
     defer ui.menus.last = last;
     const id = menuId(ui, key);
     const st = ui.claim(id, .menu_area, key) orelse return null;
-    if (st.shared) return null;
     st.rect = rect;
     ui.drawn(st);
+    if (st.shared) return null;
     const s = ui.menus.second orelse return null;
     if (s.of != id or ui.took != .none or ui.click_len > 0) return null;
     ui.menus.second = null;

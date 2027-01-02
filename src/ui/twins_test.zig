@@ -372,3 +372,28 @@ test "a widget an app makes itself: none of two with one name is pressed, and th
     try h.calm(Own.view, &s);
     try testing.expectEqual(1, s.pressed);
 }
+
+test "a right click on one of two rows with one name opens no menu, and not the page's either" {
+    const V = struct {
+        page: usize = 0,
+        row: usize = 0,
+        fn view(ui: *Ui, s: *@This()) void {
+            if (ui.menuArea("page", .{ .w = 400, .h = 300 }) != null) s.page += 1;
+            for (0..2) |i| if (ui.menuArea("notes.txt", .{ .y = @floatFromInt(i * 40), .w = 400, .h = 40 }) != null) {
+                s.row += 1;
+            };
+        }
+    };
+    var h: Harness = undefined;
+    try start(&h);
+    defer h.deinit();
+    var s: V = .{};
+    try h.calm(V.view, &s);
+    for ([_]f32{ 20, 60, 200 }, [_]usize{ 0, 0, 1 }) |y, page| {
+        h.move(50, y);
+        _ = h.send(.{ .pointer_press = .{ .x = 50, .y = y, .button = .right } });
+        _ = h.send(.{ .pointer_release = .{ .x = 50, .y = y, .button = .right } });
+        try h.calm(V.view, &s);
+        try testing.expectEqual([2]usize{ page, 0 }, [2]usize{ s.page, s.row });
+    }
+}

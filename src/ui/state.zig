@@ -29,8 +29,8 @@ pub const Ways = struct {
         if (far[main] == 0) return true;
         const on: usize = @intFromBool(far[main] > 0);
         const way = (if (main == 1) ways.down else ways.across) orelse {
-            // A wheel that only turns down scrolls an area that only goes across.
-            return main == 1 and far[0] == 0 and (ways.across orelse return false)[on];
+            // A wheel that only turns down scrolls an area that only goes across. Fingers can go across themselves.
+            return main == 1 and far[0] == 0 and !w.fingers and (ways.across orelse return false)[on];
         };
         return way[on];
     }
