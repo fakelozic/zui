@@ -28,8 +28,8 @@
 //! `offset` is on whole device pixels, so every row moves by the same and what was drawn can be moved
 //! instead of drawn again. Once it rests, it asks for no frame.
 //!
-//! One area takes each turn of the wheel: the topmost under the pointer. An area in another one stops at
-//! its own ends; the rest isn't handed on.
+//! One area takes each turn of the wheel: the topmost under the pointer when the hand began. It keeps what follows, until the hand
+//! pauses or the pointer goes elsewhere. An area in another one stops at its own ends; the rest isn't handed on.
 
 const std = @import("std");
 const draw = @import("draw");

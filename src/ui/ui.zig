@@ -169,6 +169,8 @@ pub const Ui = struct {
     /// What the wheel and the touchpad did and no area has taken yet.
     turns: [8]hands_mod.Turn = undefined,
     turn_len: usize = 0,
+    /// The swipe or the turning of the wheel that goes on, and whose it is.
+    scrolling: ?hands_mod.Scrolling = null,
     /// The modifiers held now.
     mods: event_mod.Mods = .{},
     /// What a text field wants of the clipboard, and what came from there.
