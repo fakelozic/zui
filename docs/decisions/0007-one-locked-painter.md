@@ -4,8 +4,8 @@ Status: accepted, 2026-12-24.
 
 ## Context
 
-zui is to paint on the GPU where that helps. The [measurements](../research-2026-12-24-gpu-ui.md) said to share one
-GPU context between all apps, for memory's sake. The [security audit](../research-2026-12-24-gpu-security.md) asked what one app
+zui is to paint on the GPU where that helps. The [measurements](../archive/research-2026-12-24-gpu-ui.md) said to share one
+GPU context between all apps, for memory's sake. The [security audit](../archive/research-2026-12-24-gpu-security.md) asked what one app
 could then do to another, with apps on the internet in mind.
 
 ## Decision

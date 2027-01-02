@@ -1,6 +1,6 @@
 # zui documentation
 
-These guides cover **0.5.0-dev** with Zig 0.17.1. If your app has an older commit, read the guides of that commit.
+These guides cover **0.5.0** with Zig 0.17.1. If your app has another version, read the guides of that one.
 The [changelog](../CHANGELOG.md) lists API changes and migration steps.
 
 ## Start here
@@ -54,6 +54,7 @@ The [changelog](../CHANGELOG.md) lists API changes and migration steps.
 | [Menus and tips](concepts/menus.md) | Menus in windows of their own, menus in menus, the right button, tips, what they cost |
 | [Motion](concepts/motion.md) | Springs that turn round, cards that come and go, a page that opens and is pulled closed, flings, sequences, transforms, the event's time, reduced motion, replaying one instant, debugging, what it costs |
 | [Layout](concepts/layout.md) | Immediate and flexible layout, minimum sizes, alignment, baselines, clipping, hit testing and custom drawing |
+| [A list the desktop scrolls](concepts/strips.md) | How a 4K window scrolls at 120 pictures a second, as an example |
 | [The GPU painter](concepts/gpu.md) | Experimental: a window painted on the card, through one locked process, and `os.confine` |
 
 ## Decisions
@@ -85,45 +86,11 @@ One short page per big decision: the context, what was decided, and what follows
 - [Changelog](../CHANGELOG.md): what changed in each version, with migration notes.
 - [Contributing](../CONTRIBUTING.md): the check script, the rules, snippet markers, commit identity.
 - [Measuring](measuring.md): how a number about zui is taken, so that two of them can be compared.
+- [What zui can do](features.md): everything in 0.5.0, gone through before every release so that nothing gets lost.
 - [What is missing](missing.md): what zui doesn't do yet.
 - [The logo](brand/README.md): its files, its colours, and where each belongs.
 
-## Background
+## Plans and old pages
 
-- [The GPU plan, 2026-12-24](gpu-plan.md): the steps from here to windows painted on the card, each with its gate.
-- [The first plan, 2026-12-09](../PLAN.md): goals, design and risks as they were seen before anything was built.
-- [Research, 2026-12-08](research-2026-12-08.md): where the code comes from, and the survey of
-  other toolkits.
-- [Research, 2026-12-09: the widget core](research-2026-12-09-widget-core.md): how Clay, Dear ImGui,
-  egui, dvui, GTK4, Slint, Flutter and others do layout, input, damage, frame memory, focus,
-  animation, scrolling, test harnesses and theme tokens, with zui's phase 3a choices.
-- [Rune, 2026-12-10](research-2026-12-10-rune-lessons.md) covers GPU rendering and profiling.
-  Its platform and milestone proposals are out of date.
-- [Rune follow-up, 2026-12-19](research-2026-12-19-rune-interaction.md) covers scroll anchoring,
-  cancelled presses, motion audits, frame delivery, pointer handling and password fields.
-- [Research, 2026-12-19: runara](research-2026-12-19-runara-lessons.md): what zui can take from
-  runara's damage history, editor text layout, text caches and GPU batching, and what to avoid.
-- [Five UI libraries, 2026-12-19](research-2026-12-19-ui-libraries.md) gives one experiment each
-  from Kirigami, Masonry, Gio, Parley and LVGL for Linux and Android.
-- [Gio deep dive, 2026-12-19](research-2026-12-19-gio.md) traces list layout, nested scrolling,
-  focus, touch and caret deadlines, with a 10,000-row headless probe.
-- [LVGL deep dive, 2026-12-19](research-2026-12-19-lvgl.md) tests damage merging, opaque coverage,
-  partial flushes and idle refresh, and examines buffer and thumbnail lifetimes.
-- [Chromium and Skia, 2026-12-19](research-2026-12-19-chromium-skia.md) checks Skia's blend
-  rounding and kernels against zui's, cc damage, occlusion and buffer catch-up, scroll latching and
-  views text editing, with a rounding, speed and copy-forward probe.
-- [Helium's independent Chromium and Skia study, 2026-12-19](research-2026-12-19-chromium-skia-helium.md)
-  covers mask rounding, baseline CPU builds, glyph eviction, Wayland feedback and text editing.
-  Section 2.1 explains how the two studies counted rounding differences.
-- [A GPU painter for zui, 2026-12-24](research-2026-12-24-gpu-ui.md) measures a GPU context in each app
-  against one shared painter and today's canvas, in memory, time and pixels.
-- [Is a shared GPU painter safe? 2026-12-24](research-2026-12-24-gpu-security.md) has the attacks on the first trial, what
-  closed them, what stays, and what an app on the internet needs first.
-- [Blur, 2026-12-24](research-2026-12-24-blur.md) says who blurs what lies behind a window, and when glass can be read.
-- [Contrast, 2026-12-24](research-2026-12-24-contrast.md) measures the controls of both palettes in every state.
-- [Colour in zui, 2026-12-24](research-2026-12-24-zui-color.md) follows a colour from the theme to the screen.
-- [A list the desktop scrolls, 2026-12-31](research-2026-12-31-strips.md) says how a 4K window scrolls at 120 Hz, and what it saves.
-- [Colour across displays, 2026-12-24](research-2026-12-24-digital-color.md) explains why two screens differ, and how to check a palette on both.
-- [Shadows, 2026-12-24](research-2026-12-24-shadows.md) reviews how shadows are drawn, with the faults found then.
-- [Small icons, 2026-12-24](research-2026-12-24-icon-rendering.md) is about keeping them sharp at every size.
-- [Dialogs, permissions and errors, 2026-12-24](research-2026-12-24-dialog-copy.md) has rules for the words in an app.
+- [The GPU plan](gpu-plan.md): the steps to windows painted on the card, each with its gate; 1 to 5 are done.
+- [Archive](archive/README.md): the first plan and the studies from December 2026. They say why things are as they are, not what zui is today.

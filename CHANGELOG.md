@@ -2,9 +2,13 @@
 
 Every change an app might notice, newest first. Breaking changes say how to migrate. Versions are
 `v0.x.y` until 1.0; before 1.0 a minor version may break things, and each break is listed here.
-After the preview v0.0.1 comes 0.5.0.
 
-## 0.5.0-dev (unreleased)
+## v0.5.0 (2027-01-02)
+
+The first version to build apps with: widgets, motion, menus, text fields, scrolling, icons and `zui.run`. [What zui can do](docs/features.md)
+lists all of it.
+
+**Not tested yet:** AMD's processors, AMD's and Intel's graphics, and a real touchpad. Painting on the graphics card is experimental.
 
 - **Removed: help for desktops from before 2024.** KDE 6, GNOME 46, wlroots 0.18, Weston 13 and COSMIC offer more than zui asks for, and so does what is newer; on an older desktop a
   window doesn't open, and the app says why ([the list](docs/compositors.md#desktops-that-are-too-old)). WSLg on Windows is such a one. What went: a pointer without `frame`, devices and screens that can't be given back, the
@@ -262,7 +266,7 @@ After the preview v0.0.1 comes 0.5.0.
 - `zig build painter` refuses to build without its checks in every part, not only in its own file. **Migration** — build it
   with `-Doptimize=safe`; `fast` is an error now.
 - The `strips` example: a list that the desktop scrolls, for large windows. At 4K a step takes 2.3 ms of processor time instead
-  of 11 to 13 in ryo-cage, and less memory. zui itself is as before. See docs/research-2026-12-31-strips.md.
+  of 11 to 13 in ryo-cage, and less memory. zui itself is as before. See docs/concepts/strips.md.
 - `surface.testing.Compositor` knows subsurfaces: with `screens` it puts a window together from them, so that a test can
   compare every pixel.
 - On a desktop that rounds every window and draws its edge itself (it says so with `ZUI_EDGES=desktop`), `surface.Chrome` cuts no
@@ -626,7 +630,7 @@ tables unloaded until requested.
 - `surface.Options.pace_resize` (experimental, off by default: sizes of an interactive resize wait for the frame callback, one
   frame per refresh) and `reclaim_hidden_ns` (a window hidden that long gives back its spare buffers' memory; on by default
   now, see above). `zui.run` passes both on from its own `Options`. Also `Surface.waiting`, `Surface.setSuspended`, `shm.Pool.reclaim` and
-  `Pool.reclaimable`. See [Surfaces](docs/concepts/surfaces.md#interactive-resizing-experimental).
+  `Pool.reclaimable`. See [Surfaces](docs/concepts/surfaces.md#interactive-resizing).
 
 #### Breaking
 

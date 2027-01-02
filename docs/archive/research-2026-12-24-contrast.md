@@ -41,9 +41,9 @@ have different requirements. Checking animation frames is an additional quality 
 
 ## What already works
 
-[ui.Theme](../src/ui/theme.zig#L118) supplies separate dark and light palettes. Standard headings
+[ui.Theme](../../src/ui/theme.zig#L118) supplies separate dark and light palettes. Standard headings
 and labels use the same foreground with different sizes and weights. The default is 20 px bold
-for headings and 14 px medium for labels and buttons. [Ui.beginFrame](../src/ui/ui.zig#L975)
+for headings and 14 px medium for labels and buttons. [Ui.beginFrame](../../src/ui/ui.zig#L975)
 picks the nearest available faces. A separate `dim` colour is available for supporting information.
 
 | Opaque window, contrast to 1 | Dark | Light |
@@ -56,11 +56,11 @@ picks the nearest available faces. A separate `dim` colour is available for supp
 | Normal button label, minimum sampled | 8.411 | 13.635 |
 | Plain button label, minimum sampled | 5.300 | 4.827 |
 
-For the last three rows I called [button.look](../src/ui/button.zig#L172) with hover and press
+For the last three rows I called [button.look](../../src/ui/button.zig#L172) with hover and press
 each at 0 to 1 in steps of 0.01. That gives 10,201 combinations per kind per theme, including
 combinations normal input may never reach. I composited the fill onto the window with
-[Canvas.blendAt](../src/draw/canvas.zig#L540) and compared the label with the resulting colour.
-All enabled buttons passed on those backgrounds. Keep [the endpoint tests](../src/ui/theme.zig#L200)
+[Canvas.blendAt](../../src/draw/canvas.zig#L540) and compared the label with the resulting colour.
+All enabled buttons passed on those backgrounds. Keep [the endpoint tests](../../src/ui/theme.zig#L200)
 and add the missing cases below.
 
 The normal button's border against the window measures only 1.604∶1 dark and 1.298∶1 light.
@@ -77,7 +77,7 @@ ordinary supporting text.
 ## 1. Keyboard focus can disappear
 
 **Measured.** Put one normal “OK” button in a column with zero padding, dark theme, motion off.
-Use [ui.testing.Harness](../src/ui/testing.zig#L158), settle, copy the pixels, tap Tab and settle
+Use [ui.testing.Harness](../../src/ui/testing.zig#L158), settle, copy the pixels, tap Tab and settle
 again. Assert the button owns focus and `focus_visible` is true. Compare the two buffers.
 Repeat with padding on all sides and grow both dimensions by twice that padding.
 
@@ -88,9 +88,9 @@ Repeat with padding on all sides and grow both dimensions by twice that padding.
 | 4 | 72 × 44 | 488 | 436 |
 
 At zero padding, 1.25×, 1.5× and 2× also changed **zero pixels**. The control takes focus.
-The [button painter](../src/ui/button.zig#L227) places the entire 2 px ring outside a 2 px gap.
-The surface clips it away. The [switch painter](../src/ui/toggle.zig#L228) uses the same geometry.
-The [segmented painter](../src/ui/segmented.zig#L426) draws inside its slice.
+The [button painter](../../src/ui/button.zig#L227) places the entire 2 px ring outside a 2 px gap.
+The surface clips it away. The [switch painter](../../src/ui/toggle.zig#L228) uses the same geometry.
+The [segmented painter](../../src/ui/segmented.zig#L426) draws inside its slice.
 
 **Repair.** Reserve the required space where layout permits. When the visible clip cannot contain
 the outer ring, use an inset or two-tone indicator that stays within the visible control. Check
@@ -106,7 +106,7 @@ loss. See [Focus Visible](https://www.w3.org/WAI/WCAG22/Understanding/focus-visi
 
 ### Light mode loses both labels while the selection moves
 
-Start from [the settings fixture](../src/ui/controls_test.zig#L28) with `panel = 0`, 420 × 260,
+Start from [the settings fixture](../../src/ui/controls_test.zig#L28) with `panel = 0`, 420 × 260,
 default motion and light theme. Settle, then call `clickChoice("Panel position", "Bottom")`.
 Advance the fake clock to 0, 16, 24, 30, 31, 32, 40, 48, 64, 80, 96, 112, 128, 144, 160 and
 200 ms after the click. Build one frame at each time. Use differences between successive times
@@ -126,11 +126,11 @@ At **32 ms** the selection is 0.513 of the way across. At 1×, the intended Left
 **How to reproduce the measurement.** Replay the same list to a second XRGB canvas with the
 theme background and no text renderer. For each of the two text commands, copy the run, set
 its ink to white, clear a separate ARGB canvas to transparent and use
-[Renderer.drawRun](../src/text/render.zig#L132) at the original coordinates. At mask alpha ≥ 230,
+[Renderer.drawRun](../../src/text/render.zig#L132) at the original coordinates. At mask alpha ≥ 230,
 compare the original opaque run colour with the text-free background at that location. This
 samples actual stroke locations without treating font smoothing as a contrast failure.
 
-[The selection](../src/ui/segmented.zig#L378) moves as a shape. [The labels](../src/ui/segmented.zig#L421)
+[The selection](../../src/ui/segmented.zig#L378) moves as a shape. [The labels](../../src/ui/segmented.zig#L421)
 each use a single interpolated colour based on the selection's distance from the choice. The
 blue shape can be under half a word while the rest sits on the pale track. The intermediate
 grey ink works poorly on both. Changing only the timing leaves the same unsafe combinations.
@@ -180,15 +180,15 @@ At 27 ms the sampled pixels were (210, 118) and (228, 118). The knob still has a
 moves, so the numbers describe the loss of lightness separation between the two fills. They
 do not measure how many users can still find the knob.
 
-[Toggle.look](../src/ui/toggle.zig#L174) blends both colours using the same
-[slide progress](../src/ui/anim.zig#L28). In light mode the knob starts darker than the track
+[Toggle.look](../../src/ui/toggle.zig#L174) blends both colours using the same
+[slide progress](../../src/ui/anim.zig#L28). In light mode the knob starts darker than the track
 and ends lighter. A continuous transition between those pairs must pass through equal luminance.
 A different easing curve can only move the crossing. Sampling the state function every millisecond
 with the default 150 ms ease-out gave less than 3∶1 from 7 through 63 ms inclusive. The lowest
 values with hover or press held were 1.008∶1 and 1.012∶1. Dark mode kept its knob lighter
 throughout the sampled sweep.
 
-**Verified alternative.** Keep the knob's [position](../src/ui/toggle.zig#L224) continuous.
+**Verified alternative.** Keep the knob's [position](../../src/ui/toggle.zig#L224) continuous.
 In `look` only, choose both off colours for progress below 0.5 and both on colours thereafter.
 The light-mode minima for the same sweep became 4.674∶1 at rest, 4.289∶1 hovered and 3.894∶1
 pressed. The tradeoff is a visible colour step. Compare that with a permanent contrasting rim
@@ -204,17 +204,17 @@ Check the outside silhouette independently. The dark on-track against the window
 
 The current implementation addresses several issues from the
 [earlier blur review](research-2026-12-24-blur.md).
-[Chrome.glassy](../src/surface/chrome.zig#L114) combines the app's glass preference with the
-display capability. [Chrome.blur](../src/surface/chrome.zig#L123) tracks the submitted region
-and signals when the window needs repainting. [The recovery test](../src/surface/tests.zig#L2113)
+[Chrome.glassy](../../src/surface/chrome.zig#L114) combines the app's glass preference with the
+display capability. [Chrome.blur](../../src/surface/chrome.zig#L123) tracks the submitted region
+and signals when the window needs repainting. [The recovery test](../../src/surface/tests.zig#L2113)
 exercises clearing, failures, a new window and capability changes. Keep those improvements.
 
-The [frameless example](../src/surface/docs_test.zig#L97) clears to `#20242C` at 88% when
-glassy and to solid otherwise. The [simpler glass snippet](../src/surface/docs_test.zig#L276)
-picks its background once. Its [message handler](../src/surface/docs_test.zig#L44) discards
+The [frameless example](../../src/surface/docs_test.zig#L97) clears to `#20242C` at 88% when
+glassy and to solid otherwise. The [simpler glass snippet](../../src/surface/docs_test.zig#L276)
+picks its background once. Its [message handler](../../src/surface/docs_test.zig#L44) discards
 the display event. For a long-lived window, re-evaluate the material when the capability or
-preference changes and repaint the affected area. [The standard runner](../src/run/root.zig#L183)
-still uses the [opaque default](../src/surface/surface.zig#L96). The following is a stress test
+preference changes and repaint the affected area. [The standard runner](../../src/run/root.zig#L183)
+still uses the [opaque default](../../src/surface/surface.zig#L96). The following is a stress test
 for apps combining controls with glass, separate from the ordinary runner.
 
 ### What breaks first
@@ -279,7 +279,7 @@ These are combinations the palette allows. I did not inspect individual apps for
 
 **Repair.** On the dark selected raised row, moving supporting text from `dim` to `sub` gives
 5.603∶1. On the light selected flat row even `sub` falls short. Switching to `txt` gives 8.558∶1 there.
-Reserve `hot` for the [2 px selection mark](concepts/drawing.md#the-glow-look). A coloured mark
+Reserve `hot` for the [2 px selection mark](../concepts/drawing.md#the-glow-look). A coloured mark
 can be useful at 3∶1 while text in that same colour needs 4.5∶1. Keep the solid plate behind
 words over the decorative blue and orange picture.
 
@@ -292,8 +292,8 @@ and give raised rows a deliberate alternative.
 
 ### Measure what the renderer delivers
 
-- [draw.color.contrast](../src/draw/color.zig#L154) expects two opaque colours and ignores
-  alpha. [ui.theme.over](../src/ui/theme.zig#L191) is a useful float approximation over an
+- [draw.color.contrast](../../src/draw/color.zig#L154) expects two opaque colours and ignores
+  alpha. [ui.theme.over](../../src/ui/theme.zig#L191) is a useful float approximation over an
   opaque base. For translucent layers, retain premultiplied bytes through the whole stack and
   composite onto the final opaque surface before measuring. Do not compare the RGB of a
   transparent pixel directly with its neighbour.
@@ -301,25 +301,25 @@ and give raised rows a deliberate alternative.
   [W3C's 0.04045](https://www.w3.org/WAI/WCAG22/Techniques/general/G18) when touching the
   colour helpers. No 8-bit sRGB code lies between these cutoffs. This cannot explain the
   measured failures.
-- [Border.on](../src/draw/canvas.zig#L66) targets a ratio of 3 raised to the requested strength
+- [Border.on](../../src/draw/canvas.zig#L66) targets a ratio of 3 raised to the requested strength
   against the fill. It searches in floating point before byte rounding. In a 26 × 26 XRGB box
   with radius 6 and strength 1 at 1×, I sampled (13, 0) for all 256 neutral greys. **122 landed
   below 3∶1**, with a minimum of 2.968∶1 on `#202020`. White gave a `#959595` edge at
-  2.995∶1. These are small rounding misses. The [existing test](../src/draw/canvas.zig#L5464) allows them.
+  2.995∶1. These are small rounding misses. The [existing test](../../src/draw/canvas.zig#L5464) allows them.
   For an essential outline, verify the quantized colour against the relevant adjacent surface
-  and step to a passing value with margin. [Border.lit](../src/draw/canvas.zig#L73) intentionally
+  and step to a passing value with margin. [Border.lit](../../src/draw/canvas.zig#L73) intentionally
   weakens one end of the gradient. Use it for depth, with a separate state cue when needed.
-- [Canvas.Tone](../src/draw/canvas.zig#L397) and [text rendering](../src/text/render.zig#L145)
+- [Canvas.Tone](../../src/draw/canvas.zig#L397) and [text rendering](../../src/text/render.zig#L145)
   adjust partial coverage. Keep legibility checks for fine strokes separate from nominal colour
   ratios. Compare Inter Medium and Bold, small symbols and moving text at 1× through 2×.
   Do not require every antialiased edge pixel to pass the full foreground threshold.
 
 ### Respect the user's contrast preference
 
-[The portal](../src/dbus/portal.zig#L113) already exposes colour scheme, accent and a high-contrast
-preference. [The runner](../src/run/root.zig#L94) honours an explicit theme first. Otherwise it picks
+[The portal](../../src/dbus/portal.zig#L113) already exposes colour scheme, accent and a high-contrast
+preference. [The runner](../../src/run/root.zig#L94) honours an explicit theme first. Otherwise it picks
 light for `ZUI_THEME=light` and dark for anything else. The runner does not follow the portal. The
-[theme guide](concepts/ui.md#theme) notes the missing scheme integration. Narrow its contrast
+[theme guide](../concepts/ui.md#theme) notes the missing scheme integration. Narrow its contrast
 claim to the checked state endpoints and backgrounds.
 
 A practical next step is an opt-in appearance resolver. Keep explicit app and user overrides,
@@ -329,14 +329,14 @@ and give text a solid backing where necessary. Preserve quiet decorative separat
 Validate any user accent separately as text, fill and focus ink.
 
 When a theme changes, keep the runner's clear colour and the UI's theme in sync. Update both
-references or give them the same long-lived resolved value. Call [Ui.invalidate](../src/ui/ui.zig#L603)
+references or give them the same long-lived resolved value. Call [Ui.invalidate](../../src/ui/ui.zig#L603)
 so the entire background is repainted. Test a background-only change and return to idle. Keep
 desktop integration in the platform layer and colour resolution testable without a live bus.
 
 ## Verification before merging
 
-1. Add deterministic regressions next to the [control tests](../src/ui/controls_test.zig#L1083)
-   and [theme tests](../src/ui/theme.zig#L200). Include keyboard, pointer, interrupted motion,
+1. Add deterministic regressions next to the [control tests](../../src/ui/controls_test.zig#L1083)
+   and [theme tests](../../src/ui/theme.zig#L200). Include keyboard, pointer, interrupted motion,
    reduced motion, both layouts and fractional scales. Keep full versus partial redraw checks.
 2. Run the six suites above and inspect changed goldens before accepting them. Check clipping,
    keyboard cues and selection in greyscale as well as colour. Compare the CPU and optional

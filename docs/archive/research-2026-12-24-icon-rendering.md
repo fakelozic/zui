@@ -15,9 +15,9 @@ pixel comparison against macOS. The proposed API and tests have not been added t
 
 For both probes, clear a 40 × 40 ARGB8888 canvas to transparent black, set `Canvas.tone` to
 `.plain`, and use opaque white ink. Draw at (0, 0) into a 16 × 16 logical rectangle with a
-16 × 16 view box. Pass the SVG path data to [List.svg](../src/draw/list.zig#L229), then pass
+16 × 16 view box. Pass the SVG path data to [List.svg](../../src/draw/list.zig#L229), then pass
 the recorded rectangle, view, points, contour ends and style to
-[Canvas.symbol](../src/draw/canvas.zig#L1002). Reset the list and clear the canvas between cases.
+[Canvas.symbol](../../src/draw/canvas.zig#L1002). Reset the list and clear the canvas between cases.
 Read the high byte of each pixel. It gives coverage from 0 to 255, independent of display gamma.
 
 ### A. Crossing strokes lose ink and overlapping fills gain ink
@@ -35,11 +35,11 @@ Read the four pixels where x and y are each 7 or 8. All four gave the same value
 so their union covers ½ + ½ − ¼ = ¾. The stroke has round caps and the fills have square ends.
 Compare just those four pixels because the shapes differ at the ends.
 
-- [StrokeTile.add](../src/draw/canvas.zig#L3399) keeps the nearest segment for each pixel.
-  At the crossing it accounts for only one bar. The [slow reference](../src/draw/canvas.zig#L1154)
+- [StrokeTile.add](../../src/draw/canvas.zig#L3399) keeps the nearest segment for each pixel.
+  At the crossing it accounts for only one bar. The [slow reference](../../src/draw/canvas.zig#L1154)
   uses the same rule, so agreement between the two implementations cannot catch this error.
-- [Canvas.fillTile](../src/draw/canvas.zig#L1062) feeds both contours to one accumulator.
-  [Raster.finish](../src/draw/raster.zig#L263) takes the absolute signed sum and clamps it to one.
+- [Canvas.fillTile](../../src/draw/canvas.zig#L1062) feeds both contours to one accumulator.
+  [Raster.finish](../../src/draw/raster.zig#L263) takes the absolute signed sum and clamps it to one.
   The shared quarter contributes twice. A maximum of the two individual alpha values would also
   be wrong here, giving only half coverage.
 
@@ -57,7 +57,7 @@ also draws letters, so run text goldens before changing its fill rule or accumul
 ### B. Full sharpening can double the stroke width in one scale step
 
 Use `M3 4H13M3 8H13M3 12H13` with a stroke width of 1.17 logical pixels, as used for the
-[sharpness example](../src/draw/tests.zig#L635). At each scale, read a vertical column through
+[sharpness example](../../src/draw/tests.zig#L635). At each scale, read a vertical column through
 the middle of the three bars, far from the caps. Divide the sum of the alpha bytes by 255 and
 then by three. This measures mean covered width in device pixels, not perceived brightness.
 
@@ -71,33 +71,33 @@ then by three. This measures mean covered width in device pixels, not perceived 
 | 210 | 175% | 2.048 | 2.047 | 2.047 | 2 |
 | 240 | 200% | 2.340 | 2.337 | 2.337 | 2 |
 
-This is an intentional trade-off in [PathStyle.sharp](../src/draw/canvas.zig#L202).
-[wholeWidth](../src/draw/canvas.zig#L3067) rounds to the nearest whole pixel, with a minimum
+This is an intentional trade-off in [PathStyle.sharp](../../src/draw/canvas.zig#L202).
+[wholeWidth](../../src/draw/canvas.zig#L3067) rounds to the nearest whole pixel, with a minimum
 of one. At 153/120 and 154/120 the requested widths straddle 1.5. The fully sharpened stroke
 jumps from one to two pixels. The default for general paths is **0**.
 
 **First experiment.** Try the existing `sharp = 0.5` for stationary interface symbols. It fits
 features to the grid while keeping the requested width. Keep 0 for motion and retain 1 for
-artwork that deliberately needs whole-pixel strokes. At 0.5 the [grid](../src/draw/canvas.zig#L3102)
+artwork that deliberately needs whole-pixel strokes. At 0.5 the [grid](../../src/draw/canvas.zig#L3102)
 still chooses centres according to rounded width, so check for a half-pixel shift as well as weight
 changes. A new mode is worth considering only if those checks show a visible problem.
 
 **Proposed test.** Sweep every scale step from 120 through 240 and several fractional origins.
 For this menu at 0.5, check that mean width tracks the target within 0.02 device pixels. Also check
 equal bar spacing, symmetry, open gaps and position when motion stops. The existing
-[sharp-symbol test](../src/draw/canvas.zig#L5245) deliberately verifies whole widths at 1.
+[sharp-symbol test](../../src/draw/canvas.zig#L5245) deliberately verifies whole widths at 1.
 Keep that contract.
 
 ## 2. What the renderer already does well
 
 | Stage | Current behaviour | Implication |
 |---|---|---|
-| Geometry | [Pen](../src/draw/pen.zig#L30) adapts curve subdivision to the requested logical size, targeting 0.01 logical pixels. [List.path](../src/draw/list.zig#L242) accepts straight contours. | Keep original curves available when size changes. Increasing subdivision alone cannot fix the crossing. |
-| Grid fitting | [Mapping.sharpened](../src/draw/canvas.zig#L3003) finds straight features and flat curve extrema and moves the intervening geometry with them. | Build on this for static symbols. Check circles, tight gaps and diagonals separately. |
-| Blending | [Tone and Ink](../src/draw/canvas.zig#L324) adjust edges according to ink and background. Defaults are 0.3 for light ink and 0 for dark ink. | Test both polarities after verifying the raw mask. Changing tone cannot recover missing coverage. |
-| CPU redraw | [Replay](../src/draw/replay.zig#L292) calls the canvas for paths that need repainting. | Unchanged areas already benefit from damage tracking. Measure repeated rasterisation before adding a cache. |
-| GPU redraw | [Maker.symbol](../src/gpu/maker.zig#L489) uses the CPU canvas to produce separate one-byte fill and stroke masks, then reuses them across colours. | Geometry fixes can reach both painters. Check the final composite separately because the GPU estimates the colour underneath. |
-| Bitmap app icons | [Fitted and resize](../src/draw/resize.zig) resize and retain images. [Smaller](../src/draw/smaller.zig) handles repeated downscaling. | Use a matching theme asset when available. Keep full-colour app artwork separate from the monochrome symbol work. |
+| Geometry | [Pen](../../src/draw/pen.zig#L30) adapts curve subdivision to the requested logical size, targeting 0.01 logical pixels. [List.path](../../src/draw/list.zig#L242) accepts straight contours. | Keep original curves available when size changes. Increasing subdivision alone cannot fix the crossing. |
+| Grid fitting | [Mapping.sharpened](../../src/draw/canvas.zig#L3003) finds straight features and flat curve extrema and moves the intervening geometry with them. | Build on this for static symbols. Check circles, tight gaps and diagonals separately. |
+| Blending | [Tone and Ink](../../src/draw/canvas.zig#L324) adjust edges according to ink and background. Defaults are 0.3 for light ink and 0 for dark ink. | Test both polarities after verifying the raw mask. Changing tone cannot recover missing coverage. |
+| CPU redraw | [Replay](../../src/draw/replay.zig#L292) calls the canvas for paths that need repainting. | Unchanged areas already benefit from damage tracking. Measure repeated rasterisation before adding a cache. |
+| GPU redraw | [Maker.symbol](../../src/gpu/maker.zig#L489) uses the CPU canvas to produce separate one-byte fill and stroke masks, then reuses them across colours. | Geometry fixes can reach both painters. Check the final composite separately because the GPU estimates the colour underneath. |
+| Bitmap app icons | [Fitted and resize](../../src/draw/resize.zig) resize and retain images. [Smaller](../../src/draw/smaller.zig) handles repeated downscaling. | Use a matching theme asset when available. Keep full-colour app artwork separate from the monochrome symbol work. |
 
 ## 3. What Apple documents and what zui could adopt
 
@@ -119,9 +119,9 @@ needed for these recommendations.
 
 ## 4. A small optional symbol layer
 
-Today the [path record](../src/draw/list.zig#L83) describes geometry and paint. The
-[motion example](../examples/motion/main.zig#L144) positions an icon and its label by hand.
-[Text layout](../src/text/layout.zig#L114) exposes line height and ascent. Ascent alone does
+Today the [path record](../../src/draw/list.zig#L83) describes geometry and paint. The
+[motion example](../../examples/motion/main.zig#L144) positions an icon and its label by hand.
+[Text layout](../../src/text/layout.zig#L114) exposes line height and ascent. Ascent alone does
 not tell us where a capital letter ends.
 
 **Proposed design.** Keep the existing path API. Let a symbol helper select artwork, lay it out
@@ -159,7 +159,7 @@ Keep the CPU-only path usable with no cache or GPU dependency.
 | 1 | Add the crossing and scale probes to the drawing tests. | Record the current numbers before changing the implementation. Keep the geometric reference independent. |
 | 2 | Compare prepared outlines and the existing 0.5 setting with current icons. | Check 12, 16, 20, 24 and 32 logical pixels at 100%, 125%, 150%, 175% and 200%, plus the 153/154 boundary. |
 | 3 | Prototype optical metrics beside real text. | Compare light and dark themes, normal and bold labels, stationary and moving symbols, and full versus clipped redraws. |
-| 4 | Review new goldens and check both painters. | Extend [icon and sharpness scenes](../src/draw/tests.zig#L627), retain existing text tests, and verify [GPU mask reuse](../src/gpu/maker_tests.zig#L169) and final colour output. |
+| 4 | Review new goldens and check both painters. | Extend [icon and sharpness scenes](../../src/draw/tests.zig#L627), retain existing text tests, and verify [GPU mask reuse](../../src/gpu/maker_tests.zig#L169) and final colour output. |
 | 5 | Consider caching, interpolation and hierarchical layers independently. | Keep each change only when measurements or visual review justify the cost. |
 
 **First decision after testing.** If prepared outlines and the current half-sharp setting solve

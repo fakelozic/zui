@@ -1,10 +1,10 @@
 # zui: the first plan
 
 **This is history.** Written on 9 December 2026, before anything was built, and kept because comments in the code point to its sections
-("PLAN.md §4.5"). Much of it came out differently. What zui is today is in [the docs](docs/README.md), what it still lacks in
-[what is missing](docs/missing.md).
+("PLAN.md §4.5"). Much of it came out differently. What zui is today is in [the docs](../README.md), what it still lacks in
+[what is missing](../missing.md).
 
-This plan builds on the [research](docs/research-2026-12-08.md). The research is still right about *what* to build
+This plan builds on the [research](research-2026-12-08.md). The research is still right about *what* to build
 from (our own code, not someone else's toolkit). This plan changes *how far* to go: the goal is now that **every
 future app starts on zui and is easy to write**, and zui ships with **proper documentation**.
 
@@ -13,11 +13,11 @@ future app starts on zui and is easy to write**, and zui ships with **proper doc
 The current desktop target is KDE Plasma on Wayland. Mutter provides a second, isolated
 display for measuring frame pacing. Keep physical display results separate from CPU timings.
 
-- [x] Build the counter in a new Zig project with the [published dependency](docs/getting-started.md#adding-zui-to-an-app).
+- [x] Build the counter in a new Zig project with the [published dependency](../getting-started.md#adding-zui-to-an-app).
   Build it again from the local package on every `scripts/check.sh` run.
 - [x] Make a drag reach the release point even when it arrives between frames. Replay one
   million pointer events with varied timing, missed frames, releases and cancellations.
-- [x] Compare [CPU fills and redraws](docs/concepts/drawing.md#frame-times) with the previous
+- [x] Compare [CPU fills and redraws](../concepts/drawing.md#frame-times) with the previous
   renderer on the same core. Check fractional scale, clipped shadows, padded rows and both
   buffer formats.
 - [x] Run the full suite in Debug, ReleaseSafe and ThreadSanitizer. Run the drawing tests
@@ -530,7 +530,7 @@ or this machine before the plan was changed.
 ## 13. Platforms (decided 2026-12-09)
 
 *Since 2026-12-24 Android is a package of its own, [zui-roid](https://github.com/fakelozic/zui-roid), and zui is for
-Linux first: see [decision 0006](docs/decisions/0006-android-in-its-own-package.md). What follows is the plan of the time.*
+Linux first: see [decision 0006](../decisions/0006-android-in-its-own-package.md). What follows is the plan of the time.*
 
 - **Linux 6.x is the base**, because Android phones run 6.x kernels. No code is kept for kernels before 6. (The one fallback left in `os.spawn`, marking
   descriptors close-on-exec one by one, stays: a seccomp sandbox can refuse `close_range` on any kernel.)
@@ -538,11 +538,11 @@ Linux first: see [decision 0006](docs/decisions/0006-android-in-its-own-package.
   (phase 3a) sit on a platform layer that Wayland and Android implement (and Windows later). `draw` and `text` are already portable; `os`, `wl`, `surface`,
   `input` and `dbus` become the Linux side of that layer.
 - The layer's shape comes from how well-regarded libraries split platform and UI (Slint, winit, SDL3, sokol, Flutter's
-  embedder, Gio), researched in [docs/research-2026-12-09-android.md](docs/research-2026-12-09-android.md) and
-  [docs/research-2026-12-10-cross-platform.md](docs/research-2026-12-10-cross-platform.md). Hardware findings from the
+  embedder, Gio), researched in [docs/research-2026-12-09-android.md](research-2026-12-09-android.md) and
+  [docs/research-2026-12-10-cross-platform.md](research-2026-12-10-cross-platform.md). Hardware findings from the
   standalone pure-Zig Android spike (`zui-android-demo` / Tempo, validated on Moto G52 / Adreno 610 @ 90 Hz and Nothing
   Phone (2a) / Mali-G610 MC4 @ 120 Hz / `0.87 ms` GPU) are captured in §10 of
-  [docs/research-2026-12-10-cross-platform.md](docs/research-2026-12-10-cross-platform.md#L378) so zui's GPU painter,
+  [docs/research-2026-12-10-cross-platform.md](research-2026-12-10-cross-platform.md#L378) so zui's GPU painter,
   typography/AA pipeline, Android IME/status-bar/haptics bridge, and 120 Hz+ frame loop inherit them directly. Phase
   3a starts after that design is written down here, with a "hello on Android" milestone measured like hello on Linux
   (size, start time, RSS, frame time).

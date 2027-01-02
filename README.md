@@ -40,9 +40,15 @@ takes over your app. [What zui is](docs/what-zui-is.md) says what goes in and wh
 
 ## Version
 
-This is **0.5.0-dev**, on the way to the release 0.5.0. Until then, pin a commit
-([how](docs/getting-started.md#adding-zui-to-an-app)). `zui.version` says which zui your app has in it. Before 1.0,
-minor releases can change the API; the [changelog](CHANGELOG.md) says how to move.
+This is **0.5.0**. It is not 1.0 yet: a later 0.x version can change the API, and the [changelog](CHANGELOG.md) says how to move. So
+[pin a version](docs/getting-started.md#pin-a-version). `zui.version` says which zui your app has in it, and
+[what zui can do](docs/features.md) lists everything that is in it.
+
+**Not tested yet:**
+
+- AMD's processors, and AMD's and Intel's graphics. zui was made and measured on one PC with an Intel processor and an NVIDIA card.
+- A real touchpad. Scrolling was tried with swipes sent by a program.
+- [Painting on the graphics card](docs/concepts/gpu.md) is **experimental**. It is off unless an app asks for it.
 
 ## Explore the examples
 
@@ -68,7 +74,7 @@ After `zig build examples`, run an example from `zig-out/bin/`.
 | [typography](examples/typography/main.zig) | Change weight and optical size in a [variable font](docs/concepts/text.md#variable-fonts). |
 | [moves](examples/moves/main.zig) | Shuffle cards while they move, and [pull a page closed](docs/concepts/motion.md#there-and-back-again). |
 | [motion](examples/motion/main.zig) | Throw a puck, reverse a spring and [replay a frame](docs/concepts/motion.md). |
-| [strips](examples/strips/main.zig) | Scroll a million rows in a 4K window that [the desktop moves](docs/research-2026-12-31-strips.md). |
+| [strips](examples/strips/main.zig) | Scroll a million rows in a 4K window that [the desktop moves](docs/concepts/strips.md). |
 | [hello](examples/hello/main.zig) | See how to draw into a Wayland window using the [surface API](docs/concepts/surfaces.md). |
 
 ## Window options
@@ -116,7 +122,7 @@ There is no X11, Windows, macOS or iOS version. [What is missing](docs/missing.m
 
 On Linux:
 
-- [RyOS](https://github.com/fakelozic/ryos/tree/main/apps) uses zui in eight standalone
+- [RyOS](https://github.com/fakelozic/ryos/tree/main/apps) uses zui in ten standalone
   desktop apps, including Buzz, a file manager with previews, drag and drop and a
   separate Details window. The desktop shell has its own rendering code.
 - [Lull](https://github.com/fakelozic/ryos/tree/main/apps/lull), one of them, uses zui for
@@ -144,7 +150,7 @@ parts into a library gave both apps the same tested implementation.
 For small windows we wanted low memory use, a sleeping event loop when idle and
 direct access to protocols such as layer-shell and background effects. We also
 wanted to test rendering without starting a desktop session. The
-[toolkit survey](docs/research-2026-12-08.md) records the alternatives and memory
+[toolkit survey](docs/archive/research-2026-12-08.md) records the alternatives and memory
 measurements behind those choices.
 
 The Wayland client speaks the wire protocol directly. The desktop build needs no
@@ -157,8 +163,8 @@ can have [the graphics card](docs/concepts/gpu.md) paint instead, which is exper
 - [Architecture](docs/architecture.md) maps the modules, their imports and the boundary
   between the portable widget layer and each platform.
 - [Contributing](CONTRIBUTING.md) explains the test suite, checked snippets and API reference.
-- [What is missing](docs/missing.md) lists what zui doesn't do yet, and the [first plan](PLAN.md)
-  what it set out to be.
+- [What is missing](docs/missing.md) lists what zui doesn't do yet, and [what zui can do](docs/features.md)
+  what it does.
 
 For a [repeatable measurement report](tools/measure/README.md), run
 `zig build measure -Doptimize=safe -- --all --trace`. The default without

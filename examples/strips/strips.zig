@@ -27,7 +27,7 @@
 //! **The light under the pointer** should wait until a scroll is over. A change in a strip is a new
 //! picture for the desktop, and ryo-cage takes 3 ms for each (2026-12-31).
 //!
-//! It belongs to this example until an app needs it. docs/research-2026-12-31-strips.md says what it costs and saves.
+//! It belongs to this example until an app needs it. docs/concepts/strips.md says what it costs and saves.
 
 const std = @import("std");
 const zui = @import("zui");

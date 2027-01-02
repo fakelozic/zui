@@ -2,7 +2,7 @@
 
 24 December 2026 · on zui `d475187`, for the [GPU painter](research-2026-12-24-gpu-ui.md) that every app would share.
 The question was whether one app could use it against another, or against the desktop, and what an app on the internet
-would change. [How it works now](concepts/gpu.md) and [the plan](gpu-plan.md) follow from this page.
+would change. [How it works now](../concepts/gpu.md) and [the plan](../gpu-plan.md) follow from this page.
 
 **Measured** means tried on one PC (an RTX 3060, NVIDIA's open driver 620.85.02, Linux 7.3, Landlock 11). **Source** means
 read in somebody's code or paper. **Proposal** means neither.

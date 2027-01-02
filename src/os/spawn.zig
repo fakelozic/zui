@@ -352,7 +352,7 @@ pub fn onPath(env: sys.Environ, name: []const u8) ?sys.Path {
 /// for it afterwards, to reap it. An unreaped child's pid can't be reused, so there is no race.
 /// Fails where a seccomp filter refuses `pidfd_open`; then poll with a timeout instead (`poll`
 /// skips an fd of -1). Android's app filter at API 29 traps the call instead of failing, so the
-/// Android side doesn't use this (docs/research-2026-12-09-android.md).
+/// Android side doesn't use this (docs/archive/research-2026-12-09-android.md).
 pub fn exitFd(pid: pid_t) sys.Error!sys.fd_t {
     return @intCast(try sys.check(linux.pidfd_open(pid, 0)));
 }

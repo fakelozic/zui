@@ -16,7 +16,7 @@ copies the picture once more, to the graphics card. That is 11 to 13 ms for each
 
 The list is cut into strips of about 128 rows, each a surface of its own. For a step, the strips get other places; no pixel
 is drawn or sent but for a strip that comes into view. The header and the scroll bar are pictures of their own. The head of
-[strips.zig](../examples/strips/strips.zig) says how it is put together.
+[strips.zig](../../examples/strips/strips.zig) says how it is put together.
 
 ## What it costs and saves
 
@@ -62,7 +62,7 @@ sizes, with changing rows, after resizing. On real desktops, the whole 3840 × 2
   strips. ryo-cage takes 3 ms for each, so 38 of 240 pictures came late. The light waits for the end of the scroll now.
 - **Soft text at half pixels.** At 125 %, a window 1001 high ends within a pixel. The desktop shows it on a whole one, and a
   picture of any other size is stretched. All sizes are rounded as `Surface.bufferSize` does it.
-- **KWin's lower corners** stuck out square: see [Compositors](compositors.md#kwin-rounds-no-surface-under-the-windows-own).
+- **KWin's lower corners** stuck out square: see [Compositors](../compositors.md#kwin-rounds-no-surface-under-the-windows-own).
 - **Memory goes back in whole pages.** A strip's memory that ended within a page took 512 bytes of its neighbour along.
 
 ## Not checked

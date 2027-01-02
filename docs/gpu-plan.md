@@ -1,7 +1,7 @@
 # The GPU plan
 
-24 December 2026. It takes the place of the plan in the [first investigation](research-2026-12-24-gpu-ui.md#6-plan), after the
-[security audit](research-2026-12-24-gpu-security.md). [Decision 0007](decisions/0007-one-locked-painter.md) has the
+24 December 2026. It takes the place of the plan in the [first investigation](archive/research-2026-12-24-gpu-ui.md#6-plan), after the
+[security audit](archive/research-2026-12-24-gpu-security.md). [Decision 0007](decisions/0007-one-locked-painter.md) has the
 rules every step keeps to.
 
 The aim: a window that costs its app about 2 MB, looks the same with a card and without, stays smooth at 4K,

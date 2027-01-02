@@ -53,7 +53,7 @@ forces measurement of the skipped rows. These numbers count callbacks, not time 
 3. Subtract the scroll origin in `f64` before converting the local coordinates to `f32`.
    [Rune's precision probe](research-2026-12-19-rune-interaction.md) shows why small deltas
    disappear when added to a large absolute `f32` position.
-4. Build visible rows in reading order with [stable widget scopes](../src/ui/id.zig). Keep
+4. Build visible rows in reading order with [stable widget scopes](../../src/ui/id.zig). Keep
    side effects tied to consumed input. Do not retain an app callback or borrow a row after
    the call. An index is a position, a stable key is the item's identity.
 
@@ -85,7 +85,7 @@ nested target with only 20 available. The child gets 20 and the parent gets 30.
 This supports the [existing scroll decision](research-2026-12-09-widget-core.md#7-scroll-areas).
 The important detail for zui is **when** to subtract the distance.
 
-- [Pointer frames](../src/input/pointer.zig) can contain both `steps120` and pixels for the
+- [Pointer frames](../../src/input/pointer.zig) can contain both `steps120` and pixels for the
   same movement. Choose one per axis. Retain fractional travel and the stop flags even if
   the last frame carries no movement.
 - Route from the deepest eligible viewport in the last successful frame, respecting clips.
@@ -99,8 +99,8 @@ The important detail for zui is **when** to subtract the distance.
   clipped slider, an oversized control and a stationary pointer while content moves beneath it.
   A fully visible target should cause zero scroll.
 
-The [runner](../src/run/root.zig) currently drops scroll in translation. Add the event to
-[UI input](../src/ui/event.zig) and [scripted replay](../src/ui/replay.zig) together so a
+The [runner](../../src/run/root.zig) currently drops scroll in translation. Add the event to
+[UI input](../../src/ui/event.zig) and [scripted replay](../../src/ui/replay.zig) together so a
 real pointer frame and a headless test exercise the same clipping and remainder rules.
 
 ## Hand a touch from a button to its scroll area
@@ -119,7 +119,7 @@ measured the cost of playing a release fade for a cancelled touch.
 
 Gio's [velocity estimator](https://github.com/gioui/gio/blob/e415f0533582b3945f5fe8503a6a941adf5467e4/internal/fling/extrapolation.go#L45-L114) keeps 20 samples,
 looks back less than 100 ms and stops across a gap of 40 ms or more. Treat those as reference
-values. If a real screen needs inertia, compare the existing [motion code](../src/motion/root.zig)
+values. If a real screen needs inertia, compare the existing [motion code](../../src/motion/root.zig)
 against traces with a pause before release. A fast movement followed by a hold must not fling
 using stale samples.
 
@@ -130,7 +130,7 @@ inactive handlers and replays deferred events. [Command processing](https://gith
 can postpone a command when a receiver already processed the affected event class.
 This matters when an action changes focus during the build.
 
-zui already [serializes interactions and limits follow-up builds](../src/ui/ui.zig). Keep
+zui already [serializes interactions and limits follow-up builds](../../src/ui/ui.zig). Keep
 that smaller mechanism. Test a click that opens a search field followed immediately by text
 input, a row removed while held, and a failed build followed by a release. Verify the
 intended recipient, exactly one delivery, and that hit testing still uses the last successful
@@ -155,7 +155,7 @@ An unfocused field contributes no deadline. Count actual wakeups separately from
 
 For later shaping, Gio's [glyph cache](https://github.com/gioui/gio/blob/e415f0533582b3945f5fe8503a6a941adf5467e4/text/lru.go#L98-L141) uses x offsets relative
 to the first glyph and verifies the sequence on a hash hit. This lets a translated line
-reuse geometry. Keep zui's [raster cache](../src/text/cache.zig) sensitive to device size,
+reuse geometry. Keep zui's [raster cache](../../src/text/cache.zig) sensitive to device size,
 font variation and subpixel phase. Translation reuse applies at a different stage.
 
 ## Verification and limits

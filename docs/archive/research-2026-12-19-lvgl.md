@@ -19,7 +19,7 @@ The [refresh sequence](https://github.com/lvgl/lvgl/blob/0e7f96a7fdee996827def88
 areas, synchronizes buffers and renders the remaining areas. The driver can receive several
 flush calls for one frame.
 
-zui already [compares draw-list fingerprints](../src/draw/damage.zig) across frames. A move
+zui already [compares draw-list fingerprints](../../src/draw/damage.zig) across frames. A move
 damages the old and new paint bounds. Reordering overlapping elements can change pixels
 even when their individual commands are unchanged. Preserve that automatic behavior. Asking
 every app to invalidate its own rows would spread this responsibility into Buzz, Tape and Tally.
@@ -31,7 +31,7 @@ examples, demos and ThorVG disabled. A temporary C harness created an 800 × 600
 display, one full-sized direct buffer and a flush callback that counted rectangles, summed
 their areas, recorded the final flag and immediately signalled completion. After the initial
 refresh, it called `lv_inv_area` for each input and forced a refresh with `lv_refr_now`.
-A separate Zig 0.17.1 test passed the same boxes to [Region.add](../src/draw/damage.zig).
+A separate Zig 0.17.1 test passed the same boxes to [Region.add](../../src/draw/damage.zig).
 
 Coordinates below give sizes. Start both overlapping strips at the origin. Stack the two
 adjacent strips vertically. For sparse marks, place 4 × 4 boxes at x = 8i, y = 0.
@@ -79,7 +79,7 @@ For the thin L, subtraction leaves 800 × 20 plus 20 × 580. For the nearly soli
 saves just 224 pixels at the price of a second command walk. The [earlier CPU replay probe](research-2026-12-19-runara-lessons.md#21-exact-regions)
 found opposite timing outcomes on these shapes. A rule based only on area misses this cost.
 
-**Decision test.** Extend [bench_canvas](../tools/bench_canvas.zig) to time region construction
+**Decision test.** Extend [bench_canvas](../../tools/bench_canvas.zig) to time region construction
 and replay separately and together. Include unchanged frames, a caret, adjacent rows, the two
 overlaps, sparse overflow, diagonal movement, clips and translucent edges. Replay actual
 settings and list traces when available. Compare every result with a full redraw. Check
@@ -99,7 +99,7 @@ in the headless display. A 40 × 40 opaque box at (10, 10) with radius 15 covere
 center patch at (25, 25). The 5 × 5 patch at (10, 10) failed the cover test. Changing the
 background to 50% opacity also rejected the center.
 
-zui's [covers and paintArea](../src/draw/replay.zig) already skip the initial clear if the
+zui's [covers and paintArea](../../src/draw/replay.zig) already skip the initial clear if the
 first command overwrites the dirty area. A later opaque panel can also hide a costly
 background. Try the simplest extension on a settings pane over a gradient.
 
@@ -119,7 +119,7 @@ LVGL [expands invalidations for blur and drop-shadow objects](https://github.com
 and can repeat the walk when another affected area appears. This models effects whose
 output depends on pixels outside the original change.
 
-zui's current [blur region](../src/draw/replay.zig) describes a compositor region. It does
+zui's current [blur region](../../src/draw/replay.zig) describes a compositor region. It does
 not read neighbouring pixels from the CPU canvas. Keep normal paint bounds for today's
 shadows. If zui later samples a backdrop itself, draw a moving line under two overlapping
 blur panels and compare partial and full frames. Propagate dependency damage through the
@@ -132,9 +132,9 @@ On the next render it [subtracts the new redraw from those pending copies](https
 There is no reason to copy pixels the renderer will overwrite. Its [sync tests](https://github.com/lvgl/lvgl/blob/0e7f96a7fdee996827def88d5c4c7dab92905703/tests/src/test_cases/refr/test_refr_sync.c)
 cover total replacement, partial intersections, skipped renders and multiple buffers.
 
-zui's [shm pool](../src/surface/shm.zig) chooses a free buffer with little work outstanding.
+zui's [shm pool](../../src/surface/shm.zig) chooses a free buffer with little work outstanding.
 `needs` calculates the repair region without consuming it. `shown` advances history after
-commit. [Surface.present](../src/surface/surface.zig) sends the compositor the current changes.
+commit. [Surface.present](../../src/surface/surface.zig) sends the compositor the current changes.
 Keep that ownership model. A Wayland buffer may remain busy after a frame callback.
 
 **Test to borrow.** Alternate two buffers, partially overlap yesterday's change, abandon a
@@ -162,7 +162,7 @@ In the probe the timer was still active after the initial refresh. The next forc
 flushed nothing and left it paused. Invalidating a 3 × 4 patch resumed it. One refresh sent
 12 pixels and left it paused again. This checks state transitions only.
 
-For zui, keep [frame callbacks and absolute deadlines](../src/surface/loop.zig).
+For zui, keep [frame callbacks and absolute deadlines](../../src/surface/loop.zig).
 Test an invalidation raised during a build, a deadline while the compositor is withholding a
 callback and a final transition into idle. Check that pending work survives, repeated requests
 coalesce, and the process sleeps after the last frame. Measure idle wakeups independently.
@@ -176,7 +176,7 @@ entries with outstanding references. Dropping an image also invalidates its head
 
 For Buzz and Tape, keep cheap dimensions longer than decoded thumbnails. Charge pixel memory
 by stride times height times bytes per pixel. Keep pixels alive while a replayable draw list
-references them. On replacement update the [image generation](../src/draw/canvas.zig) even
+references them. On replacement update the [image generation](../../src/draw/canvas.zig) even
 when the allocation is reused. If every slot is in use, defer decoding or show a placeholder.
 Test a directory larger than the budget, rapid scrolling back, replacement at the same path
 and a failed frame that leaves the previous list visible. Measure peak bytes and repeated

@@ -20,7 +20,7 @@ so resizing by a pixel cannot cause oscillation.
 
 **Try it.** Resize through the threshold in both directions with a slider focused. Repeat with
 larger fonts and translated labels. Check focus, Tab order, clipping and the 260, 420, 640 and
-1600 px goldens. Implement the first version by composing [existing UI helpers](../src/ui/ui.zig).
+1600 px goldens. Implement the first version by composing [existing UI helpers](../../src/ui/ui.zig).
 
 ## 2. Masonry in Xilem · Test semantic updates independently of paint
 
@@ -29,7 +29,7 @@ Its [test harness](https://github.com/linebender/xilem/blob/1d3c28180377af3482bf
 checks that an explicit update reaches the child, skips an unchanged parent and produces no
 repeat work on the next render.
 
-For M2, first compare the public meaning of controls across [headless frames](../src/ui/testing.zig).
+For M2, first compare the public meaning of controls across [headless frames](../../src/ui/testing.zig).
 Use stable IDs, role, accessible label, enabled state, focus, checked or selected state and value.
 Keep hover tint and animation progress out of this comparison. A future AT-SPI adapter can
 consume these differences once the data is complete.
@@ -78,12 +78,12 @@ LVGL's [refresh logic](https://github.com/lvgl/lvgl/blob/0e7f96a7fdee996827def88
 merges overlapping rectangles when the enclosing box costs fewer pixels than drawing the two
 original areas separately. After a merge it reconsiders other pairs.
 
-In zui, [Region](../src/draw/damage.zig) promises non-overlapping rectangles. Simply declining
+In zui, [Region](../../src/draw/damage.zig) promises non-overlapping rectangles. Simply declining
 a merge could break that guarantee. Compare a bounding box with the disjoint strips from
 [Runara's subtraction method](research-2026-12-19-runara-lessons.md). Include the extra
-[command walks](../src/draw/replay.zig) in the decision. Preserve the current bounded fallback.
+[command walks](../../src/draw/replay.zig) in the decision. Preserve the current bounded fallback.
 
-**Try it.** Extend [bench_canvas](../tools/bench_canvas.zig) with thin L shapes, nearly solid
+**Try it.** Extend [bench_canvas](../../tools/bench_canvas.zig) with thin L shapes, nearly solid
 overlaps and adjacent rows, then replay recorded app damage. Include region construction in
 the time. Check final pixels against a full redraw, enforce the rectangle cap and verify that
 no output pair overlaps. The existing Runara probe timed only the replay step.

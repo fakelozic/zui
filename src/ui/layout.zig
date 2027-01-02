@@ -1,5 +1,5 @@
 //! Layout: sizes and places a tree of boxes from one call of the app's view, without calling the
-//! view again (docs/research-2026-12-09-widget-core.md §1 and §10).
+//! view again (docs/archive/research-2026-12-09-widget-core.md §1 and §10).
 //!
 //! The tree is a preorder slice of `Node`s. Each node's `end` is one past its last descendant, so
 //! its first child is the next node and each child's `end` is the next sibling. `Tree` builds one.

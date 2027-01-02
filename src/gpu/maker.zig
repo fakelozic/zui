@@ -10,7 +10,7 @@
 //! of what it has drawn (`Grounds`).
 //!
 //! A line of text keeps its shapes from frame to frame. While a page scrolls they only get another height, which is
-//! most of the work saved (docs/research-2026-12-24-gpu-ui.md, section 3).
+//! most of the work saved (docs/archive/research-2026-12-24-gpu-ui.md, section 3).
 
 const std = @import("std");
 const draw = @import("draw");

@@ -28,23 +28,23 @@ targets and proposed styles have not shipped. Use the linked function names if l
 
 ## How a shadow reaches the screen
 
-- [List.box](../src/draw/list.zig#L196) records one optional [outer shadow](../src/draw/canvas.zig#L223)
+- [List.box](../../src/draw/list.zig#L196) records one optional [outer shadow](../../src/draw/canvas.zig#L223)
   per box. Offsets, spread and blur are logical pixels. Colour includes opacity. There is no built-in
   elevation scale, inset shadow or arbitrary path shadow in this command.
-- [paintBounds](../src/draw/list.zig#L378) includes the shadow's spill. [shadowBounds](../src/draw/canvas.zig#L876)
+- [paintBounds](../../src/draw/list.zig#L378) includes the shadow's spill. [shadowBounds](../../src/draw/canvas.zig#L876)
   expands the displaced rectangle by spread plus three Gaussian standard deviations, then adds a
   device-pixel guard. Damage tracking can clear the old footprint after removal.
-- [Replay](../src/draw/replay.zig#L278) paints the shadow behind the fill and border. The CPU
-  [blur calculation](../src/draw/canvas.zig#L2401) uses σ = blur × display scale / 2, integrates
+- [Replay](../../src/draw/replay.zig#L278) paints the shadow behind the fill and border. The CPU
+  [blur calculation](../../src/draw/canvas.zig#L2401) uses σ = blur × display scale / 2, integrates
   horizontal intervals with an error function, and takes six vertical samples around curved corners.
   Straight regions have a cheaper path. This is related to [Evan Wallace's rounded shadow method](https://madebyevan.com/shaders/fast-rounded-rectangle-shadows/).
-- [ShadowTiles](../src/draw/canvas.zig#L2635) stores one byte of coverage per retained sample.
+- [ShadowTiles](../../src/draw/canvas.zig#L2635) stores one byte of coverage per retained sample.
   Flat middle rows and columns repeat. Colour and background can change without rebuilding the mask.
-  [coverRow](../src/draw/canvas.zig#L1871) blends premultiplied colour in encoded channel values.
+  [coverRow](../../src/draw/canvas.zig#L1871) blends premultiplied colour in encoded channel values.
   The text and edge tone settings do not adjust the whole shadow.
-- [GPU Maker](../src/gpu/maker.zig#L261) sends geometry and sigma. Large interiors can be skipped
-  using four strips. The [vertex shader](../src/gpu/shape.vert#L24) expands the draw area and the
-  [fragment shader](../src/gpu/shape.frag#L125) evaluates the shadow directly. The CPU tile cache
+- [GPU Maker](../../src/gpu/maker.zig#L261) sends geometry and sigma. Large interiors can be skipped
+  using four strips. The [vertex shader](../../src/gpu/shape.vert#L24) expands the draw area and the
+  [fragment shader](../../src/gpu/shape.frag#L125) evaluates the shadow directly. The CPU tile cache
   does not accelerate this shader.
 
 ## 1. Moving and coincident edges
@@ -54,7 +54,7 @@ targets and proposed styles have not shipped. Use the linked function names if l
 **Reproduce.** Use a 192 × 192 ARGB8888 canvas cleared to transparent, scale 1, and a single
 stable element ID. Draw a 64 × 40 box at x = 32 with radius 10, exponent 2, white fill at 50%
 opacity and no border. Use a black shadow at 35%, dy = 4, blur = 12, dx = spread = 0.
-Reset the list each frame, keep the same [Glide](../src/draw/glide.zig#L65), call its
+Reset the list each frame, keep the same [Glide](../../src/draw/glide.zig#L65), call its
 `mark` before `replayAll`, and read the premultiplied pixel at (64, 71).
 
 | Frame | Logical y | Animating | Box marked moving | Pixel AARRGGBB |
@@ -70,11 +70,11 @@ the difference was 34 alpha steps at 1×, 1.25×, 1.5× and 2×, sampled one dev
 bottom at the horizontal centre. The GPU matched the 1× sample exactly. Across the two complete
 1× glass images, the largest CPU/GPU channel difference was one.
 
-**Cause.** [boxBetween](../src/draw/canvas.zig#L523) moves the fill continuously but calls
-[shadowAround](../src/draw/canvas.zig#L925) with `under = 1`. It shrinks the snapped cutout by
+**Cause.** [boxBetween](../../src/draw/canvas.zig#L523) moves the fill continuously but calls
+[shadowAround](../../src/draw/canvas.zig#L925) with `under = 1`. It shrinks the snapped cutout by
 one device pixel to prevent a bright seam at an antialiased edge. That workaround becomes visible
-through a translucent surface. [GPU Maker](../src/gpu/maker.zig#L269) repeats it. The shadow centre
-itself already uses fractional coordinates. The [drawing guide](concepts/drawing.md#shadows) should
+through a translucent surface. [GPU Maker](../../src/gpu/maker.zig#L269) repeats it. The shadow centre
+itself already uses fractional coordinates. The [drawing guide](../concepts/drawing.md#shadows) should
 distinguish the moving fill, the displaced shadow and the snapped cutout.
 
 **Suggested repair.** Define the cutout from the same silhouette used by the fill. For moving
@@ -83,15 +83,15 @@ regardless of fill opacity. At a partial edge, account for shape coverage once. 
 edge composite against a supersampled reference before removing the old overlap guard. Simply
 setting `under = 0` everywhere risks bringing back the seam. Keep the fast opaque interior skip.
 
-On the GPU, inspect [Shape.own](../src/gpu/shape.zig#L38), the integer edges written by Maker and the
-[shader cutout](../src/gpu/shape.frag#L173). Fractional owner edges may need a different representation.
+On the GPU, inspect [Shape.own](../../src/gpu/shape.zig#L38), the integer edges written by Maker and the
+[shader cutout](../../src/gpu/shape.frag#L173). Fractional owner edges may need a different representation.
 If the representation changes, update validation and the shader together. Keep the no-shadow and
 stationary fast paths cheap.
 
 **Acceptance.** The last two frames should have identical fully covered interior pixels. Check
 quarter-pixel motion in both axes and both directions over black, white, checkerboard and transparent
 backgrounds. Test fill alpha 0, 0.5 and 1 with and without a border. Look for an inner rim or a
-bright gap outside. Extend [the moving GPU scene](../tests/card.zig#L164), which currently uses
+bright gap outside. Extend [the moving GPU scene](../../tests/card.zig#L164), which currently uses
 opaque moving cards. Comparing painters alone misses a defect they share.
 
 ### B. An undisplaced hard shadow can leave a fringe
@@ -112,14 +112,14 @@ The GPU reproduced the 32.25 square and the exponent-2 rounded case with a trans
 For a moving transparent box with radius 10 at y = 32, both painters gave **255** at (64, 71)
 even with all four geometric shadow parameters zero.
 
-There are two causes. [shadowShapes](../src/draw/canvas.zig#L889) uses snapped owner edges
+There are two causes. [shadowShapes](../../src/draw/canvas.zig#L889) uses snapped owner edges
 and unsnapped caster coordinates. At a coincident rounded boundary,
-[Blurred.beside](../src/draw/canvas.zig#L2488) multiplies caster coverage by one minus owner
+[Blurred.beside](../../src/draw/canvas.zig#L2488) multiplies caster coverage by one minus owner
 coverage. For identical fractional coverage c this leaves c × (1 − c), up to one quarter.
 Clipping two identical silhouettes before averaging would leave zero.
 
 **Suggested repair.** Skip a true zero-offset, zero-spread, zero-blur outer shadow before cache
-lookup and before GPU emission. Suppress the corresponding [GPU ground estimate](../src/gpu/maker.zig#L215)
+lookup and before GPU emission. Suppress the corresponding [GPU ground estimate](../../src/gpu/maker.zig#L215)
 too. Preserve displaced hard shadows. For general hard shadows test the area of the caster outside
 the owner at shared sample positions, including partially overlapping edges. Verify the zero case
 again at fractional scales and with nonzero radii. A zero-only shortcut does not fix case A.
@@ -133,8 +133,8 @@ expansion would cover the whole pixel. Both currently add spread directly to the
 If the intended contract is [CSS outer shadow geometry](https://www.w3.org/TR/css-backgrounds-3/#shadow-shape),
 preserve zero radius. For a positive spread s larger than radius r, the Level 3 correction adds
 `s × (1 + (r/s − 1)³)` to r. Otherwise use the ordinary adjustment and clamp to the available
-half-size. Share this calculation between [CPU](../src/draw/canvas.zig#L899) and
-[GPU setup](../src/gpu/maker.zig#L277). Treat the extension to superellipses as a design choice.
+half-size. Share this calculation between [CPU](../../src/draw/canvas.zig#L899) and
+[GPU setup](../../src/gpu/maker.zig#L277). Treat the extension to superellipses as a design choice.
 Test radii 0, 1, 5, 6 and 10 against spread 6, negative spread, and complete collapse.
 
 **Small blur has a discontinuity.** Both renderers switch from geometric coverage to Gaussian
@@ -173,9 +173,9 @@ The benchmark reused the destination without clearing. It excludes panel fill, l
 | 2× | 24 | miss | 818 µs | 797 µs | 128 µs |
 | 2× | 32 | miss | 1,116 µs | 1,110 µs | 1,261 µs, still a miss |
 
-[The current cache](../src/draw/canvas.zig#L2643) has 32 slots of 128 KiB. Even after compressing
-the repeated middle rows and columns, [get](../src/draw/canvas.zig#L2725) declines a mask larger
-than one slot. The direct fallback is correct. The [drawing guide](concepts/drawing.md#shadows)
+[The current cache](../../src/draw/canvas.zig#L2643) has 32 slots of 128 KiB. Even after compressing
+the repeated middle rows and columns, [get](../../src/draw/canvas.zig#L2725) declines a mask larger
+than one slot. The direct fallback is correct. The [drawing guide](../concepts/drawing.md#shadows)
 should distinguish bounded work per sample from total work across a wider shadow and cache misses.
 
 The temporary trial changed only slot count and capacity in a separate build. Both configurations
@@ -189,8 +189,8 @@ Compare a single popup with a scrolling grid at 4/3 scale, repeated resizing and
 Measure cold time, warm time, p95 and resident memory. Keep direct drawing on contention. An idle
 window with no damage should not redraw just to populate the cache.
 
-**Related fix.** [canBand](../src/draw/replay.zig#L201) queries
-[shadowCached](../src/draw/canvas.zig#L908) with the stationary cutout. A moving box currently
+**Related fix.** [canBand](../../src/draw/replay.zig#L201) queries
+[shadowCached](../../src/draw/canvas.zig#L908) with the stationary cutout. A moving box currently
 paints with a different key. Build the query and paint key from the same geometry. This overlaps
 finding D-15 in the 24 December review. Coordinate with the moving-edge fix before changing the key.
 
@@ -198,9 +198,9 @@ finding D-15 in the 24 December review. Coordinate with the moving-edge fix befo
 
 | Component | Current behaviour | Suggested experiment |
 |---|---|---|
-| [Primary button](../src/ui/button.zig#L191) | dy 1, blur 3, spread 0. Press halves alpha. Geometry stays fixed despite the comment saying it tightens. Disabled buttons lose the shadow. | Compare the current fade with dy 1 → 0.5 and blur 3 → 2 on press. Keep immediate press feedback, reduced motion and the keyboard ring. Measure cache churn during release. |
-| [Theme](../src/ui/theme.zig#L118) | Dark primary uses black at 35%. Light primary uses #1B1E24 at 18%. Normal and plain have no default shadow. | Retain the existing quiet default for ordinary controls. In dark mode judge fill and edge contrast alongside the shadow. |
-| [Toggle](../src/ui/toggle.zig#L222) | An enabled knob casts black at 25%, dy 1, blur 2 on either theme. | Compare on and off tracks in both themes. Expose a theme override if the fixed colour proves inadequate. |
+| [Primary button](../../src/ui/button.zig#L191) | dy 1, blur 3, spread 0. Press halves alpha. Geometry stays fixed despite the comment saying it tightens. Disabled buttons lose the shadow. | Compare the current fade with dy 1 → 0.5 and blur 3 → 2 on press. Keep immediate press feedback, reduced motion and the keyboard ring. Measure cache churn during release. |
+| [Theme](../../src/ui/theme.zig#L118) | Dark primary uses black at 35%. Light primary uses #1B1E24 at 18%. Normal and plain have no default shadow. | Retain the existing quiet default for ordinary controls. In dark mode judge fill and edge contrast alongside the shadow. |
+| [Toggle](../../src/ui/toggle.zig#L222) | An enabled knob casts black at 25%, dy 1, blur 2 on either theme. | Compare on and off tracks in both themes. Expose a theme override if the fixed colour proves inadequate. |
 | Floating menu or dialog | Callers choose their own box geometry and shadow. | Prototype two layers through existing draw commands before adding public fields. |
 
 **Measured colour.** On each theme's own background, draw a 96 × 36 button's shadow at (32, 32),
@@ -225,10 +225,10 @@ light, dark, coloured and busy backgrounds. The focus indicator should remain cl
 
 ## 5. Window shadows and verification
 
-[Chrome](../src/surface/chrome.zig#L45) deliberately uses an outline and no shadow margin.
-[Toplevel.marginNow](../src/surface/toplevel.zig#L438) separately supports client-drawn shadows
+[Chrome](../../src/surface/chrome.zig#L45) deliberately uses an outline and no shadow margin.
+[Toplevel.marginNow](../../src/surface/toplevel.zig#L438) separately supports client-drawn shadows
 on floating windows. Respect compositor decorations. Avoid double shadows, and keep maximised,
-tiled and fullscreen windows free of shadow margins. See [window geometry](concepts/surfaces.md#the-window-and-its-shadow).
+tiled and fullscreen windows free of shadow margins. See [window geometry](../concepts/surfaces.md#the-window-and-its-shadow).
 
 For an optional client frame, derive the union of the shadow bounds relative to the visible window,
 round each margin outward and include the device-pixel guard. Verify input regions, resizing,
@@ -238,7 +238,7 @@ times buffer count, plus any stride padding.
 
 ### Verification checklist
 
-- Add the section 1 fixtures to [canvas tests](../src/draw/canvas.zig#L4030) and exercise the
+- Add the section 1 fixtures to [canvas tests](../../src/draw/canvas.zig#L4030) and exercise the
   three-frame sequence through Glide and replay. Assert expected pixel values separately from
   CPU/GPU agreement. Run `zig build test` and, with a supported GPU, `zig build test-card`.
 - Compare full and dirty redraws at 100%, 125%, 133⅓%, 150%, 175% and 200%. Move, resize,
@@ -246,10 +246,10 @@ times buffer count, plus any stride padding.
   five scales (excluding 133⅓%), spread −3/0/3 and moving/stationary matched full replay in
   seven-device-row clips at fractional origin (32.25, 32.25). This did not exercise every
   compositor or threaded strip path.
-- Extend [shadow goldens](../src/draw/tests.zig#L595) with translucent moving panels, a true
+- Extend [shadow goldens](../../src/draw/tests.zig#L595) with translucent moving panels, a true
   zero shadow, small-radius positive spread and dark/light controls. Inspect changed pixels
   before accepting new images. Existing shadow goldens cover 1×, 1.5× and 2×.
-- Keep [card comparison tolerances](../tests/card.zig#L197). The extra offscreen probe compared
+- Keep [card comparison tolerances](../../tests/card.zig#L197). The extra offscreen probe compared
   six 1× scenes on one NVIDIA card. No AMD, Intel, live desktop or user-perception tests were run.
 - Run `zig build docsnip-check docs` after updating the guide. Keep geometry fixes, cache
   experiments and visual defaults in separate reviews so regressions can be attributed.

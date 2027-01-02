@@ -72,9 +72,9 @@ These were checked so they don't get "adopted" by mistake.
 At the end, `_region_coalesce` (`src/damage.c:136`) replaces the boxes with their bounding box when
 they tile it exactly. That leaves one scissor instead of several.
 
-**CPU replay probe.** A scratch variant of [bench_canvas](../tools/bench_canvas.zig) used the
+**CPU replay probe.** A scratch variant of [bench_canvas](../../tools/bench_canvas.zig) used the
 1920 × 1080 cards scene at 1×. Two strips start at (70, 60), one across the top and one down
-the left. Compare the bounding box produced by [Region.add](../src/draw/damage.zig) with the
+the left. Compare the bounding box produced by [Region.add](../../src/draw/damage.zig) with the
 top strip and the remainder of the left strip. Clearing the changed pixels and replaying either
 region reproduced the entire reference buffer byte for byte.
 
@@ -85,7 +85,7 @@ region reproduced the entire reference buffer byte for byte.
 
 Zig 0.17.1 ReleaseSafe on Alder Lake, median of three run medians, each with 12 warmups and
 120 timed replays. This isolates replay with precomputed regions. It excludes region construction,
-presentation and compositor work. [Replay](../src/draw/replay.zig) walks the commands for each
+presentation and compositor work. [Replay](../../src/draw/replay.zig) walks the commands for each
 rectangle, so saving 224 pixels cost more than it saved in the second case. First try merging
 touching strips with identical spans, which saves a walk at zero extra area. Test splitting
 expensive joins against recorded frames and retain zui's cheapest-pair overflow policy.
@@ -108,7 +108,7 @@ The platform stays outside, behind three callbacks: `buffer_age`, `present(width
 damage)` and `destroy` (`include/runara/runara.h:189`). `rn_gl_egl_damage_target_create` supplies
 them for an EGL surface.
 
-**For zui.** [Surface.begin and present](../src/surface/surface.zig) already separate the pixels
+**For zui.** [Surface.begin and present](../../src/surface/surface.zig) already separate the pixels
 a reused shm buffer needs repaired from the changes sent to Wayland. Preserve that distinction
 for GPU backends. Test age two by repairing the previous and current changes while presenting
 only the current changes. Test an unknown age, resize and skipped submission too.
@@ -138,8 +138,8 @@ spaces, so several display positions can correspond to the same source position.
 (`apps/buzz/src/draw.zig`, `nameCaret`) measures every prefix to find the closest caret.
 Its arrow and delete logic in `field.zig` moves by code point. Runara's
 [hit test](https://github.com/cococry/runara/blob/fba6df76fb2726e270548754d5e7886d892877fc/src/modules/text/text.c#L1330-L1363)
-uses grapheme boundaries within shaped clusters. zui already has a [grapheme breaker](../src/text/unicode.zig)
-and a [pen](../src/text/layout.zig) that matches the drawing path.
+uses grapheme boundaries within shaped clusters. zui already has a [grapheme breaker](../../src/text/unicode.zig)
+and a [pen](../../src/text/layout.zig) that matches the drawing path.
 
 In a scratch test with Inter Medium at 14 px, repeat `AVab` and truncate to 255 ASCII bytes.
 Reset `placed_in_tests`, measure every prefix from 0 through 255, then reset and walk one
@@ -175,7 +175,7 @@ the range with it and accept it only if nothing is missing. The answer, even "no
 `choices`, so the search runs once per string and font. A preferred emoji font is tried first for
 emoji (`_text_emoji`). Colour glyphs keep their own colours. Ordinary glyphs take the text colour.
 
-**For zui.** The [glyph cache](../src/text/cache.zig) saves rasterisation work. A shaped-run
+**For zui.** The [glyph cache](../../src/text/cache.zig) saves rasterisation work. A shaped-run
 cache would save layout work, and a fallback cache would avoid repeated searches, including
 failed searches. Bound both by bytes as well as entry count, invalidate on changes to fonts or
 their variation coordinates, and measure cold and warm runs before adding further caches.

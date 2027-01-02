@@ -53,9 +53,9 @@ so there is nothing to dispatch (source).
 Correct source-over on bytes is `s + d × (255 − sa) / 255`, rounded. The kernels differ only
 in how they divide by 255.
 
-- **zui.** [`color.mul255`](../src/draw/color.zig#L155-L158) computes `t = d·k + 128`, then
-  `(t + (t >> 8)) >> 8`, which is correctly rounded; [a test](../src/draw/color.zig#L204-L209)
-  checks all 65,536 inputs. The vector [`overWords`](../src/draw/canvas.zig#L913-L923) does the same
+- **zui.** [`color.mul255`](../../src/draw/color.zig#L155-L158) computes `t = d·k + 128`, then
+  `(t + (t >> 8)) >> 8`, which is correctly rounded; [a test](../../src/draw/color.zig#L204-L209)
+  checks all 65,536 inputs. The vector [`overWords`](../../src/draw/canvas.zig#L913-L923) does the same
   per byte, with a saturating add.
 - **Skia legacy, x86 and the scalar tail.** [`SkPMSrcOver_AVX2`](https://github.com/google/skia/blob/96b378e236a65388ab09a2db49d266142c6506ac/src/opts/SkBlitRow_opts.h#L25-L68)
   says so in its comment: it uses `d × (256 − sa) >> 8`, "to within a bit". SSE2 and the scalar
@@ -96,14 +96,14 @@ transcribed by hand from the comments above.
 No kernel was ever off by more than one, and none changed an opaque destination's alpha. The x86
 and aarch64 builds printed the same counts for every kernel they share. So Skia's legacy row blend
 gives different bytes on a PC and a phone for about a quarter of channel results, mostly one
-step darker on the PC. zui's [goldens run on the phone](../CONTRIBUTING.md) and must match the PC's
+step darker on the PC. zui's [goldens run on the phone](../../CONTRIBUTING.md) and must match the PC's
 bytes, so zui can't adopt the approximation without giving that up.
 
 The probe also iterated one colour over its own result until it stopped changing, as a trail drawn
 without clearing would. Every formula stalls short of the true colour when alpha is tiny: exact
 rounding ended more than one step away in 7,778 of 65,278 runs, the pipeline's fast divide in
 11,569 and the legacy formula in 9,049. That is a property of 8-bit storage, not of one formula.
-zui avoids it by clearing every dirty rectangle before replay ([replay.zig](../src/draw/replay.zig#L95-L114)).
+zui avoids it by clearing every dirty rectangle before replay ([replay.zig](../../src/draw/replay.zig#L95-L114)).
 
 ### Blend time by colour layout and rounding method
 
@@ -131,15 +131,15 @@ kernel ran at 0.098, and zui's `overRow` was unchanged at 0.222, so bounds check
 difference. Skia's own gain there presumably comes from the C++ build flags (not investigated).
 
 These numbers are for the kernels alone. The canvas bench draws 20 shadowed cards in 1.085 ms
-([drawing.md](concepts/drawing.md#frame-times)). The [card scene](../tools/bench_canvas.zig#L29-L43)
-uses boxes and shadows. It never calls the [image path](../src/draw/canvas.zig#L813-L824)
+([drawing.md](../concepts/drawing.md#frame-times)). The [card scene](../../tools/bench_canvas.zig#L29-L43)
+uses boxes and shadows. It never calls the [image path](../../src/draw/canvas.zig#L813-L824)
 that uses `overRow`. An image benchmark is needed to measure that change in a complete frame.
 
 ### Runtime specialisation, `@Vector` and assembly
 
 Skia compiles each `_opts.h` file once per CPU level and swaps function pointers at start-up.
 zui instead picks its vector width at compile time with
-[`std.simd.suggestVectorLength`](../src/draw/canvas.zig#L870-L880), so one binary serves the CPU it
+[`std.simd.suggestVectorLength`](../../src/draw/canvas.zig#L870-L880), so one binary serves the CPU it
 was built for. The Zig 0.17.1 language reference describes no per-function CPU feature attribute
 (searched in the knowledge bank's copy). Skia's scheme would therefore take a separate compile step
 per CPU level and a function-pointer table. Today that isn't needed. The RyOS apps are built on the
@@ -165,8 +165,8 @@ blurs the smallest box with the same corners plus a one-pixel stretch, caches it
 [radii, sigma and style](https://github.com/google/skia/blob/96b378e236a65388ab09a2db49d266142c6506ac/src/core/SkMaskCache.cpp#L37-L53),
 and stretches the middle. Boxes of any size with the same corners and blur share one mask.
 
-zui already does the stretching. Its [`ShadowTiles`](../src/draw/canvas.zig#L1357-L1415) keep four
-128 KiB tiles and repeat the straight middle. Their [key](../src/draw/canvas.zig#L1400-L1409)
+zui already does the stretching. Its [`ShadowTiles`](../../src/draw/canvas.zig#L1357-L1415) keep four
+128 KiB tiles and repeat the straight middle. Their [key](../../src/draw/canvas.zig#L1400-L1409)
 includes the shadow's width and height, so two cards of different heights build two tiles. That
 key is deliberate. zui's shadow is an exact error-function formula, not a truncated blur, and the
 cached path must give the same bytes as the direct path. A size-free key is exact only where the
@@ -180,7 +180,7 @@ inside a strike per font, size and transform. The strike cache evicts least rece
 ("no small purges!"). Chromium sets the limit to
 [20 MiB on desktop and 1 MiB on Android](https://github.com/chromium/chromium/blob/70cd5c0c85b881165675295605d16399d9adfdca/skia/BUILD.gn#L216-L225).
 zui keys by face, size in 1/16 px and quarter-pixel x offset, and
-[empties the whole cache](../src/text/cache.zig#L10-L18) when full. For one window's working set
+[empties the whole cache](../../src/text/cache.zig#L10-L18) when full. For one window's working set
 that is enough; no change proposed.
 
 **Shaped text (source).** Blink's [`NGShapeCache`](https://github.com/chromium/chromium/blob/70cd5c0c85b881165675295605d16399d9adfdca/third_party/blink/renderer/platform/fonts/shaping/ng_shape_cache.h#L145-L146)
@@ -194,13 +194,13 @@ rule matters once zui gets font fallback.
 **Gradients (source).** Skia interpolates unpremultiplied colours unless asked for
 [premultiplied interpolation](https://github.com/google/skia/blob/96b378e236a65388ab09a2db49d266142c6506ac/src/shaders/gradients/SkGradientBaseShader.cpp#L508-L516),
 and has a [two-stop stage](https://github.com/google/skia/blob/96b378e236a65388ab09a2db49d266142c6506ac/src/shaders/gradients/SkGradientBaseShader.cpp#L405).
-zui's gradient span interpolates premultiplied colours ([`premulF`](../src/draw/canvas.zig#L620-L650)),
+zui's gradient span interpolates premultiplied colours ([`premulF`](../../src/draw/canvas.zig#L620-L650)),
 which is what CSS specifies. Keep it.
 
 **Borders (source).** The Rune study said Chromium pulls a box's fill in under an opaque border.
 That is true: Blink [insets the background by half the border width](https://github.com/chromium/chromium/blob/70cd5c0c85b881165675295605d16399d9adfdca/third_party/blink/renderer/core/paint/box_painter_base.cc#L1150-L1183)
 (a sixth for double borders). zui doesn't need it. It adds the fill's and the border's coverage of
-each edge pixel and blends once ([`boxColor`](../src/draw/canvas.zig#L1017-L1024)), so nothing fringes.
+each edge pixel and blends once ([`boxColor`](../../src/draw/canvas.zig#L1017-L1024)), so nothing fringes.
 
 ## 2. The compositor: invalidation, damage, occlusion and tiles
 
@@ -217,7 +217,7 @@ grows damage by three standard deviations (15 px for sigma 5). zui's shadow reac
 (1.5 × the CSS blur, which is 2σ).
 
 zui already does more. It finds damage by comparing fingerprints of every element
-([damage.zig](../src/draw/damage.zig#L178-L222)), finds swapped paint order, and keeps up to 64
+([damage.zig](../../src/draw/damage.zig#L178-L222)), finds swapped paint order, and keeps up to 64
 rectangles. Nothing in cc argues for change. One case to keep in mind: an app effect that reads
 neighbouring pixels (zui's `glow` dither reads its `near` mask, not the canvas) would need cc's
 whole-area rule.
@@ -236,9 +236,9 @@ checks the exact rectangle.
 
 For zui this supports the LVGL study's "find where painting can safely start" experiment, with two
 rules: one rectangle is enough, and a rounded or bordered box occludes only its inner part, inset
-by a pixel past its corners. zui's [`covers`](../src/draw/replay.zig#L37-L53) is already stricter
+by a pixel past its corners. zui's [`covers`](../../src/draw/replay.zig#L37-L53) is already stricter
 (square corners, no border, no shadow). The same rule applies to `wl_surface.set_opaque_region`
-([`setOpaqueRegion`](../src/surface/surface.zig#L623-L631)) on a window with rounded corners: leave
+([`setOpaqueRegion`](../../src/surface/surface.zig#L623-L631)) on a window with rounded corners: leave
 the corner rows out.
 
 ### Partial raster, tile reuse and stale buffers
@@ -248,15 +248,15 @@ When content changes under a tile, cc makes a new tile that remembers the
 The tile manager then asks the pool for
 [an unused resource that still holds the old content](https://github.com/chromium/chromium/blob/70cd5c0c85b881165675295605d16399d9adfdca/cc/tiles/tile_manager.cc#L1377-L1392).
 The pool [adds the new invalidation to every resource holding that content and returns the one with the least to redraw](https://github.com/chromium/chromium/blob/70cd5c0c85b881165675295605d16399d9adfdca/cc/resources/resource_pool.cc#L342-L400).
-That is zui's buffer age: [`Pool.acquire`](../src/surface/shm.zig#L117-L131) already picks the
-free buffer with least to catch up on, and [`BufferAge`](../src/draw/damage.zig#L306-L337) keeps
+That is zui's buffer age: [`Pool.acquire`](../../src/surface/shm.zig#L117-L131) already picks the
+free buffer with least to catch up on, and [`BufferAge`](../../src/draw/damage.zig#L306-L337) keeps
 each buffer's account. Partial raster [is off with MSAA](https://github.com/chromium/chromium/blob/70cd5c0c85b881165675295605d16399d9adfdca/cc/tiles/tile_manager.cc#L1984-L1991),
 because the resolve ignores clips, and a partial raster of transparent content
 [clears only the playback rectangle](https://github.com/chromium/chromium/blob/70cd5c0c85b881165675295605d16399d9adfdca/cc/raster/raster_source.cc#L70-L120).
 zui's replay clears each dirty rectangle the same way.
 
 The difference is in how a stale buffer catches up. zui replays the draw list over everything the
-buffer missed ([`Pool.needs`](../src/surface/shm.zig#L133-L141)). Chromium's Wayland software
+buffer missed ([`Pool.needs`](../../src/surface/shm.zig#L133-L141)). Chromium's Wayland software
 path, [`WaylandCanvasSurface`](https://github.com/chromium/chromium/blob/70cd5c0c85b881165675295605d16399d9adfdca/ui/ozone/platform/wayland/gpu/wayland_canvas_surface.cc#L247-L277),
 keeps up to three shm buffers and
 [copies the missed region from the last painted buffer](https://github.com/chromium/chromium/blob/70cd5c0c85b881165675295605d16399d9adfdca/ui/ozone/platform/wayland/gpu/wayland_canvas_surface.cc#L115-L133),
@@ -286,7 +286,7 @@ That variant cuts paint time by 14% at 1× and 17% at 1.5× when one card change
 stays within the 5% noise threshold (+3.5% and +0.5%). A caret costs 0.4–0.6 µs more. The scene has no
 text, which is where replay costs most, so the real gain may be larger (unmeasured). It is also
 zero when the compositor releases a buffer at once and zui redraws the same one (Mutter, per the
-[`buffers` option](../src/surface/surface.zig#L96-L103)); then nothing is missed.
+[`buffers` option](../../src/surface/surface.zig#L96-L103)); then nothing is missed.
 
 ### Prioritising work off screen
 
@@ -362,7 +362,7 @@ per axis), which don't depend on this choice.
 - **Alternating buffers.** A buffer two frames old misses two scroll steps, not one. Test 2, 3 and
   4 buffers with `expectFullRedraw`, including a resize during the scroll.
 - **Clips.** Rows that cross the viewport's edge, nested clipped areas, and a focus ring that pokes
-  out of a row. Paint bounds are cut to the clip ([damage.zig](../src/draw/damage.zig#L282-L303)), so
+  out of a row. Paint bounds are cut to the clip ([damage.zig](../../src/draw/damage.zig#L282-L303)), so
   a row half hidden must still damage its visible half when it leaves.
 - **Shadows and translucency.** A card shadow that crosses the viewport's edge, and a translucent
   sticky header over moving rows. Both are fine with repainting and break a naive blit.
@@ -382,11 +382,11 @@ walks up from the view under the pointer to the first that accepts it; that view
 and the release. If it is
 [removed, the capture ends](https://github.com/chromium/chromium/blob/70cd5c0c85b881165675295605d16399d9adfdca/ui/views/widget/root_view.cc#L779-L800)
 and no release is sent. zui does the same: a widget that disappears loses its press and its drag
-([ui.zig](../src/ui/ui.zig#L936-L960)).
+([ui.zig](../../src/ui/ui.zig#L936-L960)).
 
 Focus differs. When the focused view is removed, the focus manager
 [clears focus](https://github.com/chromium/chromium/blob/70cd5c0c85b881165675295605d16399d9adfdca/ui/views/focus/focus_manager.cc#L585-L600).
-zui moves it to [the next widget in build order](../src/ui/ui.zig#L946-L950). For Buzz, deleting the
+zui moves it to [the next widget in build order](../../src/ui/ui.zig#L946-L950). For Buzz, deleting the
 focused file row should leave the keyboard on the next row, so keep zui's rule and test it. views
 also [restores the stored focus](https://github.com/chromium/chromium/blob/70cd5c0c85b881165675295605d16399d9adfdca/ui/views/focus/focus_manager.cc#L468-L486)
 when a window becomes active again, if the view still exists. That is M5's "focus returned where it
@@ -428,7 +428,7 @@ Backspace on Linux, Windows and ChromeOS
 so a mistyped mark can be fixed without retyping its base letter. The test
 [`EditString_ComplexScript`](https://github.com/chromium/chromium/blob/70cd5c0c85b881165675295605d16399d9adfdca/ui/views/controls/textfield/textfield_model_unittest.cc#L162-L203)
 shows both on Devanagari: Delete removes "कि" whole; Backspace after "क्म्" removes only the
-virama. zui has grapheme breaking ([unicode.zig](../src/text/unicode.zig#L50)). Copy this rule for
+virama. zui has grapheme breaking ([unicode.zig](../../src/text/unicode.zig#L50)). Copy this rule for
 M5 and port the test. zui draws no emoji yet. Once it does, check how this rule splits emoji
 sequences, which this study didn't look at.
 
@@ -446,13 +446,13 @@ That matches the Rune follow-up's password notes.
 Viz draws [at once when every surface is ready](https://github.com/chromium/chromium/blob/70cd5c0c85b881165675295605d16399d9adfdca/components/viz/service/display/display_scheduler.cc#L731-L800),
 waits for the late deadline when too many swaps are pending, and stops waiting for slow surfaces
 while the user interacts. zui's runner draws as soon as a frame callback and a free buffer allow,
-with one callback out at a time ([surface.zig](../src/surface/surface.zig#L505-L512)), which is the
+with one callback out at a time ([surface.zig](../../src/surface/surface.zig#L505-L512)), which is the
 same back-pressure with fewer moving parts.
 
 Chromium's Wayland [frame manager](https://github.com/chromium/chromium/blob/70cd5c0c85b881165675295605d16399d9adfdca/ui/ozone/platform/wayland/host/wayland_frame_manager.cc#L48-L70)
 allows three frames in flight. It treats a frame callback 50 ms late as a freeze and 3 s late as
 occlusion, to match Mutter's delay before `suspended`. zui calls a surface unseen after
-[1 s](../src/surface/surface.zig#L50). Both rules only stop drawing, so the difference is harmless,
+[1 s](../../src/surface/surface.zig#L50). Both rules only stop drawing, so the difference is harmless,
 but M3 should measure how long KWin takes to stop callbacks before tuning it. The frame manager also
 [releases a buffer itself](https://github.com/chromium/chromium/blob/70cd5c0c85b881165675295605d16399d9adfdca/ui/ozone/platform/wayland/host/wayland_frame_manager.cc#L429-L440)
 when Mutter destroys a role without sending `release`. If zui ever adds subsurfaces or popups that
@@ -512,7 +512,7 @@ dropped first.
 Upstream files were fetched at the pinned commits from the GitHub mirrors and read locally. Line
 links were checked against those copies. Nothing of Chromium was built or run.
 
-The rounding probe was a Zig 0.17.1 program that imported zui's [canvas.zig](../src/draw/canvas.zig)
+The rounding probe was a Zig 0.17.1 program that imported zui's [canvas.zig](../../src/draw/canvas.zig)
 as a module and linked a C++ file. That file held Skia's `SkPMSrcOver_AVX2`, `SkPMSrcOver_SSE2`,
 NEON kernels and scalar `SkPMSrcOver`, cut from the pinned sources by line range. It ran natively
 (x86-64-v3) and as a static aarch64-musl binary under `qemu-aarch64`. The copy-forward probe was a

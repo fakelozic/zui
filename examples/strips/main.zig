@@ -6,7 +6,7 @@
 //!
 //! `strips --scroll 10 360` moves it 10 device pixels for each of 360 pictures, two thirds of them
 //! down and the rest up, says how long each took this program, and stays open. `--flat` does it with one picture.
-//! docs/research-2026-12-31-strips.md has what came of comparing the two.
+//! docs/concepts/strips.md has what came of comparing the two.
 
 const std = @import("std");
 const zui = @import("zui");

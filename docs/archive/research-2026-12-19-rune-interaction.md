@@ -21,7 +21,7 @@ folder change override restoration. A key supplied by the app can survive a rena
 increments of 3/256 px. A single absolute `f32` accumulator stayed at 324,000 px. An `f64`
 accumulator reached 324,003 px. At this magnitude adjacent `f32` values are 1/32 px apart.
 Each increment rounds away before the next arrives. This is a synthetic arithmetic case.
-zui has [input deltas](../src/input/pointer.zig) but has yet to implement the M4 viewport.
+zui has [input deltas](../../src/input/pointer.zig) but has yet to implement the M4 viewport.
 Keep the accumulated position in `f64`, subtract the viewport origin at that precision, then
 convert the small on-screen positions to `f32`.
 
@@ -34,12 +34,12 @@ exercises a changing row alongside stable content. Try the same with Tape's play
 ## Clear a cancelled touch promptly (M6)
 
 Rune [resets press effects when a pan takes over](https://github.com/anomalyco/rune/blob/2fc234b29179c090b566f073af57c3a159b096d2/crates/rune-runtime/src/runtime/input/hover/interaction.rs#L50-L68).
-Today [Ui.take](../src/ui/ui.zig) clears the active press on cancellation and
-[Feel.update](../src/ui/feel.zig) plays the usual release fade.
+Today [Ui.take](../../src/ui/ui.zig) clears the active press on cancellation and
+[Feel.update](../../src/ui/feel.zig) plays the usual release fade.
 
-**Headless probe.** Use the counter view in [the UI tests](../src/ui/tests.zig), default dark
+**Headless probe.** Use the counter view in [the UI tests](../../src/ui/tests.zig), default dark
 theme and motion enabled. Settle, press the centre of Add one, build a frame, advance 32 ms,
-send `pointer_cancel`, then call [Harness.settle](../src/ui/testing.zig) with its 16 ms animation
+send `pointer_cancel`, then call [Harness.settle](../../src/ui/testing.zig) with its 16 ms animation
 steps. The baseline took 11 builds including the first one after cancellation. In a second run,
 immediately setting both the button's press and hover tracks to zero after the event took one
 build. Both runs produced zero activations and matched a full redraw on every frame.
@@ -53,7 +53,7 @@ during a drag with a second finger present.
 
 Rune's [motion audit](https://github.com/anomalyco/rune/blob/2fc234b29179c090b566f073af57c3a159b096d2/scripts/motion-audit/analyze.py#L1-L35)
 checks traces for jumps, delayed responses, work outside the viewport and motion that never
-settles. [zui's replay](../src/ui/replay.zig) already records event targets, frame reasons,
+settles. [zui's replay](../../src/ui/replay.zig) already records event targets, frame reasons,
 watched tracks, deadlines and damage. Start with three scripted expectations.
 
 - A slider follows the pointer on the first build after each move.
@@ -73,7 +73,7 @@ separately when asking whether the app responded to input during the stall.
 ## Reuse a hit within an event (measure first)
 
 Rune [limits hover and press work to relevant nodes](https://github.com/anomalyco/rune/commit/a3ee6e60f9da099e7ece4c3818b48068deb6b7d6).
-In [zui's input path](../src/ui/ui.zig), a left press first updates hover and then performs
+In [zui's input path](../../src/ui/ui.zig), a left press first updates hover and then performs
 another hit test at the same point. A normal release can also search twice. Try passing the
 first result through that event. Benchmark a dense list and a small settings page before adding
 an index. Keep clips, topmost order, disabled controls and capture in the tests. Recompute

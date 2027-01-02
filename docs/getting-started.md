@@ -57,15 +57,14 @@ The image goes to `.zig-cache/73.png` and the trace goes to standard output.
 For a new app, run `zig init` in an empty directory. For an existing app, start in
 the directory containing `build.zig.zon`.
 
-### Pin a commit
-
-Until 0.5.0 is released, an app names the commit it was built with. Put the full
-64-character ID of a [commit on GitHub](https://github.com/fakelozic/zui/commits/main) after the `#`;
-a short one can cause a “ref not found” error.
+### Pin a version
 
 ```sh
-zig fetch --save "git+https://github.com/fakelozic/zui#COMMIT"
+zig fetch --save "git+https://github.com/fakelozic/zui#v0.5.0"
 ```
+
+For something newer than the last release, put the full 64-character ID of a
+[commit on GitHub](https://github.com/fakelozic/zui/commits/main) after the `#` instead; a short one can cause a “ref not found” error.
 
 Zig adds a `.zui` dependency with a URL and package hash to `build.zig.zon`.
 It unpacks dependencies into `zig-pkg/`. Add that directory to `.gitignore` and
@@ -76,7 +75,7 @@ keep the manifest in version control.
 Put the app and zui side by side. Add `.zui = .{ .path = "../zui" },` inside `.dependencies`
 in `build.zig.zon`. If `.zui` already exists, replace that entire entry.
 
-To switch back to a commit, run `zig fetch <url>` to get the package hash, then replace the path
+To switch back to a version, run `zig fetch <url>` to get the package hash, then replace the path
 entry with `.url` and `.hash` fields. Zig 0.17.1 can write the URL into the existing `.path`
 field if you run `zig fetch --save` over it.
 

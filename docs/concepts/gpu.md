@@ -126,7 +126,7 @@ A window that is refused other pictures has none: ask again for fewer or smaller
 
 ## What an app may do
 
-The painter takes each app for hostile. [The audit](../research-2026-12-24-gpu-security.md) has the attacks and the tests.
+The painter takes each app for hostile. [The audit](../archive/research-2026-12-24-gpu-security.md) has the attacks and the tests.
 
 | | At most |
 |---|---|
