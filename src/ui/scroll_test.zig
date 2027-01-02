@@ -488,13 +488,23 @@ test "scroll area: only where it is visible, the topmost one, and not while some
 const Nested = struct {
     page: Scroll = .{},
     list: Scroll = .{},
+    sheet: Scroll = .{},
     off: bool = false,
     gone: bool = false,
+    /// How far down the page itself lies.
+    down: f32 = 0,
+    asks: bool = false,
 
     fn view(ui: *Ui, s: *Nested) void {
         s.page.limit(1000);
         s.list.limit(500);
-        if (!s.gone) ui.scrollArea("page", .{ .w = 300, .h = 300 }, .{ .down = &s.page, .enabled = !s.off });
+        s.sheet.limit(500);
+        defer if (s.asks) {
+            _ = ui.modal("ask", .{});
+            defer ui.end();
+            ui.scrollArea("sheet", .{ .w = 300, .h = 300 }, .{ .down = &s.sheet });
+        };
+        if (!s.gone) ui.scrollArea("page", .{ .y = s.down, .w = 300, .h = 300 }, .{ .down = &s.page, .enabled = !s.off });
         ui.scrollArea("list", .{ .x = 50, .y = 250 - s.page.offset, .w = 200, .h = 1000 }, .{ .down = &s.list });
     }
 
@@ -581,16 +591,14 @@ test "scroll area: clicks of the wheel that follow each other stay with the page
     try s.expect(300, 60);
 }
 
-test "scroll area: a page that is off, gone or left in the middle of a swipe keeps nothing, and a press starts anew" {
+test "scroll area: what ends a movement: the page is off, gone, elsewhere or behind a modal, the pointer leaves, and any press" {
     var h: Harness = undefined;
     var s: Nested = .{};
     try Nested.start(&h, &s);
     defer h.deinit();
-    for ([_]enum { off, gone, left, pressed }{ .off, .gone, .left, .pressed }) |what| {
-        s.page.jump(0);
-        s.list.jump(0);
-        s.off = false;
-        s.gone = false;
+    const Case = enum { off, gone, elsewhere, modal, left, cancelled, pressed, middle, right, near, far };
+    for (std.enums.values(Case)) |what| {
+        s = .{};
         h.ui.refresh();
         try s.step(&h, 1000 * ms);
         _ = h.send(.pointer_leave);
@@ -601,21 +609,83 @@ test "scroll area: a page that is off, gone or left in the middle of a swipe kee
         switch (what) {
             .off => s.off = true,
             .gone => s.gone = true,
-            .left => {
-                _ = h.send(.pointer_leave);
-                h.move(150, 150);
+            .elsewhere => s.down = 200,
+            .modal => s.asks = true,
+            .left => _ = h.send(.pointer_leave),
+            .cancelled => _ = h.send(.pointer_cancel),
+            .pressed, .middle, .right => {
+                const press: root.event.Press = .{ .x = 150, .y = 150, .button = switch (what) {
+                    .pressed => .left,
+                    .middle => .middle,
+                    else => .right,
+                } };
+                _ = h.send(.{ .pointer_press = press });
+                _ = h.send(.{ .pointer_release = press });
             },
-            .pressed => {
-                h.press(150, 150);
-                h.release(150, 150);
-            },
+            .near => h.move(159, 141),
+            .far => h.move(161, 150),
         }
+        if (what == .left or what == .cancelled) h.move(150, 150);
         h.ui.refresh();
         try s.step(&h, 8 * ms);
         h.swipe(10);
         try s.step(&h, 8 * ms);
-        try s.expect(150, 10);
+        errdefer std.debug.print("{t}\n", .{what});
+        try s.expect(if (what == .near) 160 else 150, if (what == .near or what == .modal) 0 else 10);
+        try testing.expectEqual(@as(f32, if (what == .modal) 10 else 0), s.sheet.offset);
     }
+}
+
+test "scroll area: what never says that it ended, a trackpoint, ends with a pause" {
+    var h: Harness = undefined;
+    var s: Nested = .{};
+    try Nested.start(&h, &s);
+    defer h.deinit();
+    for ([_]u64{ 8, 400, 501 }) |wait| {
+        _ = h.send(.{ .scroll = .{ .dy = 75 } });
+        try s.step(&h, wait * ms);
+    }
+    try s.expect(225, 0);
+    _ = h.send(.{ .scroll = .{ .dy = 75 } });
+    try s.step(&h, 8 * ms);
+    try s.expect(225, 75);
+}
+
+test "scroll area: fingers that stop going across still hold what goes down" {
+    var h: Harness = undefined;
+    var s: Nested = .{};
+    try Nested.start(&h, &s);
+    defer h.deinit();
+    _ = h.send(.{ .scroll = .{ .dx = 1, .dy = 150, .fingers = true } });
+    _ = h.send(.{ .scroll = .{ .lifted = .{ true, false } } });
+    try s.step(&h, 600 * ms);
+    h.swipe(10);
+    try s.step(&h, 8 * ms);
+    try s.expect(160, 0);
+}
+
+test "scroll area: another swipe while the page still rolls is for the page, however long it rolls" {
+    var h: Harness = undefined;
+    var s: Nested = .{};
+    try Nested.start(&h, &s);
+    defer h.deinit();
+    h.ui.setMotion(true);
+    for (0..8) |_| {
+        h.swipe(20);
+        try s.step(&h, 8 * ms);
+    }
+    h.lift();
+    for (0..88) |_| try s.step(&h, 8 * ms);
+    try testing.expect(s.page.track.segment == .decay);
+    h.swipe(10);
+    try s.step(&h, 8 * ms);
+    try testing.expectEqual(0, s.list.offset);
+    h.lift();
+    _ = try h.settle(Nested.view, &s);
+    try s.step(&h, 501 * ms);
+    h.swipe(10);
+    try s.step(&h, 8 * ms);
+    try testing.expectEqual(10, s.list.offset);
 }
 
 test "scroll area: both ways at once, each with its own" {

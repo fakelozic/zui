@@ -320,7 +320,8 @@ pub const Ui = struct {
     // ── input ────────────────────────────────────────────────────────────────────────────────
 
     /// Takes one input event that nobody timed: what it starts, starts with the next frame. Returns
-    /// whether it changed anything a frame would show (also kept in `needsFrame`).
+    /// whether it changed anything a frame would show (also kept in `needsFrame`). A pause between two turns of the
+    /// wheel isn't seen without their times: `inputAt` has them.
     pub fn input(ui: *Ui, ev: Event) bool {
         return hands_mod.take(ui, ev, null);
     }
