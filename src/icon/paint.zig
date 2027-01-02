@@ -9,6 +9,7 @@
 
 const std = @import("std");
 const draw = @import("draw");
+const blur = @import("blur.zig");
 const shape = @import("shape.zig");
 const svg = @import("svg.zig");
 const fit = @import("fit.zig");
@@ -1082,9 +1083,9 @@ const Painter = struct {
                     };
                     const sx = @max(v[0], 0) * narrow(@sqrt(m.a * m.a + m.b * m.b));
                     const sy = @max(v[1], 0) * narrow(@sqrt(m.c * m.c + m.d * m.d));
-                    const line = try a.alloc(Px, @max(w, h));
-                    if (sx > 0) for (0..h) |y| blur(out, y * w, 1, w, sx, line);
-                    if (sy > 0) for (0..w) |x| blur(out, x, w, h, sy, line);
+                    const kept = try a.alloc(blur.Four, 2 * @max(w, h));
+                    if (sx > 0) blur.lines(out, w, 1, h, w, sx, kept);
+                    if (sy > 0) blur.lines(out, h, w, w, 1, sy, kept);
                     if (!plain) for (out) |*o| {
                         o.* = curve(o.*, encoded);
                     };
@@ -1242,49 +1243,6 @@ const Mode = enum {
     }
 };
 
-/// Makes one line of `px` soft: `n` pixels, `step` apart, from `from` on. Three means, one after the other, are as good as the real
-/// curve, and as quick however soft it gets.
-fn blur(px: []Px, from: usize, step: usize, n: u32, sigma: f32, line: []Px) void {
-    if (sigma < 2) {
-        // The real curve, for what is so small that the steps of the means would show.
-        var k: [8]f32 = undefined;
-        const r: usize = @min(@as(usize, @trunc(@ceil(3 * sigma))), k.len - 1);
-        var sum: f32 = 0;
-        for (k[0 .. r + 1], 0..) |*v, i| {
-            const x = @as(f32, @floatFromInt(i)) / sigma;
-            v.* = @exp(-x * x / 2);
-            sum += if (i == 0) v.* else 2 * v.*;
-        }
-        for (line[0..n], 0..) |*o, i| {
-            var v = pick(px, from, step, n, i) * @as(Px, @splat(k[0] / sum));
-            for (1..r + 1) |j| v += (pick(px, from, step, n, @as(i64, @intCast(i)) - @as(i64, @intCast(j))) + pick(px, from, step, n, i + j)) * @as(Px, @splat(k[j] / sum));
-            o.* = v;
-        }
-        for (line[0..n], 0..) |v, i| px[from + i * step] = v;
-        return;
-    }
-    const d: i64 = @trunc(@floor(@min(sigma, 4096) * 3 * @sqrt(2 * std.math.pi) / 4 + 0.5));
-    // For an even width two lean to one side and the third is one wider, as SVG says.
-    const spans: [3][2]i64 = if (@mod(d, 2) == 1) .{ .{ @divFloor(d, 2), @divFloor(d, 2) }, .{ @divFloor(d, 2), @divFloor(d, 2) }, .{ @divFloor(d, 2), @divFloor(d, 2) } } else .{ .{ @divFloor(d, 2), @divFloor(d, 2) - 1 }, .{ @divFloor(d, 2) - 1, @divFloor(d, 2) }, .{ @divFloor(d, 2), @divFloor(d, 2) } };
-    for (spans) |s| {
-        const k: Px = @splat(1 / @as(f32, @floatFromInt(s[0] + s[1] + 1)));
-        var sum: Px = @splat(0);
-        var i: i64 = -s[0];
-        while (i < @min(s[1], n)) : (i += 1) sum += pick(px, from, step, n, i);
-        for (line[0..n], 0..) |*o, c| {
-            const x: i64 = @intCast(c);
-            sum += pick(px, from, step, n, x + s[1]);
-            o.* = @max(sum * k, @as(Px, @splat(0)));
-            sum -= pick(px, from, step, n, x - s[0]);
-        }
-        for (line[0..n], 0..) |v, c| px[from + c * step] = v;
-    }
-}
-
-fn pick(px: []const Px, from: usize, step: usize, n: u32, i: anytype) Px {
-    return if (i >= 0 and i < n) px[from + @as(usize, @intCast(i)) * step] else @splat(0);
-}
-
 /// From the unit square to `b`. Null when it has no width or no height.
 fn boxMatrix(b: Box) ?Matrix {
     if (!(b.x1 > b.x0 and b.y1 > b.y0)) return null;
@@ -1441,24 +1399,6 @@ test "a shadow: soft, moved, and under the thing" {
     const b = p[16 * 14 + 8] >> 24;
     try testing.expect(a > 190 and b < a and b > 20);
     try testing.expect(p[16 * 2 + 8] >> 24 < 5);
-}
-
-test "blur keeps what there is, however wide" {
-    for ([_]f32{ 0.8, 1.7, 2, 3, 7.3 }) |sigma| {
-        var px: [200]Px = @splat(@splat(0));
-        px[100] = @splat(1);
-        var line: [200]Px = undefined;
-        blur(&px, 0, 1, 200, sigma, &line);
-        var sum: f32 = 0;
-        var wide: f32 = 0;
-        for (px, 0..) |v, i| {
-            const x = @as(f32, @floatFromInt(i)) - 100;
-            sum += v[3];
-            wide += v[3] * x * x;
-        }
-        try testing.expectApproxEqAbs(1, sum, 0.001);
-        try testing.expectApproxEqAbs(sigma, @sqrt(wide), 0.12 * sigma + 0.05);
-    }
 }
 
 test "an edge between two pixels is moved to one, unless it must not be" {

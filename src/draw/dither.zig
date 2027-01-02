@@ -21,6 +21,7 @@ const std = @import("std");
 const canvas_mod = @import("canvas.zig");
 const color_mod = @import("color.zig");
 const geom = @import("geom.zig");
+const soft = @import("soft.zig");
 
 const Canvas = canvas_mod.Canvas;
 const Color = color_mod.Color;
@@ -314,40 +315,21 @@ pub fn blurAlpha(src: []const u32, w: usize, h: usize, sigma: f32, out: []u8, sc
     std.debug.assert(src.len >= n and out.len >= n and scratch.len >= n);
     for (src[0..n], out[0..n]) |p, *o| o.* = @truncate(p >> 24);
     if (!(sigma > 0) or n == 0) return;
-    const box: Box = .of(sigma);
+    const box: soft.Box = .of(sigma);
     for (0..3) |_| {
         boxPass(out[0..n], scratch[0..n], w, h, box, true);
         boxPass(scratch[0..n], out[0..n], w, h, box, false);
     }
 }
 
-/// One of the three boxes that together blur like a Gaussian: the pixels up to `radius` away count
-/// whole and the one past them, on each side, for `part` of a pixel, so its width follows sigma
-/// without steps (Gwosdek, Grewenig, Bruhn and Weickert: "Theoretical Foundations of Gaussian
-/// Convolution by Extended Box Filtering", 2011).
-const Box = struct {
-    radius: usize,
-    part: f32,
-
-    fn of(sigma: f32) Box {
-        // Past this nothing is left to see of any mask, and the sums below stay exact.
-        const s: f64 = @min(sigma, 1 << 14);
-        const v = s * s / 3;
-        const r = @floor((@sqrt(12 * v + 1) - 1) / 2);
-        // The box's variance, (r (r + 1) (2 r + 1) / 3 + 2 part (r + 1)²) / (2 r + 1 + 2 part), is v.
-        const part = (2 * r + 1) * (3 * v - r * (r + 1)) / (6 * ((r + 1) * (r + 1) - v));
-        return .{ .radius = @trunc(r), .part = @floatCast(std.math.clamp(part, 0, 1)) };
-    }
-};
-
 /// One blur of `box` along rows (`across`) or columns, `from` into `to`. A running sum, so each
 /// pixel costs the same whatever the radius.
-fn boxPass(from: []const u8, to: []u8, w: usize, h: usize, box: Box, across: bool) void {
+fn boxPass(from: []const u8, to: []u8, w: usize, h: usize, box: soft.Box, across: bool) void {
     const len = if (across) w else h;
     const lines = if (across) h else w;
     const step: usize = if (across) 1 else w;
     const radius = box.radius;
-    const each = 1 / (@as(f32, @floatFromInt(2 * radius + 1)) + 2 * box.part);
+    const each = box.each();
     const ends = each * box.part;
     for (0..lines) |line| {
         const base = if (across) line * w else line;

@@ -46,6 +46,8 @@ pub const golden = @import("golden.zig");
 pub const corner = @import("corner.zig");
 /// Ordered-dither light: a press's burst, a glow round a label, a clearing wipe.
 pub const dither = @import("dither.zig");
+/// How wide the means of a blur are.
+pub const soft = @import("soft.zig");
 /// Pictures made smaller or bigger, sharply, and kept at that size.
 pub const resize = @import("resize.zig");
 /// Big pictures drawn small, made once.
