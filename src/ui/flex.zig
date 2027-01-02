@@ -23,46 +23,29 @@ const types = @import("types.zig");
 const id_mod = @import("id.zig");
 const feel_mod = @import("feel.zig");
 const button_mod = @import("button.zig");
+const rich_mod = @import("rich.zig");
 
 /// Draw-list keys of a flexible box's clip are its place key mixed with this.
 const clip_domain: u64 = 0x636c_6970_0000_0001;
 
 /// The same for the lines between a box's children, mixed with the key of the child after it.
 const line_domain: u64 = 0x6c69_6e65_0000_0001;
-/// The maximum number of lines a paragraph can display.
-pub const max_lines = 256;
-
-/// A part of `Region.bytes`.
+/// A part of one of the region's lists, most often of `Region.bytes`.
 pub const Span = struct {
     start: u32 = 0,
     len: u32 = 0,
 };
 
-/// One wrapped line of a paragraph: its bytes and how wide they measured.
+/// One wrapped line of a text: its bytes, counted from where the text starts, and how wide they measured.
 pub const Line = struct {
     bytes: Span,
     width: f32,
-    /// The text it is of runs from the right: then it starts at its box's right edge.
+    /// How high it is, and how far below its top its baseline lies.
+    high: f32,
+    ascent: f32,
+    /// The text it is of runs from the right: then it starts at the right.
     rtl: bool,
 };
-
-/// Whether `line`, a part of `words`, is of a text that runs from the right: as the first letter of its explicit line
-/// does, so that all its wrapped lines do the same.
-pub fn runsLeft(words: []const u8, line: []const u8) bool {
-    if (!text.bidi.any(words)) return false;
-    const at = line.ptr - words.ptr;
-    const start = if (std.mem.findScalarLast(u8, words[0..at], '\n')) |n| n + 1 else 0;
-    const end = std.mem.findScalarPos(u8, words, at, '\n') orelse words.len;
-    return text.direction(words[start..end]) == .rtl;
-}
-
-/// Adds a wrapped line to the draw list, `width` wide, in a box at `rect` and with its top at `top`.
-pub fn addLine(ui: *Ui, style: text.Style, rect: draw.Rect, top: f32, color: draw.Color, words: []const u8, width: f32, rtl: bool) void {
-    var as = style;
-    as.direction = if (rtl) .rtl else .ltr;
-    const x = if (rtl) rect.x + @max(rect.w - width, 0) else rect.x;
-    _ = text.render.addMeasured(&ui.list, ui.fonts, as, x, top, color, words, width, Region.most(width, rect.w)) catch ui.fail(error.OutOfMemory);
-}
 
 /// What a button keeps until its region is placed. `paint` is the button's own (button.zig).
 pub const Button = struct {
@@ -185,8 +168,8 @@ pub const Item = struct {
         box: struct { clip: bool, lines: bool = false, surface: ?types.Surface = null, opacity: f32 = 1 },
         /// One line of text (a label or heading), cut with "…" if its box is narrower.
         line: struct { style: text.Style, color: draw.Color, bytes: Span, width: f32 },
-        /// Text wrapped at its box's width: `lines` is a part of `Region.lines` once solved.
-        paragraph: struct { style: text.Style, color: draw.Color, bytes: Span, lines: Span = .{} },
+        /// Text wrapped at its box's width.
+        paragraph: rich_mod.Text,
         button: Button,
         toggle: Toggle,
         segmented: Segmented,
@@ -205,12 +188,16 @@ pub const Region = struct {
     items: std.ArrayList(Item) = .empty,
     /// Text the items show, copied in as they were made.
     bytes: std.ArrayList(u8) = .empty,
-    /// Every paragraph's wrapped lines.
+    /// Every text's wrapped lines, and which of its bytes look how: `runs` and `looks` have as many.
     lines: std.ArrayList(Line) = .empty,
+    runs: std.ArrayList(text.runs.Run) = .empty,
+    looks: std.ArrayList(rich_mod.Look) = .empty,
+    /// Every text's links.
+    links: std.ArrayList(rich_mod.Link) = .empty,
     /// Every segmented control's choices.
     segments: std.ArrayList(Segment) = .empty,
     /// Scratch for `text.wrap`.
-    wrapped: [max_lines][]const u8 = undefined,
+    wrapped: [rich_mod.max_lines][]const u8 = undefined,
     /// A region is open: boxes and leaves go into it.
     recording: bool = false,
     /// Its items are being painted: no other region can start until they are.
@@ -228,6 +215,9 @@ pub const Region = struct {
         r.items.deinit(gpa);
         r.bytes.deinit(gpa);
         r.lines.deinit(gpa);
+        r.runs.deinit(gpa);
+        r.looks.deinit(gpa);
+        r.links.deinit(gpa);
         r.segments.deinit(gpa);
         r.* = undefined;
     }
@@ -238,6 +228,9 @@ pub const Region = struct {
         r.items.clearRetainingCapacity();
         r.bytes.clearRetainingCapacity();
         r.lines.clearRetainingCapacity();
+        r.runs.clearRetainingCapacity();
+        r.looks.clearRetainingCapacity();
+        r.links.clearRetainingCapacity();
         r.segments.clearRetainingCapacity();
         r.recording = false;
         r.painting = false;
@@ -305,22 +298,8 @@ pub const Region = struct {
         for (r.items.items, 0..) |*item, iu| switch (item.what) {
             .paragraph => |*p| {
                 const i: u32 = @intCast(iu);
-                const words = r.bytesOf(p.bytes);
-                const n = wrapParagraph(fonts, p.style, words, r.solver.innerWidth(i) + slack, &r.wrapped);
-                const first = r.lines.items.len;
-                try r.lines.ensureUnusedCapacity(gpa, n);
-                for (r.wrapped[0..n]) |line| {
-                    const at: u32 = @intCast(line.ptr - words.ptr);
-                    r.lines.appendAssumeCapacity(.{
-                        .bytes = .{ .start = p.bytes.start + at, .len = @intCast(line.len) },
-                        .width = text.measure(fonts, p.style, line),
-                        .rtl = runsLeft(words, line),
-                    });
-                }
-                p.lines = .{ .start = @intCast(first), .len = @intCast(n) };
-                const face = fonts.get(p.style.face);
-                const lines: f32 = @floatFromInt(@max(n, 1));
-                try r.solver.measured(i, lines * face.lineHeight(p.style.size), face.ascent(p.style.size));
+                const high = try rich_mod.solve(r, gpa, fonts, p, r.solver.innerWidth(i) + slack);
+                try r.solver.measured(i, high[0], high[1]);
             },
             else => {},
         };
@@ -336,40 +315,6 @@ pub fn record(ui: *Ui, node: layout.Node, what: @FieldType(Item, "what")) void {
     ui.stack[d - 1].count += 1;
     ui.region.leaf(ui.gpa, node, .{ .key = key, .what = what });
     if (ui.region.broken) ui.fail(error.OutOfMemory);
-}
-
-/// Wrap each explicit line independently. Even an empty line takes one line height.
-/// Every slice, including an empty one, must point into the recorded paragraph.
-pub fn wrapParagraph(fonts: *const text.Fonts, style: text.Style, words: []const u8, width: f32, lines: [][]const u8) usize {
-    var n: usize = 0;
-    var it = std.mem.splitScalar(u8, words, '\n');
-    while (it.next()) |raw| {
-        if (n == lines.len) break;
-        const line = std.mem.trimEnd(u8, raw, "\r");
-        const count = text.wrap(fonts, style, line, width, lines[n..]);
-        if (count == 0) lines[n] = line[0..0];
-        n += @max(count, 1);
-    }
-    return n;
-}
-
-/// Preferred width of the longest explicit line and the widest unbroken word.
-pub fn extent(fonts: *const text.Fonts, style: text.Style, words: []const u8) [2]f32 {
-    var widest: f32 = 0;
-    var full: f32 = 0;
-    var it = std.mem.splitScalar(u8, words, '\n');
-    while (it.next()) |raw| {
-        const line = std.mem.trimEnd(u8, raw, "\r");
-        const width = text.measure(fonts, style, line);
-        full = @max(full, width);
-        if (std.mem.findScalar(u8, line, ' ') == null) {
-            widest = @max(widest, width);
-        } else {
-            var tokens = std.mem.tokenizeScalar(u8, line, ' ');
-            while (tokens.next()) |word| widest = @max(widest, text.measure(fonts, style, word));
-        }
-    }
-    return .{ full, @min(widest, full) };
 }
 
 /// A box as the solver takes it.
@@ -507,14 +452,7 @@ fn paintRegion(ui: *Ui, dx: f32, dy: f32) void {
                 _ = text.render.addMeasured(&ui.list, ui.fonts, ln.style, rect.x, rect.y, ln.color, r.bytesOf(ln.bytes), ln.width, Region.most(ln.width, rect.w)) catch
                     ui.fail(error.OutOfMemory);
             },
-            .paragraph => |p| {
-                ui.list.element(item.key) catch ui.fail(error.OutOfMemory);
-                const lh = ui.fonts.get(p.style.face).lineHeight(p.style.size);
-                for (r.lines.items[p.lines.start..][0..p.lines.len], 0..) |ln, k| {
-                    const top = rect.y + @as(f32, @floatFromInt(k)) * lh;
-                    addLine(ui, p.style, rect, top, p.color, r.bytesOf(ln.bytes), ln.width, ln.rtl);
-                }
-            },
+            .paragraph => |*p| rich_mod.paint(ui, rect, item.key, p),
             .button => |*bt| bt.paint(ui, rect, bt),
             .toggle => |*tg| tg.paint(ui, rect, tg),
             .segmented => |*sg| sg.paint(ui, rect, sg),

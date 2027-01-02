@@ -88,6 +88,8 @@ pub const Role = enum {
     progress,
     /// Something that has the arrow keys, Enter and Space while the keyboard is on it, and isn't typed into (`Ui.keyArea`).
     keys,
+    /// A link in a text (`Ui.richText`), found by its words.
+    link,
 };
 
 /// How a `Ui` starts.

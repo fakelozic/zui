@@ -27,6 +27,7 @@ pub const Hit = struct {
     tab_stop: bool = true,
     drags: bool = false,
     at_press: bool = false,
+    of: ?Id = null,
     value: f32 = 0,
     fraction: f32 = 0,
 };
@@ -62,6 +63,8 @@ pub const WidgetState = struct {
     drags: bool = false,
     /// A button that does what it does when pressed, not when let go (`button.Options.at_press`). Set each build.
     at_press: bool = false,
+    /// One more place of this widget, which has more than one: the pointer on it is on that. Set each build.
+    of: ?Id = null,
     /// A slider's value, and where its thumb is, 0 to 1. Set each build.
     value: f32 = 0,
     fraction: f32 = 0,
@@ -197,6 +200,7 @@ pub fn claim(ui: *Ui, id: Id, role: Role, visible_label: []const u8) ?*WidgetSta
     st.tab_stop = true;
     st.drags = false;
     st.at_press = false;
+    st.of = null;
     st.clip = everywhere;
     st.role = role;
     st.label_hash = std.hash.Wyhash.hash(0, visible_label);
@@ -219,7 +223,7 @@ pub fn drawn(ui: *Ui, st: *const WidgetState) void {
 /// Whether widgets of `role` have a hover and press that fade.
 pub fn feels(role: Role) bool {
     return switch (role) {
-        .button, .toggle, .segment, .dropdown => true,
+        .button, .toggle, .segment, .dropdown, .link => true,
         // A slider stays lit off its rail while it is held: it sees to that itself.
         .handle, .text, .segmented, .slider, .scroll, .menu_area, .item, .progress, .keys => false,
     };

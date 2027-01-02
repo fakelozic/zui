@@ -489,7 +489,7 @@ pub fn Runner(comptime State: type) type {
             const ready = s.configured and size[0] > 0 and size[1] > 0 and !hidden and !s.waiting();
             if (ready and (fresh or r.ui.needsFrameAt(now))) try r.build(size, scale, now);
             if (r.closing) return loop.stop();
-            const pointer: input.Shape = if (r.edge != 0) input.Shape.forEdge(r.edge) orelse .default else if (r.clipboard != null and r.ui.overText()) .text else .default;
+            const pointer: input.Shape = if (r.edge != 0) input.Shape.forEdge(r.edge) orelse .default else if (r.ui.overLink()) .pointer else if (r.clipboard != null and r.ui.overText()) .text else .default;
             if (pointer != r.pointer) {
                 r.pointer = pointer;
                 _ = try r.seat.setCursor(pointer);

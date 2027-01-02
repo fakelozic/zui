@@ -76,6 +76,7 @@ Inside a region:
 | `label`, `heading` | one line | its text | "…" (the rest is cut with an ellipsis) |
 | `button` | a button | its label plus padding, at least 64 | its label plus padding |
 | `paragraph(fmt, args)` | wrapped text | `.grow` | its widest word |
+| `richText(pieces, options)` | wrapped text in [several looks](text.md#several-looks-and-links), with links | `.grow` | its widest word |
 | `custom(leaf, ctx, paint)` | anything the app draws | `leaf.w` | `leaf.natural`, or `leaf.w.min` |
 | `scope(key)` | ids only: no box | | |
 
@@ -190,9 +191,9 @@ Steady frames allocate nothing in either layout. The region keeps its storage be
 ## Limits
 
 - One region at a time; a region can't start inside `custom`'s `paint`.
-- `paragraph` wraps at spaces and preserves explicit line breaks (LF or CRLF), including
-  empty lines. It displays up to 4096 bytes and 256 lines, left to right. An overlong word
-  in an immediate paragraph breaks at a grapheme boundary. In a flexible region the
+- `paragraph` and `richText` wrap at spaces and preserve explicit line breaks (LF or CRLF), including
+  empty lines. They display up to 4096 bytes and 256 lines. An overlong word
+  in an immediate one breaks at a grapheme boundary. In a flexible region the
   widest word sets the minimum width.
 - Inside a region, `available()` is the region's width: an upper bound, not the box's.
 - A widget takes no size of its own yet: a button is its label's width, a label its text's.

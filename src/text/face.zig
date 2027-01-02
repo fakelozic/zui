@@ -113,6 +113,12 @@ pub const Face = struct {
         return (f.font.ascender - f.font.descender) * f.perUnit(size);
     }
 
+    /// The line under words at `size`, in logical pixels: how far its top is below the baseline, and how thick it is.
+    pub fn underline(f: *const Face, size: f32) Font.Underline {
+        const line = f.font.underline();
+        return .{ .down = line.down * f.perUnit(size), .thick = line.thick * f.perUnit(size) };
+    }
+
     /// From the top of the line box to the baseline at `size`.
     pub fn ascent(f: *const Face, size: f32) f32 {
         return f.font.ascender * f.perUnit(size);

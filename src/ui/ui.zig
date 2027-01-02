@@ -78,6 +78,7 @@ const frame_mod = @import("frame.zig");
 const flow_mod = @import("flow.zig");
 const image_mod = @import("image.zig");
 const words_mod = @import("words.zig");
+const rich_mod = @import("rich.zig");
 const query_mod = @import("query.zig");
 const slider_model = @import("slider_model.zig");
 
@@ -382,6 +383,12 @@ pub const Ui = struct {
         return h.role == .text and h.enabled;
     }
 
+    /// Whether the pointer is over a link (`richText`), or holds one: it looks like a hand there.
+    pub fn overLink(ui: *const Ui) bool {
+        const h = state_mod.shown(ui, ui.active orelse ui.hot orelse return false) orelse return false;
+        return h.role == .link and h.enabled;
+    }
+
     /// Lets go of `id`, a slider or something typed into: what waits for it goes.
     pub fn letGo(ui: *Ui, id: Id) void {
         hands_mod.letGo(ui, id);
@@ -684,17 +691,33 @@ pub const Ui = struct {
     /// region it grows to take the width its neighbours leave (never narrower than its widest
     /// word) and is wrapped once, at that width. Elsewhere it wraps at `available`.
     pub fn paragraph(ui: *Ui, comptime fmt: []const u8, args: anytype) void {
-        words_mod.wrapped(ui, .{ .face = ui.faces.body, .size = ui.theme.body.size }, ui.theme.text, fmt, args);
+        rich_mod.plain(ui, .{ .face = ui.faces.body, .size = ui.theme.body.size }, ui.theme.text, fmt, args);
     }
 
     /// Like `paragraph`, in the theme's smaller and quieter letters: what explains something, and needn't be read.
     pub fn note(ui: *Ui, comptime fmt: []const u8, args: anytype) void {
-        words_mod.wrapped(ui, .{ .face = ui.faces.note, .size = ui.theme.note.size }, ui.theme.dim, fmt, args);
+        rich_mod.plain(ui, .{ .face = ui.faces.note, .size = ui.theme.note.size }, ui.theme.dim, fmt, args);
     }
 
     /// Like `paragraph`, in a style and colour of your own: a title that may need two lines. `line` is the one that is cut instead.
     pub fn lines(ui: *Ui, style: theme_mod.TextStyle, face: text.FaceId, color: draw.Color, words: []const u8) void {
-        words_mod.wrapped(ui, .{ .face = face, .size = style.size }, color, "{s}", .{words});
+        rich_mod.plain(ui, .{ .face = face, .size = style.size }, color, "{s}", .{words});
+    }
+
+    /// Wrapped text in several looks: a bold word, one in a colour, a link in the middle of a sentence. All of it breaks into lines as
+    /// one text, which lie at the start, in the middle or at the end (`RichText.align`). Gives the number of the link
+    /// that was used (`TextPiece.link`), once. Else it is like `paragraph`: as many bytes and lines, and it grows in a flexible
+    /// region.
+    ///
+    /// ```zig
+    /// if (ui.richText(&.{
+    ///     .{ .words = "Nothing here yet. " },
+    ///     .{ .words = "Add a folder", .link = 1 },
+    ///     .{ .words = " to begin." },
+    /// }, .{ .@"align" = .center }) != null) s.adding = true;
+    /// ```
+    pub fn richText(ui: *Ui, pieces: []const rich_mod.Piece, options: rich_mod.Options) ?u32 {
+        return rich_mod.richText(ui, pieces, options);
     }
 
     /// Whether the next child goes into a flexible region (`flex`): it gets its place when the

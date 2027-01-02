@@ -236,6 +236,56 @@ pub fn fit(fonts: *const Fonts, style: Style, words: []const u8, max: f32) Fit {
 /// the whole rest for every line and every candidate line from its start: quadratic, 534 ms for
 /// 10,000 characters (zui review 2026-12-09). The lines are the same.
 pub fn wrap(fonts: *const Fonts, style: Style, words: []const u8, max: f32, lines: [][]const u8) usize {
+    return wrapFrom(Plain{ .fonts = fonts, .style = style }, words, max, lines);
+}
+
+/// A text in one style, for `wrapFrom`.
+pub const Plain = struct {
+    fonts: *const Fonts,
+    style: Style,
+
+    fn walk(s: Plain, part: []const u8) Pen {
+        return .init(s.fonts, s.style, part);
+    }
+
+    fn width(s: Plain, part: []const u8) f32 {
+        return measure(s.fonts, s.style, part);
+    }
+
+    /// What the answer about `rest` is remembered under, or null: the end of its first line, or its widest word.
+    pub fn key(s: Plain, kind: memo.Kind, rest: []const u8, most: f32) ?u64 {
+        const serial = s.fonts.get(s.style.face).serial;
+        // All of the rest goes into the key, for each line: in a long text that would cost more than finding the line.
+        if (serial == 0 or rest.len > 512) return null;
+        return memo.wordsKey(serial, s.style.size, s.style.spacing, s.style.tabular, kind, most, rest);
+    }
+};
+
+/// How wide the widest word of `words` is, where only a space parts words: in less room `wrap` has to break inside one.
+pub fn widestWord(fonts: *const Fonts, style: Style, words: []const u8) f32 {
+    return widestWordFrom(Plain{ .fonts = fonts, .style = style }, words);
+}
+
+/// `widestWord` for a text from `source`, as in `wrapFrom`.
+pub fn widestWordFrom(source: anytype, words: []const u8) f32 {
+    const key = source.key(.word, words, 0);
+    if (key) |k| if (memo.words(k)) |known| return @bitCast(known);
+    var widest: f32 = 0;
+    var own = true;
+    var each = std.mem.tokenizeScalar(u8, words, ' ');
+    while (each.next()) |word| {
+        var pen = source.walk(word);
+        while (pen.move()) |_| {}
+        widest = @max(widest, pen.x);
+        own = own and pen.own;
+    }
+    if (key) |k| if (own) memo.putWords(k, @bitCast(widest));
+    return widest;
+}
+
+/// `wrap` for a text from `source`, which is `Plain` or `runs.Mixed`: it has `walk`, which goes through the letters of a part
+/// of the text as a `Pen` does, `width` of a part, and `key` to remember a line by.
+pub fn wrapFrom(source: anytype, words: []const u8, max: f32, lines: [][]const u8) usize {
     // `> max` alone let a NaN fit everything (zui review 2026-12-09).
     const most = if (std.math.isNan(max)) 0 else max;
     var rest = trimEnd(trimStart(words));
@@ -252,7 +302,7 @@ pub fn wrap(fonts: *const Fonts, style: Style, words: []const u8, max: f32, line
             n += 1;
             break;
         }
-        const end = lineEnd(fonts, style, rest, most, &grows) orelse {
+        const end = lineEnd(source, rest, most, &grows) orelse {
             lines[n] = rest;
             n += 1;
             break;
@@ -265,21 +315,18 @@ pub fn wrap(fonts: *const Fonts, style: Style, words: []const u8, max: f32, line
 }
 
 /// Where the first line of `rest` ends, before the blanks there; null when all of it fits. `grows` is `neverShrinks` once it was asked.
-fn lineEnd(fonts: *const Fonts, style: Style, rest: []const u8, most: f32, grows: *?bool) ?usize {
-    const serial = fonts.get(style.face).serial;
-    // All of the rest goes into the key, for each line: in a long text that would cost more than finding the line.
-    if (serial == 0 or rest.len > 512) return findLineEnd(fonts, style, rest, most, grows).end;
+fn lineEnd(source: anytype, rest: []const u8, most: f32, grows: *?bool) ?usize {
+    const key = source.key(.line, rest, most) orelse return findLineEnd(source, rest, most, grows).end;
     const fits_all = std.math.maxInt(u32);
-    const key = memo.wordsKey(serial, style.size, style.spacing, style.tabular, .line, most, rest);
     if (memo.words(key)) |known| return if (known == fits_all) null else known;
-    const found = findLineEnd(fonts, style, rest, most, grows);
+    const found = findLineEnd(source, rest, most, grows);
     if (found.own) memo.putWords(key, if (found.end) |end| @intCast(end) else fits_all);
     return found.end;
 }
 
 /// `lineEnd` by going through the letters, and whether they are all the face's own (`Pen.own`).
-fn findLineEnd(fonts: *const Fonts, style: Style, rest: []const u8, most: f32, grows: *?bool) struct { end: ?usize, own: bool } {
-    var pen: Pen = .init(fonts, style, rest);
+fn findLineEnd(source: anytype, rest: []const u8, most: f32, grows: *?bool) struct { end: ?usize, own: bool } {
+    var pen = source.walk(rest);
     // The last word break that fits, and the last cluster end before the first that doesn't.
     var end: usize = 0;
     var cut: usize = 0;
@@ -292,7 +339,7 @@ fn findLineEnd(fonts: *const Fonts, style: Style, rest: []const u8, most: f32, g
         const at = placed.char.end;
         const over = pen.x > most;
         if (over) {
-            if (grows.* == null) grows.* = neverShrinks(fonts, style, rest);
+            if (grows.* == null) grows.* = neverShrinks(source, rest);
             // Nothing from here on fits: no need to look for the end of the word.
             if (grows.*.?) {
                 whole = false;
@@ -321,7 +368,7 @@ fn findLineEnd(fonts: *const Fonts, style: Style, rest: []const u8, most: f32, g
     if (end == 0) {
         end = if (cut > 0) cut else chars_mod.clusterEnd(rest, 0);
         // See `fit`.
-        if (pen.word_end != 0) while (measure(fonts, style, rest[0..end]) > most) {
+        if (pen.word_end != 0) while (source.width(rest[0..end]) > most) {
             const before = clusterBefore(rest, end);
             if (before == 0) break;
             end = before;
@@ -347,7 +394,7 @@ pub const Breaks = struct {
         if (b.done) return null;
         const start = b.at;
         const rest = b.words[start..];
-        const end = lineEnd(b.fonts, b.style, rest, if (std.math.isNan(b.most)) 0 else b.most, &b.grows) orelse rest.len;
+        const end = lineEnd(Plain{ .fonts = b.fonts, .style = b.style }, rest, if (std.math.isNan(b.most)) 0 else b.most, &b.grows) orelse rest.len;
         b.at = b.words.len - trimStart(rest[end..]).len;
         b.done = b.at == b.words.len;
         return .{ start, b.at };
@@ -375,8 +422,8 @@ noinline fn breaksAt(words: []const u8, start: usize, at: usize) bool {
 ///   for 10,000 characters (2026-12-13).
 /// - Kerning that pulls left must be outweighed by the advance after it, by more than the two
 ///   roundings can lose.
-fn neverShrinks(fonts: *const Fonts, style: Style, words: []const u8) bool {
-    var pen: Pen = .init(fonts, style, words);
+fn neverShrinks(source: anytype, words: []const u8) bool {
+    var pen = source.walk(words);
     // The least a kerned-left glyph moves the pen by in all.
     var least = std.math.inf(f64);
     // At least as far from the start as any pen over any part of `words` gets.
@@ -431,6 +478,18 @@ test "tabular digits make every number the same width" {
     try testing.expect(measure(&f, .{ .size = 16 }, "11:11") < measure(&f, .{ .size = 16 }, "00:00"));
 }
 
+test "the widest word is the widest of them measured alone, asked once or twice" {
+    const fonts = try fontsWith(&.{});
+    for ([_][]const u8{ "", " ", "one", "AV To wide  W ", "a much longer text with some words in it", "日本 and more", "\xff two" }) |words| {
+        var widest: f32 = 0;
+        var each = std.mem.tokenizeScalar(u8, words, ' ');
+        while (each.next()) |word| widest = @max(widest, measure(&fonts, .{}, word));
+        for (0..2) |_| try testing.expectEqual(widest, widestWord(&fonts, .{}, words));
+        // The same words in another size aren't these.
+        try testing.expectEqual(widest == 0, widest == widestWord(&fonts, .{ .size = 31 }, words));
+    }
+}
+
 test "a remembered width is of these words in this style, and no other" {
     const fonts = try testFonts();
     // More texts than are remembered, each asked for twice, and in between the same words in every style that differs in one thing.
@@ -447,8 +506,8 @@ test "a remembered width is of these words in this style, and no other" {
             try testing.expectEqual(n, wrap(&fonts, style, words, pen.x * 0.6, &again));
             for (some[0..n], again[0..n]) |a, b| try testing.expectEqualStrings(a, b);
             var grows: ?bool = null;
-            try testing.expectEqual(findLineEnd(&fonts, style, words, pen.x * 0.6, &grows).end, lineEnd(&fonts, style, words, pen.x * 0.6, &grows));
-            try testing.expectEqual(null, lineEnd(&fonts, style, words, pen.x, &grows));
+            try testing.expectEqual(findLineEnd(Plain{ .fonts = &fonts, .style = style }, words, pen.x * 0.6, &grows).end, lineEnd(Plain{ .fonts = &fonts, .style = style }, words, pen.x * 0.6, &grows));
+            try testing.expectEqual(null, lineEnd(Plain{ .fonts = &fonts, .style = style }, words, pen.x, &grows));
         }
     };
 }
@@ -635,7 +694,7 @@ test "the one-pass wrap breaks every text exactly as the quadratic one did" {
             .spacing = if (r.uintLessThan(u8, 8) == 0) -8 * r.float(f32) else r.float(f32) * 2 - 0.3,
             .tabular = r.boolean(),
         };
-        if (!neverShrinks(&f, style, std.mem.trim(u8, text, " "))) shrinking += 1;
+        if (!neverShrinks(Plain{ .fonts = &f, .style = style }, std.mem.trim(u8, text, " "))) shrinking += 1;
         const max = switch (r.uintLessThan(u8, 6)) {
             0 => 0,
             1 => -5,
@@ -717,30 +776,30 @@ test "what counts as never shrinking: the steps themselves, not how far the pen 
     const tighter: u16 = @trunc(-kern_av);
 
     for ([_][]const u8{ "AVAV", "a\u{301}b", "x\u{301}y", "\u{200b}", "a\u{fe0f}", "", "\u{430}\u{301}" }) |words|
-        try testing.expect(neverShrinks(&plain, .{}, words));
+        try testing.expect(neverShrinks(Plain{ .fonts = &plain, .style = .{} }, words));
     // Spacing that outweighs a letter, or that a mark with no width has nothing against. A hidden
     // character gets no spacing.
-    try testing.expect(neverShrinks(&plain, .{ .spacing = -0.3 }, "a\u{200b}\u{fe0f}b"));
-    try testing.expect(!neverShrinks(&plain, .{ .spacing = -0.3 }, " \u{301}y"));
+    try testing.expect(neverShrinks(Plain{ .fonts = &plain, .style = .{ .spacing = -0.3 } }, "a\u{200b}\u{fe0f}b"));
+    try testing.expect(!neverShrinks(Plain{ .fonts = &plain, .style = .{ .spacing = -0.3 } }, " \u{301}y"));
     // On its letter it has none of its own.
-    try testing.expect(neverShrinks(&plain, .{ .spacing = -0.3 }, "x\u{301}y"));
-    try testing.expect(!neverShrinks(&plain, .{ .spacing = -8 }, "ill"));
+    try testing.expect(neverShrinks(Plain{ .fonts = &plain, .style = .{ .spacing = -0.3 } }, "x\u{301}y"));
+    try testing.expect(!neverShrinks(Plain{ .fonts = &plain, .style = .{ .spacing = -8 } }, "ill"));
     for ([_]Style{ .{ .size = std.math.nan(f32) }, .{ .spacing = std.math.nan(f32) }, .{ .size = std.math.inf(f32) }, .{ .size = -14 } }) |style|
-        try testing.expect(!neverShrinks(&plain, style, "AV"));
+        try testing.expect(!neverShrinks(Plain{ .fonts = &plain, .style = style }, "AV"));
 
     // A "V" with no width of its own that is kerned left of the "A", one the kerning takes exactly
     // all of, and one that is left a single unit.
     const none = try fontsWith(&.{.{ 'V', 0 }});
-    try testing.expect(neverShrinks(&none, .{}, "VVV"));
-    try testing.expect(!neverShrinks(&none, .{}, "AV"));
+    try testing.expect(neverShrinks(Plain{ .fonts = &none, .style = .{} }, "VVV"));
+    try testing.expect(!neverShrinks(Plain{ .fonts = &none, .style = .{} }, "AV"));
     const exact = try fontsWith(&.{.{ 'V', tighter }});
-    try testing.expect(!neverShrinks(&exact, .{}, "AV"));
+    try testing.expect(!neverShrinks(Plain{ .fonts = &exact, .style = .{} }, "AV"));
     const unit = try fontsWith(&.{.{ 'V', tighter + 1 }});
-    try testing.expect(neverShrinks(&unit, .{}, "AV"));
+    try testing.expect(neverShrinks(Plain{ .fonts = &unit, .style = .{} }, "AV"));
     // Far along a line a unit is lost in the rounding: then it isn't enough.
     var long: [40_000]u8 = undefined;
     for (&long, 0..) |*c, i| c.* = "AV"[i % 2];
-    try testing.expect(!neverShrinks(&unit, .{}, &long));
+    try testing.expect(!neverShrinks(Plain{ .fonts = &unit, .style = .{} }, &long));
 }
 
 /// A long text for a test.
@@ -770,7 +829,7 @@ test "a kerning too small to move the pen far along a line still counts" {
     _ = pen.next();
     try testing.expectEqual(before, pen.x);
     try testing.expect(measure(&fonts, .{}, "AV") < measure(&fonts, .{}, "A"));
-    try testing.expect(!neverShrinks(&fonts, .{}, text));
+    try testing.expect(!neverShrinks(Plain{ .fonts = &fonts, .style = .{} }, text));
 }
 
 test "wrap matches the quadratic one on fonts whose letters kern to nothing, or less" {

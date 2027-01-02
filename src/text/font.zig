@@ -135,6 +135,23 @@ pub const Font = struct {
         return font;
     }
 
+    /// Where a line under words goes, in font units: how far its top is below the baseline, and how thick it is.
+    pub const Underline = struct { down: f32, thick: f32 };
+
+    /// The line under words as the font's maker wants it (`post`). For a font that says nothing of use there it is
+    /// where most fonts have it: a tenth of the em down, a twentieth thick. Never below the line box.
+    pub fn underline(f: *const Font) Underline {
+        var line: Underline = .{ .down = f.units_per_em / 10, .thick = f.units_per_em / 20 };
+        if (tableOf(f.data, f.face, "post")) |post| said: {
+            const down = -@as(f32, @floatFromInt(i16At(f.data, post + 8) catch break :said));
+            const thick: f32 = @floatFromInt(i16At(f.data, post + 10) catch break :said);
+            // A font of pictures has the line an em further down, others have zeros.
+            if (thick > 0 and down > 0 and down + thick <= f.units_per_em / 2) line = .{ .down = down, .thick = thick };
+        } else |_| {}
+        line.down = @max(@min(line.down, -f.descender - line.thick), 0);
+        return line;
+    }
+
     /// One instance of a variable font: the outlines, advances and kerning the font has at
     /// `settings`. An axis they don't name is at its default, and a value past an axis's end is at
     /// that end. `variable.axes` lists what the font can vary.
@@ -1085,6 +1102,31 @@ test "the bundled fonts read, draw and kern" {
     var ink: f32 = 0;
     for (mask) |m| ink += m;
     try testing.expect(ink > 30 and ink < 400);
+}
+
+test "the line under words is where the font says, and never below the line box" {
+    const inter: Font = try .init(@embedFile("inter_medium"));
+    // It says 340, and that line would end 3 below its own line box.
+    try testing.expectEqual(Font.Underline{ .down = 337, .thick = 157 }, inter.underline());
+    // This one has no table for it.
+    var buf: [4096]u8 = @splat(0);
+    var bare: Font = try .init(try buildSelfComposite(&buf));
+    bare.descender = -250;
+    try testing.expectEqual(Font.Underline{ .down = 100, .thick = 50 }, bare.underline());
+    bare.descender = -120;
+    try testing.expectEqual(70, bare.underline().down);
+    bare.descender = 0;
+    try testing.expectEqual(0, bare.underline().down);
+    // Nothing of use in the table, or a line far away: as if it said nothing.
+    const bytes = try testing.allocator.dupe(u8, inter.data);
+    defer testing.allocator.free(bytes);
+    const post = try tableOf(bytes, 0, "post");
+    for ([_][2]i16{ .{ 0, 0 }, .{ -1900, 100 }, .{ 300, 100 }, .{ -300, -5 } }) |said| {
+        std.mem.writeInt(i16, bytes[post + 8 ..][0..2], said[0], .big);
+        std.mem.writeInt(i16, bytes[post + 10 ..][0..2], said[1], .big);
+        const odd: Font = try .init(bytes);
+        try testing.expectEqual(Font.Underline{ .down = 204.8, .thick = 102.4 }, odd.underline());
+    }
 }
 
 test "characters past the BMP, and missing ones, map to a glyph or to 0" {

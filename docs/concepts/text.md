@@ -12,6 +12,54 @@ plainly, what it can't do.
   One line brings Chinese, Arabic, Hindi and more: see [Letters from other fonts](#letters-from-other-fonts).
 - **No ligatures or other OpenType features** in English and other European text, apart from kerning.
 
+## Several looks, and links
+
+`Ui.richText` is a text made of pieces, each with its own weight, size, colour or face, and links among them. It breaks into lines as
+one text, so a word may even change its look half way. Its lines lie at the start, in the middle or at the end. This is the
+[about example](../../examples/about/main.zig):
+
+<!-- snippet: examples/about/main.zig#view -->
+```zig
+/// The page.
+pub fn view(ui: *zui.Ui, s: *State) void {
+    ui.flex(.{ .w = .grow, .h = .grow, .pad = 32, .gap = 16, .align_x = .center, .align_y = .center });
+    defer ui.end();
+    if (s.page != .about) {
+        ui.heading(if (s.page == .news) "What is new" else "Licence");
+        if (ui.button("Back", .{})) s.page = .about;
+        return;
+    }
+    const used = ui.richText(&.{
+        .{ .words = "Notes\n", .size = 28, .weight = 700 },
+        .{ .words = "Version 2.1\n\n", .color = ui.theme.dim },
+        .{ .words = "For what you want to keep. It saves " },
+        .{ .words = "by itself", .weight = 700 },
+        .{ .words = ", on this computer only. Read " },
+        .{ .words = "what is new in this version", .link = 1 },
+        .{ .words = " or the " },
+        .{ .words = "licence", .link = 2 },
+        .{ .words = "." },
+    }, .{ .@"align" = .center });
+    if (used) |link| s.page = if (link == 1) .news else .licence;
+}
+```
+
+![An app's name, its version, and three lines in the middle with a bold word and two links](../../tests/golden/example-about-dark-1x.png)
+
+- **A piece** says only what is different from the rest. Put the blanks between two pieces into one of them, and `\n` where a new line begins.
+- **Lines** are as high as the largest piece in them needs, and all pieces of a line stand on one baseline.
+- **A link** has a number, which `richText` gives back once when the link is used: by a click, or with Tab and then Enter or Space. Pieces
+  with the same number are one link. In one scope each link needs a number of its own; give two such texts a `scope` each. Tests
+  find it by its words: `ui.find(.link, "licence")`. What using it does is the app's business.
+- **`.@"align"`** is `.start`, `.center` or `.end`. With the last two the text takes all the width there is. In Hebrew and Arabic the start is at the right.
+- **How links look** is in `Theme.link`: their colour, how strong the line under them is at rest and under the pointer, and how much is left of
+  the colour while pressed. Where the line lies and how thick it is comes from the font, as its maker put it there.
+- **Limits** are a paragraph's: 4096 bytes and 256 lines. Letters of two pieces don't kern with each other, and Arabic ones don't join. The line under a link crosses
+  the tails of letters such as "g". Lines aren't stretched to fill the width.
+
+`paragraph`, `note` and `lines` are the same thing with one piece. For drawing of your own, `text.runs.Mixed` breaks such a text into lines
+and `text.runs.Parts` says what to draw of each, and where.
+
 ## Fonts and faces
 
 `zui.text.Fonts` holds up to 16 faces. Each weight is its own face, from its own file or from a

@@ -319,7 +319,7 @@ fn topmost(ui: *const Ui, x: f32, y: f32, areas: ?Role) ?Id {
         if ((if (h.role == .scroll or h.role == .menu_area) h.role else null) != areas) continue;
         if (!h.rect.contains(x, y) or !state_mod.visible(h.clip, ui.shown_scale, x, y)) continue;
         if (best == null or h.order > top) {
-            best = st.id;
+            best = h.of orelse st.id;
             top = h.order;
         }
     }

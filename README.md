@@ -60,6 +60,7 @@ After `zig build examples`, run an example from `zig-out/bin/`.
 | [notes](examples/notes/main.zig) | Delete a note and take it back, delete all of them, start a backup: [asking and telling](docs/concepts/asking-and-telling.md). |
 | [album](examples/album/main.zig) | Add pictures, choose a folder, save a list, each in the desktop's own window: [open and save](docs/concepts/open-and-save.md). |
 | [settings](examples/settings/main.zig) | Make a [settings page](docs/concepts/settings-page.md) narrow, and choose a font from a menu. |
+| [about](examples/about/main.zig) | Follow a link in the middle of a sentence, in [a text of several looks](docs/concepts/text.md#several-looks-and-links). |
 | [list](examples/list/main.zig) | Scroll ten thousand lines with the [wheel, the touchpad or the bar](docs/concepts/scrolling.md). |
 | [cards](examples/cards/main.zig) | Look through a thousand albums [side by side](docs/concepts/cards.md), in a wide window and a narrow one. |
 | [files](examples/files/main.zig) | Click in a list while [new files come in above](docs/concepts/scrolling.md#rows-that-change-places). |

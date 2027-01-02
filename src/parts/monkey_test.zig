@@ -17,7 +17,7 @@ const monkeys = 12;
 const fruit = [_]ui_layer.Choice{ .{ .label = "Apple" }, .{ .label = "Pear", .enabled = false }, .{ .label = "Ein sehr langer Name für eine kleine Frucht" }, .{ .label = "خوخ" } };
 const deeper = [_]ui_layer.MenuItem{ .{ .words = "This", .id = 7 }, .{ .words = "That", .id = 8, .chosen = true } };
 const rows = [_]ui_layer.MenuItem{ .heading("Do"), .{ .words = "Cut", .id = 1, .hint = "Ctrl+X" }, .{ .words = "Off", .id = 2, .enabled = false }, .line, .{ .words = "More", .items = &deeper } };
-const Part = enum { heading, button, toggle, segmented, tabs, progress, slider, field, secret, area, menu, dropdown, setting, paragraph, list, grid, files, dialog, toast };
+const Part = enum { heading, button, toggle, segmented, tabs, progress, slider, field, secret, area, menu, dropdown, setting, paragraph, rich, list, grid, files, dialog, toast };
 
 const Page = struct {
     shows: std.EnumSet(Part) = .full,
@@ -82,6 +82,15 @@ const Page = struct {
             };
         }
         if (p.has(.paragraph)) ui.paragraph("Words that go on below when the window is narrow, مع كلمات عربية, und ein-sehr-langes-Wort-ohne-Ende.", .{});
+        if (p.has(.rich)) {
+            if (ui.richText(&.{
+                .{ .words = "Some words, " },
+                .{ .words = "one that leads on ", .link = 1 },
+                .{ .words = "and on", .link = 1, .weight = 700, .size = 18 },
+                .{ .words = ", مع كلمات" },
+                .{ .words = " عربية", .link = 2, .color = .white },
+            }, .{ .@"align" = .center })) |link| p.clicks += link;
+        }
         ui.end();
         const wide: f32 = @floatFromInt(ui.info.size[0]);
         const high: f32 = @floatFromInt(ui.info.size[1]);

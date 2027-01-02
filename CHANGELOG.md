@@ -15,6 +15,13 @@ After the preview v0.0.1 comes 0.5.0.
 - **Fixed: while a list scrolled, single texts, boxes, pictures and sharp symbols in it hopped by a pixel against the page** and caught up a moment later, at most scales but 100% and 200%
   ([#4](https://github.com/fakelozic/zui/issues/4)). What lies exactly half way between two pixels now always goes the same way: to the right or down. At rest, things that lay there
   may be a pixel lower than before, so pictures an app keeps for its tests may differ.
+- **New: text in several looks, with links, and lines in the middle or at the right.** `Ui.richText` takes pieces of a text, each with its own weight, size, colour or
+  face, and breaks them into lines as one. A piece can be a link: it has hover, a hand for a pointer and the keyboard, also where it goes on in the next line
+  ([how](docs/concepts/text.md#several-looks-and-links), [example](examples/about/main.zig)). `Ui.overLink` is for an app with a loop of its own. For what an app draws itself: `text.runs`.
+  How links look is in `Theme.link`, and the line under them is where the font's maker put it (`Face.underline`).
+  **Migration:** a `switch` over `ui.Role` or `theme.Fault.What` has to know `.link`.
+- **Wrapped text in a flexible region takes about half the time**, 0.7 µs instead of 1.3 for two to three lines: the widest word is remembered too (`text.widestWord`), and what an answer
+  is remembered under is worked out faster. Elsewhere it is a tenth faster.
 - **The shadow of something that moves costs 3 to 5 times less.** A menu that opens, cards that change places, a card that is dragged or grows to a page: the whole picture
   takes half to a third of the time (a menu at 200%: 0.65 ms, now 0.19; six cards: 1.63, now 0.54). A shadow at rest costs what it did. All soft shadows are
   nearer to the exact blur, at most 2.5 of 255 off in a black one (was up to 5), so pictures an app keeps for its tests may differ

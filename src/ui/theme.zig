@@ -85,6 +85,20 @@ pub const Menu = struct {
     };
 };
 
+/// How links in a text look (`Ui.richText`).
+pub const Link = struct {
+    /// Their colour. Null: as the words of a plain button.
+    color: ?Color = null,
+    /// How much of that colour the line under them has, and has while the pointer is on them. 0 is no line.
+    line: f32 = 0.5,
+    /// See `line`.
+    line_hover: f32 = 1,
+    /// How much of their colour is left while they are pressed.
+    pressed: f32 = 0.75,
+    /// Corners of the ring when the keyboard is on one.
+    radius: f32 = 3,
+};
+
 /// The look of an app's widgets.
 pub const Theme = struct {
     /// The window behind everything (what each dirty rectangle is cleared to).
@@ -158,6 +172,8 @@ pub const Theme = struct {
 
     /// Menus and tips. The default is the dark theme's.
     menu: Menu = .{ .colors = dark_menu },
+    /// Links in a text.
+    link: Link = .{},
 
     /// Ordinary text.
     body: TextStyle = .{ .size = 14, .weight = 500 },
@@ -222,6 +238,7 @@ pub const Theme = struct {
         s.chosen_edge = t.primary.fill.mix(t.text, 0.7);
         s.rule = edge;
         s.focus_width = t.focus_width + 1;
+        s.link.line = t.link.line_hover;
         return s;
     }
 
@@ -253,6 +270,7 @@ pub const Theme = struct {
             f.see(.words, t.text, window, 4.5);
             f.see(.quiet_words, t.dim, window, 4.5);
             f.see(.focus_ring, t.focus, window, 3);
+            f.see(.link, t.link.color orelse t.plain.text, window, 4.5);
             f.see(.track_edge, t.track.border, window, 3);
             for ([_]struct { Fault.What, *const ButtonColors }{ .{ .primary_label, &t.primary }, .{ .normal_label, &t.normal }, .{ .plain_label, &t.plain }, .{ .track_label, &t.track } }) |b| {
                 for ([_][2]Color{ .{ b[1].fill, b[1].hover }, .{ b[1].hover, b[1].pressed } }) |way| for (0..5) |i| {
@@ -382,7 +400,7 @@ pub const Fault = struct {
     least: f32,
 
     /// Which two colours: the letters or the part named here, and what is under it.
-    pub const What = enum { words, quiet_words, focus_ring, track_edge, primary_label, normal_label, plain_label, track_label, menu_label, knob, chosen };
+    pub const What = enum { words, quiet_words, focus_ring, track_edge, primary_label, normal_label, plain_label, track_label, menu_label, link, knob, chosen };
 
     /// `primary_label: #ffffff on #ff8000 is 2.52, needs 4.5`.
     pub fn format(f: Fault, w: *std.Io.Writer) std.Io.Writer.Error!void {
@@ -479,6 +497,7 @@ fn spoiled(what: Fault.What) Theme {
         .plain_label => t.plain.pressed = .hexAlpha(0xffffff, 0.6),
         .track_label => t.track.text = .hex(0x6b7280),
         .menu_label => t.menu.colors.text = near,
+        .link => t.link.color = near,
         .knob => t.thumb = .hex(0x6b7280),
         .chosen => t.chosen_edge = .transparent,
     }

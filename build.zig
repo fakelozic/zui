@@ -270,7 +270,7 @@ pub fn build(b: *std.Build) void {
     const examples = b.step("examples", "Build the examples into zig-out/bin");
     b.getInstallStep().dependOn(examples);
     const test_examples = b.step("test-examples", "Run the examples' tests");
-    inline for (.{ "album", "cards", "hello", "probe", "counter", "typography", "motion", "curves", "layout", "controls", "list", "files", "form", "icons", "login", "menus", "moves", "names", "notes", "own", "settings", "strips" }) |name| {
+    inline for (.{ "about", "album", "cards", "hello", "probe", "counter", "typography", "motion", "curves", "layout", "controls", "list", "files", "form", "icons", "login", "menus", "moves", "names", "notes", "own", "settings", "strips" }) |name| {
         const module = b.createModule(.{
             .root_source_file = b.path("examples/" ++ name ++ "/main.zig"),
             .target = ctx.target,

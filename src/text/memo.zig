@@ -118,10 +118,23 @@ pub fn putLetter(face: Serial, code: u21, l: Letter) void {
     if (face != 0) letters.put(@as(u64, face) << 32 | @as(u64, if (l.glyph == 0) lacking else 0) | code, @as(u64, l.glyph) << 32 | @as(u32, @bitCast(l.advance)));
 }
 
-/// What a width or the end of a line is remembered under: the words and all it depends on. `kind` and `limit` tell the questions apart.
-pub fn wordsKey(face: Serial, size: f32, spacing: f32, tabular: bool, kind: enum(u8) { width, line }, limit: f32, said: []const u8) u64 {
-    const about = [_]u32{ face, @bitCast(size), @bitCast(spacing), @bitCast(limit), @as(u32, @backingInt(kind)) << 1 | @intFromBool(tabular) };
-    return std.hash.Wyhash.hash(std.hash.Wyhash.hash(0, std.mem.asBytes(&about)), said) | 1;
+/// What is asked about some words: how wide they are, where their first line ends, or how wide their widest word is.
+/// `run` is one more style in words of several, whose key so far is `said` (`runs.Mixed`).
+pub const Kind = enum(u8) { width, line, word, run };
+
+/// What an answer about words is remembered under: the words and all it depends on. `kind` and `limit` tell the questions apart.
+pub fn wordsKey(face: Serial, size: f32, spacing: f32, tabular: bool, kind: Kind, limit: f32, said: []const u8) u64 {
+    // Folded by hand and not hashed, which took as long as hashing a short word.
+    const look = @as(u64, @as(u32, @bitCast(size))) << 32 | face;
+    const room = @as(u64, @as(u32, @bitCast(limit))) << 32 | @as(u32, @bitCast(spacing));
+    const asked = @as(u64, @backingInt(kind)) << 1 | @intFromBool(tabular);
+    return std.hash.Wyhash.hash(fold(fold(look, room), asked), said) | 1;
+}
+
+/// Two numbers as one, in which every bit of both counts.
+inline fn fold(a: u64, b: u64) u64 {
+    const both = @as(u128, a ^ 0xa0761d6478bd642f) * (b ^ 0xe7037ed1a0b428db);
+    return @as(u64, @truncate(both)) ^ @as(u64, @truncate(both >> 64));
 }
 
 /// The answer: a width in logical pixels (its bits), or where a line ends, if known. `key` is a `wordsKey`.
@@ -180,6 +193,18 @@ test "nothing is remembered for number 0" {
     putLetter(0, 'a', .{ .glyph = 7, .advance = 8 });
     putPair(0, 1, 2, 3);
     try testing.expect(letter(0, 'a') == null and pair(0, 1, 2) == null);
+}
+
+test "every look, room and question has a key of its own" {
+    var seen: std.AutoHashMapUnmanaged(u64, void) = .empty;
+    defer seen.deinit(testing.allocator);
+    var asked: usize = 0;
+    for (1..9) |face| for ([_]f32{ 0, 11, 12, 12.5, 13, 14, 96 }) |size| for ([_]f32{ 0, -0.3, 0.3, 1 }) |spacing| for ([_]bool{ false, true }) |tabular|
+        for (std.enums.values(Kind)) |kind| for ([_]f32{ 0, 1, 200, 200.5, 4000 }) |limit| for ([_][]const u8{ "", "a", "one more word" }) |said| {
+            try seen.put(testing.allocator, wordsKey(@intCast(face), size, spacing, tabular, kind, limit, said), {});
+            asked += 1;
+        };
+    try testing.expectEqual(asked, seen.count());
 }
 
 test "threads that write and read the same entries never get a mixed answer" {

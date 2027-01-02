@@ -4,7 +4,7 @@
 //! - `Ui`: one window's UI. `beginFrame`, the app's view, `endFrame` (ui.zig).
 //! - `Event`: what a platform tells it: pointer, keys, window focus (event.zig).
 //! - `Theme`: colours, sizes, text styles and motion, dark and light (theme.zig).
-//! - Widgets: `heading`, `label`, `paragraph`, `button` (button.zig), `toggle` (toggle.zig),
+//! - Widgets: `heading`, `label`, `paragraph`, `richText` (rich.zig), `button` (button.zig), `toggle` (toggle.zig),
 //!   `segmented` and `tabs` (segmented.zig), `slider` (slider.zig), `progressBar` (progress.zig) `textField` (text_field.zig) and `textArea`, which has several lines (text_area.zig); containers `column`, `row`, and `scope` for ids in loops.
 //! - Flexible layout: `Ui.flex` opens a region whose boxes are sized together when it ends
 //!   (`Flex`, `Size`), with wrapped paragraphs and `Ui.custom` for the app's own drawing in the
@@ -61,6 +61,8 @@ pub const segmented = @import("segmented.zig");
 pub const slider = @import("slider.zig");
 /// The progress bar.
 pub const progress = @import("progress.zig");
+/// Text that wraps, in one look or several, with links.
+pub const rich = @import("rich.zig");
 /// The text field.
 pub const text_field = @import("text_field.zig");
 /// The text field with several lines.
@@ -134,6 +136,10 @@ pub const Drag = drag.Drag;
 pub const TextTarget = typing.Target;
 /// One thing typed into a text target (`Ui.typed`): text or an editing key.
 pub const Typed = typing.Typed;
+/// A stretch of a text that looks one way (`Ui.richText`).
+pub const TextPiece = rich.Piece;
+/// How a text of several looks is set.
+pub const RichText = rich.Options;
 /// How a button is made.
 pub const ButtonOptions = button.Options;
 /// A button's look: primary, normal, plain.
@@ -200,6 +206,7 @@ test {
     _ = @import("layer_test.zig");
     _ = @import("progress_test.zig");
     _ = @import("scroll_test.zig");
+    _ = @import("rich_test.zig");
     _ = @import("text_field_test.zig");
     _ = @import("text_area_test.zig");
     _ = @import("menu_test.zig");

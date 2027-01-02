@@ -25,6 +25,8 @@ pub const pen = @import("pen.zig");
 pub const line = @import("line.zig");
 /// Measuring, the "…" cut and wrapping.
 pub const layout = @import("layout.zig");
+/// One text in several styles: how it breaks into lines, and what is drawn of each.
+pub const runs = @import("runs.zig");
 /// Which way the letters of a line run: Arabic and Hebrew from the right.
 pub const bidi = @import("bidi.zig");
 /// Words whose letters change with their neighbours, as in Arabic and Hindi.
@@ -110,6 +112,8 @@ pub const Ink = layout.Ink;
 pub const fit = layout.fit;
 /// Breaks a string into lines.
 pub const wrap = layout.wrap;
+/// How wide the widest word is: in less room `wrap` has to break inside one.
+pub const widestWord = layout.widestWord;
 /// The same breaks with every byte kept, for text that is being written.
 pub const Breaks = layout.Breaks;
 /// Adds a line of text to a draw list.

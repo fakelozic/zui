@@ -181,6 +181,7 @@ pub fn endFrame(ui: *Ui) Error!Output {
                 .tab_stop = st.tab_stop,
                 .drags = st.drags,
                 .at_press = st.at_press,
+                .of = st.of,
                 .value = st.value,
                 .fraction = st.fraction,
             };
@@ -216,7 +217,12 @@ fn clipMarks(ui: *Ui, whole: draw.DeviceRect) void {
         st.clip = clips.top;
         // A fully clipped control has no state_mod.visible focus target. Pointer capture is
         // independent, so an ongoing drag can still travel outside this clip.
-        if (st.focusable and st.rect.snap(ui.info.scale).meet(st.clip).isEmpty()) st.focusable = false;
+        const hidden = st.rect.snap(ui.info.scale).meet(st.clip).isEmpty();
+        if (st.focusable and hidden) st.focusable = false;
+        // One of its other places shows.
+        if (st.of) |id| if (!hidden) for (ui.states.items) |*main| if (main.id == id) {
+            main.focusable = main.enabled;
+        };
     }
     // A segmented control whose stop is clipped away moves its stop to a choice that shows.
     for (ui.marks.items) |m| {

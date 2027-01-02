@@ -35,6 +35,7 @@ const types = @import("types.zig");
 const id_mod = @import("id.zig");
 const event = @import("event.zig");
 const flex_mod = @import("flex.zig");
+const rich_mod = @import("rich.zig");
 const layout = @import("layout.zig");
 const scroll = @import("scroll.zig");
 const drag_mod = @import("drag.zig");
@@ -247,7 +248,7 @@ const Area = struct {
         const hard = last or (all.len > 0 and all[all.len - 1] == '\n');
         const shown = if (!last and hard) std.mem.trimEnd(u8, all[0 .. all.len - 1], "\r") else all;
         const line_end = if (std.mem.findScalarPos(u8, words, start, '\n')) |n| n else words.len;
-        const rtl = flex_mod.runsLeft(words[text.field.lineStart(words, start)..line_end], words[start..][0..shown.len]);
+        const rtl = rich_mod.runsLeft(words[text.field.lineStart(words, start)..line_end], words[start..][0..shown.len]);
         var style = a.f.plan.style;
         style.direction = if (rtl) .rtl else .ltr;
         return .{ .start = start, .words = shown, .hard = hard, .style = style, .rtl = rtl };
