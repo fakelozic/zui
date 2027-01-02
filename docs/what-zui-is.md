@@ -71,8 +71,8 @@ under one name. They are the same modules, so an app can use both and their type
 ## zui and the desktop
 
 zui knows the standards every desktop speaks, and the few differences between desktops that an app would trip over
-([compositors](compositors.md)). It follows what the person chose: dark or light, more contrast, less motion, the accent colour
-of KDE and GNOME.
+([compositors](compositors.md)). It follows what the person chose: dark or light, more contrast, less motion. An app can read the
+desktop's accent colour too (`dbus.portal`); the widgets don't take it by themselves.
 
 A desktop with something of its own is not named in zui. It gets a brick to say so itself:
 

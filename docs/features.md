@@ -52,7 +52,7 @@ Made only from bricks, so an app can copy one and change it.
 | What | Since | Read |
 |---|---|---|
 | A light and a dark theme; every colour, size, corner, edge, shadow and motion can be changed | 0.5.0 | [Theme](concepts/ui.md#theme) |
-| Following the desktop: dark or light, accent colour, more contrast, less motion, also while the app is open | 0.5.0 | [Looking like the desktop](concepts/dbus.md#looking-like-the-desktop-whichever-it-is) |
+| Following the desktop: dark or light, more contrast, less motion, also while the app is open; its accent colour can be read, and the app decides what to do with it | 0.5.0 | [Looking like the desktop](concepts/dbus.md#looking-like-the-desktop-whichever-it-is) |
 | Words and controls that are hard to see are found, when asked | 0.5.0 | [Contrast](concepts/drawing.md#contrast) |
 | Windows of glass, where the desktop blurs what lies behind | 0.0.1 | [Glass and blur](concepts/surfaces.md#glass-and-blur) |
 

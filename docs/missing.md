@@ -7,6 +7,7 @@ What zui doesn't do yet, so that nobody has to find out by trying. What it will 
 | Typing Chinese, Japanese and Korean (`text-input-v3`) | They are shown right. The keyboard, Compose and dead keys work |
 | Screen readers (AT-SPI) | Widgets already have the roles and names one would need |
 | Touch screens | The pointer and the touchpad |
+| Widgets in the desktop's accent colour by themselves | The app reads it with [`dbus.portal`](concepts/dbus.md) and puts it into its `Theme` |
 | HDR, and more than 8 bits for a colour | sRGB |
 | Painting with the graphics card on AMD's and Intel's graphics, and by itself where it is better | [An experiment](concepts/gpu.md), tried with NVIDIA's only, that an app asks for. The processor paints, and the card of the desktop puts the windows together |
 | When a picture was really on the screen (`wp_presentation`) | `zui.run` paints when the desktop asks for a picture, and [for even times](concepts/motion.md#in-a-view) |
