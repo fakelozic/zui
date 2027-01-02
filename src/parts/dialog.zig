@@ -44,7 +44,39 @@ pub const Options = struct {
     loses: bool = false,
     /// How wide it is where the window has room, logical pixels.
     width: f32 = 360,
+    /// How it looks, where that isn't said by the theme.
+    look: Look = .{},
 };
+
+/// How a question looks. Its colours are the menus' (`Theme.menu`), and its words the theme's `heading` and `body`.
+pub const Look = struct {
+    /// Between it and the window's edges, at least.
+    margin: f32 = 16,
+    /// Between its edge and what is in it.
+    pad: f32 = 20,
+    /// Between two buttons side by side, and between what stands one above the other.
+    gap: f32 = 10,
+    /// See `gap`.
+    gap_y: f32 = 8,
+    /// How much more air there is over the buttons than `gap_y`.
+    before_buttons: f32 = 12,
+    /// Its corners. Null: a little rounder than a menu's, as it is larger.
+    radius: ?f32 = null,
+    /// The title. Null: the theme's `heading`, at most 17 large.
+    title: ?ui_layer.theme.TextStyle = null,
+    /// How far the shadow is moved down, and how soft it is.
+    shadow_dy: f32 = 10,
+    /// See `shadow_dy`.
+    shadow_blur: f32 = 32,
+    /// How long the shade over the window takes to come.
+    shade_ns: u64 = 120 * ms,
+};
+
+/// For so long after it came a press doesn't count: it was meant for what was there before.
+const wait_ns = 300 * ms;
+/// How much rounder than a menu it is, and the largest its title gets by itself.
+const rounder = 3;
+const title_most = 17;
 
 /// What was answered in this build.
 pub const Answer = enum {
@@ -56,14 +88,11 @@ pub const Answer = enum {
     no,
 };
 
-const margin: f32 = 16;
-const pad: f32 = 20;
-const gap: f32 = 10;
-
 /// Asks `title` over the whole window, and says once what was answered. Stop calling it then.
 pub fn dialog(ui: *Ui, title: []const u8, options: Options) Answer {
     const t = ui.theme;
-    const said = ui.modal(options.key orelse title, .{ .wait_ns = 300 * ms });
+    const look = options.look;
+    const said = ui.modal(options.key orelse title, .{ .wait_ns = wait_ns });
     defer ui.end();
     var answer: Answer = if (said.left) .no else .none;
     const both = options.no.len > 0;
@@ -73,35 +102,36 @@ pub fn dialog(ui: *Ui, title: []const u8, options: Options) Answer {
     ui.flex(.{
         .w = .grow,
         .h = .grow,
-        .pad = margin,
+        .pad = look.margin,
         .align_x = .center,
         .align_y = .center,
-        .surface = .{ .style = .{ .fill = t.shade.fade(ui.progress(.{ .length = 120 * ms }, said.since)) } },
+        .surface = .{ .style = .{ .fill = t.shade.fade(ui.progress(.{ .length = look.shade_ns }, said.since)) } },
     });
     defer ui.end();
-    const width = @min(options.width, @max(ui.available() - 2 * margin, 0));
-    const look = t.menu.colors;
+    const width = @min(options.width, @max(ui.available() - 2 * look.margin, 0));
+    const inks = t.menu.colors;
     ui.flex(.{
         .w = .fixed(width),
-        .pad = pad,
-        .gap = 8,
+        .pad = look.pad,
+        .gap = look.gap_y,
         .surface = .{
-            .style = .{ .radius = t.menu.radius + 3, .exponent = t.exponent, .fill = look.fill.on(t.background.withAlpha(1)), .border = .{ .width = 1, .color = look.border } },
-            .shadow = .{ .dy = 10, .blur = 32, .color = look.shadow },
+            .style = .{ .radius = look.radius orelse t.menu.radius + rounder, .exponent = t.exponent, .fill = inks.fill.on(t.background.withAlpha(1)), .border = .{ .width = t.border_width, .color = inks.border } },
+            .shadow = .{ .dy = look.shadow_dy, .blur = look.shadow_blur, .color = inks.shadow },
         },
     });
     defer ui.end();
-    ui.lines(.{ .size = @min(t.heading.size, 17), .weight = t.heading.weight }, ui.faces.heading, look.text, title);
+    const style = look.title orelse ui_layer.theme.TextStyle{ .size = @min(t.heading.size, title_most), .weight = t.heading.weight };
+    ui.lines(style, if (look.title == null) ui.faces.heading else ui.fonts.byWeight(style.weight), inks.text, title);
     if (options.words.len > 0) ui.lines(t.body, ui.faces.note, t.dim, options.words);
 
     // Side by side and equally wide, or where a name is too long for that, one above the other.
-    const half = (width - 2 * pad - gap) / 2;
+    const half = (width - 2 * look.pad - look.gap) / 2;
     const beside = both and @max(wide(ui, options.yes), wide(ui, options.no)) <= half;
-    ui.flex(.{ .h = .fixed(4) });
+    ui.flex(.{ .h = .fixed(@max(look.before_buttons - look.gap_y, 0)) });
     ui.end();
-    ui.flex(.{ .dir = if (beside) .row else .column, .w = .grow, .gap = if (beside) gap else 8 });
+    ui.flex(.{ .dir = if (beside) .row else .column, .w = .grow, .gap = if (beside) look.gap else look.gap_y });
     defer ui.end();
-    const size: ui_layer.Size = .fixed(if (beside) half else width - 2 * pad);
+    const size: ui_layer.Size = .fixed(if (beside) half else width - 2 * look.pad);
     for ([_]Answer{ if (beside) .no else .yes, if (beside) .yes else .no }) |which| {
         if (which == .no and !both) continue;
         const name = if (which == .yes) options.yes else options.no;

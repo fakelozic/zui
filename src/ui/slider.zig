@@ -93,6 +93,12 @@ pub const max_words = 64;
 /// Ids of slider elements in the draw list are the widget's id mixed with this.
 const paint_domain: u64 = 0x736c_6964_6572_0001;
 
+/// How much of the accent the glow round a thumb has while it is held, and how much of that under the pointer.
+const glow_ink = 0.32;
+const glow_hover = 0.6;
+/// The shortest a rail gets where there is little room, in thumbs: less can't be aimed at.
+const least_thumbs = 3;
+
 /// What `Ui.slider` does.
 pub fn slider(ui: *Ui, label: []const u8, value: *f32, options: Options) bool {
     const t = ui.theme;
@@ -152,7 +158,7 @@ pub fn slider(ui: *Ui, label: []const u8, value: *f32, options: Options) bool {
         least.label_w = dots;
         const node: layout.Node = .{ .w = options.width, .content = .{
             .w = natural,
-            .min_w = widthOf(t, least, 3 * @max(t.slider_thumb, t.slider_rail)),
+            .min_w = widthOf(t, least, least_thumbs * @max(t.slider_thumb, t.slider_rail)),
             .h = t.control_height,
             .baseline = (t.control_height - face.lineHeight(style.size)) / 2 + face.ascent(style.size),
         } };
@@ -363,10 +369,10 @@ fn paint(ui: *Ui, rect: draw.Rect, a: Arranged, p: Parts, l: Look) error{OutOfMe
 
     const ground = t.background.withAlpha(1);
     const thumb: draw.Rect = .{ .x = centre - d / 2, .y = mid - d / 2, .w = d, .h = d };
-    const glow = @max(l.shown.hover * 0.6, l.shown.press);
+    const glow = @max(l.shown.hover * glow_hover, l.shown.press);
     if (glow > 0) {
-        const halo = thumb.inset(-4 * glow);
-        try ui.list.box(halo, .{ .radius = halo.w / 2, .exponent = draw.circle_exponent, .fill = accent.fade(0.32 * glow) }, null);
+        const halo = thumb.inset(-t.slider_glow * glow);
+        try ui.list.box(halo, .{ .radius = halo.w / 2, .exponent = draw.circle_exponent, .fill = accent.fade(glow_ink * glow) }, null);
     }
     const shadow: ?draw.Shadow = if (l.enabled) t.knob_shadow else null;
     try ui.list.box(thumb, .{
@@ -374,7 +380,7 @@ fn paint(ui: *Ui, rect: draw.Rect, a: Arranged, p: Parts, l: Look) error{OutOfMe
         .exponent = draw.circle_exponent,
         // Solid when it is faded too: the rail is behind it.
         .fill = ground.mix(.white, show_most),
-        .border = .{ .width = 1, .color = ground.mix(t.track.border.withAlpha(1), show_most) },
+        .border = .{ .width = t.border_width, .color = ground.mix(t.track.border.withAlpha(1), show_most) },
     }, shadow);
     if (l.ring) try ring_mod.paint(ui, thumb, d / 2, draw.circle_exponent);
 }

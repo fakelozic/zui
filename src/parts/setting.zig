@@ -25,13 +25,18 @@ pub const Options = struct {
     enabled: bool = true,
     /// Narrower than this, what sets it goes under the words. Logical pixels. 0 for a small control that stays beside them.
     narrow: f32 = 420,
+    /// Between the words and what sets it: side by side, and one above the other.
+    gap: f32 = 20,
+    /// See `gap`.
+    gap_y: f32 = 8,
+    /// Above and below all of it.
+    pad_y: f32 = 9,
+    /// How high the row is at least, where both are side by side: so one without a note is as high as one with a line of it.
+    least: f32 = 54,
 };
 
-/// Between the words and the control; above and below the row.
-const gap: f32 = 20;
-const air: f32 = 9;
-/// As high as a row with one line is at least.
-const least: f32 = 54;
+/// Between the name and the note under it.
+const under_name = 2;
 
 /// Opens a row of a settings page; close it with `Ui.end`. What it is called, and a note under that, are on the left; what
 /// you put in, one control as a rule, is on the right, or under them where the page is narrow.
@@ -46,13 +51,13 @@ pub fn setting(ui: *Ui, name: []const u8, options: Options) void {
     ui.flex(.{
         .dir = if (narrow) .column else .row,
         .w = .grow,
-        .h = .{ .min = if (narrow) 0 else least },
-        .pad_y = air,
-        .gap = if (narrow) 8 else gap,
+        .h = .{ .min = if (narrow) 0 else options.least },
+        .pad_y = options.pad_y,
+        .gap = if (narrow) options.gap_y else options.gap,
         .align_y = if (narrow) .start else .center,
     });
 
-    ui.flex(.{ .w = .grow, .gap = 2 });
+    ui.flex(.{ .w = .grow, .gap = under_name });
     defer ui.end();
     const t = ui.theme;
     ui.line(t.body, ui.faces.body, if (options.enabled) t.text else t.disabled_text, name);

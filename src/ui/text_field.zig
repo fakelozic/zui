@@ -157,6 +157,13 @@ const eye_domain: u64 = 0x7465_7874_0000_0002;
 const eye_wide: f32 = 28;
 const eye_side: f32 = 4;
 const sign: f32 = 16;
+/// How much lower than wide it is, so that it stays clear of the field's edge.
+const eye_low = 2;
+/// How much of the words' colour lies behind it under the pointer.
+const eye_lit = 0.1;
+/// From one dot of a hidden password to the next, and how large a dot is, in ems: about as wide as letters are.
+const dot_step = 0.6;
+const dot_size = 0.38;
 
 /// What `Ui.textField` does.
 pub fn textField(ui: *Ui, name: []const u8, f: *TextField, options: Options) Said {
@@ -306,7 +313,7 @@ const Places = union(enum) {
     dots: f32,
 
     fn of(ui: *const Ui, p: *const Plan) Places {
-        return if (p.dots) .{ .dots = @max(ui.info.scale.onPixel(p.style.size * 0.6), 1) } else .letters;
+        return if (p.dots) .{ .dots = @max(ui.info.scale.onPixel(p.style.size * dot_step), 1) } else .letters;
     }
 };
 
@@ -421,7 +428,7 @@ fn paint(f: *TextField, ui: *Ui, area: types.Area) void {
 }
 
 fn eyeAt(rect: draw.Rect) draw.Rect {
-    const h = @min(eye_wide - 2, rect.h);
+    const h = @min(eye_wide - eye_low, rect.h);
     return .{ .x = rect.right() - eye_side - eye_wide, .y = rect.y + (rect.h - h) / 2, .w = eye_wide, .h = h };
 }
 
@@ -484,7 +491,7 @@ fn paintAll(f: *TextField, ui: *Ui, area: types.Area) error{OutOfMemory}!void {
     try list.pushClip(.{ .x = left - 1, .y = rect.y, .w = room + 2, .h = rect.h });
     defer list.popClip() catch ui.fail(error.OutOfMemory);
     if (f.on and picked[0] != picked[1]) {
-        const back = if (ui.window_focused) l.picked else l.picked.fade(0.5);
+        const back = if (ui.window_focused) l.picked else l.picked.fade(writing.picked_away);
         var marks: text.caret.Marks = .init(ui.fonts, p.style, words, picked);
         var dots: ?[2]f32 = switch (places) {
             .letters => null,
@@ -502,7 +509,7 @@ fn paintAll(f: *TextField, ui: *Ui, area: types.Area) error{OutOfMemory}!void {
     } else if (places == .dots) {
         const step = places.dots;
         // As even as the letters' places: on whole device pixels.
-        const size = @max(scale.onPixel(p.style.size * 0.38), scale.fromDevice(2));
+        const size = @max(scale.onPixel(p.style.size * dot_size), scale.fromDevice(2));
         const y = scale.onPixel(rect.y + (rect.h - size) / 2);
         const n: usize = @trunc(@round(all / step));
         const first: usize = @trunc(@max(f.painted / step - 1, 0));
@@ -519,14 +526,14 @@ fn paintAll(f: *TextField, ui: *Ui, area: types.Area) error{OutOfMemory}!void {
 /// The eye, crossed out while the letters can be read, and an arrow for Caps Lock before it.
 fn paintEnd(list: *draw.List, ui: *const Ui, p: *const Plan, r: draw.Rect, lit: bool, ring: bool, shown: bool, shows: f32) error{OutOfMemory}!void {
     const l = &p.look;
-    if (lit) try list.box(r, .{ .radius = ui.theme.radius, .exponent = ui.theme.exponent, .fill = l.text.withAlpha(0.1) }, null);
+    if (lit) try list.box(r, .{ .radius = ui.theme.radius, .exponent = ui.theme.exponent, .fill = l.text.withAlpha(eye_lit) }, null);
     const ink = (if (lit) l.text else l.hint).fade(shows);
-    const style: draw.canvas.PathStyle = .{ .stroke = ink, .stroke_width = 1.5 };
+    const style: draw.canvas.PathStyle = .{ .stroke = ink, .stroke_width = ui.theme.symbol_line };
     const box: draw.Rect = .{ .x = r.x + (r.w - sign) / 2, .y = r.y + (r.h - sign) / 2, .w = sign, .h = sign };
     try list.svg(box, .{ 16, 16 }, if (shown)
         "M1.5 8c1.5-2.9 3.8-4.4 6.5-4.4s5 1.5 6.5 4.4c-1.5 2.9-3.8 4.4-6.5 4.4s-5-1.5-6.5-4.4ZM10.1 8a2.1 2.1 0 1 1-4.2 0a2.1 2.1 0 1 1 4.2 0ZM3 13.5l10-11"
     else
         "M1.5 8c1.5-2.9 3.8-4.4 6.5-4.4s5 1.5 6.5 4.4c-1.5 2.9-3.8 4.4-6.5 4.4s-5-1.5-6.5-4.4ZM10.1 8a2.1 2.1 0 1 1-4.2 0a2.1 2.1 0 1 1 4.2 0Z", style);
-    if (p.caps) try list.svg(.{ .x = r.x - eye_side - sign, .y = box.y, .w = sign, .h = sign }, .{ 16, 16 }, "M8 2.5l5 5.3h-2.6v2.7h-4.8v-2.7h-2.6ZM5.6 13.3h4.8", .{ .stroke = l.text.fade(shows), .stroke_width = 1.5 });
+    if (p.caps) try list.svg(.{ .x = r.x - eye_side - sign, .y = box.y, .w = sign, .h = sign }, .{ 16, 16 }, "M8 2.5l5 5.3h-2.6v2.7h-4.8v-2.7h-2.6ZM5.6 13.3h4.8", .{ .stroke = l.text.fade(shows), .stroke_width = ui.theme.symbol_line });
     if (ring) try list.box(r, .{ .radius = ui.theme.radius, .exponent = ui.theme.exponent, .fill = .transparent, .border = .{ .width = ui.theme.focus_width, .color = ui.theme.focus } }, null);
 }

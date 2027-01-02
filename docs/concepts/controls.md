@@ -159,7 +159,7 @@ They use theme tokens:
 - `chosen_edge`: their edge; transparent for none
 - `focus`, `focus_width`, `disabled_text`, `disabled_fill`
 - Sizes: `switch_size`, `track_inset`, `segment_pad`, `label_gap`, `control_height`, `slider_width`, `slider_rail`,
-  `slider_thumb`
+  `slider_thumb`, `slider_glow`, `tab_line`, `border_width`, `symbol_line`, `symbol_gap`
 - Motion: `slide_ns`
 
 `toggle.look` and `button.shade` give the same colours to an app that draws its own controls.

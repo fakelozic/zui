@@ -74,6 +74,8 @@ pub const WindowButtons = struct {
     pub const gap = 2;
     /// From the last one to the window's edge.
     pub const side = 8;
+    /// Above and below them in a low bar, at least.
+    pub const air = 2;
 
     fn has(b: *const WindowButtons, which: Button) bool {
         return switch (which) {
@@ -117,7 +119,7 @@ pub const WindowButtons = struct {
         const p = b.placeOf(which) orelse return null;
         const off = side + p.n * (wide + gap);
         const x = if (p.left) off else b.width - off - wide;
-        const h = @min(tall, b.high - 4);
+        const h = @min(tall, b.high - 2 * air);
         const fits = if (p.left) x + wide <= b.width - b.room() else x >= 0;
         return if (!fits or !(h > 0)) null else .{ .x = x, .y = @round((b.high - h) / 2), .w = wide, .h = h };
     }
@@ -149,6 +151,9 @@ pub const Style = struct {
     /// The corners of that plate.
     radius: f32 = 5,
     exponent: f32 = 3.3,
+    /// How large the sign is, and how thick its lines are.
+    sign: f32 = 16,
+    line: f32 = 1.75,
     /// The window is the one in use.
     active: bool = true,
     maximized: bool = false,
@@ -191,8 +196,8 @@ pub fn draw(on: anytype, which: Button, r: Rect, s: Style) !void {
         if (list) try on.box(r, plate, null) else on.box(r, plate);
     }
     const plain = if (s.active) s.ink else s.ink.fade(quiet);
-    const box: Rect = .{ .x = r.x + (r.w - 16) / 2, .y = r.y + (r.h - 16) / 2, .w = 16, .h = 16 };
-    const style: draw_mod.canvas.PathStyle = .{ .stroke = plain.mix(s.lit, over), .stroke_width = 1.75, .sharp = if (which == .close) 0 else 1 };
+    const box: Rect = .{ .x = r.x + (r.w - s.sign) / 2, .y = r.y + (r.h - s.sign) / 2, .w = s.sign, .h = s.sign };
+    const style: draw_mod.canvas.PathStyle = .{ .stroke = plain.mix(s.lit, over), .stroke_width = s.line, .sharp = if (which == .close) 0 else 1 };
     const d = switch (which) {
         .minimize => "M4 8h8",
         .maximize => if (s.maximized) "M4 6h5a1 1 0 0 1 1 1v5a1 1 0 0 1-1 1h-5a1 1 0 0 1-1-1v-5a1 1 0 0 1 1-1ZM6 3h5a2 2 0 0 1 2 2v5" else "M5 4h6a1 1 0 0 1 1 1v6a1 1 0 0 1-1 1h-6a1 1 0 0 1-1-1v-6a1 1 0 0 1 1-1Z",

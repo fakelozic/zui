@@ -66,7 +66,7 @@ pub const Toast = struct {
         if (t.now != .stays) t.came = at;
         t.now = .stays;
         t.waits = false;
-        t.goes_at = at +| (options.stay_ns orelse @as(u64, if (b.len > 0) 6000 * ms else 4000 * ms));
+        t.goes_at = at +| (options.stay_ns orelse @as(u64, if (b.len > 0) stays_to_press_ns else stays_ns));
     }
 
     /// Sends it away: what it offers can't be done any longer.
@@ -77,11 +77,42 @@ pub const Toast = struct {
     }
 };
 
-const margin: f32 = 16;
-const widest: f32 = 520;
+/// How a message looks. Its colours and corners are the menus' (`Theme.menu`).
+pub const Look = struct {
+    /// Between it and the window's edges.
+    margin: f32 = 16,
+    /// The widest it gets: longer words are cut.
+    widest: f32 = 520,
+    /// How high it is. Null: a little higher than a button.
+    height: ?f32 = null,
+    /// Between its edge and the words, and between the words and the button.
+    pad: f32 = 16,
+    /// Between its edge and the button.
+    gap: f32 = 8,
+    /// How far the shadow is moved down, and how soft it is.
+    shadow_dy: f32 = 4,
+    /// See `shadow_dy`.
+    shadow_blur: f32 = 16,
+    /// How long it takes to come, and to go.
+    come_ns: u64 = 220 * ms,
+    /// See `come_ns`.
+    go_ns: u64 = 160 * ms,
+};
+
+/// How long it stays: to read it, to read it and decide, and once the pointer left it.
+const stays_ns = 4000 * ms;
+const stays_to_press_ns = 6000 * ms;
+const stays_after_ns = 2000 * ms;
+/// How much higher than the button in it a message is.
+const higher = 12;
 
 /// Shows the message of `t`, if it has one. True in the build in which its button was pressed: it goes then.
 pub fn toast(ui: *Ui, t: *Toast) bool {
+    return toastWith(ui, t, .{});
+}
+
+/// `toast` with another look.
+pub fn toastWith(ui: *Ui, t: *Toast, look: Look) bool {
     if (t.now == .nothing) return false;
     ui.layer("toast");
     defer ui.end();
@@ -92,17 +123,17 @@ pub fn toast(ui: *Ui, t: *Toast) bool {
         if (under or (button.len > 0 and ui.focus == ui_layer.id.of(ui.scopeId(), button))) {
             t.waits = true;
         } else {
-            if (t.waits) t.goes_at = @max(t.goes_at, now +| 2000 * ms);
+            if (t.waits) t.goes_at = @max(t.goes_at, now +| stays_after_ns);
             t.waits = false;
             if (now >= t.goes_at) t.now = .goes else ui.request(.{ .at = t.goes_at });
         }
     }
-    const look = ui.theme.menu.colors;
-    const high = ui.theme.control_height + 12;
+    const inks = ui.theme.menu.colors;
+    const high = look.height orelse ui.theme.control_height + higher;
     // It comes up from behind the window's bottom edge, and goes back there.
-    var out = 1 - ui.progress(.{ .length = 220 * ms }, t.came);
+    var out = 1 - ui.progress(.{ .length = look.come_ns }, t.came);
     if (t.now == .goes) {
-        const gone = ui.progress(.{ .length = 160 * ms, .curve = .ease_in }, t.goes_at);
+        const gone = ui.progress(.{ .length = look.go_ns, .curve = .ease_in }, t.goes_at);
         if (gone >= 1) {
             t.now = .nothing;
             t.rect = .{};
@@ -110,25 +141,25 @@ pub fn toast(ui: *Ui, t: *Toast) bool {
         }
         out = @max(out, gone);
     }
-    _ = ui.place(0, out * (high + 2 * margin));
+    _ = ui.place(0, out * (high + 2 * look.margin));
 
-    ui.flex(.{ .w = .grow, .h = .fixed(@floatFromInt(ui.info.size[1])), .pad = margin, .align_x = .center, .align_y = .end });
+    ui.flex(.{ .w = .grow, .h = .fixed(@floatFromInt(ui.info.size[1])), .pad = look.margin, .align_x = .center, .align_y = .end });
     defer ui.end();
     ui.flex(.{
         .dir = .stack,
-        .w = .{ .max = widest },
+        .w = .{ .max = look.widest },
         .h = .fixed(high),
         .surface = .{
-            .style = .{ .radius = ui.theme.menu.radius, .exponent = ui.theme.exponent, .fill = look.fill.on(ui.theme.background.withAlpha(1)), .border = .{ .width = 1, .color = look.border } },
-            .shadow = .{ .dy = 4, .blur = 16, .color = look.shadow },
+            .style = .{ .radius = ui.theme.menu.radius, .exponent = ui.theme.exponent, .fill = inks.fill.on(ui.theme.background.withAlpha(1)), .border = .{ .width = ui.theme.border_width, .color = inks.border } },
+            .shadow = .{ .dy = look.shadow_dy, .blur = look.shadow_blur, .color = inks.shadow },
         },
     });
     defer ui.end();
     ui.custom(.{ .w = .grow, .h = .grow }, t, ground);
-    ui.flex(.{ .dir = .row, .h = .grow, .pad_x = if (button.len > 0) 8 else 16, .gap = 8, .align_y = .center });
+    ui.flex(.{ .dir = .row, .h = .grow, .pad_x = if (button.len > 0) look.gap else look.pad, .gap = look.gap, .align_y = .center });
     defer ui.end();
-    if (button.len > 0) ui.flex(.{ .pad_x = 8 });
-    ui.line(ui.theme.body, ui.faces.body, look.text, t.words[0..t.words_len]);
+    if (button.len > 0) ui.flex(.{ .pad_x = @max(look.pad - look.gap, 0) });
+    ui.line(ui.theme.body, ui.faces.body, inks.text, t.words[0..t.words_len]);
     if (button.len == 0) return false;
     ui.end();
     const pressed = ui.button(button, .{ .kind = .plain }) and t.now == .stays;

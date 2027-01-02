@@ -22,6 +22,9 @@ After the preview v0.0.1 comes 0.5.0.
   **Migration:** a `switch` over `ui.Role` or `theme.Fault.What` has to know `.link`.
 - **Wrapped text in a flexible region takes about half the time**, 0.7 µs instead of 1.3 for two to three lines: the widest word is remembered too (`text.widestWord`), and what an answer
   is remembered under is worked out faster. Elsewhere it is a tenth faster.
+- **More of how things look can be chosen.** In `Theme`: `border_width` for all edges, `symbol_line` and `symbol_gap`, `slider_glow`, `tab_line`, and `tip` for
+  the corners and the space of tips. `DialogOptions.look`, `parts.toastWith`, and more in `SettingOptions`, `WindowBarOptions` and `window_buttons.Style`. All have the values that were
+  written in before, so nothing looks different.
 - **The shadow of something that moves costs 3 to 5 times less.** A menu that opens, cards that change places, a card that is dragged or grows to a page: the whole picture
   takes half to a third of the time (a menu at 200%: 0.65 ms, now 0.19; six cards: 1.63, now 0.54). A shadow at rest costs what it did. All soft shadows are
   nearer to the exact blur, at most 2.5 of 255 off in a black one (was up to 5), so pictures an app keeps for its tests may differ

@@ -101,7 +101,7 @@ pub const Item = struct {
     fn height(i: *const Item, m: *const theme_mod.Menu) f32 {
         return switch (i.kind) {
             .row, .heading => m.row,
-            .line => 5,
+            .line => line_row,
         };
     }
 };
@@ -147,7 +147,7 @@ pub const Level = struct {
     fn grow(l: *Level, m: *const theme_mod.Menu, ui: *Ui) void {
         const now = ui.info.now;
         // Something of it is there in the first picture.
-        if (l.since == null) l.since = now -| 8 * ms;
+        if (l.since == null) l.since = now -| first_step;
         const gone = now -| l.since.?;
         if (!ui.motion or gone >= m.open_ns) {
             l.grown = 1;
@@ -160,7 +160,7 @@ pub const Level = struct {
 
     fn shrink(l: *Level, m: *const theme_mod.Menu, ui: *Ui) void {
         const now = ui.info.now;
-        if (l.going == null) l.going = .{ .since = now -| 8 * ms, .from = l.grown };
+        if (l.going == null) l.going = .{ .since = now -| first_step, .from = l.grown };
         const gone = now -| l.going.?.since;
         if (!ui.motion or gone >= m.close_ns) {
             l.grown = 0;
@@ -325,7 +325,7 @@ pub const Open = struct {
         if (std.meta.eql(p, o.last)) return;
         const before = o.last;
         o.last = p;
-        if (@abs(x - start[0]) + @abs(y - start[1]) > 4) o.ready = true;
+        if (@abs(x - start[0]) + @abs(y - start[1]) > still_px) o.ready = true;
         const hit = o.find(p) orelse return o.leave();
         const l = &o.levels[hit.level];
         if (l.sub) |sub| {
@@ -606,6 +606,7 @@ pub const Open = struct {
             try joined_mod.paint(list, ui.info.scale, all, up.?, box, .{
                 .fill = m.colors.fill,
                 .edge = m.colors.border,
+                .edge_width = t.border_width,
                 .radius = m.radius,
                 .exponent = t.exponent,
                 .shadow = shadowOf(m),
@@ -614,13 +615,13 @@ pub const Open = struct {
         } else try panel(ui, box, m.radius);
         if (l.grown >= 1) return o.rows(ui, l, level, full);
         // What is in it is where it stays, and comes in as it grows, inside the edge.
-        const over = box.inset(2);
+        const over = box.inset(2 * t.border_width);
         if (over.isEmpty()) return;
         try list.pushClip(over);
         try o.rows(ui, l, level, full);
-        const veil = 1 - std.math.clamp((l.grown - 0.3) / 0.7, 0, 1);
+        const veil = 1 - std.math.clamp((l.grown - shows_from) / (1 - shows_from), 0, 1);
         try list.element(rows_domain +% 3);
-        try list.box(over, .{ .radius = draw.corner.inside(m.radius, 2, t.exponent), .exponent = t.exponent, .fill = m.colors.fill.withAlpha(m.colors.fill.a * veil) }, null);
+        try list.box(over, .{ .radius = draw.corner.inside(m.radius, 2 * t.border_width, t.exponent), .exponent = t.exponent, .fill = m.colors.fill.withAlpha(m.colors.fill.a * veil) }, null);
         try list.popClip();
     }
 
@@ -636,7 +637,7 @@ pub const Open = struct {
         const accent = accentOf(t);
         const words = wordStyle(o.fonts, m.words);
         const small = wordStyle(o.fonts, m.hint);
-        const inner = box.inset(1);
+        const inner = box.inset(t.border_width);
         try list.element(rows_domain);
         try list.pushClip(inner);
         var y = box.y + m.pad - l.scroll.offset;
@@ -656,12 +657,14 @@ pub const Open = struct {
             if (item.kind == .line) {
                 // On whole pixels, so that all of them are as thick as the edge.
                 const s = ui.info.scale;
-                try list.box(.{ .x = r.x + 6, .y = s.onPixel(r.y + 2), .w = r.w - 12, .h = s.line(1) / s.factor() }, .{ .fill = m.colors.border }, null);
+                const thin = s.line(t.border_width) / s.factor();
+                const in = m.side - line_past;
+                try list.box(.{ .x = r.x + in, .y = s.onPixel(r.y + (r.h - t.border_width) / 2), .w = r.w - 2 * in, .h = thin }, .{ .fill = m.colors.border }, null);
                 continue;
             }
             if (l.lit == n) try list.box(if (l.sub == n) o.joined(level, r) else r, .{ .radius = draw.corner.inside(m.radius, m.pad, t.exponent), .exponent = t.exponent, .fill = m.colors.hover }, null);
             const middle = r.y + r.h / 2;
-            if (item.chosen) try list.box(.{ .x = r.x + 2, .y = middle - 6, .w = 2, .h = 12 }, .{ .radius = 1, .exponent = draw.circle_exponent, .fill = accent }, null);
+            if (item.chosen) try list.box(.{ .x = r.x + mark, .y = middle - r.h / 4, .w = mark, .h = r.h / 2 }, .{ .radius = mark / 2, .exponent = draw.circle_exponent, .fill = accent }, null);
             const quiet = if (item.enabled) t.dim else t.disabled_text;
             var x = r.x + m.side;
             if (symbols) {
@@ -670,8 +673,9 @@ pub const Open = struct {
             }
             var end = r.right() - m.side;
             if (item.items.len > 0) {
-                try list.svg(.{ .x = end - 10, .y = middle - 6, .w = 12, .h = 12 }, .{ 24, 24 }, "M9 5l7 7-7 7", .{ .stroke = quiet, .stroke_width = 1.5 });
-                end -= 18;
+                const size = arrowOf(m);
+                try list.svg(.{ .x = end - size + size * arrow_air, .y = middle - size / 2, .w = size, .h = size }, .{ 24, 24 }, "M9 5l7 7-7 7", .{ .stroke = quiet, .stroke_width = t.symbol_line });
+                end -= arrowRoom(m);
             }
             if (item.hint.len > 0) {
                 const w = text.measure(o.fonts, small, item.hint);
@@ -681,7 +685,7 @@ pub const Open = struct {
             }
             const color = if (item.kind == .heading) t.dim else if (item.enabled) m.colors.text else t.disabled_text;
             const style = if (item.kind == .heading) small else words;
-            _ = try line(ui, style, x, middle, color, item.words, text.measure(o.fonts, style, item.words), end - x + 0.5);
+            _ = try line(ui, style, x, middle, color, item.words, text.measure(o.fonts, style, item.words), end - x + text_slack);
         }
         try list.element(rows_domain +% 1);
         try list.popClip();
@@ -691,6 +695,32 @@ pub const Open = struct {
 
 /// Keys of what a menu draws.
 const rows_domain: u64 = 0x6d65_6e75_0000_0001;
+
+/// How high a row with a line is, and how far the line goes past where the words begin.
+const line_row: f32 = 5;
+const line_past = 2;
+/// The mark of a chosen row: how thick it is, and how far from the row's edge.
+const mark = 2;
+/// How much of an arrow's box is air at its tip, which may reach past where the words end.
+const arrow_air = 1.0 / 6.0;
+/// What a menu opens with in its first picture: a step of it, as nothing isn't worth a picture.
+const first_step = 8 * ms;
+/// What is in a menu that opens shows once so much of it is there.
+const shows_from = 0.3;
+/// A press that opened a menu may move so far and still be a click, in logical pixels.
+const still_px = 4;
+/// Two widths that were added up in another order may differ by less: no reason to cut the words.
+const text_slack = 0.5;
+/// How much of `shadow_blur` a shadow is seen for. That is 2.5 sigma: less than one step of 255 is left of it there.
+const shadow_seen = 1.25;
+
+/// How large the arrow of a row with a menu of its own is, and the room it takes with the air before it.
+fn arrowOf(m: *const theme_mod.Menu) f32 {
+    return 0.75 * m.symbol;
+}
+fn arrowRoom(m: *const theme_mod.Menu) f32 {
+    return arrowOf(m) * (1 - arrow_air) + m.side;
+}
 
 fn accentOf(t: *const Theme) draw.Color {
     return if (t.chosen_edge.isClear()) t.primary.fill else t.chosen_edge;
@@ -729,7 +759,7 @@ fn panel(ui: *Ui, box: Rect, radius: f32) error{OutOfMemory}!void {
         .radius = radius,
         .exponent = ui.theme.exponent,
         .fill = m.colors.fill,
-        .border = .{ .width = if (m.colors.border.isClear()) 0 else 1, .color = m.colors.border },
+        .border = .{ .width = if (m.colors.border.isClear()) 0 else ui.theme.border_width, .color = m.colors.border },
     }, shadowOf(m));
 }
 
@@ -737,7 +767,7 @@ fn panel(ui: *Ui, box: Rect, radius: f32) error{OutOfMemory}!void {
 pub fn roomBeside(t: *const Theme) [4]f32 {
     var out = shadowRoom(t);
     if (t.menu.join == .joined) for (&out) |*side| {
-        side.* = @max(side.*, @ceil(t.menu.radius) + 2);
+        side.* = @max(side.*, @ceil(t.menu.radius) + 2 * t.border_width);
     };
     return out;
 }
@@ -746,7 +776,7 @@ pub fn roomBeside(t: *const Theme) [4]f32 {
 pub fn shadowRoom(t: *const Theme) [4]f32 {
     const m = &t.menu;
     if (m.colors.shadow.isClear()) return @splat(0);
-    const r = @ceil(m.shadow_blur * 1.25);
+    const r = @ceil(m.shadow_blur * shadow_seen);
     return .{ r, @max(r - m.shadow_dy, 0), r, r + m.shadow_dy };
 }
 
@@ -766,7 +796,7 @@ pub fn measure(fonts: *const text.Fonts, t: *const Theme, items: []const Item) [
         const heading = i.kind == .heading;
         var w = text.measure(fonts, wordStyle(fonts, if (heading) m.hint else m.words), i.words);
         if (i.hint.len > 0) w += 2 * m.side + text.measure(fonts, wordStyle(fonts, m.hint), i.hint);
-        if (i.items.len > 0) w += 18;
+        if (i.items.len > 0) w += arrowRoom(m);
         widest = @max(widest, w);
     }
     if (symbols) widest += m.symbol + m.side;
@@ -784,7 +814,7 @@ pub const Tip = struct {
     pub fn size(it: Tip, fonts: *const text.Fonts, t: *const Theme) [2]f32 {
         const style = wordStyle(fonts, t.menu.hint);
         const most = t.menu.widest;
-        return .{ @min(@ceil(text.measure(fonts, style, it.words)) + 16, most), @ceil(fonts.get(style.face).lineHeight(style.size)) + 8 };
+        return .{ @min(@ceil(text.measure(fonts, style, it.words) + 2 * t.tip.pad_x), most), @ceil(fonts.get(style.face).lineHeight(style.size) + 2 * t.tip.pad_y) };
     }
 
     /// Draws it in its own window, in `box`. Between `Ui.beginFrame` and `endFrame`.
@@ -793,9 +823,9 @@ pub const Tip = struct {
     }
 
     fn put(it: Tip, ui: *Ui, box: Rect) error{OutOfMemory}!void {
-        try panel(ui, box, @min(7, box.h / 2));
+        try panel(ui, box, @min(ui.theme.tip.radius, box.h / 2));
         const style = wordStyle(ui.fonts, ui.theme.menu.hint);
-        _ = try line(ui, style, box.x + 8, box.y + box.h / 2, ui.theme.menu.colors.text, it.words, text.measure(ui.fonts, style, it.words), box.w - 15.5);
+        _ = try line(ui, style, box.x + ui.theme.tip.pad_x, box.y + box.h / 2, ui.theme.menu.colors.text, it.words, text.measure(ui.fonts, style, it.words), box.w - 2 * ui.theme.tip.pad_x + text_slack);
     }
 };
 

@@ -424,7 +424,7 @@ fn ringOf(ui: *Ui, link: *const Link) error{OutOfMemory}!void {
             // Between the lines, so that it cuts no letter of the one above or below: a line has room over its letters and little under.
             const over = t.focus_gap + t.focus_width;
             const r = st.rect;
-            try ring_mod.paint(ui, .{ .x = r.x, .y = r.y + over, .w = r.w, .h = @max(r.h - over - t.focus_gap, 0) }, t.link.radius, t.exponent);
+            try ring_mod.paint(ui, .{ .x = r.x, .y = r.y + over, .w = r.w, .h = @max(r.h - over - t.focus_gap, 0) }, t.radius, t.exponent);
             break;
         };
     }

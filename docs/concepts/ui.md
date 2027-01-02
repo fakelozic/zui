@@ -295,6 +295,9 @@ fn themed(ui: *Ui, look: *const Look) void {
 
   Another background, or a control you draw yourself, is yours to check: `draw.color.contrast` takes two opaque colours, and
   `color.on(behind)` gives what is seen of a see-through one.
+- **Every size and colour is in the theme**, or it is an option of the part that has it, with a default. Change one field of a copy
+  (`var mine: Theme = .dark; mine.border_width = 2;`) and everything that has an edge follows. A test changes each of them in turn and
+  fails when nothing looks different.
 - **The focus ring** lies around a control. Where the window or a clip leaves no room it moves inside,
   with a line of the background next to it, so it is always seen. For a control you draw yourself, call
   `ui.focusRing(rect, radius)` last.

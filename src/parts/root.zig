@@ -48,6 +48,8 @@ pub const SettingOptions = setting_file.Options;
 pub const dialog = dialog_file.dialog;
 /// How a dialog is made.
 pub const DialogOptions = dialog_file.Options;
+/// See `DialogOptions.look`.
+pub const DialogLook = dialog_file.Look;
 /// What was answered in a dialog.
 pub const Answer = dialog_file.Answer;
 /// Shows a short message at the bottom of the window.
@@ -56,6 +58,10 @@ pub const toast = toast_file.toast;
 pub const Toast = toast_file.Toast;
 /// How a short message is shown.
 pub const ToastOptions = toast_file.Options;
+/// `toast` with another look.
+pub const toastWith = toast_file.toastWith;
+/// See `toastWith`.
+pub const ToastLook = toast_file.Look;
 /// The bar on top of the window: `zui.run`'s `.bar`.
 pub const windowBar = window_bar_file.windowBar;
 /// The same with options, for the app's own view.
@@ -68,4 +74,5 @@ test {
     _ = @import("tests.zig");
     _ = @import("grid_test.zig");
     _ = @import("monkey_test.zig");
+    _ = @import("theme_test.zig");
 }

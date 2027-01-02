@@ -121,7 +121,7 @@ theme.menu.join = .apart;
 Each menu is a window of its own in both. The second one draws the curves, in the room it has for its shadow.
 
 `Theme.menu` has the colours, the corners, the height of a row and the shadow. Its default is for a dark theme: **an app
-with a light theme of its own sets `menu.colors` too**. `Theme.faults` tells when the words can't be read on it.
+with a light theme of its own sets `menu.colors` too**. `Theme.tip` has the corners of a tip and the space beside its words. `Theme.faults` tells when the words can't be read on it.
 
 ## What it costs
 

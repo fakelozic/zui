@@ -25,6 +25,10 @@ const Buttons = ui_layer.WindowButtons;
 pub const Options = struct {
     /// The name in it. Null: the window's own.
     title: ?[]const u8 = null,
+    /// How large the name is.
+    size: f32 = 13,
+    /// The least air between the name and the buttons.
+    gap: f32 = 8,
 };
 
 /// The bar of the window with its name: what `zui.run` takes as `.bar`.
@@ -43,7 +47,7 @@ pub fn windowBarWith(ui: *Ui, options: Options) void {
     defer ui.end();
     ui.windowGrip("grip", bar);
     const where: Buttons = .{ .width = wide, .can_grow = w.can_maximize, .can_hide = w.can_minimize, .layout = w.buttons };
-    name(ui, options.title orelse w.title, where);
+    name(ui, options.title orelse w.title, where, options);
     const look: ui_layer.window_buttons.Style = .{ .ink = t.dim, .lit = t.text, .plate = t.plain.hover, .active = w.active, .maximized = w.maximized };
     if (ui.windowButtons(where, look)) |which| ui.askWindow(switch (which) {
         .minimize => .minimize,
@@ -54,10 +58,10 @@ pub fn windowBarWith(ui: *Ui, options: Options) void {
 }
 
 /// In the middle of the window, or as near to it as the buttons leave room for; cut with "…" where there is too little.
-fn name(ui: *Ui, words: []const u8, where: Buttons) void {
+fn name(ui: *Ui, words: []const u8, where: Buttons, options: Options) void {
     if (words.len == 0) return;
-    const gap = 8;
-    const style: text.Style = .{ .face = ui.faces.button, .size = 13 };
+    const gap = options.gap;
+    const style: text.Style = .{ .face = ui.faces.button, .size = options.size };
     const from = where.roomLeft() + gap;
     const room = where.width - where.room() - gap - from;
     if (!(room > 0)) return;

@@ -33,9 +33,9 @@ pub const Look = struct {
         return .{
             .text = t.text,
             .hint = t.dim,
-            .picked = t.primary.fill.withAlpha(0.45),
+            .picked = t.primary.fill.withAlpha(picked_cover),
             .fill = t.normal.fill,
-            .edge = .{ .width = 1, .color = t.track.border },
+            .edge = .{ .width = t.border_width, .color = t.track.border },
             .edge_on = .{ .width = t.focus_width, .color = t.focus },
             .radius = t.radius,
             .exponent = t.exponent,
@@ -98,6 +98,11 @@ pub const caret_width: f32 = 1;
 /// beyond, and the least.
 const pull: f32 = 10;
 const pull_least: f32 = 60;
+
+/// How much of the accent lies behind picked words: they are read through it.
+const picked_cover = 0.45;
+/// How much of that is left in a window that isn't in use.
+pub const picked_away = 0.5;
 
 /// What the pointer does in a field.
 pub const Press = struct {

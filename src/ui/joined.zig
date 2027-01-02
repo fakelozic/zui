@@ -103,8 +103,9 @@ pub const Shape = struct {
 pub const Look = struct {
     /// Solid: what is below it must not show through.
     fill: draw.Color,
-    /// Its edge, one logical pixel inside the outline, or transparent.
+    /// Its edge, inside the outline, or transparent, and how thick that is in logical pixels.
     edge: draw.Color,
+    edge_width: f32 = 1,
     radius: f32,
     exponent: f32,
     shadow: ?draw.Shadow,
@@ -129,7 +130,7 @@ pub fn paint(list: *draw.List, scale: draw.Scale, all: Rect, a: Rect, b: Rect, l
 
     // In device pixels, as boxes have them: the lines then go on where the first one's are.
     const k = scale.factor();
-    const edge = if (look.edge.isClear()) 0 else scale.line(1);
+    const edge = if (look.edge.isClear()) 0 else scale.line(look.edge_width);
     const shape: Shape = .{ .a = deviceRect(a, scale), .b = .{ .x = b.x * k, .y = b.y * k, .w = b.w * k, .h = b.h * k }, .radius = look.radius * k, .exponent = look.exponent };
     var outer: [most_points][2]f32 = undefined;
     var inner: [most_points][2]f32 = undefined;

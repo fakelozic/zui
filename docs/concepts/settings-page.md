@@ -45,6 +45,7 @@ pub fn view(ui: *zui.Ui, s: *State) void {
 | `note` | what it does, in quiet words under the name; it wraps |
 | `enabled` | false makes the name pale. Turn the control off too. The note stays clear, so it can say why |
 | `narrow` | where the page is narrower than this (420), the control goes under the words; 0 for a switch, which is small enough to stay |
+| `gap`, `gap_y`, `pad_y`, `least` | the air between the words and the control, above and below the row, and how high it is at least |
 
 - The box around the rows draws the thin lines between them (`.lines = true`). Give each group its own box, with its heading
   before it. Leave its `gap` at 0: the rows bring their own air.

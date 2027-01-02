@@ -531,6 +531,12 @@ fn act(ui: *Ui, name: []const u8, f: *TextArea, options: *const Options) error{O
 /// Rows are painted under the widget's paint key mixed with this and their number.
 const rows_domain: u64 = 0x7465_7874_0000_0003;
 
+/// The scroll bar is nearer to a field's edge than to a page's, and as far from both of its round corners.
+const bar_gap = 3;
+const bar_end = 5;
+/// How wide a picked line break is shown, in ems.
+const break_wide = 0.4;
+
 /// Draws it in its place: from here on input finds it there.
 fn paint(f: *TextArea, ui: *Ui, area: types.Area) void {
     ui.placeState(f.plan.state, area.rect);
@@ -608,7 +614,7 @@ fn paintAll(f: *TextArea, ui: *Ui, area: types.Area) error{OutOfMemory}!void {
             }
         }
     }
-    ui.scrollBar("bar", inside, &f.scroll, all - (rect.h - inside.h), .{ .gap = 3, .ends = .{ 5, 5 } });
+    ui.scrollBar("bar", inside, &f.scroll, all - (rect.h - inside.h), .{ .gap = bar_gap, .ends = .{ bar_end, bar_end } });
 }
 
 /// Behind what is picked of a row. Where its break is picked too, a little more.
@@ -616,13 +622,13 @@ fn mark(a: Area, r: *const Row, start: f32, width: f32, top: f32, picked: [2]usi
     const ui = a.ui;
     const p = &a.f.plan;
     const scale = ui.info.scale;
-    const back = if (ui.window_focused) p.look.picked else p.look.picked.fade(0.5);
+    const back = if (ui.window_focused) p.look.picked else p.look.picked.fade(writing.picked_away);
     const style: draw.BoxStyle = .{ .fill = back };
     var marks: text.caret.Marks = .init(ui.fonts, r.style, r.words, .{ picked[0] -| r.start, @min(picked[1] - r.start, r.words.len) });
     while (marks.next()) |m|
         try ui.list.box(.fromCorners(scale.onPixel(start + m[0]), top, scale.onPixel(start + m[1]), top + p.row), style, null);
     if (!r.hard or picked[1] <= r.end()) return;
-    const stub = p.style.size * 0.4;
+    const stub = p.style.size * break_wide;
     const from = if (r.rtl) start - stub else start + width;
     try ui.list.box(.fromCorners(scale.onPixel(from), top, scale.onPixel(from + stub), top + p.row), style, null);
 }

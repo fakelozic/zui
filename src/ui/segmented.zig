@@ -94,6 +94,12 @@ pub const TabsOptions = struct {
 /// Ids of segmented elements in the draw list are the control's id mixed with this.
 const paint_domain: u64 = 0x7365_676d_656e_0001;
 
+/// The least air between the selection's edge and a label, before the label is cut.
+const label_air = 5;
+/// The lines between choices: how far they stay from the selection's height, and how much of the edge's colour they have.
+const between_air = 6;
+const between_ink = 0.6;
+
 /// What `Ui.segmented` does.
 pub fn segmented(ui: *Ui, label: []const u8, index: *usize, choices: []const Choice, options: Options) bool {
     const t = ui.theme;
@@ -223,7 +229,7 @@ pub fn segmented(ui: *Ui, label: []const u8, index: *usize, choices: []const Cho
         const segs = r.segments.items[seg_start..][0..n];
         const node: layout.Node = .{ .w = if (as_tabs) .grow else .fit, .content = .{
             .w = if (as_tabs) tabsWide(segs, t.segment_pad) else natural(t, label_w, widest, n),
-            .min_w = if (as_tabs) @min(tabsWide(segs, floorPad(t)), 24 * @as(f32, @floatFromInt(n))) else least(t, label_min, widest, n),
+            .min_w = if (as_tabs) @min(tabsWide(segs, floorPad(t)), tab_least * @as(f32, @floatFromInt(n))) else least(t, label_min, widest, n),
             .h = high,
             .baseline = (t.control_height - face.lineHeight(size)) / 2 + face.ascent(size),
         } };
@@ -285,7 +291,7 @@ fn choiceFloor(t: *const theme_mod.Theme, widest: f32) f32 {
 }
 
 fn floorPad(t: *const theme_mod.Theme) f32 {
-    return @min(t.segment_pad, t.track_inset + 5);
+    return @min(t.segment_pad, t.track_inset + label_air);
 }
 
 fn trackWidth(t: *const theme_mod.Theme, widest: f32, n: usize) f32 {
@@ -380,7 +386,7 @@ fn paint(ui: *Ui, rect: draw.Rect, sg: *const flex_mod.Segmented) error{OutOfMem
         .radius = round,
         .exponent = t.exponent,
         .fill = t.track.fill.fade(fade),
-        .border = .{ .width = 1, .color = t.track.border.fade(fade) },
+        .border = .{ .width = t.border_width, .color = t.track.border.fade(fade) },
     }, null);
     if (n == 0) return;
 
@@ -400,9 +406,9 @@ fn paint(ui: *Ui, rect: draw.Rect, sg: *const flex_mod.Segmented) error{OutOfMem
         const quiet = 1 - @max(@max(cover(pill, i - 1), cover(pill, i)), @max(tint(segs[i - 1]), tint(segs[i])));
         if (quiet <= 0) continue;
         const s = a.slice(i);
-        const margin = t.track_inset + 6;
+        const margin = t.track_inset + between_air;
         if (s.h <= 2 * margin) continue;
-        try ui.list.box(.{ .x = s.x - 0.5, .y = s.y + margin, .w = 1, .h = s.h - 2 * margin }, .{ .fill = t.track.border.fade(0.6 * quiet * fade) }, null);
+        try ui.list.box(.{ .x = s.x - t.border_width / 2, .y = s.y + margin, .w = t.border_width, .h = s.h - 2 * margin }, .{ .fill = t.track.border.fade(between_ink * quiet * fade) }, null);
     }
     // The selection. On its way it lies over a part of a label, so the letters under it have its ink and the
     // rest the track's, cut along its edge: one colour for a whole word reads on neither side of it.
@@ -465,9 +471,10 @@ fn cover(pill: ?f32, i: usize) f32 {
 
 /// Room under the words of tabs, with the lines at its bottom.
 const tab_foot: f32 = 4;
-/// How thick the line under the picked tab is, and how far it goes past the words.
-const tab_line: f32 = 2;
+/// How far the line under the picked tab goes past its words.
 const tab_past: f32 = 2;
+/// The narrowest a tab gets: a letter with "…", and still wide enough to hit (WCAG 2.5.8 asks for 24).
+const tab_least = 24;
 
 /// How wide tabs are with so much room beside their words.
 fn tabsWide(segs: []const flex_mod.Segment, pad: f32) f32 {
@@ -515,7 +522,7 @@ fn paintTabs(ui: *Ui, rect: draw.Rect, sg: *const flex_mod.Segmented, segs: []co
         const way = p - @floor(p);
         const left = a[0] + (b[0] - a[0]) * way;
         const right = a[1] + (b[1] - a[1]) * way;
-        const thick = s.line(tab_line) / f;
+        const thick = s.line(t.tab_line) / f;
         const accent = if (t.chosen_edge.isClear()) t.primary.fill else t.chosen_edge;
         const live = sg.enabled and segs[@trunc(@round(p))].enabled;
         try ui.list.box(.{ .x = left, .y = foot - thick, .w = right - left, .h = thick }, .{ .radius = thick / 2, .exponent = draw.circle_exponent, .fill = accent.fade(if (live) 1 else t.disabled_fill) }, null);

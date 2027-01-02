@@ -77,12 +77,11 @@ pub const Options = struct {
 /// meet the place-based keys of text.
 const paint_domain: u64 = 0x6275_7474_6f6e_0001;
 
-/// Beside the words of a button with an arrow, and the arrow itself: logical pixels.
-const arrow_pad: f32 = 12;
-const arrow_gap: f32 = 8;
+/// How large the arrow of a button is, and how much of `control_pad` such a button has at its ends: the arrow's own air does the rest.
 const arrow_size: f32 = 10;
-/// Between a symbol and the words.
-const symbol_gap: f32 = 8;
+const arrow_pad = 0.75;
+/// How much paler than the words it is.
+const arrow_quiet = 0.25;
 
 /// What `Ui.button` does.
 pub fn button(ui: *Ui, name: []const u8, options: Options) bool {
@@ -188,7 +187,7 @@ pub fn widthOf(ui: *const Ui, label: []const u8) f32 {
 /// What a symbol takes before the words, with the gap.
 fn symbolRoom(ui: *const Ui, symbol: ?draw.canvas.Image, label: []const u8) f32 {
     const i = symbol orelse return 0;
-    return @as(f32, @floatFromInt(i.width)) / ui.info.scale.factor() + @as(f32, if (label.len == 0) 0 else symbol_gap);
+    return @as(f32, @floatFromInt(i.width)) / ui.info.scale.factor() + if (label.len == 0) 0 else ui.theme.symbol_gap;
 }
 
 /// How wide a button is around a label `label_w` wide, where there is room.
@@ -198,7 +197,7 @@ fn widthFor(t: *const theme_mod.Theme, label_w: f32, arrow: bool) f32 {
 
 /// How much wider it is than its label.
 fn sides(t: *const theme_mod.Theme, arrow: bool) f32 {
-    return if (arrow) arrow_pad + arrow_gap + arrow_size + arrow_pad else 2 * t.control_pad;
+    return if (arrow) 2 * arrow_pad * t.control_pad + t.symbol_gap + arrow_size else 2 * t.control_pad;
 }
 
 /// The colours a button shows: its kind's tokens mixed by hover and press, faded when disabled.
@@ -252,7 +251,7 @@ fn paint(ui: *Ui, rect: draw.Rect, label: []const u8, label_w: f32, options: Opt
         .radius = t.radius,
         .exponent = t.exponent,
         .fill = l.fill,
-        .border = .{ .width = if (l.border.isClear()) 0 else 1, .color = l.border },
+        .border = .{ .width = if (l.border.isClear()) 0 else t.border_width, .color = l.border },
     }, shadow);
 
     // The label, centred; cut with "…" when the button is narrower than it.
@@ -269,13 +268,13 @@ fn paint(ui: *Ui, rect: draw.Rect, label: []const u8, label_w: f32, options: Opt
     // Asked the way the width was made: `label_w <= room` can be false by a rounding step in a
     // button made exactly wide enough, and cut "Reset" to "Res…" (variable fonts, 2026-12-12).
     const whole = label_w + beside <= rect.w;
-    const x = before + (if (options.arrow) rect.x + arrow_pad else if (whole) rect.x + (rect.w - label_w - before) / 2 else rect.x + t.control_pad);
+    const x = before + (if (options.arrow) rect.x + arrow_pad * t.control_pad else if (whole) rect.x + (rect.w - label_w - before) / 2 else rect.x + t.control_pad);
     if (options.symbol) |image| try symbolAt(ui, image, l.text, x - before, rect);
     const top = rect.y + (rect.h - face.lineHeight(style.size)) / 2;
     _ = try text.render.addMeasured(&ui.list, ui.fonts, style, x, top, l.text, label, label_w, if (whole) null else room);
     if (options.arrow) {
-        const at: draw.Rect = .{ .x = rect.right() - arrow_pad - arrow_size, .y = rect.y + (rect.h - arrow_size) / 2, .w = arrow_size, .h = arrow_size };
-        try ui.list.svg(at, .{ 10, 10 }, "M1.5 3.25l3.5 3.5l3.5-3.5", .{ .stroke = if (options.enabled) l.text.mix(l.fill.on(t.background), 0.25) else l.text, .stroke_width = 1.5 });
+        const at: draw.Rect = .{ .x = rect.right() - arrow_pad * t.control_pad - arrow_size, .y = rect.y + (rect.h - arrow_size) / 2, .w = arrow_size, .h = arrow_size };
+        try ui.list.svg(at, .{ 10, 10 }, "M1.5 3.25l3.5 3.5l3.5-3.5", .{ .stroke = if (options.enabled) l.text.mix(l.fill.on(t.background), arrow_quiet) else l.text, .stroke_width = t.symbol_line });
     }
 
     if (ring) try ring_mod.paint(ui, rect, t.radius, t.exponent);

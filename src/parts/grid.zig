@@ -102,6 +102,12 @@ const Plan = struct {
     room: f32 = 0,
 };
 
+/// How much of the accent a chosen card has behind it and in its edge, and how much more behind it under the pointer: what is in it is
+/// read on top of that.
+const chosen_fill = 0.28;
+const chosen_hover = 0.08;
+const chosen_edge = 0.7;
+
 /// How a grid is made.
 pub const Options = struct {
     /// How many cards there are in all.
@@ -290,13 +296,13 @@ pub fn card(ui: *Ui, g: *Grid, i: usize, key: anytype, options: CardOptions) Car
             .normal => ui_layer.button.shade(t.normal, p.shown),
         };
         // Told from the keyboard's ring, which is a thick line outside it.
-        const fill = if (options.chosen) t.primary.fill.withAlpha(0.28 + 0.08 * p.shown.hover) else l.fill;
+        const fill = if (options.chosen) t.primary.fill.withAlpha(chosen_fill + chosen_hover * p.shown.hover) else l.fill;
         ui.list.element(id) catch |e| break :draw ui.fail(e);
         ui.list.box(rect, .{
             .radius = radius,
             .exponent = t.exponent,
             .fill = if (options.enabled) fill else fill.fade(t.disabled_fill),
-            .border = .{ .width = 1, .color = if (options.chosen) t.focus.fade(0.7) else l.border },
+            .border = .{ .width = t.border_width, .color = if (options.chosen) t.focus.fade(chosen_edge) else l.border },
         }, null) catch |e| break :draw ui.fail(e);
         if (on and g.ring) ui.focusRing(rect, radius);
     }

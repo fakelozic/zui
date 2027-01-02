@@ -74,6 +74,7 @@ it at once and offer that. `Toast` is the window's one message: `say` copies the
   seconds longer.
 - The app sleeps meanwhile. It is woken once, when it is time to go.
 - A new message takes the place of the old one. If what Undo would do is no longer possible, call `hide`.
+- `toastWith` takes another look: how far from the edges, how wide and how high, its shadow, and how fast it comes and goes (`parts.ToastLook`).
 - It is for what may be missed. What someone must know goes into the page, or into a dialog with one button (`.no = ""`).
 
 ## Ask only what can't be undone
@@ -87,6 +88,7 @@ it at once and offer that. `Toast` is the window's one message: `say` copies the
 | `no` | "Cancel"; empty for a dialog that only tells |
 | `loses` | something is lost for good: Enter and the accent are on Cancel |
 | `width` | 360; in a narrow window it is as wide as there is room |
+| `look` | its margins, gaps, corners, title and shadow, where they should be others than usual (`parts.DialogLook`) |
 
 - **Enter** presses the button with the accent, **Escape** is Cancel, **Tab** goes between the two. After it the keyboard is back where it was.
 - For 0.3 seconds it takes no press and no Enter: a double click on what opened it is no answer.

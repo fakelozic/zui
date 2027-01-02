@@ -41,6 +41,13 @@ pub const round_ns: u64 = 1600 * std.time.ns_per_ms;
 
 const paint_domain: u64 = 0x7072_6f67_7265_0001;
 
+/// Where the piece of a bar that doesn't know lies when nothing may move: in the middle, touching no end.
+const resting = [2]f32{ 0.3, 0.7 };
+/// How much later its left end sets off than its right one, as a part of a round.
+const behind = 0.3;
+/// How much of a track's edge colour the bar has where nothing is done yet.
+const rail_ink = 0.4;
+
 /// What `Ui.progressBar` does.
 pub fn progressBar(ui: *Ui, name: []const u8, done: ?f32, options: Options) void {
     const t = ui.theme;
@@ -72,8 +79,8 @@ pub fn progressBar(ui: *Ui, name: []const u8, done: ?f32, options: Options) void
             p.to = piece[1];
             ui.request(.frame);
         } else {
-            p.from = 0.3;
-            p.to = 0.7;
+            p.from = resting[0];
+            p.to = resting[1];
         }
     }
 
@@ -94,7 +101,7 @@ pub fn progressBar(ui: *Ui, name: []const u8, done: ?f32, options: Options) void
 
 /// Where the piece of a bar that doesn't know begins and ends, `at` of the way: it grows out of the left end and goes into the right.
 pub fn pieceAt(at: f32) [2]f32 {
-    return .{ ease((at - 0.3) / 0.7), ease(at / 0.7) };
+    return .{ ease((at - behind) / (1 - behind)), ease(at / (1 - behind)) };
 }
 
 fn ease(v: f32) f32 {
@@ -122,7 +129,7 @@ fn paint(ui: *Ui, rect: draw.Rect, p: *const flex_mod.Progress) error{OutOfMemor
     if (rect.w <= 0 or rect.h <= 0) return;
     const most: f32 = if (p.enabled) 1 else t.disabled_fill;
     const radius = @min(rect.h, rect.w) / 2;
-    try ui.list.box(rect, .{ .radius = radius, .exponent = draw.circle_exponent, .fill = t.track.border.fade(0.4 * most) }, null);
+    try ui.list.box(rect, .{ .radius = radius, .exponent = draw.circle_exponent, .fill = t.track.border.fade(rail_ink * most) }, null);
     if (p.to <= p.from) return;
     const accent = if (t.chosen_edge.isClear()) t.primary.fill else t.chosen_edge;
     // Never narrower than it is high, or its ends wouldn't be round: that little stands for "begun".

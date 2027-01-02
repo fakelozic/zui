@@ -85,6 +85,16 @@ pub const Menu = struct {
     };
 };
 
+/// How the words look that show beside something the pointer rests on (`Ui.tip`). Their colours, shadow and letters are the menus'.
+pub const Tip = struct {
+    /// Its corners.
+    radius: f32 = 7,
+    /// Space beside the words, and above and below them.
+    pad_x: f32 = 8,
+    /// See `pad_x`.
+    pad_y: f32 = 4,
+};
+
 /// How links in a text look (`Ui.richText`).
 pub const Link = struct {
     /// Their colour. Null: as the words of a plain button.
@@ -95,8 +105,6 @@ pub const Link = struct {
     line_hover: f32 = 1,
     /// How much of their colour is left while they are pressed.
     pressed: f32 = 0.75,
-    /// Corners of the ring when the keyboard is on one.
-    radius: f32 = 3,
 };
 
 /// The look of an app's widgets.
@@ -136,6 +144,12 @@ pub const Theme = struct {
     control_pad: f32 = 16,
     /// The narrowest a button gets.
     control_min_width: f32 = 64,
+    /// How thick the edges of controls, menus and what stands on the window are.
+    border_width: f32 = 1,
+    /// How thick the lines of zui's own small symbols are: arrows, the eye of a password field.
+    symbol_line: f32 = 1.5,
+    /// Between a symbol or an arrow and the words beside it.
+    symbol_gap: f32 = 8,
     /// Width of the focus ring.
     focus_width: f32 = 2,
     /// Gap between a control and its focus ring.
@@ -156,6 +170,8 @@ pub const Theme = struct {
     track_inset: f32 = 3,
     /// Space between a choice's edge and its label in a segmented control, where there is room.
     segment_pad: f32 = 12,
+    /// How thick the line under the picked tab is.
+    tab_line: f32 = 2,
     /// Space between a toggle's, segmented control's or slider's own label and the control, and between a
     /// slider and its value.
     label_gap: f32 = 12,
@@ -165,6 +181,8 @@ pub const Theme = struct {
     slider_rail: f32 = 4,
     /// How wide and high a slider's thumb is. 0 for none.
     slider_thumb: f32 = 14,
+    /// How far the glow round a slider's thumb reaches while it is held.
+    slider_glow: f32 = 4,
     /// How wide a text field is where there is room.
     field_width: f32 = 200,
     /// Space between a text field's edge and its words.
@@ -172,6 +190,8 @@ pub const Theme = struct {
 
     /// Menus and tips. The default is the dark theme's.
     menu: Menu = .{ .colors = dark_menu },
+    /// The words beside something the pointer rests on.
+    tip: Tip = .{},
     /// Links in a text.
     link: Link = .{},
 

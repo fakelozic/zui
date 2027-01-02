@@ -214,7 +214,7 @@ fn paint(ui: *Ui, rect: draw.Rect, label: []const u8, label_w: f32, knob: f32, e
         .radius = round,
         .exponent = 2,
         .fill = l.track,
-        .border = .{ .width = 1, .color = l.border },
+        .border = .{ .width = t.border_width, .color = l.border },
     }, null);
     const d = @max(sw.h - 2 * t.track_inset, 0);
     const travel = @max(sw.w - 2 * t.track_inset - d, 0);
