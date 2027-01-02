@@ -1,7 +1,6 @@
 # 0005: Widget ids are 64-bit hashes of the label in a scope
 
-Status: accepted, 2026-12-09 (PLAN.md §4.3 left it to the phase 3a spike). Not built yet: phase 3a
-builds it.
+Status: accepted, 2026-12-09 (PLAN.md §4.3 left it to the phase 3a spike), and built: [the widgets](../concepts/ui.md).
 
 ## Context
 

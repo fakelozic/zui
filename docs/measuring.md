@@ -17,7 +17,7 @@ Say which one it is, and keep "something moves" and "nothing happens" apart.
 
 ## How
 
-1. Write down the commit, Zig's version, the build mode (ReleaseSafe), the processor, the kernel, the desktop with its version, the
+1. Write down the commit, Zig's version, the build mode (`safe`), the processor, the kernel, the desktop with its version, the
    screen's rate, the scale, the size of the window, and the kind of number.
 2. The computer is in use as it always is, but no build runs beside it. Keep to one core (`taskset -c N`) where the bench allows it.
 3. At least 100 pictures to warm up, then at least 1,000, three times. When two builds are compared, let them take turns.

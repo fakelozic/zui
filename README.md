@@ -80,10 +80,10 @@ After `zig build examples`, run an example from `zig-out/bin/`.
   Compose, and for the clipboard. [`Ui.textField`](docs/concepts/text-field.md) is a line to type in, and `Ui.textArea` has several. By default,
   `zui.run` handles keys by position. Apps using `input.Seat` directly can enable
   [Compose](docs/concepts/input.md#typed-text-dead-keys-and-compose) with `input.Options.compose`.
-- **Wayland experiments.** Use `pace_resize` to group interactive resize events within a frame,
-  or `reclaim_hidden_ns` to release spare buffer memory after a window has been hidden for a while.
-  Both default to off. See [Surfaces](docs/concepts/surfaces.md#interactive-resizing-experimental)
-  for measurements and limitations.
+- **Resizing.** `pace_resize` paints once per picture of the screen while an edge is dragged. It is off by default:
+  [what is known about it](docs/concepts/surfaces.md#interactive-resizing-experimental).
+- **Hidden windows** give half of their picture memory back after five seconds. `reclaim_hidden_ns` changes that
+  ([how](docs/concepts/surfaces.md#a-hidden-window-gives-memory-back)).
 
 ## Platforms
 

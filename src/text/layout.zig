@@ -676,7 +676,7 @@ test "the one-pass wrap breaks every text exactly as the quadratic one did" {
     var new: [24][]const u8 = undefined;
     var cases: usize = 0;
     var shrinking: usize = 0;
-    // 3000 texts take a minute in Debug against the quadratic reference: Debug checks 300.
+    // 3000 texts take a minute in a debug build against the quadratic reference: that one checks 300.
     const total: usize = if (@import("builtin").mode == .debug) 300 else 3000;
     while (cases < total) : (cases += 1) {
         var len: usize = 0;
@@ -751,7 +751,7 @@ test "a character with no width doesn't send wrap down its slow path" {
             @memmove(buf[middle + extra.len .. len + extra.len], buf[middle..len]);
             @memcpy(buf[middle..][0..extra.len], extra);
             for ([_]f32{ 300, 60 }) |max| for ([_]f32{ 0, 0.4 }) |spacing| {
-                // Each of these took the slow path before: a few seconds in Debug.
+                // Each of these took the slow path before: a few seconds in a debug build.
                 pen_mod.placed_in_tests = 0;
                 const n = wrap(&fonts, .{ .spacing = spacing }, buf[0 .. len + extra.len], max, &lines);
                 errdefer std.debug.print("{d} lines, {d} glyphs for {d} bytes\n", .{ n, pen_mod.placed_in_tests, len });

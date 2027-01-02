@@ -21,8 +21,7 @@ press, focus, fades, scroll offset, text cursor), keyed by an id.
 - Only widgets with state get ids. Text that only shows something has none.
 - An id is a hash of the parent's id and the label, or an explicit key: `ui.scope(...)` in loops,
   `.{ .key = ... }` when two widgets share a label or a label changes. Debug builds and tests fail
-  on a duplicate id in one frame. (`@src()` ids were the alternative; to be confirmed in the phase
-  3a spike.)
+  on a duplicate id in one frame. (`@src()` ids were the alternative: [decision 0005](0005-widget-ids.md).)
 - Input is matched against the previous frame's rects. If the layout moved under the pointer, zui
   runs one more frame.
 

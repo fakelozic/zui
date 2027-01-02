@@ -92,9 +92,9 @@ fn playerView(ui: *Ui, s: *Player) void {
 }
 ```
 
-**Rows that share a label need a scope.** Two widgets with one id in one scope is a bug: in Debug
-and ReleaseSafe builds `endFrame` returns `error.DuplicateId` and `Ui.duplicate()` names the label
-(`zui.run` logs it and returns the error). In ReleaseFast and ReleaseSmall the second one is drawn
+**Rows that share a label need a scope.** Two widgets with one id in one scope is a bug: in debug
+and safe builds `endFrame` returns `error.DuplicateId` and `Ui.duplicate()` names the label
+(`zui.run` logs it and returns the error). In fast and small ones the second one is drawn
 but never activates. `scope` takes a string or a plain value; use the item's own id, not its
 index, so state follows the item when the list changes:
 
@@ -381,7 +381,7 @@ compositor: the first frame's pixels, no frame while idle, and a resize.
 Checked on a private headless Mutter (tape's window sandbox: `prlimit --core=1:1`, its own
 runtime directory and bus) with real pointer and keyboard input: hover, press and hold, click,
 drag off, Tab, Enter, Space, Escape, and 10 s idle with no CPU ticks and no wake-ups. It used
-3.6 MB resident (ReleaseSafe).
+3.6 MB resident (safe build).
 
 ## Not yet
 

@@ -6,7 +6,7 @@
 # afterwards.
 #
 # Usage: scripts/android-tests.sh [layer ...]     (default: every layer; e.g. draw text os)
-#        OPTIMIZE=ReleaseSafe scripts/android-tests.sh   (default Debug)
+#        OPTIMIZE=safe scripts/android-tests.sh   (default debug)
 # The Android adapter, zui-roid, is a repo of its own with a script of its own like this one.
 # Needs: adb with one phone attached, and the NDK in $ANDROID_HOME (or ~/Android/Sdk). The NDK
 # version is the newest installed, or $ANDROID_NDK_VERSION.
@@ -38,7 +38,7 @@ EOF
 layers=("$@")
 [ ${#layers[@]} -gt 0 ] || layers=(os wl draw text surface input dbus motion ui run zui)
 
-optimize=${OPTIMIZE:-Debug}
+optimize=${OPTIMIZE:-debug}
 echo "== building for aarch64-linux-android.$api (NDK $ndk), $optimize"
 zig build device-tests -Dtarget=aarch64-linux-android.$api -Doptimize="$optimize" -Dlibc-file="$PWD/$libc" \
     -Dgolden-dir=tests/golden -Dgolden-actual-dir=golden-actual --prefix .zig-cache/android/out

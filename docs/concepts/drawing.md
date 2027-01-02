@@ -187,12 +187,12 @@ own, give `replay` one: `.smaller = &smaller`.
 before each build and ask for the size of `rect.snap(scale)`. What a build didn't ask for goes at the next `begin`, or at
 once with `trim`, after the frame is drawn. `draw.resize.resize` does one picture without keeping it. When an icon theme has the size you need, take that file.
 
-On one core of an i5-12400F (ReleaseFast, 2026-12-24, the best of several runs):
+On one core of an i5-12400F (fast build, 2026-12-24, the best of several runs):
 
 | | Time |
 |---|---:|
 | 512 px icon drawn 48 px, each time | 0.11 ms |
-| The same kept by `Smaller` (ReleaseSafe) | 0.001 ms |
+| The same kept by `Smaller` (safe build) | 0.001 ms |
 | The same made once by `resize` | 0.50 ms |
 | 4000 × 3000 photo drawn 1200 × 900, each time | 16 ms |
 | The same made once by `resize` | 34 ms |
@@ -258,7 +258,7 @@ The damage is a `Region` of up to 64 rectangles that never overlap. Two that do 
 apart when the join would take in more than 32,768 pixels that neither covers. Past 64, the two whose
 join adds least area merge. So 64 small changes spread over a 2880×1800 frame redraw 40,724
 pixels in 0.82 ms, against about 25 ms for the whole frame. v0.0.1 kept 16 and folded each newcomer
-into its nearest rectangle; the joins snowballed to 87% of the frame and 20.9 ms (ReleaseSafe,
+into its nearest rectangle; the joins snowballed to 87% of the frame and 20.9 ms (safe build,
 zui-stress `draw.frame.partial.64`). `replay` walks the list once per rectangle, but works out
 where each command lands only once, for lists of up to 2,048 commands.
 
@@ -290,7 +290,7 @@ pass `chrome.edges(&window)` instead of `.{}`. If you paint anything else there,
 By 84.33 pixels, some lines move 84 and others 85, and those are drawn again. Round where the list
 is, not where each line is: `scale.onPixel(at)`.
 
-Folio, a page of text at 1920 × 1080 with 7 ms between scrolls (i5-12400F, ReleaseSafe,
+Folio, a page of text at 1920 × 1080 with 7 ms between scrolls (i5-12400F, safe build,
 2026-12-23), from the wheel's turn to the finished pixels:
 
 | | Median | 95% are under | Pixels drawn |
@@ -326,7 +326,7 @@ between, no pixel is more than one step off, and a colour that is a whole step s
 colour. The pattern belongs to the screen, not to the gradient, so it stands still, and a partial
 redraw gives the same pixels as a whole one.
 
-It costs nothing. Over a whole 2560 × 1440 window (one core of an i5-12400F, ReleaseSafe,
+It costs nothing. Over a whole 2560 × 1440 window (one core of an i5-12400F, safe build,
 2026-12-23, median):
 
 | Gradient | Before | Now |
@@ -371,7 +371,7 @@ Targets where Zig recommends 16 pixels use that wider path too. The loops cover 
 blending one colour over a span, images, glyph masks, path masks, shadows and the middle of
 gradients. No CPU extension is required beyond the chosen build target.
 
-For solid fills, inspecting the ReleaseSafe binaries built with Zig 0.17.1 showed four
+For solid fills, inspecting the safe binaries built with Zig 0.17.1 showed four
 pixels per store on baseline x86-64 and ARM64 Android, eight on the i5-12400F and sixteen
 on the Zen 5 target (`-Dcpu=znver5`). The last build emits AVX-512 instructions. Only the
 baseline and native x86-64 builds were timed here.
@@ -445,7 +445,7 @@ thread more paints the next ones, three at most, until there were none for a sec
 has the rule in `zui.runner.Sharing`, with the screen's pace from `Surface.beat`.
 
 A settings page painted whole for every picture, in a real window of ryo-cage with the graphics card (i5-12400F,
-ReleaseSafe, 2027-01-01, the mean of four runs of 300 pictures; lower is better):
+safe build, 2027-01-01, the mean of four runs of 300 pictures; lower is better):
 
 | | Late, one thread | Late, with the rule |
 |---|---:|---:|
@@ -497,7 +497,7 @@ median for the cards does not guarantee 144 frames per second.
 ### Earlier settings and glass measurements
 
 These are CPU times for replaying a different set of draw lists on one
-i5-12400F core in ReleaseSafe, in device pixels. Each run warmed up for 10 frames and timed
+i5-12400F core in a safe build, in device pixels. Each run warmed up for 10 frames and timed
 120 more. The before and after builds produced identical final pixel buffers for these scenes.
 
 | Scene | Previous median | New median | New 95th percentile | Frames over 6.94 ms |

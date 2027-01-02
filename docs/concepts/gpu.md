@@ -164,7 +164,7 @@ the pixels where both have an edge are up to 18 of 255 lighter or darker.
 
 ## What it costs
 
-In a real window on KWin, 120 pictures a second, RTX 3060 and i5-12400F (1 January 2027, ReleaseSafe, three runs in turns). Lower is better everywhere. "Done" counts from
+In a real window on KWin, 120 pictures a second, RTX 3060 and i5-12400F (1 January 2027, safe build, three runs in turns). Lower is better everywhere. "Done" counts from
 the desktop's beat until the picture was sent:
 
 | Window | What happens | Who paints | Done, usually | 95 of 100 under | Processor time: app | desktop and painter | The app's own memory |
@@ -180,7 +180,7 @@ the desktop's beat until the picture was sent:
 
 The card's memory for the pictures comes on top: 33 MB for each at 4K, two or three of them. The slowest pictures are those with a new photo, up to 40 ms by either.
 
-Without a window, on an RTX 3060 (24 December 2026, ReleaseSafe), a 1080p page with 200 lines of text goes from the app's draw list to the finished
+Without a window, on an RTX 3060 (24 December 2026, safe build), a 1080p page with 200 lines of text goes from the app's draw list to the finished
 picture in 0.26 ms (p95 0.45), over the socket and back. One processor core paints the same page in 1.1 ms. For twenty cards with
 shadows, icons and switches at 4K the card takes 0.6 ms and the processor 8.
 

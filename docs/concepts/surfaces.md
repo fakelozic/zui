@@ -413,7 +413,7 @@ calls `check` and passes `deadline()` to its loop needs nothing more.
 - Coming back later, the picture on the screen is copied into the spare one before anything is drawn. The first change is then
   painted as small as it is, however much is in the window.
 
-In a private KWin 6.8.4 with the graphics card, a window full of text, ReleaseSafe, 2027-01-01. Lower is better in every column; the
+In a private KWin 6.8.4 with the graphics card, a window full of text, safe build, 2027-01-01. Lower is better in every column; the
 time is from the message that the window is seen again to the picture with its first change handed over, the middle of 20 rounds:
 
 | Window | Memory of the app, open | Hidden | First picture back, all painted again | Copied (now) |
@@ -431,7 +431,7 @@ another size, all of the window would have to be painted for one small change. S
 else happens: right after the first picture, when a hidden window comes back, and once nothing was drawn for a tenth of a second after a
 resize. `check` does the last of these, and `deadline` says when.
 
-The first change after another size, a window full of text in a private KWin 6.8.4 with the graphics card, ReleaseSafe, 2027-01-01; the middle
+The first change after another size, a window full of text in a private KWin 6.8.4 with the graphics card, safe build, 2027-01-01; the middle
 of 20, lower is better: 1920 × 1080 6.9 → 0.12 ms, 3840 × 2160 13.3 → 0.18 ms.
 
 ### Coming back to a hidden window, and what to look into

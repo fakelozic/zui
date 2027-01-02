@@ -140,7 +140,7 @@ binds one at the newest version both sides know: `try globals.bind(&conn, p.wl_c
 
 ## The protocols zui ships
 
-zui generates 13 protocols from `protocols/` and exposes them as `zui.wl.protocol`:
+zui generates 14 protocols from `protocols/` and exposes them as `zui.wl.protocol`:
 
 | Protocol | For |
 |---|---|
@@ -195,12 +195,12 @@ Then import the module (`exe.root_module.addImport("shell", shell)`) and use it 
 a socketpair, on its own thread. It answers `sync` and `get_registry`, advertises the globals you
 give it (any descriptor, an app's own too), takes binds, pings on an `xdg_wm_base` bind and
 counts the pongs. Tests add behaviour with hooks (`on_bind`, `on_request`, `after_sync`) and send
-events with `post`. Configure sequences, a `preferred_scale` change and late frame callbacks come
-with the surface layer (wave 2).
+events with `post`. What windows meet (sizes, scales, late frame callbacks) is played by
+[`surface.testing.Compositor`](surfaces.md#testing-without-a-compositor).
 
 The decoder has a fuzz test. `zig build test-wl` runs its corpus and 4,000 mutated inputs from a
 fixed seed, and checks that no fd leaks. `zig build fuzz-wl --fuzz=1M` fuzzes in earnest (it
-uses the LLVM backend, because the default Debug backend emits no coverage for the fuzzer).
+uses the LLVM backend, because the default backend of a debug build emits no coverage for the fuzzer).
 
 ## Limits
 

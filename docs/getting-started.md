@@ -2,7 +2,7 @@
 
 Choose one of two starting points. [Run an example](#run-an-example) from the development
 checkout to explore the widgets, or [add zui to an app](#adding-zui-to-an-app) to build a
-standalone counter with the tagged release.
+standalone counter.
 
 ## What it runs on
 

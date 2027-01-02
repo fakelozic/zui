@@ -141,7 +141,7 @@ pub fn fillWords(line: []u32, pixel: u32) void {
     const batch: Words = @splat(pixel);
     var i: usize = 0;
     while (i + 4 * lanes <= line.len) : (i += 4 * lanes) {
-        // One bounds check for the four stores: in ReleaseSafe each slice of `line` checks its
+        // One bounds check for the four stores: in a safe build each slice of `line` checks its
         // own, which cost more than the stores themselves (2.2× fillWords' instructions).
         const chunk = line[i..][0 .. 4 * lanes];
         inline for (0..4) |j| chunk[j * lanes ..][0..lanes].* = batch;
@@ -183,7 +183,7 @@ const twice_places: [lanes * 8]i32 = blk: {
 const alpha_to_pixel: @Vector(lanes * 4, i32) = alpha_places;
 
 /// `mul255` on every byte: `d * k / 255`, rounded the same way. Narrowed with `@truncate`, which
-/// can't fail here and keeps ReleaseSafe from checking each lane.
+/// can't fail here and keeps a safe build from checking each lane.
 fn mul255Bytes(d: Bytes, k: Wide) Bytes {
     return mul255Of(lanes * 4, d, k);
 }

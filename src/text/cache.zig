@@ -3,7 +3,7 @@
 //!
 //! Its coverage arena and raster scratch grow to what is drawn, up to the sizes in `Options`, as
 //! swash's `ScaleContext` and fontdue keep theirs: so a cache sized for big text costs only what
-//! small text uses. Allocating up front isn't free here: in Debug and ReleaseSafe `alloc` fills
+//! small text uses. Allocating up front isn't free here: in debug and safe builds `alloc` fills
 //! the block, and every page of it becomes resident (2.2 MB at the default sizes, measured). Once
 //! a window has drawn its text, later frames find their glyphs and allocate nothing.
 //!
@@ -12,7 +12,7 @@
 //! its most, does the cache empty and start again. A working set bigger than that misses on every
 //! frame, so size the options for the text a window shows. v0.0.1 had a fixed 1024-slot table:
 //! 960 glyphs (240 characters at four offsets) took 4.2 ms a pass, every one a miss; growing
-//! from the same start, 3 µs, all found (ReleaseSafe; zui review 2026-12-11, ZUI-14). A glyph that emptying can't help (bigger than
+//! from the same start, 3 µs, all found (safe build; zui review 2026-12-11, ZUI-14). A glyph that emptying can't help (bigger than
 //! the whole arena, or an arena that can't grow for lack of memory) is skipped instead, and the
 //! cache keeps what it has. One that can never be drawn is remembered as that, so that it isn't tried
 //! again each frame, and `find` has an answer: without one, a repaint shared between threads was done

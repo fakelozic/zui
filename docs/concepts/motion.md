@@ -273,7 +273,7 @@ The rules, for every part of the layer:
   speed, for all later time; then it is exactly on the target. `.pixels` is a twentieth of a pixel,
   `.unit` a thousandth, for values from 0 to 1. Pick the one your values are in.
 - **Errors** come from values that can't be used (not a number, a bounce of 1). The track is then as it
-  was. In a view the frame fails with `error.BadMotion`, in Debug and ReleaseSafe.
+  was. In a view the frame fails with `error.BadMotion`, in debug and safe builds.
 - **No memory** is allocated, no clock is read, and no state is kept outside what you pass.
 
 Springs are described by how long they seem to take and how much they bounce: `.smooth`, `.snappy`,
@@ -611,7 +611,7 @@ Replay it to just after the trouble, at 144 Hz and at 60 Hz, with traces. Then:
 
 ## Results
 
-Measured on 2026-12-12 on an i5-12400F, ReleaseSafe, Zig 0.17.1. Every number below is from a command you can
+Measured on 2026-12-12 on an i5-12400F, safe build, Zig 0.17.1. Every number below is from a command you can
 run; yours will differ.
 
 **The same at any rate.** `zig build test-motion test-ui` plays the same events at 60, 90, 120, 144 and

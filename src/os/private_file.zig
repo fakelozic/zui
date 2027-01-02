@@ -268,6 +268,34 @@ fn testFifo(path: [*:0]const u8) !bool {
     return true;
 }
 
+test "where the disk takes no more, the file is the old one and nothing else is left" {
+    const linux = std.os.linux;
+    const folder = try testing_dir.make("private-full");
+    defer testing_dir.removeTree(folder.slice()) catch {};
+    const path = try sys.Path.join(&.{ folder.slice(), "notes" });
+    try replace(path.slice(), "what was there");
+    // In a copy of the process, as its limit for files can't be taken back: the write stops in the middle, as on a full disk.
+    const child: i32 = @intCast(try sys.check(linux.fork()));
+    if (child == 0) {
+        const ignore: linux.Sigaction = .{ .handler = .{ .handler = linux.SIG.IGN }, .mask = linux.sigemptyset(), .flags = 0 };
+        _ = linux.sigaction(.XFSZ, &ignore, null);
+        const most: linux.rlimit = .{ .cur = 4096, .max = 4096 };
+        if (linux.errno(linux.setrlimit(.FSIZE, &most)) != .SUCCESS) linux.exit_group(2);
+        const much: [10_000]u8 = @splat('x');
+        if (replace(path.slice(), &much)) linux.exit_group(3) else |_| {}
+        if (replaceQuick(path.slice(), &much)) linux.exit_group(4) else |_| {}
+        linux.exit_group(0);
+    }
+    var status: i32 = 0;
+    _ = try sys.check(linux.waitpid(child, &status, 0));
+    try std.testing.expectEqual(0, status);
+    var buf: [32]u8 = undefined;
+    try std.testing.expectEqualStrings("what was there", try read(path.z(), &buf));
+    try sys.unlink(path.z());
+    // Empty now, or it couldn't be removed: no half of the new one lies beside it.
+    _ = try sys.check(linux.unlinkat(linux.AT.FDCWD, folder.z(), linux.AT.REMOVEDIR));
+}
+
 test "links, pipes and huge files are harmless" {
     const folder = try testing_dir.make("private-file");
     defer testing_dir.removeTree(folder.slice()) catch {};

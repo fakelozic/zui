@@ -1,6 +1,7 @@
 # 0002: zui speaks the Wayland wire protocol itself
 
-Status: accepted, 2026-12-09 (PLAN.md §4.11, research §4).
+Status: accepted, 2026-12-09 (PLAN.md §4.11, research §4). Since then the graphics card has come without libwayland and EGL:
+[decision 0007](0007-one-locked-painter.md). What is said about a GPU tier here no longer holds.
 
 ## Context
 

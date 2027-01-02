@@ -30,6 +30,9 @@ After the preview v0.0.1 comes 0.5.0.
   nearer to the exact blur, at most 2.5 of 255 off in a black one (was up to 5), so pictures an app keeps for its tests may differ
   by a step ([how](docs/concepts/drawing.md#shadows)). On the graphics card they look the same and cost about what they did
   (a 4K window full of usual shadow: 0.42 ms, now 0.45), and the painter now counts what a large round one really costs it, so an app can't hold up the card with those.
+- **What a large solid box hides isn't painted any more**, also when the box covers only a part of the window. A window with a side bar, a head and a page takes about half the time (0.47 ms at
+  1920 × 1080, now 0.26), twenty cards with shadows a sixth less (0.72, now 0.60). The pixels are the same.
+- **Blur in icons is nearer to the real one**, and comes from the same place as the glow's.
 - New: `os.utf8.first`, the first character of bytes that may not be UTF-8, such as a file's name.
 - **What moves is smoother.** A picture is made for an even time now and not for the moment the app woke. On a real KWin at 60 Hz the steps were off by 1.4 ms for
   one in a hundred and by 4.9 at worst, now by 0.16 and 0.24; with the processor busy the worst was 14.3 and is 0.14. `zui.run` does it by itself. New for a loop of your own:
@@ -220,15 +223,15 @@ After the preview v0.0.1 comes 0.5.0.
 - `WindowButtons.at` and `reach` give null in a bar of 4 pixels or less, where a button had no or a negative height.
 - A smallest window size above the largest no longer ends the app: the smallest counts (`Toplevel.setMinSize`, `setMaxSize`).
 - `zig build painter` refuses to build without its checks in every part, not only in its own file. **Migration** — build it
-  with `-Doptimize=ReleaseSafe`, as before; `ReleaseFast` is an error now.
+  with `-Doptimize=safe`; `fast` is an error now.
 - The `strips` example: a list that the desktop scrolls, for large windows. At 4K a step takes 2.3 ms of processor time instead
   of 11 to 13 in ryo-cage, and less memory. zui itself is as before. See docs/research-2026-12-31-strips.md.
 - `surface.testing.Compositor` knows subsurfaces: with `screens` it puts a window together from them, so that a test can
   compare every pixel.
-- On RyOS, which rounds every window and draws its edge itself, `surface.Chrome` cuts no corners and draws no outline: the
-  two curves never quite met. **Migration** — none for apps that use `Chrome`. One that cuts its own corners asks
+- On a desktop that rounds every window and draws its edge itself (it says so with `ZUI_EDGES=desktop`), `surface.Chrome` cuts no
+  corners and draws no outline: the two curves never quite met. **Migration** — none for apps that use `Chrome`. One that cuts its own corners asks
   `Display.frames`.
-- `os.Environ.onDesktop` and `onRyos`: which desktop the app runs on.
+- `os.Environ.onDesktop`: whether the app runs on a desktop, by its name.
 - `dbus.files.Share`: a key for files, so that an app in a sandbox can take them when they are copied or dragged. It may
   only read them, unless `Share.key` is told `.change`.
 - A list or a knob held still past its end and then let go comes back (`Track.keepWithin`, `Ui.followWithin`). It stayed out
@@ -256,16 +259,10 @@ After the preview v0.0.1 comes 0.5.0.
 - `zig build measure`: how long zui's own work takes, frame by frame, with a report to compare two versions. Also in a
   private Mutter, KWin and ryo-cage, RyOS's own window program; `examples/sandbox.sh` has ryo-cage too. An app carries
   nothing of it. See tools/measure/README.md.
-- `dbus.look.Follow`: whether the desktop is dark or light and whether things may move, now and whenever it changes, on RyOS
-  and on KDE. On RyOS also its colours: `draw.glow.with` and `Picture.accent` dress the Glow look in them. See
+- `dbus.look.Follow`: whether the desktop is dark or light and whether things may move, now and whenever it changes. See
   docs/concepts/dbus.md.
-- `draw.glow.softBlue`: the Glow look in one soft blue, for an app on a desktop that has no colours of its own to give.
-  In a desktop's colours, or in these, what is chosen has a fainter wash behind it (`sel`, 8 % for 10 %), so that the
-  quietest letters on it still read at 4.5:1.
-- `dbus.portal` reads RyOS's colours: `Appearance.colors`. **Migration** — a `switch` over `Key`, or a `Changed` written out
+- `dbus.portal` can read a setting of a desktop's own (`portal.Own`). **Migration** — a `switch` over `Key`, or a `Changed` written out
   in full, has one more.
-- The Glow look (`draw.glow`) is a plain cool grey now, without the violet in it. Blue and orange are as before; the blue on
-  dark is a trace lighter.
 - `input.Clipboard` copies and pastes pictures: `Content.png` and `.jpeg`, and the same two in `clipboard.Kind`.
   **Migration** — a `switch` over all kinds needs them.
 - Emoji from fonts of small pictures (`CBDT`) are drawn: `NotoColorEmoji.ttf`, which Arch, Debian and Ubuntu install. There
@@ -408,8 +405,6 @@ After the preview v0.0.1 comes 0.5.0.
   shows it.
 - D-Bus: `Pending.takeFrom` takes an answer only from the program that was asked. dbus-daemon passes on forged ones.
   Skipping a large value of a complicated type is some thirty times faster.
-- The Glow look on a light desktop: orange, green and the quiet grey are a little darker, so that small text in them can
-  be read on cards and chosen rows too (4.5:1). Its light no longer shimmers while a window gets wider.
 - Fixed: when several widgets go in one build, focus goes to the one after them, not further down.
 - Fixed: a maximized or full-screen window takes the size it is given, whatever its least and most are. `animate(true)`
   on a surface without frame callbacks no longer draws without end.
@@ -423,8 +418,6 @@ After the preview v0.0.1 comes 0.5.0.
 - The logger shows control characters as "?" on stderr, so a file's name can't drive the terminal.
 - Fixed on Android: pausing and closing get through when the app is far behind, and a frame that the window refused is
   drawn again.
-- [The Glow look](docs/concepts/drawing.md#the-glow-look): `zui.draw.glow` has the colours our own apps share,
-  dark and light, and their grained light.
 - [Search by name](docs/concepts/find.md): `zui.find.Question` finds "Wi-Fi" for "wifi" and "São Paulo" for
   "sao paulo", takes the words in any order, and forgives small mistakes when asked. `zui.Field` is the line
   people type in: whole letters, selection, paste and undo. `zui.runner.fieldKey` gives it keys.
@@ -455,8 +448,8 @@ After the preview v0.0.1 comes 0.5.0.
   tenth of the time, and 200 lines of text a sixth. Building a view is 3 to 12 times faster: what
   a font file was asked before is remembered. See [Speed](docs/concepts/drawing.md#speed).
 - `draw.replay` can share a large repaint between up to three threads: `.helpers = .of(&crew)`
-  with an `os.Crew`. It helps only when repaints follow each other closely, not at a screen's own
-  pace, so `zui.run` doesn't: [measure first](docs/concepts/drawing.md#several-threads). A
+  with an `os.Crew`. `zui.run` does it when pictures come too late
+  ([how](docs/concepts/drawing.md#several-threads)). A
   `draw.TextRenderer` of your own joins in by adding `drawKnown`; without it nothing changes.
 - [`text.desktop.load`](docs/concepts/text.md#the-desktops-own-fonts) keeps fontconfig's answers
   in `~/.cache/zui/fonts`: 0.2 ms instead of 9 at every start after the first. New fonts and
@@ -593,11 +586,9 @@ tables unloaded until requested.
   at their next repaint anyway). Asking for a new one each time cost one of the connection's 512 ids
   per frame: virtual KWin, which answers none and sends a configure for every pointer event of a
   resize, ran zui out of ids (`error.TooManyObjects`) within a second.
-- Two experimental `surface.Options`, both **off by default** until a real KWin shows they pay:
-  `pace_resize` (sizes of an interactive resize wait for the frame callback, one frame per refresh)
-  and `reclaim_hidden_ns` (a window hidden that long gives back its spare buffers' memory, about
-  half of it with two buffers; the first frame back is drawn whole). `zui.run` passes both on from
-  its own `Options`. Also `Surface.waiting`, `Surface.setSuspended`, `shm.Pool.reclaim` and
+- `surface.Options.pace_resize` (experimental, off by default: sizes of an interactive resize wait for the frame callback, one
+  frame per refresh) and `reclaim_hidden_ns` (a window hidden that long gives back its spare buffers' memory; on by default
+  now, see above). `zui.run` passes both on from its own `Options`. Also `Surface.waiting`, `Surface.setSuspended`, `shm.Pool.reclaim` and
   `Pool.reclaimable`. See [Surfaces](docs/concepts/surfaces.md#interactive-resizing-experimental).
 
 #### Breaking
@@ -637,7 +628,7 @@ tables unloaded until requested.
 
 #### Added
 
-- `zig build bench-canvas -Doptimize=ReleaseSafe` times clears, full redraws and small updates
+- `zig build bench-canvas -Doptimize=safe` times clears, full redraws and small updates
   at 1080p and 4K. Opaque fills use the target's vector width. Large redraws of boxes and
   gradients can finish in strips, and partial redraws reuse cached shadow masks.
 - **`zui.motion`: animation as maths**, a layer of its own that imports nothing. `Track` is one animated
@@ -679,14 +670,14 @@ tables unloaded until requested.
   [docs/concepts/text.md](docs/concepts/text.md#variable-fonts).
 - `ui.fonts.inter_variable`: Inter Variable, in the program only when you name it.
 - `examples/typography`: a specimen with buttons for weight and optical size, and
-  `zig build bench-typography -Doptimize=ReleaseSafe`, which measures variable fonts headless.
+  `zig build bench-typography -Doptimize=safe`, which measures variable fonts headless.
 - `zui.run` borrows `Options.fonts` (it copied them), so a view can `vary` its own faces. Keep the
   fonts as long as the window. `ui.testing.Harness` borrows its `fonts` too.
 - `ui.feel` (`Feel`, `Holds`, `Reaction`, `Timing`) and `ui.button.shade`: the button's behaviour,
   timing and colours without a `Ui`, for an app with its own renderer. `Ui.button` uses them too,
   and looks and behaves as before. `Ui.holds()` gives a widget built outside zui the same.
   See [docs/concepts/ui.md](docs/concepts/ui.md#a-button-in-your-own-renderer).
-- `zig build bench-counter -Doptimize=ReleaseSafe` measures callback intervals and update
+- `zig build bench-counter -Doptimize=safe` measures callback intervals and update
   times on a private 144 Hz Mutter display.
 - The CPU canvas reuses soft shadow masks and rounded corner distances. Gentle gradients fill
   runs of identical pixels together. An opaque rectangular gradient at the start of a frame

@@ -539,7 +539,7 @@ pub const Canvas = struct {
         const ym = top + @divFloor(m + 1, 2);
         const mirror_x = outer.x0 + outer.x1 - 1;
         const mirror_y = outer.y0 + outer.y1 - 1;
-        // Out here: ReleaseSafe fills an `undefined` array with 0xaa wherever it is declared, and per
+        // Out here: a safe build fills an `undefined` array with 0xaa wherever it is declared, and per
         // row that was a tenth of a circle's time.
         var buf: [64]Edge = undefined;
         const two = bw > 0 and inks.bottom != null;

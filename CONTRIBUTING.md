@@ -15,7 +15,7 @@ find the layer you want to change and the modules it can import.
 | The build or package manifest | `scripts/check-consumer.sh` to build a fresh counter offline |
 
 If a [snippet](#code-samples-in-the-docs-snippet-markers) is stale, edit its source
-and run `zig build docsnip`. If a public declaration in `motion`, `ui` or `run` changes
+and run `zig build docsnip`. If a public declaration in `motion`, `ui`, `parts` or `run` changes
 or moves, refresh the API index with `zig build api`. Review the generated diff.
 
 ## Before every commit: the check
@@ -41,22 +41,25 @@ It runs each step even when an earlier one fails, and exits non-zero if any fail
 5. `zig build doccheck`: every `pub` declaration has a `///` comment, every file a `//!` header.
 6. `zig build docsnip-check`: every snippet block in the docs matches its source.
 7. `zig build api-check`: `docs/api/*.json` matches the source and the compiler's own list of names. Run
-   `zig build api` after changing a public declaration in `motion`, `ui` or `run`, or moving one: the
+   `zig build api` after changing a public declaration in `motion`, `ui`, `parts` or `run`, or moving one: the
    files have line numbers.
 8. The motion guide's replay at 73 ms, run twice in two processes: the picture and the trace must be
    the same bytes.
 9. `scripts/check-consumer.sh` builds the guide's counter in a fresh app from a local archive, offline.
 10. `zig build docs`: the API reference builds (into `zig-out/docs`).
 
-Other useful steps: `zig build test-<layer>` (one layer: `os`, `dbus`, `wl`, `draw`, `text`, `surface`,
-`input`, `gpu`, `motion`, `ui`, `run`, `zui`), `zig build test-examples`,
+Between these it looks that no code in `src` names a desktop of ours ([why](docs/what-zui-is.md#zui-and-the-desktop)), that the painter
+builds, and that it refuses to be built without its checks.
+
+Other useful steps: `zig build test-<layer>` (one layer: `os`, `dbus`, `wl`, `draw`, `text`, `icon`, `surface`,
+`input`, `gpu`, `motion`, `ui`, `parts`, `run`, `zui`), `zig build test-examples`,
 `zig build test-tools`, `zig build test -Dtest-filter=<name>` (repeat the option for several),
 `zig build test -Dfuzz-rounds=1000000` to run the fuzz tests in earnest (the default is 300
 rounds), `zig build fuzz-wl --fuzz=1M` and `zig build fuzz-text --fuzz=1M` for the coverage-guided
 fuzzer, and `-Dsanitize-thread=true` to run zui's tests under ThreadSanitizer. An app built with
 ThreadSanitizer needn't pass the option on: zui's modules take the app's setting.
 
-`scripts/android-tests.sh` runs every layer's tests on an Android phone over adb (`OPTIMIZE=ReleaseSafe`
+`scripts/android-tests.sh` runs every layer's tests on an Android phone over adb (`OPTIMIZE=safe`
 for a release build, or name layers: `scripts/android-tests.sh draw text`). It needs the NDK in
 `$ANDROID_HOME` (or `~/Android/Sdk`). It builds with `zig build device-tests`, which installs the test
 binaries instead of running them, and `-Dlibc-file`, which points Zig at the NDK's Bionic. The phone's

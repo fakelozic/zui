@@ -191,8 +191,8 @@ Good to know:
   Give the window's text styles the exact weights you added, as `themed` does in the example.
 - **Digits** line up with `tabular`, as with any font.
 - **Not supported:** alternate glyphs that swap in along an axis (the dollar sign
-  with a shorter stroke in heavy weights of some fonts), and composite glyphs placed by matching
-  points. Underline and strikeout metrics aren't read.
+  with a shorter stroke in heavy weights of some fonts), composite glyphs placed by matching
+  points, and a line under the words that gets thicker with the weight: it is the font's default one.
 - **Overlapping strokes.** Variable fonts keep strokes as separate, overlapping shapes, and the
   rasteriser adds up what they cover. Letters are therefore counted in sixteenths of a pixel, as
   FreeType does. Counted in whole ones, 78 to 100 of Inter's first 315 characters had a pixel more
@@ -279,7 +279,7 @@ fonts do.
   and three quarters for the scripts of the next section. What a font draws beyond that is cut.
 
 **What it costs.** Text the app's font has takes the same time as without: drawing it got 1% faster, and laying out
-2,171 letters again takes 0.5 µs longer than the 12.6 it took. Measured on a Core i5-12400F, one thread, ReleaseSafe,
+2,171 letters again takes 0.5 µs longer than the 12.6 it took. Measured on a Core i5-12400F, one thread, safe build,
 2027-01-01:
 
 | | |
@@ -331,7 +331,7 @@ fn placeLine(fonts: *const text.Fonts, whole: []const u8, line: []const u8, widt
   a time: in a longer line that mixes both, a part may stand on the other side of the one before.
 
 **What it costs.** English text does up to 1% more work and takes the same time. Measured on a Core i5-12400F, one
-thread, ReleaseSafe, 2027-01-01, with the fonts already found:
+thread, safe build, 2027-01-01, with the fonts already found:
 
 | | |
 |---|---|
@@ -401,7 +401,7 @@ second are 136 pixels wide, so emoji larger than that get soft. What can't:
 
 **What it costs.** Text with no emoji in it has the same pixels as before and takes the same time, with
 the line above or without; only text full of curly quotes and dashes is measured 5% slower with it.
-Measured with Noto on a Core i5-12400F, one thread, ReleaseSafe, 2026-12-23:
+Measured with Noto on a Core i5-12400F, one thread, safe build, 2026-12-23:
 
 | | |
 |---|---|
@@ -439,7 +439,7 @@ drawn: with Inter that is up to 2 px tighter, often room for one more character.
 doesn't fit, nothing is drawn (`cut` but not `dots`, and an empty `text`), so a line never spills
 past its width. `drawText` walks a line once when it has no width limit
 (the pen that draws it measures it) and twice when it has one. A 42-character line of Inter at
-15 px takes about 14 µs (78 µs before; ReleaseSafe). Most of that time used to be kerning: the
+15 px takes about 14 µs (78 µs before; safe build). Most of that time used to be kerning: the
 class and coverage tables are now searched by halves, as HarfBuzz does, since the OpenType spec
 keeps their ranges in order.
 
@@ -448,7 +448,7 @@ Bad UTF-8 never fails: each bad byte becomes U+FFFD. A NaN width fits nothing, i
 alike.
 
 `wrap` walks each line once and stops where it is too wide, so its time grows with the text's
-length: 2.9 ms for 10,000 characters in 250 lines at 14 px (ReleaseSafe, Core i5-12400F, median
+length: 2.9 ms for 10,000 characters in 250 lines at 14 px (safe build, Core i5-12400F, median
 of 6), where ryos's version, which measured the whole rest for every line, took 784 ms. A word too
 long for a line, or a text with no spaces at all, costs no more. Only when a line can get
 narrower as it grows (letter spacing below zero that a mark with no width has nothing to set
@@ -478,7 +478,7 @@ clusters (UAX #29, Unicode 18.0), and:
 Its `code` is then the one character ("é"), which the bytes don't hold.
 
 What it costs: measuring a 49-character ASCII line takes 1% more instructions than before, a line
-with accents 1 to 2% more, and wrapping a long plain text 2% fewer (callgrind, ReleaseSafe).
+with accents 1 to 2% more, and wrapping a long plain text 2% fewer (callgrind, safe build).
 The tables are 12 KB.
 
 What it doesn't do:

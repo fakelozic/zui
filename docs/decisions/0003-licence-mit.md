@@ -23,6 +23,5 @@ their attribution.
 - Any app, open or closed, can use zui. lull and ryos can stay GPL while depending on it.
 - Each piece of third-party code that comes in must be checked and listed in `THIRD_PARTY.md`
   before it is merged.
-- Today only the text tests embed Inter (`src/text/tests.zig`); no app gets it. The optional
-  font module (PLAN.md §4.6, §11 decision 4) isn't built yet. When it is, Inter ships only
-  there, opt-in, with its OFL licence file beside it, and `THIRD_PARTY.md` says so.
+- Inter comes with zui (`zui.ui.fonts`), with its OFL licence file beside it, and `THIRD_PARTY.md` says so. A program holds
+  only the faces it names, and Medium and Bold when `zui.run` is given no fonts.

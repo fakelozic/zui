@@ -162,8 +162,8 @@ hold.
 - Calling `place`, `handle`, `textTarget` or `drawn` before a flexible region has resolved
   its rectangles returns `error.BadLayout` at frame end. Use them inside the paint callback
   of `custom`, where the position and clip are known.
-- A negative, infinite or NaN size, `min` over `max`, or more than 16,384 boxes in a region:
-  `error.BadLayout`.
+- A size that is infinite or not a number, a negative margin or gap, `min` over `max`, or more than 16,384 boxes in a
+  region: `error.BadLayout`. `.fixed(v)` below nothing is nothing: what a small window has left can be that.
 - One `end` too many, or a container left open: `error.Unbalanced`.
 
 ## What it costs
@@ -196,5 +196,5 @@ Steady frames allocate nothing in either layout. The region keeps its storage be
   in an immediate one breaks at a grapheme boundary. In a flexible region the
   widest word sets the minimum width.
 - Inside a region, `available()` is the region's width: an upper bound, not the box's.
-- A widget takes no size of its own yet: a button is its label's width, a label its text's.
+- A label is as wide as its text. Buttons, sliders, text fields and progress bars have a `.width`.
 - No grid in a region ([cards](cards.md) have a place of their own). No scrolling in one ([scrolling](scrolling.md) is for content you place): `overflow` is visible or clip.

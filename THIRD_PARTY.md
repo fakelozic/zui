@@ -110,14 +110,14 @@ Whoever takes an idea from another project adds a line here, in the same change.
   W3C's Compositing and Blending; Skia's FreeType port was read for how it treats gradients whose
   ends fall outside their stops.
 
-- **Analytic box shadows** (`src/draw/canvas.zig`, `Canvas.shadow`): the idea of blurring a
+- **Analytic box shadows** (`src/draw/shadow.zig`): the idea of blurring a
   rounded box with the error function across rows and a few summed steps down them is Evan
   Wallace's, from "Fast Rounded Rectangle Shadows" (2016). zui's code is its own and adds
   superellipse corners.
-- **The error function** (`src/draw/canvas.zig`, `erf`): formula 7.1.26 from Abramowitz and
+- **The error function** (`src/draw/shadow.zig`, `erf`): formula 7.1.26 from Abramowitz and
   Stegun, *Handbook of Mathematical Functions* (1964), a public-domain US government work.
 - **Letters on the pixel grid** (`src/text/grid.zig`): the heights are those of FreeType's light hinting. How bold text
-  is by default (`src/draw/canvas.zig`) was measured beside Chromium on Linux.
+  is by default (`src/draw/blend.zig`) was measured beside Chromium on Linux.
 - **Shortcuts follow the letter on the key** (`src/input/event.zig`, `src/input/keys.zig`), as in GTK, Qt and Chromium.
 - **Accents typed in two steps** (`src/input/compose.zig`) go as in GTK and Ghostty.
 - **A hidden window gives its buffers back** (`src/surface/shm.zig`), after Ghostty.

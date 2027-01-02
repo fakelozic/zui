@@ -8,7 +8,7 @@
 //! The scene is a `draw.List`, rebuilt only when the window's size changes; each frame replays
 //! just the rectangles its buffer must redraw.
 //!
-//! Memory, measured in ReleaseSafe on headless Mutter 51 and KWin 6.8 (examples/sandbox.sh,
+//! Memory, measured in a safe build on headless Mutter 51 and KWin 6.8 (examples/sandbox.sh,
 //! 2026-12-09, three runs each): 3.17–3.22 MB resident. From /proc smaps: libc 1.15 MB, the
 //! loader and its cache 0.37 MB, hello's code 0.41 MB and read-only data with the font 0.57 MB,
 //! one shown buffer 0.26 MB, heap and thread-local storage 0.25 MB, stack 0.2 MB. PLAN.md's

@@ -39,7 +39,7 @@ zui keeps no global environment. Zig 0.17 gives `main` the environment (`std.pro
 `Init.Minimal`), and zui takes it from there as a `zui.os.Environ`: the raw block the kernel
 gave, borrowed, never copied. Functions that need a variable take it as an argument. This keeps
 tests honest (a test passes the environment it means), and it works from `Init.Minimal`, which
-costs 0.14 MB less than `Init` in a ReleaseSafe build (PLAN.md §4.2).
+costs 0.14 MB less than `Init` in a safe build (PLAN.md §4.2).
 
 ## Threads
 
@@ -72,5 +72,5 @@ of which only the pages it touches cost memory. Don't move a crew once it has be
 
 ## Measuring
 
-Measure memory in the build mode you ship (ReleaseSafe), not Debug: Debug's safe allocator and
+Measure memory in the build mode you ship (`safe`), not in `debug`: its safe allocator and
 layouts make the numbers several MB larger. RSS comes from `/proc/<pid>/status` (VmRSS).

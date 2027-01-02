@@ -16,7 +16,7 @@ const Next = motion_mod.Next;
 pub const Error = error{
     OutOfMemory,
     /// Two widgets in one frame have the same id: give one a `.key`, or put a loop's rows in
-    /// `scope`s. `Ui.duplicate` names the label. Only safe builds (Debug, ReleaseSafe) report it;
+    /// `scope`s. `Ui.duplicate` names the label. Only debug and safe builds report it;
     /// others draw the second widget without state and go on.
     DuplicateId,
     /// Containers and scopes nest deeper than `max_depth`.
@@ -29,7 +29,7 @@ pub const Error = error{
     /// can't be used. The track is left as it was. Only safe builds report it; others go on with
     /// the old target.
     BadMotion,
-    /// A flexible region can't be laid out: a size that is negative, not finite or out of order,
+    /// A flexible region can't be laid out: a size that is not finite or out of order, a negative margin,
     /// a percentage outside 0 to 1, more than 16,384 boxes, an immediate placement or hit
     /// target inside a `flex` (use `custom`),
     /// or a `flex` opened while another region's `custom` paints. Nothing of the region is drawn.

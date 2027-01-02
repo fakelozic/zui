@@ -90,7 +90,7 @@ Three squares that don't fit onto whole pixels are not solved by this: one gap b
 
 ## What it costs
 
-On an i7-10700F, in milliseconds (less is better; a screen with 120 pictures a second has 8.3 for each):
+On an i5-12400F, in milliseconds (less is better; a screen with 120 pictures a second has 8.3 for each):
 
 | What | Time |
 |---|---|

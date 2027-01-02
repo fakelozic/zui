@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # zui's check: run it before every commit. Each step runs even when an earlier one fails, and the
 # script exits non-zero if any failed. Steps: formatting, every test (the passed count must reach
-# the minimum in scripts/min-tests), a ReleaseSafe build of the tests, the tests under
+# the minimum in scripts/min-tests), a safe build of the tests, the tests under
 # ThreadSanitizer (any race fails the run), a build of zui-painter, the doc-comment check, the docs snippet check, the API
 # index check, the motion evaluations, the same replay twice, a fresh app and the API docs build.
 #
@@ -93,7 +93,7 @@ names_no_desktop_of_ours() {
 step "zig fmt --check" zig fmt --check build.zig src tools tests examples evals
 step "no desktop of ours is named in the code" names_no_desktop_of_ours
 step "tests and motion evaluations" tests
-step "ReleaseSafe build and tests" release
+step "safe build and tests" release
 step "ThreadSanitizer" races
 step "the painter" zig build painter -Doptimize=safe
 # It reads what other programs write, so it never goes without its checks.
