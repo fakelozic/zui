@@ -79,7 +79,7 @@ knows the canvas:
 | `many.zig` | Sums written once, for one number or for as many as the processor takes at a time |
 | `blend.zig` | Mixes colours and coverage into rows of pixels |
 | `shape.zig`, `corners.zig`, `border.zig` | A box with round corners: how much of a pixel lies in it, its corners kept, its edge |
-| `shadow.zig`, `gradient.zig`, `picture.zig` | A blurred box and its masks; colours that go over into each other; a picture at another size |
+| `shadow.zig`, `gradient.zig`, `picture.zig` | A blurred box as a few square ones, and the masks kept of it; colours that go over into each other; a picture at another size |
 | `raster.zig`, `mapping.zig`, `stroke.zig`, `pen.zig` | Paths: filled, put on whole pixels, drawn as lines, and made from curves |
 | `list.zig`, `damage.zig`, `shift.zig`, `replay.zig` | What is to be drawn, what of it changed or only moved, and painting that |
 | `dither.zig`, `glide.zig`, `corner.zig`, `smaller.zig`, `resize.zig`, `png.zig` | Light as dots, things that move between pixels, corners in corners, pictures kept small, PNG files |

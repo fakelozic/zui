@@ -3,7 +3,7 @@
 //!
 //! Merged from lull's `window/canvas.zig` (clip rect, paths, strokes, images, masks for cached glyphs)
 //! and ryos's `draw.zig` (superellipse corners with a runtime exponent, circles, premultiplied ARGB),
-//! with the frost gradient from ryos's `ui.zig`. New here: soft box shadows from a formula (no blur
+//! with the frost gradient from ryos's `ui.zig`. New here: soft box shadows that are worked out (no blur
 //! pass), and both pixel formats in one canvas.
 //!
 //! **Coordinates.** Drawing calls take logical pixels (`Rect`) and the canvas's `scale` turns them
@@ -48,7 +48,6 @@ const overQuad = blend_mod.overQuad;
 const half_lanes = blend_mod.half_lanes;
 const inkStep = blend_mod.inkStep;
 const glyphRows = blend_mod.glyphRows;
-const coverRow = blend_mod.coverRow;
 const inksOf = border_mod.inksOf;
 const shows = border_mod.shows;
 const Inks = border_mod.Inks;
@@ -65,7 +64,7 @@ const Pixels = picture_mod.Pixels;
 const Columns = picture_mod.Columns;
 const Means = picture_mod.Means;
 const castReach = shadow_mod.castReach;
-const Blurred = shadow_mod.Blurred;
+const Soft = shadow_mod.Soft;
 const ShadowTiles = shadow_mod.ShadowTiles;
 const Share = shape_mod.Share;
 const diagonal = shape_mod.diagonal;
@@ -204,6 +203,11 @@ pub const PaintCache = struct {
 
 /// The default scratch, for the UI thread.
 pub var shared_scratch: Scratch = .{};
+
+/// The same memory for a shadow, which draws no path.
+fn shadowRoom(s: *Scratch) *shadow_mod.Room {
+    return std.mem.bytesAsValue(shadow_mod.Room, std.mem.sliceAsBytes(&s.mask)[0..@sizeOf(shadow_mod.Room)]);
+}
 
 /// Shared by default. As with scratch, unused pages cost no resident memory.
 pub var shared_cache: PaintCache = .{};
@@ -371,7 +375,7 @@ pub const Canvas = struct {
     pub fn boxBetween(c: *Canvas, rect: Rect, style: BoxStyle, sh: ?Shadow) void {
         if (rect.isEmpty()) return;
         const shape: Shape = .between(rect, c.scale, style.radius, style.exponent);
-        if (sh) |shade| c.shadowAround(rect, shape, style.solid(), shade);
+        if (sh) |shade| c.shadowAround(rect, shape, style.solid(), shade, false);
         const area = c.bounds(rect.cover(c.scale, 1));
         if (area.isEmpty()) return;
         const bw = @min(c.scale.line(style.border.width), @min(shape.hw, shape.hh));
@@ -783,15 +787,15 @@ pub const Canvas = struct {
     pub fn shadow(c: *Canvas, rect: Rect, radius: f32, exponent: f32, sh: Shadow) void {
         const timer = meter.start();
         defer meter.finish(.shadow, timer);
-        c.shadowAround(rect, c.shapeOf(rect, radius, exponent), 0, sh);
+        c.shadowAround(rect, c.shapeOf(rect, radius, exponent), 0, sh, true);
     }
 
     /// The shadow of a box that `box` paints next with `style`.
     pub fn shadowOf(c: *Canvas, rect: Rect, style: BoxStyle, sh: Shadow) void {
-        c.shadowAround(rect, c.shapeOf(rect, style.radius, style.exponent), style.solid(), sh);
+        c.shadowAround(rect, c.shapeOf(rect, style.radius, style.exponent), style.solid(), sh, true);
     }
 
-    fn shadowAround(c: *Canvas, rect: Rect, owner: Shape, solid: u2, sh: Shadow) void {
+    fn shadowAround(c: *Canvas, rect: Rect, owner: Shape, solid: u2, sh: Shadow, rests: bool) void {
         const p = sh.color.premultiplied();
         if (p.a == 0 or rect.isEmpty()) return;
         const cast: Cast = .of(sh, c.scale);
@@ -799,60 +803,36 @@ pub const Canvas = struct {
         const bounds_rect = c.shadowBounds(rect, sh);
         const area = c.bounds(bounds_rect);
         if (area.isEmpty()) return;
-        const blurred: Blurred = .of(cast, owner, solid);
-        if (blurred.hw <= 0 or blurred.hh <= 0) return;
-        const kept = ShadowTiles.keyOf(bounds_rect, owner, blurred);
-        if (kept) |*short| if (c.tryCache()) |cache| {
+        const soft: Soft = .of(cast, owner, solid);
+        if (soft.shape.hw <= 0 or soft.shape.hh <= 0) return;
+        // One that moves lies elsewhere between the pixels in the next picture: nothing of it is worth keeping.
+        if (rests) if (ShadowTiles.keyOf(bounds_rect, owner, soft)) |*short| if (c.tryCache()) |cache| {
             defer c.doneWith(cache);
             if (c.shadowFrom(&cache.shadows, bounds_rect, area, short, p)) return;
         };
         // This strip will be painted again.
         if (c.split) |split| if (split.missed.load(.monotonic)) return;
-        // Worked out as a mask is, from the short box: then a pixel is the same whether there was a mask or not.
-        const short: ShadowTiles.Short = kept orelse .{ .key = .{ .owner = owner, .blur = blurred, .w = 0, .h = 0 }, .columns = 0, .rows = 0 };
-        const from: [2]i32 = if (kept != null) .{ bounds_rect.x0, bounds_rect.y0 } else .{ 0, 0 };
-        const key = &short.key;
-        const fold_x = if (kept != null) key.across().first else 0;
-        const fold_y = if (kept != null) key.down().first else 0;
-        const x0: usize = @intCast(area.x0 - from[0]);
-        const x1: usize = @intCast(area.x1 - from[0]);
-        const y0: usize = @intCast(area.y0 - from[1]);
-        const pixels: usize = @intCast(area.x0);
-        for (y0..@as(usize, @intCast(area.y1 - from[1]))) |y| {
-            const row_y = if (y <= fold_y) y else @max(fold_y, y - @min(y, short.rows));
-            const py = @as(f32, @floatFromInt(row_y)) + 0.5;
-            const shade = key.blur.row(py);
-            if (shade.kind == .none) continue;
-            const dst = c.row(@intCast(@as(i32, @intCast(y)) + from[1]))[pixels..][0 .. x1 - x0];
-            // Under the box nothing is drawn: skip its solid middle, most of a window's shadow area.
-            var under = key.owner.solidSpan(py, 0, 0, @max(key.w, x1));
-            if (kept != null and under[0] < under[1]) {
-                // It goes over the fold where the box has a middle.
-                if (under[0] > fold_x) under[0] += short.columns;
-                if (under[1] > fold_x) under[1] += short.columns;
-            }
-            for ([2][2]usize{ .{ x0, std.math.clamp(under[0], x0, x1) }, .{ std.math.clamp(under[1], x0, x1), x1 } }) |part| {
-                var x = part[0];
-                while (x < part[1]) {
-                    const middle = x >= fold_x and x < fold_x + short.columns;
-                    const end = if (middle) @min(part[1], fold_x + short.columns) else if (x < fold_x) @min(part[1], fold_x) else part[1];
-                    const column = if (x < fold_x) x else if (middle) fold_x else x - short.columns;
-                    var values: [256]f32 = undefined;
-                    const n = @min(values.len, end - x);
-                    key.blur.beside(&key.owner, &shade, column, py, values[0..if (middle) 1 else n]);
-                    if (middle) @memset(values[1..n], values[0]);
-                    coverRow(c.format, dst[x - x0 ..][0..n], values[0..n], p);
-                    x += n;
-                }
-            }
-        }
+        soft.paint(&owner, area, shadowRoom(c.scratch), OnCanvas{ .c = c, .ink = p });
     }
+
+    /// Where a shadow goes that isn't kept.
+    const OnCanvas = struct {
+        c: *Canvas,
+        ink: Premul,
+
+        pub fn even(o: OnCanvas, rows: [2]usize, x0: usize, x1: usize, v: u8) void {
+            for (rows[0]..rows[1]) |y| overSpan(o.c.format, o.c.row(y)[x0..x1], o.ink.scale(v));
+        }
+        pub fn row(o: OnCanvas, rows: [2]usize, x0: usize, v: []const u8) void {
+            for (rows[0]..rows[1]) |y| maskRow(o.c.format, o.c.row(y)[x0..][0..v.len], v, o.ink);
+        }
+    };
 
     /// Draws a shadow from its mask. False when it has none.
     fn shadowFrom(c: *Canvas, cache: *ShadowTiles, reach: DeviceRect, area: DeviceRect, short: *const ShadowTiles.Short, p: Premul) bool {
         // Reuse the mask on partial redraws too, but don't build one for a small clip.
         const seen = if (c.split) |strip| strip.clip.meet(reach).meet(c.whole()) else area;
-        const tile = cache.get(short.key, seen.area() * 2 >= reach.area(), if (c.split) |strip| strip.missed else null) orelse return false;
+        const tile = cache.get(short.key, seen.area() * 2 >= reach.area(), if (c.split) |strip| strip.missed else null, shadowRoom(c.scratch)) orelse return false;
         const masks = cache.maskOf(tile);
         const xs = tile.x.longer(short.columns);
         const ys = tile.y.longer(short.rows);

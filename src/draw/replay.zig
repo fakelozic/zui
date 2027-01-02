@@ -241,7 +241,7 @@ fn canBand(c: *const Canvas, l: *const List) bool {
     if (l.commands.items.len < 2 or l.commands.items.len > 256) return false;
     for (l.commands.items) |*cmd| switch (cmd.*) {
         .box => |b| if (b.shadow) |sh| {
-            // The shadow of one that moves is new in every frame.
+            // The shadow of one that moves is never kept.
             if (b.moving or !c.shadowCached(b.rect, b.style, sh)) return false;
         },
         .gradient, .dither, .clip_push, .clip_pop, .blur_region => {},

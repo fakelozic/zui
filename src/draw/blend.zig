@@ -182,8 +182,6 @@ const twice_places: [lanes * 8]i32 = blk: {
 
 const alpha_to_pixel: @Vector(lanes * 4, i32) = alpha_places;
 
-const byte_to_pixel: @Vector(lanes * 4, i32) = byte_places;
-
 /// `mul255` on every byte: `d * k / 255`, rounded the same way. Narrowed with `@truncate`, which
 /// can't fail here and keeps ReleaseSafe from checking each lane.
 fn mul255Bytes(d: Bytes, k: Wide) Bytes {
@@ -289,7 +287,7 @@ inline fn maskStep(comptime n: comptime_int, comptime solid: bool, comptime form
 
 /// Products of 16-bit numbers, many at once. The processor has instructions for both, but from the plain
 /// version the compiler makes 32-bit products as soon as the result is shifted: six times the work.
-const Products = struct {
+pub const Products = struct {
     /// How many numbers of 16 bits an instruction takes, 0 when it is left to the compiler.
     const wide = if (builtin.zig_backend != .stage2_llvm or builtin.target.cpu.arch != .x86_64) 0 else if (builtin.target.cpu.has(.x86, .avx2)) 16 else 8;
     const rounds = wide == 16 or (wide == 8 and builtin.target.cpu.has(.x86, .ssse3));
@@ -311,7 +309,7 @@ const Products = struct {
     }
 
     /// Each product over 32768, rounded, halves up.
-    inline fn rounded(comptime n: comptime_int, a: @Vector(n, i16), b: @Vector(n, i16)) @Vector(n, i16) {
+    pub inline fn rounded(comptime n: comptime_int, a: @Vector(n, i16), b: @Vector(n, i16)) @Vector(n, i16) {
         if (!rounds or n < 8) return roundedPlain(n, a, b);
         if (n == 8) return @"llvm.x86.ssse3.pmul.hr.sw.128"(a, b);
         if (n == 16 and wide == 16) return @"llvm.x86.avx2.pmul.hr.sw"(a, b);
@@ -472,25 +470,5 @@ pub fn maskRow(format: Format, dst: []u32, cov: []const u8, color: Premul) void 
     }
     for (dst[i..], cov[i..]) |*d, a| {
         if (a != 0) d.* = over(format, d.*, if (a == 255) color else color.scale(a));
-    }
-}
-
-/// `color` scaled by `byte(value)` for each pixel, then `over` it: a row of a shadow or a path. A
-/// value that rounds to 0 leaves its pixel as it was (alpha byte and all), as a path always did.
-pub fn coverRow(format: Format, dst: []u32, values: []const f32, color: Premul) void {
-    std.debug.assert(dst.len == values.len);
-    const ink: Bytes = @bitCast(@as(Words, @splat(color.pixel())));
-    var i: usize = 0;
-    while (i + lanes <= dst.len) : (i += lanes) {
-        const b = bytesOf(values[i..][0..lanes].*);
-        const on = b != @as(PerPixel, @splat(0));
-        if (!@reduce(.Or, on)) continue;
-        const s = mul255Bytes(ink, @as(Wide, @shuffle(u8, b, undefined, byte_to_pixel)));
-        const d = load(dst, i);
-        dst[i..][0..lanes].* = @select(u32, on, overWords(format, d, s), d);
-    }
-    for (dst[i..], values[i..]) |*d, v| {
-        const b = color_mod.byte(v);
-        if (b > 0) d.* = over(format, d.*, color.scale(b));
     }
 }

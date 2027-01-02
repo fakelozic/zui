@@ -28,7 +28,6 @@ const overSpan = blend_mod.overSpan;
 const overRow = blend_mod.overRow;
 const inkRow = blend_mod.inkRow;
 const maskRow = blend_mod.maskRow;
-const coverRow = blend_mod.coverRow;
 const Border = border_mod.Border;
 const inksOf = border_mod.inksOf;
 const shows = border_mod.shows;
@@ -56,7 +55,7 @@ const Image = picture_mod.Image;
 const inkOf = picture_mod.inkOf;
 const bilinear = picture_mod.bilinear;
 const Shadow = shadow_mod.Shadow;
-const Blurred = shadow_mod.Blurred;
+const Soft = shadow_mod.Soft;
 const ShadowTiles = shadow_mod.ShadowTiles;
 const erf = shadow_mod.erf;
 const g2_exponent = shape_mod.g2_exponent;
@@ -508,20 +507,147 @@ test "a shadow is darkest near the box, fades out, and leaves the box alone" {
     try testing.expectEqual(@as(u32, 0), alpha(&px, 0, 0));
 }
 
-test "the blurred box sums to its area" {
-    // A Gaussian keeps the total: integrate the shadow of a 10 × 10 box with sigma 3.
-    const b: Blurred = .{ .cx = 0, .cy = 0, .hw = 5, .hh = 5, .r = 3, .e = g2_exponent, .sigma = 3 };
-    var total: f32 = 0;
-    var y: f32 = -20;
-    while (y < 20) : (y += 0.5) {
-        var x: f32 = -20;
-        while (x < 20) : (x += 0.5) total += b.value(x, y) * 0.25;
+/// Takes a shadow's pixels as `Soft.paint` gives them.
+const Steps = struct {
+    px: []u8,
+    w: usize,
+
+    fn of(px: []u8, w: usize, soft: Soft, owner: Shape, area: DeviceRect) void {
+        var room: shadow_mod.Room = undefined;
+        @memset(px, 0);
+        soft.paint(&owner, area, &room, Steps{ .px = px, .w = w });
     }
-    const shape: Shape = .{ .cx = 0, .cy = 0, .hw = 5, .hh = 5, .r = 3, .e = g2_exponent };
+    pub fn even(s: Steps, rows: [2]usize, x0: usize, x1: usize, v: u8) void {
+        for (rows[0]..rows[1]) |y| @memset(s.px[y * s.w ..][x0..x1], v);
+    }
+    pub fn row(s: Steps, rows: [2]usize, x0: usize, v: []const u8) void {
+        for (rows[0]..rows[1]) |y| @memcpy(s.px[y * s.w ..][x0..][0..v.len], v);
+    }
+};
+
+/// A box far away, for a shadow seen all by itself.
+const nowhere: Shape = .{ .cx = -1000, .cy = -1000, .hw = 1, .hh = 1, .r = 0, .e = 2 };
+
+test "the blurred box sums to its area" {
+    // A Gaussian keeps the total: that of the shadow of a 10 × 10 box with sigma 3.
+    const shape: Shape = .{ .cx = 20.3, .cy = 19.8, .hw = 5, .hh = 5, .r = 3, .e = g2_exponent };
+    var px: [40 * 40]u8 = undefined;
+    Steps.of(&px, 40, .{ .shape = shape, .sigma = 3 }, nowhere, .whole(40, 40));
+    var total: f32 = 0;
+    for (px) |v| total += @as(f32, @floatFromInt(v)) / 255;
     var area: f32 = 0;
-    y = -5;
+    var y: f32 = -5;
     while (y < 5) : (y += 0.01) area += 2 * halfWidthAt(&shape, y + 0.005) * 0.01;
     try testing.expectApproxEqRel(area, total, 0.02);
+}
+
+/// A round box blurred exactly, or near enough: 240 strips of it, each with the error function in f64.
+const Exact = struct {
+    s: Shape,
+    sigma: f64,
+    from: [n + 1]f64,
+    half: [n]f64,
+
+    const n = 240;
+
+    fn of(s: Shape, sigma: f64) Exact {
+        var x: Exact = .{ .s = s, .sigma = sigma, .from = undefined, .half = undefined };
+        for (&x.from, 0..) |*v, i| v.* = s.r * std.math.pow(f64, @as(f64, @floatFromInt(i)) / n, 2);
+        for (&x.half, x.from[0..n], x.from[1..]) |*half, a, b| {
+            const v = if (s.r > 0) 1 - (a + b) / 2 / s.r else 0;
+            half.* = s.hw - s.r + s.r * std.math.pow(f64, 1 - std.math.pow(f64, v, s.e), 1 / @as(f64, s.e));
+        }
+        return x;
+    }
+    fn erf64(x: f64) f64 {
+        var p: f64 = 0.0000430638;
+        for ([_]f64{ 0.0002765672, 0.0001520143, 0.0092705272, 0.0422820123, 0.0705230784, 1 }) |k| p = p * @abs(x) + k;
+        return std.math.copysign(1 - std.math.pow(f64, p, -16), x);
+    }
+    fn within(x: *const Exact, at: f64, a: f64, b: f64) f64 {
+        const k = std.math.sqrt1_2 / x.sigma;
+        return 0.5 * (erf64((at - a) * k) - erf64((at - b) * k));
+    }
+    fn value(x: *const Exact, px: f64, py: f64) f64 {
+        const at = px - x.s.cx;
+        const down = py - x.s.cy;
+        const middle = x.s.hh - x.s.r;
+        var out = x.within(at, -x.s.hw, x.s.hw) * x.within(down, -middle, middle);
+        if (x.s.r > 0) for (x.half, x.from[0..n], x.from[1..]) |half, a, b| {
+            const share = x.within(down, a - x.s.hh, b - x.s.hh) + x.within(down, x.s.hh - b, x.s.hh - a);
+            if (share > 1e-6) out += share * x.within(at, -half, half);
+        };
+        return out;
+    }
+};
+
+test "a soft shadow is the exact blur to 2.5 steps of 255, whatever the box, its corners and its place" {
+    const w = 120;
+    var px: [w * w]u8 = undefined;
+    for ([_][5]f32{
+        // Half width, half height, radius, exponent, sigma.
+        .{ 30, 20, 12, 5, 5 }, .{ 30, 20, 12, 2, 5 },   .{ 30, 34, 18, 3.3, 11 }, .{ 30, 9, 9, 5, 11 },  .{ 30, 30, 30, 2, 5 },
+        .{ 30, 30, 30, 2, 2 }, .{ 30, 30, 12, 5, 1.1 }, .{ 30, 30, 12, 2, 2 },    .{ 4, 4, 4, 2, 15 },   .{ 30, 20, 0, 5, 6 },
+        .{ 34, 30, 2, 4, 3 },  .{ 30, 30, 20, 1, 4 },   .{ 30, 30, 20, 20, 4 },   .{ 30, 3, 3, 2, 0.6 }, .{ 40, 40, 40, 2, 0.6 },
+    }) |t| for ([_][2]f32{ .{ 0, 0 }, .{ 0.37, 0.61 }, .{ 0.5, 0.25 } }) |off| {
+        const shape: Shape = .{ .cx = 60 + off[0], .cy = 60 + off[1], .hw = t[0], .hh = t[1], .r = t[2], .e = t[3] };
+        Steps.of(&px, w, .{ .shape = shape, .sigma = t[4] }, nowhere, .whole(w, w));
+        const exact: Exact = .of(shape, t[4]);
+        // Every third pixel, or it takes long.
+        for (0..w / 3) |j| for (0..w / 3) |i| {
+            const x = i * 3 + j % 3;
+            const y = j * 3 + 1;
+            const want = 255 * exact.value(@as(f64, @floatFromInt(x)) + 0.5, @as(f64, @floatFromInt(y)) + 0.5);
+            const got: f64 = @floatFromInt(px[y * w + x]);
+            if (@abs(want - got) > 2.5) {
+                std.debug.print("{any} at {d}, {d}: {d} instead of {d:.2}\n", .{ t, x, y, got, want });
+                return error.TestUnexpectedResult;
+            }
+        };
+    };
+}
+
+test "a shadow is the same to the bit painted in parts, whole pixels further on, and with a longer middle" {
+    var prng: std.Random.DefaultPrng = .init(0x50f7);
+    const r = prng.random();
+    const w = 200;
+    var all: [w * w]u8 = undefined;
+    var some: [w * w]u8 = undefined;
+    for (0..300) |i| {
+        const hw = 4 + @round(r.float(f32) * 40 * 256) / 256;
+        const hh = 4 + @round(r.float(f32) * 40 * 256) / 256;
+        const radius = ([_]f32{ 0, 1, 9, 24, 100 })[i % 5];
+        const owner: Shape = .{ .cx = 70 + @round(r.float(f32) * 256) / 256, .cy = 70 + @round(r.float(f32) * 256) / 256, .hw = hw, .hh = hh, .r = @min(radius, @min(hw, hh)), .e = ([_]f32{ 2, 5, 3.3 })[i % 3] };
+        const sh: Shadow = .{ .dx = if (i % 4 == 0) 30 else 0, .dy = 3, .blur = ([_]f32{ 0, 1, 3, 10, 22, 40, 64 })[i % 7], .spread = ([_]f32{ 0, 3, -3 })[i / 7 % 3], .color = .black };
+        const soft: Soft = .of(.of(sh, .one), owner, @intCast(i % 4));
+        if (soft.shape.hw <= 0 or soft.shape.hh <= 0) continue;
+        Steps.of(&all, w, soft, owner, .whole(w, w));
+        // A part of it.
+        const part: DeviceRect = .sized(r.intRangeLessThan(i32, 0, 90), r.intRangeLessThan(i32, 0, 90), r.intRangeLessThan(i32, 1, 100), r.intRangeLessThan(i32, 1, 100));
+        Steps.of(&some, w, soft, owner, part);
+        for (@intCast(part.y0)..@intCast(part.y1)) |y| for (@intCast(part.x0)..@intCast(part.x1)) |x| try testing.expectEqual(all[y * w + x], some[y * w + x]);
+        // 17 pixels right and 9 down.
+        var moved = .{ owner, soft };
+        inline for (.{ &moved[0], &moved[1].shape }) |one| {
+            one.cx += 17;
+            one.cy += 9;
+        }
+        Steps.of(&some, w, moved[1], moved[0], .whole(w, w));
+        for (0..w - 9) |y| try testing.expectEqualSlices(u8, all[y * w ..][0 .. w - 17], some[(y + 9) * w + 17 ..][0 .. w - 17]);
+        // 20 pixels wider: both sides are as they were, where there is a middle.
+        const reach = @max(owner.r, soft.shape.r) + 3.3 * soft.sigma + 4;
+        if (owner.hw < reach or soft.shape.hw < reach or @abs(soft.shape.cx - owner.cx) > 1) continue;
+        moved = .{ owner, soft };
+        inline for (.{ &moved[0], &moved[1].shape }) |one| {
+            one.cx += 10;
+            one.hw += 10;
+        }
+        Steps.of(&some, w, moved[1], moved[0], .whole(w, w));
+        for (0..w) |y| {
+            try testing.expectEqualSlices(u8, all[y * w ..][0..70], some[y * w ..][0..70]);
+            try testing.expectEqualSlices(u8, all[y * w + 72 ..][0..100], some[y * w + 92 ..][0..100]);
+        }
+    }
 }
 
 test "erf is close to the real one, the same many at a time, and 1 from 4 on" {
@@ -847,31 +973,20 @@ fn gradientRounded(c: *Canvas, g: Gradient) void {
     };
 }
 
-/// `shadow` as it was before its solid span and vector blend (zui 2347b20).
+/// `Canvas.shadow` with nothing kept and pixel by pixel what `Soft.paint` says.
 fn shadowPlain(c: *Canvas, rect: Rect, radius: f32, exponent: f32, sh: Shadow) void {
     const p = sh.color.premultiplied();
-    if (p.a == 0 or rect.isEmpty()) return;
     const area = c.bounds(c.shadowBounds(rect, sh));
-    if (area.isEmpty()) return;
+    if (p.a == 0 or area.isEmpty()) return;
     const owner = Shape.init(rect.snap(c.scale), c.scale.px(radius), exponent);
-    const blurred: Blurred = .of(.of(sh, c.scale), owner, 0);
-    if (blurred.hw <= 0 or blurred.hh <= 0) return;
-    const x0: usize = @intCast(area.x0);
-    const width: usize = @intCast(area.x1 - area.x0);
-    for (@intCast(area.y0)..@intCast(area.y1)) |y| {
-        const py = @as(f32, @floatFromInt(y)) + 0.5;
-        const shade = blurred.row(py);
-        if (shade.kind == .none) continue;
-        for (x0..x0 + width) |x| {
-            const px = @as(f32, @floatFromInt(x)) + 0.5;
-            const under = owner.near(px, py, 0).cover(0);
-            if (under >= 1) continue;
-            const all = blurred.valueIn(f32, &shade, px, py);
-            const v = if (shade.kind == .sharp) all - under else all * (1 - under);
-            if (v <= 0) continue;
-            c.blendAt(x, y, p.scale(color_mod.byte(v)));
-        }
-    }
+    const soft: Soft = .of(.of(sh, c.scale), owner, 0);
+    if (soft.shape.hw <= 0 or soft.shape.hh <= 0) return;
+    var px: [320 * 160]u8 = undefined;
+    Steps.of(px[0 .. c.width * c.height], c.width, soft, owner, area);
+    for (0..c.height) |y| for (0..c.width) |x| {
+        const v = px[y * c.width + x];
+        if (v > 0) c.blendAt(x, y, p.scale(v));
+    };
 }
 
 /// A random case for the comparisons: a scale, a box somewhere in (and partly off) a 72 x 56
@@ -1105,7 +1220,7 @@ test "a gradient's vector path paints what painting each pixel alone paints" {
     }
 }
 
-test "a shadow's solid span and vector blend paint what painting each pixel alone paints" {
+test "a shadow on any ground, kept or not, is what blending each pixel alone gives" {
     var prng: std.Random.DefaultPrng = .init(1211);
     const r = prng.random();
     var a: [72 * 56]u32 = undefined;
@@ -1131,29 +1246,6 @@ test "a shadow's solid span and vector blend paint what painting each pixel alon
         };
         try testing.expectEqualSlices(u32, &a, &b);
     }
-}
-
-test "coverRow draws what blending each pixel alone draws" {
-    const n = 3 * lanes + 1;
-    // Around the rounding edges of a byte, and the odd ones: NaN, infinities, below zero.
-    const specials = [_]f32{ 0, -0.0, -1, 1e-9, 0.5 / 255.0, 0.5 / 255.0 + 1e-7, 1.5 / 255.0, 0.5, 254.5 / 255.0, 0.999, 1, 1.5, std.math.inf(f32), -std.math.inf(f32), std.math.nan(f32) };
-    var prng: std.Random.DefaultPrng = .init(7);
-    const r = prng.random();
-    for ([_]Format{ .argb8888, .xrgb8888 }) |format| for (0..2000) |round| {
-        const color: Premul = .fromPixel(r.int(u32));
-        var values: [n]f32 = undefined;
-        for (&values) |*v| v.* = if (r.boolean()) specials[r.uintLessThan(usize, specials.len)] else r.float(f32) * 1.2 - 0.1;
-        // Whole steps with nothing to draw, so the skip is taken too.
-        if (round % 4 == 0) @memset(values[0..lanes], 0);
-        var want: [n]u32 = undefined;
-        for (&want) |*w| w.* = r.int(u32);
-        var got = want;
-        for (&want, values) |*w, v| {
-            if (color_mod.byte(v) > 0) w.* = over(format, w.*, color.scale(color_mod.byte(v)));
-        }
-        coverRow(format, &got, &values, color);
-        try testing.expectEqualSlices(u32, &want, &got);
-    };
 }
 
 test "every pixel of a solid span is fully inside its shape" {

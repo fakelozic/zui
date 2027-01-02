@@ -112,7 +112,11 @@ pub const Gate = struct {
         switch (kind) {
             .box, .shadow, .cut => {
                 if (rect[2] < 0 or rect[3] < 0) return error.BadNumber;
-                if (kind == .shadow) reach = @ceil(3 * s.width) + 1;
+                if (kind == .shadow) {
+                    reach = @ceil(3 * s.width) + 1;
+                    // A larger one is no round box, and would have the shader add up all its strips for every pixel.
+                    s.radius = @min(s.radius, rect[2] / 2, rect[3] / 2);
+                }
             },
             .letter, .picture => {
                 if (s.mark >= Limits.marks) return error.UnknownMark;
@@ -143,14 +147,26 @@ pub const Gate = struct {
     }
 
     /// What a pixel of it costs at most, against a pixel of a plain box. For a whole 4K window an RTX 3060 takes 0.23 ms
-    /// with a plain box, 0.33 with one that is all edge, 0.87 with a shadow and 0.26 with a picture cut round (2026-12-24).
+    /// with a plain box, 0.33 with one that is all edge and 0.26 with a picture cut round (2026-12-24).
     fn cost(kind: Kind, s: *const Shape) u64 {
         return switch (kind) {
             .box => if (s.width > 0 or s.radius > 0) 2 else 1,
-            .shadow => 4,
+            // 0.45 ms, and for each strip that has to be added up at most 0.19 more: 5 for the worst there is, in the rows by
+            // the edge of a large round box (2027-01-02, zui-stress/shadows-2027-01-02).
+            .shadow => 4 + @as(u64, @trunc(strips(s))),
             .cut => 2,
             .letter, .picture => 1,
         };
+    }
+
+    /// How often at most the shader's loop runs for a pixel of a shadow (`shadow` in shape.frag): over the strips of a round
+    /// corner that the Gaussian reaches from there. They are thinnest at the top, so most are in reach there.
+    fn strips(s: *const Shape) f32 {
+        if (s.width < 0.25 or s.radius <= 0) return 0;
+        const n = std.math.clamp(@ceil(1.2 * s.radius / s.width), 2, 127);
+        if (n <= 3) return 0;
+        const part = @min(2 * 3.6 * s.width / s.radius, 1);
+        return @min(@ceil(n * std.math.pow(f32, part, 1 / (2 - 1 / s.exponent))) + 1, n);
     }
 
     /// What a shape costs even when none of it shows.
@@ -293,6 +309,45 @@ test "a frame that would hold up the card is refused, and a full page isn't" {
     // Shapes nobody sees count too, a little.
     @memset(from, .{ .rect = .{ 0, 0, 0, 0 }, .clip = @splat(0), .kind = 0 });
     try testing.expectEqual(Limits.shapes * 16, try g.pass(from, into, 1, 1));
+}
+
+test "a shadow is charged for every round of the shader's loop, wherever the pixel is" {
+    for ([_]f32{ 1, 1.3, 2, 3.3, 5, 20 }) |e| for ([_]f32{ 3, 18, 52, 200, 1080, 9000, 1 << 19 }) |r| for ([_]f32{ 0.3, 2, 10, 32, 100, 600, 50_000 }) |sigma| for ([_]f32{ 1, 1.01, 1.5, 4 }) |taller| {
+        const half = @min(r * taller, 1 << 19);
+        const s: Shape = .{ .rect = .{ 0, 0, 2 * half, 2 * half }, .clip = @splat(0), .kind = @backingInt(Kind.shadow), .width = sigma, .radius = r, .exponent = e };
+        const n = std.math.clamp(@ceil(1.2 * r / sigma), 2, 127);
+        if (n <= 3) {
+            try testing.expectEqual(0, Gate.strips(&s));
+            continue;
+        }
+        // As shape.frag has it.
+        const bend = 2 - 1 / e;
+        const reach = 3.6 * sigma;
+        var most: f32 = 0;
+        // From the middle to where the shadow ends, and the place where the thinnest strips have just come into reach.
+        for (0..802) |i| {
+            const at = if (i == 801) @max(half - reach, 0) else (half + 3 * sigma + 1) * @as(f32, @floatFromInt(i)) / 800;
+            const near = half - at - reach;
+            const far = (if (half + at < r + reach) half + at else half - at) + reach;
+            const first = @floor(std.math.pow(f32, std.math.clamp(near / r, 0, 1), 1 / bend) * n);
+            const last = @min(@ceil(std.math.pow(f32, std.math.clamp(far / r, 0, 1), 1 / bend) * n), n);
+            most = @max(most, last - first);
+        }
+        try testing.expect(most <= Gate.strips(&s));
+        // And not for many more than that, or a sound app would be refused.
+        try testing.expect(Gate.strips(&s) <= most + 3);
+    };
+}
+
+test "a shadow with a corner larger than its box gets the box's" {
+    var g: Gate = .{};
+    var into: [1]Shape = undefined;
+    var s = plain();
+    s.kind = @backingInt(Kind.shadow);
+    s.width = 2;
+    s.radius = shape_mod.far;
+    _ = try g.pass(&.{s}, &into, 200, 100);
+    try testing.expectEqual(10, into[0].radius);
 }
 
 /// What is true of every shape that has passed, whatever it was before: for tests.

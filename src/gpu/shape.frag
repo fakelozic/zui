@@ -1,7 +1,7 @@
 #version 300 es
 #extension GL_EXT_blend_func_extended : require
 // Fills one shape as draw/canvas.zig does: the same distances, coverage, mixing and Gaussian, in the same order. Its
-// only loop runs six times whatever it is given.
+// only loop runs at most 127 times, and gate.zig counts how often before a shape gets here.
 precision highp float;
 precision highp int;
 precision highp sampler2DArray;
@@ -11,7 +11,10 @@ flat in vec4 v_edge;
 flat in vec4 v_low;
 flat in vec4 v_ground;
 flat in vec4 v_own;
-flat in vec3 v_look;
+flat in vec4 v_look;
+flat in vec4 v_high;
+flat in vec4 v_wide;
+flat in float v_clear;
 flat in uint v_kind;
 uniform sampler2DArray u_letters;
 uniform sampler2DArray u_pictures;
@@ -107,44 +110,55 @@ void ink(vec4 colour, float part) {
     gone = colour.a * most;
 }
 
-vec2 erf2(vec2 x) {
-    vec2 s = sign(x);
-    vec2 a = abs(x);
+vec4 erf4(vec4 x) {
+    vec4 s = sign(x);
+    vec4 a = abs(x);
     x = 1.0 + (0.278393 + (0.230389 + (0.000972 + 0.078108 * a) * a) * a) * a;
     x *= x;
     return s - s / (x * x);
 }
 
-// Half the box's width on the row y from its middle.
-float half_width(float y, vec2 half_size, float r, float e) {
-    if (abs(y) >= half_size.y) return 0.0;
-    float q = abs(y) - (half_size.y - r);
-    if (q <= 0.0 || r <= 0.0) return half_size.x;
-    return half_size.x - r + r * pow(max(1.0 - pow(min(q / r, 1.0), e), 0.0), 1.0 / e);
+// How much of a Gaussian at `at` lies within each `half_` of 0; `k` as erf wants it.
+vec2 within(float at, vec2 half_, float k) {
+    vec4 e = erf4(vec4(half_ - at, half_ + at) * k);
+    return 0.5 * (e.xy + e.zw);
 }
 
+// Canvas's `Slices`: a round box blurred is a few blurred boxes with square corners, a middle and strips above and below it
+// that get narrower. Each is how much of the Gaussian lies on it across, times how much does down.
 float shadow(vec2 p, vec2 middle, vec2 half_size, float r, float e, float sigma) {
     // 0 for a hard one; any other is over 0.28 (`draw.canvas.Cast`).
     if (sigma < 0.25) return cover(near(p, middle, half_size, r, e, 0.0), 0.0);
     float k = 0.70710678 / sigma;
-    vec2 q = p - middle;
-    float low = max(-3.0 * sigma, q.y - half_size.y);
-    float high = min(3.0 * sigma, q.y + half_size.y);
-    if (high <= low) return 0.0;
+    vec2 at = abs(p - middle);
     float straight = half_size.y - r;
-    if (q.y - high >= -straight && q.y - low <= straight) {
-        vec2 across = erf2(vec2(q.x + half_size.x, q.x - half_size.x) * k);
-        vec2 down = erf2(vec2(high, low) * k);
-        return 0.25 * (across.x - across.y) * (down.x - down.y);
+    float n = v_look.w;
+    if (n > 0.0 && n <= 3.0) {
+        // The vertices brought them, so the Gaussian is all that is left. Each strip down is what lies within its upper
+        // edge less what lies within its lower one.
+        vec4 down = erf4((v_high - at.y) * k) + (v_clear > 0.0 ? vec4(1.0) : erf4((v_high + at.y) * k));
+        vec4 along = erf4((v_wide - at.x) * k) + (v_clear > 0.0 ? vec4(1.0) : erf4((v_wide + at.x) * k));
+        return 0.25 * dot(down - vec4(down.yzw, 0.0), along);
     }
-    float step_ = (high - low) / 6.0;
-    float t = low + step_ * 0.5;
-    float total = 0.0;
-    for (int i = 0; i < 6; i++) {
-        float h = half_width(q.y - t, half_size, r, e);
-        vec2 across = erf2(vec2(q.x + h, q.x - h) * k);
-        if (h > 0.0) total += 0.5 * (across.x - across.y) * exp(-t * t / (2.0 * sigma * sigma)) * step_ / (sigma * 2.5066283);
-        t += step_;
+    vec4 sides = erf4(vec4(straight - at.y, straight + at.y, half_size.x - at.x, half_size.x + at.x) * k);
+    float total = 0.25 * (sides.x + sides.y) * (sides.z + sides.w);
+    if (r <= 0.0) return total;
+    float bend = 2.0 - 1.0 / e;
+    // Only the strips so near that the Gaussian reaches them, from this side and, in a low box, from the other.
+    float reach = 3.6 * sigma;
+    vec2 depth = vec2(half_size.y - at.y - reach, (half_size.y + at.y < r + reach ? half_size.y + at.y : half_size.y - at.y) + reach);
+    vec2 ends = pow(clamp(depth / r, 0.0, 1.0), vec2(1.0 / bend)) * n;
+    float last = min(ceil(ends.y), n);
+    float i = floor(ends.x);
+    float outer = half_size.y - r * pow(i / n, bend);
+    for (int count = 0; count < 128 && i < last; count++) {
+        float inner = half_size.y - r * pow((i + 1.0) / n, bend);
+        float q = 1.0 - pow((i + 0.5) / n, bend);
+        float wide = half_size.x - r + r * pow(max(1.0 - pow(q, e), 0.0), 1.0 / e);
+        vec2 down = within(at.y, vec2(outer, inner), k);
+        total += (down.x - down.y) * within(at.x, vec2(wide), k).x;
+        outer = inner;
+        i += 1.0;
     }
     return total;
 }
@@ -180,7 +194,7 @@ void main() {
     }
     if (v_kind == 1u) {
         // Nothing under the box itself, and at its edge as much more as the box will hide there (Canvas's
-        // Blurred.beside).
+        // Soft.beside).
         vec4 b = floor(v_edge * 255.0 + 0.5);
         float own_radius = b.x / 256.0 + b.y + b.z * 256.0 + b.w * 65536.0;
         float under = cover(near(p, middle - v_own.xy / 64.0, half_size - v_own.z / 64.0, own_radius, e, 0.0), 0.0);

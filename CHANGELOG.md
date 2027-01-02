@@ -12,6 +12,11 @@ After the preview v0.0.1 comes 0.5.0.
   For an app with a loop of its own: `Surface.lend`, `show` and `takeBack`, `Toplevel.show`, `surface.dmabuf`.
   **Migration** — for users of `zui.gpu`: a large picture crosses in tiles, so `Maker.make` may also say `.more`, and a painter and its apps have to be of the same version.
   For tests: `surface.testing.Compositor.card` is a card of its own now, `.{}` instead of `true`.
+- **The shadow of something that moves costs 3 to 5 times less.** A menu that opens, cards that change places, a card that is dragged or grows to a page: the whole picture
+  takes half to a third of the time (a menu at 200%: 0.65 ms, now 0.19; six cards: 1.63, now 0.54). A shadow at rest costs what it did. All soft shadows are
+  nearer to the exact blur, at most 2.5 of 255 off in a black one (was up to 5), so pictures an app keeps for its tests may differ
+  by a step ([how](docs/concepts/drawing.md#shadows)). On the graphics card they look the same and cost about what they did
+  (a 4K window full of usual shadow: 0.42 ms, now 0.45), and the painter now counts what a large round one really costs it, so an app can't hold up the card with those.
 - **What moves is smoother.** A picture is made for an even time now and not for the moment the app woke. On a real KWin at 60 Hz the steps were off by 1.4 ms for
   one in a hundred and by 4.9 at worst, now by 0.16 and 0.24; with the processor busy the worst was 14.3 and is 0.14. `zui.run` does it by itself. New for a loop of your own:
   `Surface.pictureTime` ([when a picture is for](docs/concepts/surfaces.md#when-a-picture-is-for)).
@@ -40,7 +45,7 @@ After the preview v0.0.1 comes 0.5.0.
   every curve. For this, menus and dialogs are rounder (`Menu.radius` 18, was 11), and so are the track of a segmented control and the focus ring.
   **Migration** — a theme with another `exponent` than 5 wants a smaller `menu.radius`: 13 for 3.3, 11 for circles.
 - **A menu's shadow is softer and wider** (`shadow_dy` 7, was 4; `shadow_blur` 22, was 14), one shadow as before. The window of a menu is 10 pixels larger on each side for it, and while it
-  opens a picture costs 0.83 ms at 200 %, was 0.47.
+  opens it is more to paint. A picture of an opening menu at 200% still takes less time than before, 0.29 ms and not 0.47, as shadows that move got cheaper.
 - **The shadow of a box is used again for other sizes sooner**, from 3.3 sigmas inside its edge, was 5.7: a menu or a small card that grows needs fewer of its own.
 - **More of the look is the app's:** `shadow_dy` and `shadow_blur` for buttons, `knob_shadow` for switches and sliders, `radius` and `exponent` for the window buttons'
   plate; the eye of a password field has the theme's corners. A slider with `slider_thumb` 0 is a bar that fills up (it drew nothing before), and its rail may be thicker than its thumb.

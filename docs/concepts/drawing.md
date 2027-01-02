@@ -200,8 +200,8 @@ On one core of an i5-12400F (ReleaseFast, 2026-12-24, the best of several runs):
 
 ## Shadows
 
-A shadow is a blurred copy of the box's shape. zui works it out with a formula, not by
-blurring pixels, so a big shadow costs about the same as a small one. The blur is CSS's: a blur
+A shadow is a blurred copy of the box's shape. zui works it out instead of blurring pixels, so a big
+shadow costs about the same as a small one. The blur is CSS's: a blur
 of 16 gives a Gaussian with σ = 8. The shadow is left out under the box itself, like CSS, so a
 see-through box shows what is behind it, not its own shadow. A pixel whose share of the shadow
 rounds to nothing is not touched at all.
@@ -213,6 +213,19 @@ rounds to nothing is not touched at all.
   card, only the free part's beside clear glass. `Canvas.shadow` knows no box, and does the latter.
 - **Spread** keeps a square corner square, and makes a small radius grow less than the shadow, as CSS says.
 - A shadow with no blur, spread or offset lies under its box, and isn't painted.
+- **One that moves is cheap too.** A blurred box with square corners is one number for each column times one for each row. A round
+  box is taken for a few of those on top of each other (`Slices`): the middle as wide as the box, and thin strips above and below it that
+  get narrower as the corners do, 2 to 8 of them for a usual shadow. A box at rest keeps the result; one that moves, which lies elsewhere between
+  the pixels in every picture, uses it straight away. Until 2 January 2027 such a shadow was 3 to 5 times the work.
+
+A soft shadow is at most 2.5 of 255 off the exact blur, if it is black, and mostly under 1 (tested for round, soft and straight-cut corners).
+
+| One picture, whole, usual value, lower is better (i5-12400F, safe build) | 1280 × 800 at 100% | at 200% |
+|---|---|---|
+| A menu of 220 × 340 opens | 0.07 ms (0.20 before) | 0.19 ms (0.65) |
+| 6 cards change places | 0.22 ms (0.50) | 0.54 ms (1.63) |
+| A card of 768 × 480 is dragged | 0.23 ms (0.44) | 0.78 ms (1.59) |
+| 20 cards in new places, each at rest | 0.45 ms (0.45) | 1.76 ms (1.84) |
 
 Against a truth worked out at 64 points in each pixel, a box at rest with its shadow is at most 14 of 255 off, where a
 hard shadow meets glass, and mostly under 5. Before 2026-12-24 it was up to 89, and a see-through box that moved had its
@@ -371,9 +384,8 @@ and text tests also run on ARM64 under qemu.
 Rounded boxes are drawn in spans. On each row, the part that is surely inside the shape needs no
 distance to the edge. A box fills it in one go, a gradient takes a vector at a time, and a
 shadow skips what the box covers. A shadow pixel a whole pixel clear of its box skips the box's
-corner maths too. A shadow's pixels are worked out a vector at a time, with an error function that only
-multiplies and divides once: the shadow of a box that moves or grows can't be kept, and one pixel at a
-time it was three quarters of such a frame. On a box's top and bottom edges, every pixel between the corners is the same
+corner maths too. Each of a shadow's pixels is a few products of whole numbers of 16 bits, 16 pixels at a time; the error
+function is only asked once for each column and row. On a box's top and bottom edges, every pixel between the corners is the same
 distance from the edge, so it gets one colour, worked out once and blended as a span. A box between
 two pixels (one that moves) has no corner worth keeping, so its edges are worked out each time, a
 vector at a time. The fifth root in that formula is a guess from the bits of the number and two
